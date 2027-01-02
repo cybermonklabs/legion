@@ -6,16 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/taskgraph"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const stopReplacementAttempt = "5d0c1c3e-6f1e-4a51-9f3a-2b8f4c7d9e10"

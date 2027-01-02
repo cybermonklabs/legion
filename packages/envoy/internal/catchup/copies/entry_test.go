@@ -11,11 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyform"
-	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const (

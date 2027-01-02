@@ -16,8 +16,8 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/stretchr/testify/require"
 )
 

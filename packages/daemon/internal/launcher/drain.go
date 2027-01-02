@@ -7,7 +7,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 func (c Config) notifyTerm() (terms <-chan os.Signal, stop func()) {

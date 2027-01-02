@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-loss-test_lib",
+    srcs = [
+        "dispatch.go",
+        "main.go",
+        "standin.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/cmd/dispatch-loss-test",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/ciphertoken",
+        "//dispatch/internal/access",
+        "//dispatch/internal/access/lossnotes",
+        "//dispatch/internal/api",
+        "//dispatch/internal/api/access",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/app",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/cipher",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/docs/docstest",
+        "//dispatch/internal/events",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/dpopreplay",
+        "//dispatch/internal/store/peoplestore",
+        "//dispatch/internal/store/storetest",
+        "//internal/metrics",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "dispatch-loss-test",
+    embed = [":dispatch-loss-test_lib"],
+    gotags = ["testhooks"],  # keep
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-loss-test_test",
+    size = "small",
+    srcs = ["standin_test.go"],
+    embed = [":dispatch-loss-test_lib"],
+    deps = ["//packages/envoy/testwait"],
+)

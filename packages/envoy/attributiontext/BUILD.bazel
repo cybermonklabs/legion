@@ -3,9 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "attributiontext",
     srcs = ["attributiontext.go"],
-    importpath = "github.com/sjawhar/envoy/attributiontext",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/attributiontext",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/prtext"],
+    deps = ["//internal/prtext"],
 )
 
 go_test(

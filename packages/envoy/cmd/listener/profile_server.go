@@ -9,8 +9,8 @@ import (
 	"net/http/pprof"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
 )
 
 const profileListeningLine = "envoy-listener profile listening"

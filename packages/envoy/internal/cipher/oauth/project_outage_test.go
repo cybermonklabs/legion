@@ -7,15 +7,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 )
 
 const keptAnswerAge = 2 * time.Hour

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 )
 
 const (

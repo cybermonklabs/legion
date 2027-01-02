@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
 	"github.com/google/uuid"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
 type sessionLifecycle interface {

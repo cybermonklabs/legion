@@ -1,0 +1,51 @@
+package refs
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/text"
+	"github.com/cybermonklabs/legion/dispatch/internal/text/mentions"
+	"github.com/cybermonklabs/legion/internal/contracts"
+)
+
+const firstLineRunes = 160
+
+const excerptRunes = 240
+
+const BlockExcerptRunes = 480
+
+const itemExcerptWindow = excerptRunes + mentions.WindowRunes
+
+func itemExcerptWindowSQL(body string) string {
+	return `left(` + body + `, ` + strconv.Itoa(itemExcerptWindow) + `)`
+}
+
+func FirstLine(body string, origins text.Origins) (line string, piece bool) {
+	return FirstLineWithin(body, origins, firstLineRunes)
+}
+
+func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
+	rest, mark := text.WithoutLeadingMark(body)
+	line = contracts.FirstNonEmptyLine(rest)
+	if !strings.HasPrefix(rest, line) {
+		return mentions.HeadRefsOfPiece(line, runes, "…", origins), true
+	}
+	return mentions.HeadRefs(body[:mark+len(line)], runes, "…", origins), false
+}
+
+func firstLineOfPiece(piece string, origins text.Origins) string {
+	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
+}
+
+func ItemExcerpt(body string, origins text.Origins) string {
+	return mentions.HeadRefs(body, excerptRunes, "", origins)
+}
+
+func BlockExcerpt(markdown string, origins text.Origins) string {
+	return mentions.HeadRefsOfPiece(markdown, BlockExcerptRunes, "", origins)
+}
+
+func findingExcerpt(body string, origins text.Origins) string {
+	return mentions.HeadRefs(body, BlockExcerptRunes, "", origins)
+}

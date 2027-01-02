@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {

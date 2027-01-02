@@ -12,15 +12,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/admit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testrank"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
 func fixtureRank(project string, returned, starting, holding, waiting []string, issue func(string) dispatch.IssueSummary) *issues.DeliveryRankDecision {

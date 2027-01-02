@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/sjawhar/envoy/internal/githubappjwt"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/internal/redirects"
 )
 
 type AppSource struct {

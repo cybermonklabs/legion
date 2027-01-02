@@ -30,7 +30,7 @@ import (
 
 	"golang.org/x/mod/module"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
 )
 
 func main() {

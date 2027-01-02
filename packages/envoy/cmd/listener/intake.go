@@ -11,11 +11,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/queue"
-	"github.com/sjawhar/envoy/internal/intake/reader"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/reader"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/webhook"
 )
 
 const (

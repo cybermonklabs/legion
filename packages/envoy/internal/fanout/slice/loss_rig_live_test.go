@@ -15,13 +15,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/logread"
-	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/logread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (r *rig) in(t *testing.T) {

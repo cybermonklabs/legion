@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ratelimit",
+    srcs = ["ratelimit.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/githubapp/ratelimit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "ratelimit_test",
+    srcs = ["ratelimit_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/githubapp/ratelimit/ratelimit_test.tsv",
+    embed = [":ratelimit"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//dispatch/internal/githubapp/ratelimit/ratelimittest",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

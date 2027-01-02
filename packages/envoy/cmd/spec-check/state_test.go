@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
 )
 
 // If this test fails because it is brittle, delete it.

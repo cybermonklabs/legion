@@ -27,13 +27,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/unanswered"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 var filledRest = flag.Duration("filled-rest", time.Second, "how long a play on filled stores rests after its filling; above two minutes the servers must read old blocks from the disk")

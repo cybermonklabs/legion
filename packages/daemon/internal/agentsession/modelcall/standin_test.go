@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 )
 
 type standIn struct {

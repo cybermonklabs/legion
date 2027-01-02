@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
 )
 
 type remapGitHubTransport struct {

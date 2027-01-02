@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsversion"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func TestOneSetTakesThreeConnectionsAndTwoSetsTakeFive(t *testing.T) {

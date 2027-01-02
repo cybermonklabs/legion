@@ -8,8 +8,8 @@ import (
 	"io"
 	"net"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/tlsalert"
+	"github.com/cybermonklabs/legion/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 )
 
 // Of is the class of err, the failure of an HTTP request, of the read of its answer or of its

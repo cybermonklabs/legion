@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roomwork",
+    srcs = ["queue.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/docs/roomwork",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "roomwork_test",
+    size = "small",  # keep
+    srcs = ["queue_test.go"],
+    deps = [
+        ":roomwork",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+    ],
+)

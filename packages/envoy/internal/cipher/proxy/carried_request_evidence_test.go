@@ -14,19 +14,19 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 // mintCallLine is the message of the line the broker's GitHub App minter logs for each GitHub call

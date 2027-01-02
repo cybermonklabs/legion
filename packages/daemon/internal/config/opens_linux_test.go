@@ -3,7 +3,7 @@ package config
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testopen"
+	"github.com/cybermonklabs/legion/packages/envoy/testopen"
 )
 
 func opensOf(t *testing.T, paths ...string) func() (bool, error) {

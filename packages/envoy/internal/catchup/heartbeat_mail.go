@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/catchup/calls"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/calls"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const (

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
 )
 
 func skillScenariosReadInput(route string, request *http.Request) (known, untyped bool, err error) {

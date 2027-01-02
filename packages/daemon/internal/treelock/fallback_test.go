@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 )
 
 func TestTreeLockFallbacksKeepOrEscalateScope(t *testing.T) {

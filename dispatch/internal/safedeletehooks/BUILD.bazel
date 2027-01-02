@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "safedeletehooks",
+    srcs = [
+        "hooks.go",
+        "nohooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/safedeletehooks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clock"],
+)
+
+go_test(
+    name = "safedeletehooks_test",
+    size = "small",
+    srcs = ["hooks_test.go"],
+    embed = [":safedeletehooks"],
+    deps = ["//internal/testkit/testwait"],
+)

@@ -19,8 +19,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 )
 
 const (

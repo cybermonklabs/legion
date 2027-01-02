@@ -3,7 +3,7 @@
 // stream on a build that does not keep that number in memory.
 package quietlimit
 
-import "github.com/sjawhar/envoy/natsversion"
+import "github.com/cybermonklabs/legion/packages/envoy/natsversion"
 
 const (
 	// Setting names the environment variable with the limit that an operator allows.

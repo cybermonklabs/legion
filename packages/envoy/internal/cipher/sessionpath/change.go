@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/ends"
-	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logindb"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (commit bool, err error)) error {

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const callerFix = "the role service does not take this daemon as a caller: its row in ENVOY_ROLE_TRUSTED_SCOPES at the role service is missing, or is not the scope that the daemon states. If the row is right, the releases of the daemon and of the role service do not fit"

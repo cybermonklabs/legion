@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "modelpace",
+    srcs = ["modelpace.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/modelpace",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clock"],
+)
+
+go_test(
+    name = "modelpace_test",
+    srcs = ["modelpace_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/modelpace/modelpace_test.tsv",
+    embed = [":modelpace"],
+    deps = ["//dispatch/internal/modeltest"],
+)

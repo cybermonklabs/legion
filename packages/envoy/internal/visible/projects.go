@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 // TextFor returns the copy's text as it counts for reader. A message that a person wrote to the reader's

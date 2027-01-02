@@ -21,12 +21,12 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/acprelay"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/acprelay"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (

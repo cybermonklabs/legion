@@ -3,7 +3,7 @@ package policy
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // SetNow makes now the clock c dates its rereads by and expires them against.

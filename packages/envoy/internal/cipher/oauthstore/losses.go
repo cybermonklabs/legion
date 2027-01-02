@@ -12,10 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 )
 
 // HoldAccess keeps each loss that names claims waiting until the transaction of ctx ends, and

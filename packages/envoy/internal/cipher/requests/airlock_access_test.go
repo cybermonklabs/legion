@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 // accessSlot is one slot the proxy encodes an exchange into, in the shape proxy's

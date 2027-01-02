@@ -18,15 +18,15 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type switchableSpentProofs struct {

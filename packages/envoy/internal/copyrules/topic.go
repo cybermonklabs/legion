@@ -3,7 +3,7 @@ package copyrules
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 // ForgedTopic is the refusal of a stored message whose envelope names, by its topic or its role

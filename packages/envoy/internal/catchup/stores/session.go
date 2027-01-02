@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // CopyPosition names a mailbox copy and its source log number. LogID is set only where that number

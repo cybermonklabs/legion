@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
 const (

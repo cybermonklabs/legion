@@ -21,13 +21,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dpopproof"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 // The OAuth words the broker's token endpoint takes, as cmd/cipherd's own tests spell them: the

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/testkit/goroutinetest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // An intentional release must finish after a claim already in flight, whether the start, a

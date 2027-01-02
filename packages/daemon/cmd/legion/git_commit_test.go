@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
 )
 
 func trailerCommit(t *testing.T, legion, git, dir string, env []string, stdin string, args ...string) (int, string) {

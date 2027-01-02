@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/taskgraph"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
 )
 
 // load takes the worker, if the daemon knows it, and reads what earlier launches left.

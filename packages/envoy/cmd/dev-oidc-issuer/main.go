@@ -21,9 +21,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/machine"
 )
 
 const exitUsageError = 2

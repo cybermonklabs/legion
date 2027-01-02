@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest/driver"
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest/pace"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest/driver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest/pace"
 )
 
 const wordVariable = "PACE_WORD"

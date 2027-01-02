@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 const mergedHeadsSQL = `select heads.head from issues i

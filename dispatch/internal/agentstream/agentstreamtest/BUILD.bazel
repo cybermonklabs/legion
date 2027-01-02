@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "agentstreamtest",
+    testonly = True,
+    srcs = [
+        "agentstreamtest.go",
+        "sets.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/agentstream/agentstreamtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/envoybus/envoybustest",
+        "//internal/contracts",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/testcheckout",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

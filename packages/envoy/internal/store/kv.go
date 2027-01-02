@@ -16,12 +16,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func JSONKeys(t reflect.Type) []string {

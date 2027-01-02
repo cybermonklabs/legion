@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
-	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 // A GitHub answer whose close fails is unknown evidence that names the close and the class of its

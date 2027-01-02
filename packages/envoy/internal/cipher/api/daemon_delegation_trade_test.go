@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // If this test fails because it is brittle, delete it.

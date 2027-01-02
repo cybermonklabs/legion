@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 // writtenKeep is how many heads' last writes a store keeps (writtenRecords). A write of a head's

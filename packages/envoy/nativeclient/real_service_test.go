@@ -15,14 +15,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/rolemailbox"
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/roleservice/server"
-	"github.com/sjawhar/envoy/internal/roleservice/storetest"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/nativeclient"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/server"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/nativeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 type realCall struct {

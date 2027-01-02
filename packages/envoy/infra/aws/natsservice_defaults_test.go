@@ -12,9 +12,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 )
 
 const (

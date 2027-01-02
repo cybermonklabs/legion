@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser/paneusertest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 func boundRowAccount(t *testing.T) paneuser.Account {

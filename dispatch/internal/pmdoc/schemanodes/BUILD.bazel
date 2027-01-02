@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "schemanodes",
+    srcs = [
+        "install.go",
+        "nohooks.go",
+        "schemanodes.go",
+        "testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/pmdoc/schemanodes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/store",
+        "//internal/pglisten",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "schemanodes_test",
+    srcs = [
+        "atomic_schema_hooks_test.go",
+        "atomic_schema_test.go",
+        "creation_versions_hooks_test.go",
+        "main_test.go",
+        "read_snapshot_test.go",
+        "store_names_test.go",
+        "stored_trees_install_test.go",
+        "typed_attributes_hooks_test.go",
+        "typed_attributes_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/pmdoc/schemanodes/schemanodes_test.tsv",
+    embed = [":schemanodes"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/graphstore/graphstoretest",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/pmdoc/pmdoctest",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/texttrees",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

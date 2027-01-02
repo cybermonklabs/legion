@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, DesignGatesPublish, int) {

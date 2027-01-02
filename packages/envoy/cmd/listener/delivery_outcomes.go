@@ -3,11 +3,11 @@ package main
 import (
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const (

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
 )
 
 func countHandoversPending(cfg *listenerDeliveryHandlerConfig, met *metrics.Registry) {

@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 //nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one left-out limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and asserts on the WARN lines that limiter gates.

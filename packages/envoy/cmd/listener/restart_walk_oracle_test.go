@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
 )
 
 type walkWriter struct {

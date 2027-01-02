@@ -3,7 +3,7 @@ package mailrules_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
 )
 
 func TestAMoveEndsOnlyTheEntryThatTheToolHasRead(t *testing.T) {

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // rosterUnreadable is the error cipherd's token source gives, for the token and for the rate read,

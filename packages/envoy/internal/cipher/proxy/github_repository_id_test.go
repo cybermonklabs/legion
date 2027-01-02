@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 // TestCreatePullRequestByRepositoryIDGoesToItsInstallation: gh pr create and gh issue create send

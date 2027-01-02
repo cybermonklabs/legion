@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
 )
 
 type pairCheck struct {

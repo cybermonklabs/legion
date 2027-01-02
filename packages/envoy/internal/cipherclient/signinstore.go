@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/internal/redact"
 )
 
 const (

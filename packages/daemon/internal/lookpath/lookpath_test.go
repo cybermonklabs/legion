@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func relativeToWorkingDir(t *testing.T, path string) string {

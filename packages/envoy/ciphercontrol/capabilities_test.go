@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
-	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphercontrol"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestCapabilitiesAreReadOnceEveryFiveSecondsAndOutliveAnOutage(t *testing.T) {

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/sessionmove"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // TestTheSecondReadOfFanOutIsComparedWithTheLog holds the run to a gap for each doubt about what fan-out read last.

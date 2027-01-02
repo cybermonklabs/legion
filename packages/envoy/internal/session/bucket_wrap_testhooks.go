@@ -2,7 +2,7 @@
 
 package session
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/bus"
 
 func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.bucketWrap = bus.KeyValueWrapForTest(wrap) }

@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const roleSendsTooLargeMetric = "envoy_listener_role_sends_too_large_for_service_total"

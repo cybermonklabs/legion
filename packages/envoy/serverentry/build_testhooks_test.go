@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/serverentry"
+	"github.com/cybermonklabs/legion/packages/envoy/serverentry"
 )
 
 func buildInfo(version string, settings ...string) func() (*debug.BuildInfo, bool) {

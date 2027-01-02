@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // FilledMailboxes start a run on stores that a filling wrote: old mail and a row for each session, of which

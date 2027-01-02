@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "itemblocks",
+    srcs = [
+        "align.go",
+        "bounds.go",
+        "split.go",
+        "windows.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/itemblocks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchbody/lineending",
+        "//internal/contracts",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/text",
+    ],
+)
+
+go_test(
+    name = "itemblocks_test",
+    srcs = [
+        "align_test.go",
+        "bounds_test.go",
+        "decision_refusals_test.go",
+        "decision_test.go",
+        "lone_cr_reader_copy_test.go",
+        "notice_bounds_test.go",
+        "split_lone_cr_test.go",
+        "split_test.go",
+        "units16_cases_test.go",
+        "windows_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/itemblocks/itemblocks_test.tsv",
+    data = [
+        "//dispatch/internal/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//dispatch/internal/text:testdata/cases/units16.json",  # keep
+    ],
+    embed = [":itemblocks"],
+    deps = [
+        "//internal/contracts",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/text",
+        "//dispatch/internal/text/units16cases",
+    ],
+)

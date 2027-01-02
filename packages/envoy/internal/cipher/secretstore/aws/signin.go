@@ -16,9 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go/logging"
 
-	"github.com/sjawhar/envoy/awsbody"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
 )
 
 type STSAPI interface {

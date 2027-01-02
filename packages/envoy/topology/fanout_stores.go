@@ -6,8 +6,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const (

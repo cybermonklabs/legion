@@ -27,15 +27,15 @@ import (
 	"golang.org/x/net/http2/hpack"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {

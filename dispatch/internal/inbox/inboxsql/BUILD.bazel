@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "inboxsql",
+    srcs = [
+        "agents.go",
+        "ask_details.go",
+        "gates.go",
+        "threads.go",
+        "threads_of_asks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/inbox/inboxsql",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/checkins",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/model",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+    ],
+)

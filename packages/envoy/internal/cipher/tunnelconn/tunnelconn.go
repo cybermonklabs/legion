@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // Listener is how a connection the outer server hijacked reaches the inner one: a listener with

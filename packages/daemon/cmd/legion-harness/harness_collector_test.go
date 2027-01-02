@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/driver"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/executor"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
 )
 
 type leaseLog struct{ sessionlog.Log }

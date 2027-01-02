@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe"
 )
 
 // l-v-probe (D12's P11): the built probe, its observation build, on a listener process and a hub

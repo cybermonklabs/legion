@@ -12,7 +12,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 // wait is how long a test waits for a message that should already be on its way.

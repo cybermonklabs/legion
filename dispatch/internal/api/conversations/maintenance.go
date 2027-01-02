@@ -1,0 +1,28 @@
+package conversations
+
+import (
+	"context"
+
+	"log/slog"
+	"time"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+	"github.com/cybermonklabs/legion/dispatch/internal/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+)
+
+const DeliveryResumeLease = "delivery-resume"
+
+func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
+	runDeliveryResumeOn(ctx, clock.Real(), interval, leases, settle)
+}
+
+func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
+	duty.RunLeasedOn(ctx, c, nil, leases, DeliveryResumeLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
+		pass, stop := core.WithSweepCutoff(ctx, c, interval)
+		defer stop()
+		if err := settle(pass); err != nil {
+			slog.Warn("dispatch: delivery sweep failed", "error", err)
+		}
+	})
+}

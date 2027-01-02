@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/atefake"
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/atefake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/idtoken"

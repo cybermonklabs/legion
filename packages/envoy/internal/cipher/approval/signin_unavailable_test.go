@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 func TestTheSignInUnavailablePageNamesNoCredentialOfTheIssuer(t *testing.T) {

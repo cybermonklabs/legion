@@ -3,8 +3,8 @@ package rolestart
 import (
 	"strconv"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // AgentEnvironment returns, as NAME=value, the variables that tell a role's agent what it serves,

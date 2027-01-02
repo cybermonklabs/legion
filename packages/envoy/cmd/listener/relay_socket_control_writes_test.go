@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/gorilla/websocket"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func awaitControlWriteWaiting(t *testing.T, what string) {

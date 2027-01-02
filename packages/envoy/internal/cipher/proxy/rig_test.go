@@ -24,16 +24,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/logmask"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logmask"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 // The grant every row but the two-name one is served by: one secret, bound to one host by its

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 func (p *Provider) person(token, actor map[string]any, session string, projects []string) (exchange.Claims, error) {

@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {

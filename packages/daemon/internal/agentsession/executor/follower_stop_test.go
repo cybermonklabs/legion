@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
 )
 
 func TestFailedLateStopStillPublishesTheResult(t *testing.T) {

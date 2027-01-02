@@ -21,12 +21,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 func (r *clusteredHubRender) startArgs(t *testing.T, configDir, runDir, name string, entries map[string]string) []string {

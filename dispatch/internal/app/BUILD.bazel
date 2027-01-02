@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "app",
+    srcs = [
+        "all_routes.go",
+        "bridge_testhooks.go",
+        "compose.go",
+        "compose_testhooks.go",
+        "modules.go",
+        "modules_testhooks.go",
+        "table_testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/app",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api",
+        "//dispatch/internal/api/allroutes",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/platform/routing",
+    ],
+)
+
+go_test(
+    name = "app_test",
+    size = "small",
+    srcs = [
+        "absent_fields_test.go",
+        "modules_test.go",
+    ],
+    data = [
+        "//dispatch/internal/asof:testdata/absent-fields.json",  # keep
+    ],
+    deps = [
+        ":app",
+        "//dispatch/internal/api/apitest",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/apptest",
+        "//dispatch/internal/platform/routing",
+    ],
+)

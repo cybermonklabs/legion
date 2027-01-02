@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // QueueStoppedSteps sets how the write that lifts an architect's stop queues again the start of the step that the stop

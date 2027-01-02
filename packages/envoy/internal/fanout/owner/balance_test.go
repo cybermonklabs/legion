@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func slotsOf(owners string) [native.FanoutSlices]slot {

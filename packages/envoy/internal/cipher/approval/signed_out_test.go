@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 func signedOutAnswer(t *testing.T, r *rig, id string) string {

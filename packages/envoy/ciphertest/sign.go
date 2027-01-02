@@ -4,9 +4,9 @@ import (
 	"crypto/ecdsa"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 // AuthorizationDetail is the detail a test fills in a request it signs with SignRequest.

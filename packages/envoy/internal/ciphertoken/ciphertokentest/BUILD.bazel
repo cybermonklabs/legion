@@ -7,7 +7,7 @@ go_library(
         "tradebroker.go",
     ],
     data = ["//packages/envoy/internal/ciphertoken:all_files"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
@@ -15,8 +15,8 @@ go_library(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/googleidentity",
-        "//packages/envoy/internal/testcleanup",
+        "//internal/googleidentity",
+        "//internal/testkit/testcleanup",
         "//packages/envoy/testcheckout",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
@@ -33,6 +33,6 @@ go_test(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/testcleanup",
+        "//internal/testkit/testcleanup",
     ],
 )

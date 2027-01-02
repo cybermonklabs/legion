@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 // Until the tree the child's issue is placed in is recorded, the launch of its own task starts nothing: it

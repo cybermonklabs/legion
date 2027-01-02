@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 // WithEarlierTaskStorage runs a predecessor's SQL between the task cutover's way back and reapplication.

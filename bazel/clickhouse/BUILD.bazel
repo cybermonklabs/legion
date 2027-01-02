@@ -22,9 +22,9 @@ alias(
     visibility = ["//packages/envoy/infra/eventstore:__pkg__"],
 )
 
-_FIXTURE = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/"
+_FIXTURE = "//dispatch/internal/telemetry/telemetrytest:clickhouse/"
 
-_STATE_TOOL = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate"
+_STATE_TOOL = "//dispatch/internal/telemetry/telemetrytest/cmd/storestate"
 
 _SERVER_DATA = [
     "config.xml",
@@ -101,7 +101,7 @@ itest_service(
 clickhouse_state(
     name = "state_migrated",
     memory = "858993459",
-    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+    visibility = ["//dispatch/internal/telemetry:__pkg__"],
 )
 
 clickhouse_state(
@@ -142,13 +142,13 @@ clickhouse_state(
 
 clickhouse_state(
     name = "state_ci_wait_volume",
-    fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
+    fill = "//dispatch/internal/telemetry:testdata/ci-wait-volume/fill.sql",
     memory = "1717986918",
 )
 
 clickhouse_state(
     name = "state_github_use_volume",
-    fill = "//packages/envoy/internal/dispatch/telemetry:github_use_history_fill",
+    fill = "//dispatch/internal/telemetry:github_use_history_fill",
     memory = "858993459",
 )
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard/leakguardtest"
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
 )

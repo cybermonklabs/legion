@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dpopreplay",
+    srcs = ["dpop_proofs.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/dpopreplay",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "dpopreplay_test",
+    srcs = [
+        "dpop_proofs_test.go",
+        "main_test.go",
+        "verifier_replay_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/store/dpopreplay/dpopreplay_test.tsv",
+    embed = [":dpopreplay"],
+    race = "on",  # keep
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+exports_files(
+    ["dpop_proofs.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

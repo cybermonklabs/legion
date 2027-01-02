@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/listenfd"
+	"github.com/cybermonklabs/legion/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
 )
 
 type Service struct {

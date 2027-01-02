@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 go_library(
     name = "audit-reader_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/cmd/audit-reader",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/audit-reader",
     visibility = ["//visibility:private"],
     deps = ["//packages/envoy/internal/auditreader"],
 )

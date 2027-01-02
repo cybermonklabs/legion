@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const lossWriter = "fanout_loss"

@@ -3,9 +3,9 @@ package reqctx
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/modelcall"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 )
 
 type rejection struct {

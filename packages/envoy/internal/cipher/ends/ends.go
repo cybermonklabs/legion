@@ -19,8 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logindb"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 const (

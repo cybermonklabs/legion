@@ -19,9 +19,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/emptydisk"
-	"github.com/sjawhar/envoy/hubcompare"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/emptydisk"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare"
 )
 
 func main() {

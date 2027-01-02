@@ -8,7 +8,7 @@ go_library(
         "store.go",
         "unread.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/sessionpath",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
@@ -43,7 +43,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",

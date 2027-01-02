@@ -10,11 +10,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Finished is the copy's finished entry. logID is the identity under which the copy's numbers count. nil gives nil.

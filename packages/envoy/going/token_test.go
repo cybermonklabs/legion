@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going/goingtest"
 )
 
 func tokenFileAnswerer(t *testing.T, model *goingtest.Model, path string) *going.Answerer {

@@ -4,13 +4,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	apigraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apicode"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core/documentkit"
+	apidocuments "github.com/cybermonklabs/legion/dispatch/internal/api/documents"
+	apigraph "github.com/cybermonklabs/legion/dispatch/internal/api/graph"
+	apiissues "github.com/cybermonklabs/legion/dispatch/internal/api/issues"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/issues/issuekit"
 )
 
 const SkillScenariosGlue = "WriteHandlerError(w, r, err)"

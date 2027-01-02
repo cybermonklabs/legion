@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 func Tools(java bool) (map[string]string, error) {

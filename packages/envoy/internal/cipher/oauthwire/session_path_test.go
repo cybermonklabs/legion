@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func TestTheAnswerOverHTTPShowsThePathFieldsAloneAndOnlyWhereTheyAreSet(t *testing.T) {

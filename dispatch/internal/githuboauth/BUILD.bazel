@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githuboauth",
+    srcs = ["client.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/githuboauth",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//dispatch/internal/accesslog"],
+)
+
+go_test(
+    name = "githuboauth_test",
+    srcs = ["client_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/githuboauth/githuboauth_test.tsv",
+    embed = [":githuboauth"],
+)

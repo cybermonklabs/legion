@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // dispatchwire imports the standard library alone, so a client links no package of the server by

@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
 )
 
 func TestPersonWritesWithoutPlanTables(t *testing.T) {

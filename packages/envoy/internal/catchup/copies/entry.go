@@ -8,10 +8,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // ErrNoEntry says that the value has no header or subject of a session's mailbox.

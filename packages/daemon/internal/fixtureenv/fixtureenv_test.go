@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	shared "github.com/sjawhar/envoy/testwait"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 var beforeRun struct {

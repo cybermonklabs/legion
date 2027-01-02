@@ -19,7 +19,7 @@ go_library(
         "sessions_query.go",
         "stored_header_block.go",
     ],
-    importpath = "github.com/sjawhar/envoy/listenerwire",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/listenerwire",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/httpoutage",
@@ -50,7 +50,7 @@ go_test(
         "//packages/contracts:fixtures/envelope-blank-fields.json",
         "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",
-        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
+        "//dispatch/internal/envoy:reads_listenerwire",
     ],  # keep
     embed = [":listenerwire"],
     deps = [

@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# gazelle:prefix github.com/sjawhar/legion/atefake
+# gazelle:prefix github.com/cybermonklabs/legion/packages/atefake
 
 # keep
 exports_files(
@@ -43,7 +43,7 @@ go_library(
         "validation.go",
         "workers.go",
     ],
-    importpath = "github.com/sjawhar/legion/atefake",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/atefake/internal/fork/apierror",

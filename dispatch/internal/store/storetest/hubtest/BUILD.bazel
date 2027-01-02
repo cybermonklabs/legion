@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hubtest",
+    srcs = ["hub.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/storetest/hubtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/events",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/pglisten",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "hubtest_test",
+    srcs = ["hub_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/store/storetest/hubtest/hubtest_test.tsv",
+    embed = [":hubtest"],
+    # Its test uses the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testwait",
+    ],
+)

@@ -8,7 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 // Store uses the storage connections and one kind's fixed request places, for one call or for one pass of a duty.

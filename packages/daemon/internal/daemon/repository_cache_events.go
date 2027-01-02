@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const repositoryCacheEventWindow = 30 * time.Second

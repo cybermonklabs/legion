@@ -20,13 +20,13 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/dispatchwire/legion"
-	"github.com/sjawhar/envoy/roundtrip"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func rigSandboxOptions(cfg config.Config, k config.Kubernetes, project string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {

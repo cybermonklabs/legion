@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {

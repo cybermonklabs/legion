@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 func TestTheGroupsThatWaitAreReadInTheOrderOfTheLog(t *testing.T) {

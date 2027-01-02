@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "ownhistory",
+    srcs = ["ownhistory.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/platform/ownhistory",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/platform/apiform",
+        "//dispatch/internal/platform/labelfold",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/store",
+    ],
+)

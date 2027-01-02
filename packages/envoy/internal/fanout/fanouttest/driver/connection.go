@@ -8,9 +8,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/nativeclient"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/nativeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {

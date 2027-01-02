@@ -11,9 +11,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 // Registry is internal/store.Registry: the listener's interest and role claim buckets, through

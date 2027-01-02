@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 var credentialMarkers = []string{"demouser7q", "demopass9z-not-a-secret", "demoquery4k", "demofrag8w"}

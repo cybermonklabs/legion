@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/internal/oidc"
 )
 
 type issuerVerifiers []issuerVerifier

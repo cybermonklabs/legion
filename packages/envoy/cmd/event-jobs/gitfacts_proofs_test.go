@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
 )
 
 const proofRepo = "example-org/linux-exp-example"

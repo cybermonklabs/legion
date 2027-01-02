@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workerevent"
 )
 
 func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) {

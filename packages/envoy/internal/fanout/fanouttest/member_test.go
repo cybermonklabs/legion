@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func standIn(t *testing.T, script string) string {

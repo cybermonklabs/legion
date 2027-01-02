@@ -7,10 +7,10 @@ import (
 
 	"google.golang.org/grpc/codes"
 
-	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/kmssign/kmssigntest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 )
 
 func lineOf(logged, message string) string {

@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 // newAirlockFixture is newFixture with a profiles file, file, whose profiles hold fixture names

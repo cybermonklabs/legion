@@ -20,8 +20,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/cybermonklabs/legion/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 const (

@@ -5,8 +5,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
 )
 
 // A Log installed for a test takes the lines written while the test runs. Once the test ends, its

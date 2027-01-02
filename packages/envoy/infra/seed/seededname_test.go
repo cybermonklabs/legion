@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
 )
 
 const seededNameRefusal = "the secret's name holds an nkey seed, which is never a secret's name (not echoed)"

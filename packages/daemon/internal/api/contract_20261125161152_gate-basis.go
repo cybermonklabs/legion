@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/record"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 
 // 20261125161152 gate-basis: dispatch://INFRA-3320 -- a root's design-gate step can stand open on an ancestor's
 // approval, or wait, closed, on an ancestor's open approval request: a basis. Three surfaces

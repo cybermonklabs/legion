@@ -1,0 +1,138 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+# keep
+ALONE = [
+    "TestAStandbyTakesAFreeHoldWithNoNotification",
+    "TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds",
+]
+
+go_library(
+    name = "textversions",
+    srcs = [
+        "bodies.go",
+        "ends.go",
+        "entries.go",
+        "fill.go",
+        "fill_nohooks.go",
+        "fill_testhooks.go",
+        "loadsignal.go",
+        "nohooks.go",
+        "pause.go",
+        "reread.go",
+        "rules.go",
+        "run.go",
+        "specs.go",
+        "specvectors.go",
+        "testhooks.go",
+        "text_search_actions.go",
+        "text_search_parser.go",
+        "textversions.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/textversions",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/events",
+        "//dispatch/internal/model",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/retry",
+        "//dispatch/internal/store",
+        "//dispatch/internal/versions",
+        "//dispatch/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "textversions_test",
+    srcs = [
+        "ask_scope_payload_test.go",
+        "bodies_test.go",
+        "both_kinds_test.go",
+        "corrections_test.go",
+        "ends_test.go",
+        "entries_test.go",
+        "entry_count_lexemes_test.go",
+        "fill_hooks_test.go",
+        "fill_nohooks_test.go",
+        "fill_test.go",
+        "hold_test.go",
+        "inventory_test.go",
+        "loadsignal_test.go",
+        "main_test.go",
+        "pause_test.go",
+        "reach_test.go",
+        "reread_bench_test.go",
+        "reread_plan_test.go",
+        "reread_test.go",
+        "rollback_cancellation_test.go",
+        "run_backoff_test.go",
+        "specvectors_test.go",
+        "sweep_plan_test.go",
+        "templates_test.go",
+        "to_horizon_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/textversions/textversions_test.tsv",
+    data = glob(["testdata/**"]) + [
+        "//dispatch/internal/store:files_migrations_any",  # keep
+    ],
+    embed = [":textversions"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//internal/contracts",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/events",
+        "//dispatch/internal/itemblocks",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/processes/processestest",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/text",
+        "//dispatch/internal/textversions/filltest/passloop",
+        "//dispatch/internal/textversions/textversionstest",
+        "//dispatch/internal/versions",
+        "//internal/testkit/explaintest",
+        "//internal/testkit/logtest",
+        "//internal/pglisten",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "textversions_alone_test",
+    of = "textversions_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/textversions/textversions_alone_test.tsv",
+    deadline = 600,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)

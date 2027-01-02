@@ -13,11 +13,11 @@ import (
 
 	"github.com/aws/smithy-go"
 
-	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 const ordinaryGradeProviderTimeout = 8 * time.Second

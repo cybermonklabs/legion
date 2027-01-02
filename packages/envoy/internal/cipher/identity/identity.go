@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 type Kind string

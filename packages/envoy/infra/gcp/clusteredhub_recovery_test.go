@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 const (

@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/filetool"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const testStateEnv = "LEGION_FILETOOL_TEST_STATE"

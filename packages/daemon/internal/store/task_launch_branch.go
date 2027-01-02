@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/taskbranch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/taskbranch"
 )
 
 // TaskLaunchBranches reads the branch recorded for each task launch of issue. A launch that is

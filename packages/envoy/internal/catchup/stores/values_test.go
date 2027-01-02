@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const openGaps = `[{"gap_id":"0123456789abcdef0123456789abcdef","kind":"lost","session":"ses_a","mailbox_id":"m","last_lost":12,"since":1798525300000,"open_start":true,"noted":true,"reason":"stood_still","future": { "x": 1 }},{"gap_id":"fedcba9876543210fedcba9876543210","kind":"went_to","session":"ses_a","mailbox_id":"m","since":1798525300001,"to":"ses_b","noted":true}]`

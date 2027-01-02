@@ -17,10 +17,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/githubtest"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 )
 
 const dispatchNatsSecret = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/dispatch/nats-seed-a1b2c3"

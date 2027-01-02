@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 const cut = "v2.0.0-20261224093000-abc1234def56"

@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "logging",
+    srcs = [
+        "bounds.go",
+        "credentials.go",
+        "logging.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/internal/logging",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//internal/credentialform"],
+)
+
+go_test(
+    name = "logging_test",
+    size = "small",  # keep
+    srcs = [
+        "bounds_test.go",
+        "byte_log_helpers_test.go",
+        "credentials_test.go",
+        "logging_test.go",
+    ],
+    embed = [":logging"],
+    deps = [
+        "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//internal/credentialform",
+        "//internal/credentialform/credentialformtest",
+        "//internal/testkit/logtest",
+    ],
+)

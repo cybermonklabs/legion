@@ -15,11 +15,11 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/fold"
+	"github.com/cybermonklabs/legion/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Token is what introspection answers of an access token. The broker works out valid_for and held

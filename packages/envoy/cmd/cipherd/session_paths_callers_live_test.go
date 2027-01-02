@@ -14,10 +14,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dpopproof"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func TestTheMoveToolMovesASessionThereAndBackWithItsOwnToken(t *testing.T) {

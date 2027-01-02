@@ -6,12 +6,12 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Viewer is a session with its rights of this moment and what is known of the private projects.

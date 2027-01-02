@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "docstest",
+    srcs = [
+        "capped_history.go",
+        "docstest.go",
+        "history.go",
+        "rewritten_text.go",
+        "room_signals.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/docs/docstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/envoybus",
+        "//dispatch/internal/docs/docspeer",
+        "//dispatch/internal/docs/roombus",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+    ],
+)

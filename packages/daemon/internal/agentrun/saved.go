@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 	"golang.org/x/sys/unix"
 )
 

@@ -6,10 +6,10 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 )
 
 // Hole names an inclusive range for which the log's leader answered that no message stands. A leader gives

@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/serviceends"
 )
 
 // ErrPaneSessionHeld is what each *PaneSessionHeldError is: the refusal of a pane session name

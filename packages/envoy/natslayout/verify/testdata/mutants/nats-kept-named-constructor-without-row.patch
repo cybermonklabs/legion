@@ -1,8 +1,8 @@
 # nats-kept-named-constructor-without-row: bus gains a named kept-lane prefix, KeptTopicPrefix + "zz.", that no family row covers.
 # package: ./natslayout/verify/
 # must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
---- a/packages/envoy/internal/bus/stream.go
-+++ b/packages/envoy/internal/bus/stream.go
+--- a/packages/envoy/bus/stream.go
++++ b/packages/envoy/bus/stream.go
 @@ -643,6 +643,9 @@
  	return KeptCursorPrefix + role
  }

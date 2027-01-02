@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {

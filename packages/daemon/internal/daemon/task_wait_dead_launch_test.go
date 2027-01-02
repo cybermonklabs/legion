@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 const deadWaitID = "4b1f3c52-6d1b-4c43-9a43-0f0c1d2e3f40"

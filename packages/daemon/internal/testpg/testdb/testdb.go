@@ -20,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/testpool"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testpool"
 )
 
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +

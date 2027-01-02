@@ -4,7 +4,7 @@ go_library(
     name = "legion-atefake_lib",
     testonly = True,
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/legion/atefake/cmd/legion-atefake",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/cmd/legion-atefake",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/atefake",

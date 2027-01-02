@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 )
 
 const (

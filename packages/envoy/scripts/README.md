@@ -52,7 +52,7 @@ It runs no `go` command.
 packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
 ```
 
-`--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
+`--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/cybermonklabs/legion/packages/envoy/<dir>`); both are required, and events of any other package are not read.
 
 It prints `SKIP PACKAGE TEST` for each skip that `EXPECTED_SKIPS` does not name, then `database_skips=N`.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.

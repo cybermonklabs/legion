@@ -12,7 +12,7 @@ go_library(
         "ci_lane_examples/workflow_run.json",
         "ci_lane_examples/workflow_run.marker.json",
     ],
-    importpath = "github.com/sjawhar/envoy/contractshape",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/contractshape",
     visibility = ["//visibility:public"],
 )
 
@@ -21,7 +21,7 @@ go_test(
     srcs = ["shape_test.go"],
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":contractshape"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = ["//internal/contracts"],
 )
 
 # keep

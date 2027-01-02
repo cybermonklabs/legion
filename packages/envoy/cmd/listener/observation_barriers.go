@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 const (

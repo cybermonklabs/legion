@@ -10,7 +10,7 @@ go_library(
         "unpushed.go",
         "wss.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/stream",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/stream",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

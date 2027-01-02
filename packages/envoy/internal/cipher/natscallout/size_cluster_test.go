@@ -11,9 +11,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 func TestLoginSizeLongestListSignsIn(t *testing.T) {

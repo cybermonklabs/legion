@@ -1,0 +1,44 @@
+package wirekit
+
+import (
+	"fmt"
+	"hash"
+	"strconv"
+	"sync"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+)
+
+const EventDocumentsText = "An event of a comment's, an ask's or a message's text carries question_document: the id of the " +
+	"document a #id in that text resolves against for the caller, or null where it resolves against none for the " +
+	"caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, " +
+	"the ask's document for the caller. Neither member is stored or carried by the live feed."
+
+func ReaderCredential(who model.Actor) string {
+	if credential, proved := graphstore.ActingCredentialBytes(who); proved {
+		return string(credential)
+	}
+	return ""
+}
+
+func WriteReader(hash hash.Hash, who model.Actor) {
+	_, _ = fmt.Fprintf(hash, "reader=%q\n", ReaderCredential(who))
+}
+
+type ReaderSQL struct {
+	render   func(param string) string
+	rendered sync.Map
+}
+
+func NewReaderSQL(render func(param string) string) *ReaderSQL {
+	return &ReaderSQL{render: render}
+}
+
+func (sql *ReaderSQL) At(n int) string {
+	if text, ok := sql.rendered.Load(n); ok {
+		return text.(string)
+	}
+	text, _ := sql.rendered.LoadOrStore(n, sql.render("$"+strconv.Itoa(n)))
+	return text.(string)
+}

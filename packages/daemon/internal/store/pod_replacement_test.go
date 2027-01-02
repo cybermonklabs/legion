@@ -8,10 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {

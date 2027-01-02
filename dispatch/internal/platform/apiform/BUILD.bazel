@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "apiform",
+    srcs = [
+        "routing_names.go",
+        "session.go",
+        "times.go",
+        "unchanged.go",
+        "values.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/platform/apiform",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/pmdoc",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

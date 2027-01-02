@@ -6,10 +6,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
 )
 
 // Grant stores grant as a trade does, with what a stored grant needs and grant does not name. One

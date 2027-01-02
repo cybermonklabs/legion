@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/credentialform"
-	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/credentialform"
+	"github.com/cybermonklabs/legion/internal/credentialform/credentialformtest"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
 )
 
 func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {

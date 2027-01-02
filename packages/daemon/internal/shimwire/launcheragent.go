@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 const (

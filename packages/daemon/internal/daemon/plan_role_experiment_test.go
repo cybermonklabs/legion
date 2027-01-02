@@ -5,12 +5,12 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/experiment"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/experiment"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/prompts"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch(t *testing.T) {

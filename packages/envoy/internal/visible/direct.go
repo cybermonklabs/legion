@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 // DirectTo reports whether the message is one that a person wrote to reader's session alone, and so of

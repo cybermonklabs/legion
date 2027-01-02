@@ -14,7 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
 )
 
 func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {

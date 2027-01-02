@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // A server's tags name its step by the one tag under envoy-layout-: no such tag is no layout, one

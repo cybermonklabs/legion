@@ -7,13 +7,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/sessionmove/live"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove/live"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func TestTheMoveToolEndsTheListOfASession(t *testing.T) {

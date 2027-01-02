@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "boardrank",
+    srcs = [
+        "allocate.go",
+        "create.go",
+        "lock.go",
+        "plan.go",
+        "probe.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/boardrank",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/rank",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "boardrank_test",
+    srcs = [
+        "boardrank_test.go",
+        "lock_waits_test.go",
+        "plan_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/boardrank/boardrank_test.tsv",
+    embed = [":boardrank"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/linequery"
+	"github.com/cybermonklabs/legion/packages/envoy/linequery"
 )
 
 type queryCase struct {

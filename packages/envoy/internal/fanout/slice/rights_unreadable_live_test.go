@@ -11,10 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const slackChannel = "notifications.slack.t1.c1.message"

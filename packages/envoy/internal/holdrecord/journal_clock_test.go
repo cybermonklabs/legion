@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord/holdrecordtest"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func signedMove(t *testing.T, r rig, expectedGen uint64, phase natsgrant.OperatorPhase, holdID string, signedAt time.Time) (int, string, string) {

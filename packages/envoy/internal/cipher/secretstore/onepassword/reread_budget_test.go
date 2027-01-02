@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
 // If this test fails because it is brittle, delete it.

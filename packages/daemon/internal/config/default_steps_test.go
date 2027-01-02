@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 func defaultStepsFile(acme string) string {

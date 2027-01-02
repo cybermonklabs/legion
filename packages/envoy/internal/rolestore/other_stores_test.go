@@ -14,14 +14,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore/rolestoretest"
 )
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.

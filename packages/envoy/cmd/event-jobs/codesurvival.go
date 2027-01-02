@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
-	"github.com/sjawhar/envoy/internal/codesurvival"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival"
 )
 
 const dueWait = 48 * time.Hour

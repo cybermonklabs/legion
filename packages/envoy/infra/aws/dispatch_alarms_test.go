@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
+	"github.com/cybermonklabs/legion/internal/logging"
 )
 
 // Each alarm on a line of Dispatch's server counts that line once in either form, so neither alarm

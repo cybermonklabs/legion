@@ -23,8 +23,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
 )
 
 const (

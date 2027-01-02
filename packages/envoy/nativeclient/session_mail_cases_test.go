@@ -10,8 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/nativeclient"
 )
 
 func playsMail(t *testing.T, name string, play func(t *testing.T, r *mailRig), roles ...nativeclient.Role) {

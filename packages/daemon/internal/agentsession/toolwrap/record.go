@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 )
 
 // State is where a call's record stands. The executor writes a starting record before the fenced

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 // LookEvery is how far apart the looks at the records are.

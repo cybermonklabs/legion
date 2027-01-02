@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/fanout/unanswered"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestLiveReaderReadsALaneHeaderAgainAfterAFailedRead(t *testing.T) {

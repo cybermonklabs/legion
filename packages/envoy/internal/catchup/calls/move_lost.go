@@ -4,11 +4,11 @@ import (
 	"context"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/catchup/copies"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/copies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (m *mailCall) readMoves(ctx context.Context, boxes []*mailbox) {

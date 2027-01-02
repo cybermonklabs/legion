@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secrets ...string) {

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/natsholdwire"
+	"github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 )
 
 func TestReadKeepsStoredAndEffectiveFieldsFlat(t *testing.T) {

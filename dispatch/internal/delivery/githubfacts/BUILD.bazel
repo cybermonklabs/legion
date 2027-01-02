@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubfacts",
+    srcs = ["githubfacts.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/delivery/githubfacts",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//dispatch/internal/cievents",
+        "//dispatch/internal/githubapi",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "githubfacts_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "githubfacts_test.go",
+        "main_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":githubfacts",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/cievents/cieventstest",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/githubapi",
+        "//dispatch/internal/githubapp",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/githubtest",
+    ],
+)

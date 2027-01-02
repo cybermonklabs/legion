@@ -3,7 +3,7 @@ package main
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/internal/logging"
 )
 
 type censusRecordHooks interface {

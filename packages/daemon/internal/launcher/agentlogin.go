@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/legion/daemon/internal/cipher"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 	"golang.org/x/sys/unix"
 )
 

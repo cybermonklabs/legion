@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/modelfake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/modelfake"
 )
 
 const upgradeHoldBound = 15 * time.Minute

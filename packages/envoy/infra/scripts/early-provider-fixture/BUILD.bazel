@@ -9,11 +9,11 @@ go_library(
         "pulumi.go",
         "verify.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/scripts/early-provider-fixture",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/scripts/early-provider-fixture",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/infra/internal/censusfixturetest",
-        "//packages/envoy/internal/oidc/oidctest",
+        "//internal/oidc/oidctest",
     ],
 )
 
@@ -38,5 +38,5 @@ go_test(
     deadline = 60,  # keep
     embed = [":early-provider-fixture_lib"],
     tools = ["jq"],  # keep
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = ["//internal/testkit/testwait"],
 )

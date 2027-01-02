@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 )
 
 const operatorLocatorPod = "5d7e2b19-0c4a-4e8f-b6d2-91f3a8c47e05"

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
 )
 
 func compiledTool(t *testing.T, name string, deadline time.Duration, run func(context.Context) (event.CallToolResult, error)) *Registry {

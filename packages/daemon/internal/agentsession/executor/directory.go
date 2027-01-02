@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
 )
 
 // DirectoryIdle is how long a Directory keeps the client of an executor no command used: twice a

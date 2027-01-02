@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/listenerconn"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerconn"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Envoy sends wakes through the listener at URL (POST /v1/messages/send), which stores each on its

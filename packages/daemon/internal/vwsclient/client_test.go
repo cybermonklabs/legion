@@ -10,9 +10,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwstest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwsv1"
 )
 
 func TestStatusAnswersVwsdsState(t *testing.T) {

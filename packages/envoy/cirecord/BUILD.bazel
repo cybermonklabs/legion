@@ -8,14 +8,14 @@ go_library(
         "cirecord.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cirecord",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cirecord",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/kvwatch",
-        "//packages/envoy/internal/logging",
+        "//packages/envoy/kvwatch",
+        "//internal/logging",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

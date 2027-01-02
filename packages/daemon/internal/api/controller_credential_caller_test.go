@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 )
 
 type kindNotingTokens struct {

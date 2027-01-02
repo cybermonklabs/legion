@@ -1,0 +1,103 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
+)
+
+// EnvoySessions stands in for Envoy's endpoints and presence records under an envoy.Direct. Each field
+// answers one question, and a nil one answers that there is nobody.
+type EnvoySessions struct {
+	Following func(subject string) []listenerwire.InterestRow
+	Recorded  func(sessionID string) []presence.PresenceEntry
+	Found     func(sessionID string) (listenerwire.ResolvedSession, error)
+	// Unregistered is every session that runs with no registration.
+	Unregistered func() []listenerwire.UnregisteredSession
+
+	mu    sync.Mutex
+	asked []string
+}
+
+// Asked is each question so far, in order: its name and what it named.
+func (s *EnvoySessions) Asked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
+}
+
+func (s *EnvoySessions) ask(question string, named ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, strings.TrimSpace(question+" "+strings.Join(named, ",")))
+}
+
+func (s *EnvoySessions) Follows(_ context.Context, subject string) ([]listenerwire.InterestRow, error) {
+	s.ask("follows", subject)
+	if s.Following == nil {
+		return []listenerwire.InterestRow{}, nil
+	}
+	return s.Following(subject), nil
+}
+
+func (s *EnvoySessions) Unfollow(_ context.Context, sessionID string, topics []string, _ listenerwire.UnfollowAsker) ([]string, error) {
+	s.ask("unfollow", append([]string{sessionID}, topics...)...)
+	return []string{}, nil
+}
+
+func (s *EnvoySessions) Read(_ context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
+	s.ask("read", request.ReadOnly, request.SessionID)
+	if request.ReadOnly != listenerwire.ResolveReadSend {
+		return listenerwire.SendsResolveAnswer{}, fmt.Errorf("the stand-in answers no read of %q", request.ReadOnly)
+	}
+	found := listenerwire.ResolvedSession{SessionID: request.SessionID, State: listenerwire.ResolvedUnknown}
+	if s.Found != nil {
+		var err error
+		if found, err = s.Found(request.SessionID); err != nil {
+			return listenerwire.SendsResolveAnswer{}, err
+		}
+	}
+	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &found}, nil
+}
+
+func (s *EnvoySessions) Successors(_ context.Context, sessionID string) (listenerwire.SessionSuccessors, error) {
+	s.ask("successors", sessionID)
+	return listenerwire.SessionSuccessors{SessionID: sessionID, Successors: []string{}}, nil
+}
+
+func (s *EnvoySessions) Roles(context.Context) (listenerwire.SessionsRolesAnswer, error) {
+	s.ask("roles")
+	answer := listenerwire.SessionsRolesAnswer{Outcome: listenerwire.DispatchOutcomeRoles}
+	if s.Unregistered != nil {
+		answer.Unregistered = s.Unregistered()
+	}
+	return answer, nil
+}
+
+// Present asks for no ids without a question, as envoybus.DispatchSessions does.
+func (s *EnvoySessions) Present(_ context.Context, ids []string) (map[string]presence.SessionPresence, error) {
+	held := make(map[string]presence.SessionPresence, len(ids))
+	if len(ids) > 0 {
+		s.ask("present", ids...)
+	}
+	for _, id := range ids {
+		row := presence.SessionPresence{SessionID: id}
+		if s.Recorded != nil {
+			row.Entries = s.Recorded(id)
+		}
+		held[id] = row
+	}
+	return held, nil
+}
+
+func (s *EnvoySessions) EverySession(context.Context) ([]presence.SessionPresence, error) {
+	s.ask("every session")
+	return nil, nil
+}

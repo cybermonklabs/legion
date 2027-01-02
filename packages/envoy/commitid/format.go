@@ -1,6 +1,6 @@
 package commitid
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/internal/contracts"
 
 // SHA1 and SHA256 are git's names of its object formats, as git's --object-format takes them.
 const (

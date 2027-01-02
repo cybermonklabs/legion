@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/jws/jwstest"
 )
 
 func TestAJSONSerializedProofIsRefused(t *testing.T) {

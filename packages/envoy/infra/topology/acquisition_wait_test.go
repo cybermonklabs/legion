@@ -17,12 +17,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	command "github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/internal/googleidentity"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	command "github.com/cybermonklabs/legion/packages/envoy/infra/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 const acquisitionAudience = "https://topology.example/acquisition"

@@ -3,7 +3,7 @@ package record
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 func Beneath(issue Issue, members []Issue) []Issue {

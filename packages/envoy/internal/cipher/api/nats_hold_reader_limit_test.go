@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/internal/ratelimit"
 )
 
 func TestHoldReaderSharesTheOperatorAuthenticationLimit(t *testing.T) {

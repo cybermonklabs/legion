@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
 )
 
 func reroledSpec(t *testing.T) runtime.SpawnSpec {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 func codec[T any](t *testing.T, encode func(T) ([]byte, error), decode func([]byte) (T, error), good []T, bad map[string]T) {

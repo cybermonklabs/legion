@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/presence"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
 )
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.

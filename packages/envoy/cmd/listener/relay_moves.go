@@ -4,9 +4,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const relayMovesMetric = "envoy_session_relay_moves_total"

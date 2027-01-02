@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
 )
 
 var errFull = errors.New("no space left on device")

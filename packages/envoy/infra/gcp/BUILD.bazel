@@ -6,7 +6,7 @@ _PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
     {
         "binaries": [{
             "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            "path": "$(rlocationpath //dispatch/cmd/dispatch)",
         }],
         "command": "envoy-dispatch",
     },
@@ -77,7 +77,7 @@ go_library(
         "webhookintake_inputs.go",
         "writer_hold.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/gcp",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/gcp",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
@@ -89,16 +89,16 @@ go_library(
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/weborigin",
+        "//internal/contracts",
+        "//dispatch/internal/roles",
+        "//internal/oidc",
+        "//internal/weborigin",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
@@ -276,8 +276,8 @@ go_test(
     ],  # keep
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch",  # keep
-        "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//dispatch/cmd/dispatch",  # keep
+        "//dispatch/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
@@ -304,23 +304,23 @@ go_test(
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/routes",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/bus",
+        "//packages/envoy/bus/bustest",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/roles/rolestest",
-        "//packages/envoy/internal/dispatch/store",
+        "//internal/testkit/cmdtest",
+        "//internal/contracts",
+        "//dispatch/internal/roles",
+        "//dispatch/internal/roles/rolestest",
+        "//dispatch/internal/store",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",
@@ -395,7 +395,7 @@ go_tagged_test(
         anchored(_NATSLIVE_PARTS.values() + [_ROUTE_CHECK_PEERS] + [part[0] for part in _ROUTE_CHECK_SHARED_PARTS.values()]),
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
+        "//dispatch/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_identity_armed",
     ],
@@ -473,7 +473,7 @@ exports_files(
         "testdata/dispatch-pod.golden",
     ],
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//dispatch/cmd/dispatch:__pkg__",
     ],
 )
 
@@ -509,7 +509,7 @@ _GCPAUTOMATION_DEPS = [
     "//packages/envoy/infra/internal/natschart",
     "//packages/envoy/infra/nats",
     "//packages/envoy/infra/provider",
-    "//packages/envoy/internal/testwait",
+    "//internal/testkit/testwait",
     "//packages/envoy/natslayout",
     "//packages/envoy/natsproof",
     "//packages/envoy/natsversion",

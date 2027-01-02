@@ -4,7 +4,7 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/servicediscovery"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 const dnsLabelMax = 63

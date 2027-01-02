@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // The last check before a task worker starts runs after Dispatch's final confirmation of the launch. What

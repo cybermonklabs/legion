@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func TestTheEngineExportsKeysOnTwoWorkersAndPeakBusyWorkers(t *testing.T) {

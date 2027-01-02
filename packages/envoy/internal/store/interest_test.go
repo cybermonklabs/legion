@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // If this test fails because it is brittle, delete it.

@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 type GitHubRepositoryTarget struct {

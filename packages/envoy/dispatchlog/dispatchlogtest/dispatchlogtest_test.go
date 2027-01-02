@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/dispatchlog/dispatchlogtest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog/dispatchlogtest"
 )
 
 func readFixture(t *testing.T, name string) string {

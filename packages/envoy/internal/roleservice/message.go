@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // ErrInvalidSend refuses a send that can never be taken as it is. A repeat of it gets the same error.

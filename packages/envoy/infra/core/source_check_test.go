@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/config"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
 )
 
 func TestListenerConfigRendersItsSourceCheckOnlyWhenEnabled(t *testing.T) {

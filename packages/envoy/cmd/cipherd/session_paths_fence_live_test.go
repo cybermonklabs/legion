@@ -15,7 +15,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func (s *pathStand) readPath(t *testing.T, broker *brokerProcess, session string) map[string]any {

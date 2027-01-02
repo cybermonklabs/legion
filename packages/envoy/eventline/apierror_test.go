@@ -11,8 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
 )
 
 func natsServer(t *testing.T, jetStream bool) *server.Server {

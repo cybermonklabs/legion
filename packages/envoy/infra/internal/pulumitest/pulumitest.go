@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const localRun = "From the repository root, fetch the docker provider plugin v" + DockerPluginVersion +

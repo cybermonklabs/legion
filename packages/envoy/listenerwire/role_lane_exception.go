@@ -1,6 +1,6 @@
 package listenerwire
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 
 // ReasonExpired and ReasonRecipientRefused are the final reasons of a stored notice
 // (RoleLaneException.Reason): the message's keep window ended with no read of it, and the session

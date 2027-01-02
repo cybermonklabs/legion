@@ -10,10 +10,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 const ordinaryGradeSetting = "BROKER_ORDINARY_GRADE_CONFIG_FILE"

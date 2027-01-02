@@ -8,8 +8,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 func hearWork(t *testing.T, r *rig) (wantWork func(want ...string)) {

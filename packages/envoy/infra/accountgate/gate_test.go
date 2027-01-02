@@ -9,11 +9,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/infra/accountgate"
-	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsproof"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/accountgatetest"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
 )
 
 const moreAccounts = "  EXAMPLE_NEW {}\n" + accountgatetest.Accounts

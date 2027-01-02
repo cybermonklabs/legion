@@ -1,0 +1,138 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//dispatch/internal/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "legion_test",
+    size = "medium",  # keep
+    # keep
+    srcs = [],
+    args = skipped_tests(),  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/api/tests/legion/legion_test.tsv",  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(
+        ["testdata/**"],
+        allow_empty = True,
+    ) + API_DATA + ["//packages/daemon/internal/dispatch:api_calls_test.go"],  # keep
+    deadline = 300,  # keep
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shards = 2,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/bus",
+        "//internal/testkit/cmdtest",
+        "//internal/contracts",
+        "//dispatch/internal/access",
+        "//dispatch/internal/agentstream",
+        "//dispatch/internal/api",
+        "//dispatch/internal/api/access",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/api/apitest",
+        "//dispatch/internal/api/apitest/routedrives",
+        "//dispatch/internal/api/apitest/testserver",
+        "//dispatch/internal/api/conversations",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/api/core/conversationkit",
+        "//dispatch/internal/api/core/legionkit",
+        "//dispatch/internal/api/core/requestkit",
+        "//dispatch/internal/api/delivery",
+        "//dispatch/internal/api/graph",
+        "//dispatch/internal/api/graph/graphkit",
+        "//dispatch/internal/api/inbox",
+        "//dispatch/internal/api/issues",
+        "//dispatch/internal/api/issues/issuekit",
+        "//dispatch/internal/api/legion",
+        "//dispatch/internal/api/platform",
+        "//dispatch/internal/api/search/searchkit",
+        "//dispatch/internal/api/usecases",
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/apptest",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/cievents",
+        "//dispatch/internal/cievents/cieventstest",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/deliveryrank",
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/docs/docstest",
+        "//dispatch/internal/envoy",
+        "//dispatch/internal/events",
+        "//dispatch/internal/files",
+        "//dispatch/internal/files/filestest",
+        "//dispatch/internal/githubapp",
+        "//dispatch/internal/githubapp/ratelimit",
+        "//dispatch/internal/githubapp/ratelimit/ratelimittest",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/httpanswer",
+        "//dispatch/internal/legion",
+        "//dispatch/internal/legion/legiontest",
+        "//dispatch/internal/mergewindow",
+        "//dispatch/internal/mergewindow/conflicts",
+        "//dispatch/internal/mergewindow/mergewindowtest",
+        "//dispatch/internal/model",
+        "//dispatch/internal/modelpace",
+        "//dispatch/internal/modeltest",
+        "//dispatch/internal/outbox",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/pmdoc/pmdoctest",
+        "//dispatch/internal/podview",
+        "//dispatch/internal/prioritystore",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/processes/processestest",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/reviewer",
+        "//dispatch/internal/routes",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "//dispatch/internal/store/dpopreplay",
+        "//dispatch/internal/store/sqlstate",
+        "//dispatch/internal/store/sqlstate/sqlstatetest",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/telemetry",
+        "//dispatch/internal/telemetry/telemetrytest",
+        "//dispatch/internal/workflowstore",
+        "//packages/envoy/internal/frameprojects",
+        "//internal/testkit/githubtest",
+        "//internal/testkit/logtest",
+        "//internal/metrics",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
+        "//packages/envoy/listenerservertest",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/roundtrip",
+        "//packages/envoy/testnatsstream",
+        "//packages/envoy/webhooktest",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+test_parts(
+    capped_parts = ["board_telemetry_containers_test"],
+    long_parts = ["board_telemetry_containers_test"],
+)

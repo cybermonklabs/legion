@@ -11,9 +11,9 @@ import (
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/dispatchsettings"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchsettings"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 const dispatchMergeWindowPort = 8780

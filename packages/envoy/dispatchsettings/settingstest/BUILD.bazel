@@ -4,6 +4,6 @@ go_library(
     name = "settingstest",
     testonly = True,
     srcs = ["settingstest.go"],
-    importpath = "github.com/sjawhar/envoy/dispatchsettings/settingstest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchsettings/settingstest",
     visibility = ["//visibility:public"],
 )

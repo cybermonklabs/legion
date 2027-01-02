@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/backends"
 )
 
 func moduleTestBinary(t *testing.T, goos, goarch, without string) string {

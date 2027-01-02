@@ -10,10 +10,10 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
 

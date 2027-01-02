@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 var sliceRoundTripVersions = []int{

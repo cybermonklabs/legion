@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/filetool"
 )
 
 func TestReadBoundsMemoryForHugeLine(t *testing.T) {

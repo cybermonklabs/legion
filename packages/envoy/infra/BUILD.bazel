@@ -17,7 +17,7 @@ exports_files(
         "README.md",
     ],
     visibility = [
-        "//packages/envoy/internal/bus/kvrecords:__pkg__",
+        "//packages/envoy/bus/kvrecords:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
@@ -37,7 +37,7 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//packages/envoy/infra/aws:__pkg__",
-        "//packages/envoy/internal/testnats:__pkg__",
+        "//internal/testkit/testnats:__pkg__",
     ],
 )
 
@@ -86,7 +86,7 @@ go_binary(
     testonly = True,
     embed = ["//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra_lib"],
     x_defs = {
-        "github.com/sjawhar/envoy/infra/provider.downloadURL": _STAMPED_URL,
+        "github.com/cybermonklabs/legion/packages/envoy/infra/provider.downloadURL": _STAMPED_URL,
         "main.version": "1.2.3",
     },
 )

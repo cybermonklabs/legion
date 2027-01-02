@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/sjawhar/envoy/modelreplay/quintrun"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay/quintrun"
 )
 
 const usage = "usage: quinttrace --quint=<quint> --home=<QUINT_HOME> --model=<model> [--module=<module>] " +

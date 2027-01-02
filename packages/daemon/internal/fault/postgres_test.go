@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {

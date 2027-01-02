@@ -5,8 +5,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 var errNoGroupRecord = errors.New("a group of roles has no record that counts")

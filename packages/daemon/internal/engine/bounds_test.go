@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
 )
 
 func TestEngineConfigurationKeepsItsCollectionsBounded(t *testing.T) {

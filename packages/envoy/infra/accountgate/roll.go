@@ -13,11 +13,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
-	"github.com/sjawhar/envoy/natsproof"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 const (

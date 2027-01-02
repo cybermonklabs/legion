@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/eventstore"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/eventstore"
 )
 
 func claimHost(t *testing.T) string {

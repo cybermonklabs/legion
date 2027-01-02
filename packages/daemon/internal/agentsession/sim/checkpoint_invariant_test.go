@@ -1,6 +1,6 @@
 package sim
 
-import "github.com/sjawhar/legion/daemon/internal/agentsession/event"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
 
 type checkpointCall struct {
 	opening int64

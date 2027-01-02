@@ -15,10 +15,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 type door struct {

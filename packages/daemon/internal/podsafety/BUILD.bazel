@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "podsafety",
     srcs = ["podsafety.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/podsafety",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/podsafety",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/ompdirs"],
 )

@@ -23,9 +23,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 type modelTransport struct {

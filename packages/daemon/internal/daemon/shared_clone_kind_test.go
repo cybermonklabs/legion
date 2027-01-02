@@ -3,7 +3,7 @@
 package daemon
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 var sharedCloneLiveRepository = ghrepo.MustParse("tmux/tmux")

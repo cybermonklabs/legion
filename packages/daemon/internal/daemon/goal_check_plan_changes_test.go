@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	planmodel "github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 type goalLivePlanChange struct{ task, what string }

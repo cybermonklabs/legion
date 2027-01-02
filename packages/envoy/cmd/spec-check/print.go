@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/architecture/notes"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
 )
 
 type ids []string

@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // Each read of a hub's file answers for a file with an envoy-file entry as it answers for the same file

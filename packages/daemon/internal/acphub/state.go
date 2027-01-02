@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 const (

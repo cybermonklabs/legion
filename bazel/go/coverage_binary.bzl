@@ -1,6 +1,6 @@
 """go_coverage_test_binary: a package's test binary with coverage counters, built by one action.
 
-A test that counts the blocks its code runs (packages/envoy/internal/dispatch/delivery/distinct's
+A test that counts the blocks its code runs (dispatch/internal/delivery/distinct's
 distinct_test.go) runs a test binary of its own package that `go test -c` builds with
 -covermode=atomic and -coverpkg over the packages it counts, the standard library's slices among
 them. rules_go builds no such binary: its coverage instruments a go_library's own sources under

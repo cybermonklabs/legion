@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going/goingtest"
 )
 
 func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {

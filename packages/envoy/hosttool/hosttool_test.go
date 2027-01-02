@@ -7,8 +7,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/hosttool"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestPathNamesTheProgramBehindAMiseShim(t *testing.T) {

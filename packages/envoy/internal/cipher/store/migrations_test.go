@@ -8,8 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+	"github.com/cybermonklabs/legion/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/internal/pgmigrate/pgmigratetest"
 )
 
 func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {

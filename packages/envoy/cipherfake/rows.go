@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 )
 
 // Anyone is the approver of a request that no one person owns.

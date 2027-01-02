@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 func TestLoginLevelKeepsTheLastEndOfEachKindAndTag(t *testing.T) {

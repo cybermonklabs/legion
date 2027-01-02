@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuerecords",
+    srcs = ["issuerecords.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/issuerecords",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/contracts",
+        "//dispatch/internal/model",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/workflowstore",
+        "//internal/legionclaim",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "issuerecords_test",
+    srcs = ["issuerecords_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/issuerecords/issuerecords_test.tsv",
+    embed = [":issuerecords"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/workflowstore",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

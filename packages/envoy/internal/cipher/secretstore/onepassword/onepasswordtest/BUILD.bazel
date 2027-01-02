@@ -12,7 +12,7 @@ go_library(
         "storerig.go",
         "use.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/secretstore",

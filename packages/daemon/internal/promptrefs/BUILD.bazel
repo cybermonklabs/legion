@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "promptrefs",
     srcs = ["promptrefs.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/promptrefs",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/dispatch/internal/pmdoc"
+	"github.com/cybermonklabs/legion/dispatch/internal/text"
+	"github.com/cybermonklabs/legion/dispatch/internal/texttrees"
+	"github.com/cybermonklabs/legion/internal/contracts/keyshape"
 )
 
 type Items interface {

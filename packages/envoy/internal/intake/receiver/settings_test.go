@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
 )
 

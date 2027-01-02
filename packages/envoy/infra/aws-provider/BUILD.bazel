@@ -5,7 +5,7 @@ go_library(
     name = "aws-provider",
     srcs = ["pins.go"],
     embedsrcs = ["pins.json"],
-    importpath = "github.com/sjawhar/envoy/infra/aws-provider",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/aws-provider",
     visibility = ["//visibility:public"],
 )
 

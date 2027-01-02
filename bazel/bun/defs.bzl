@@ -94,7 +94,7 @@ _MANIFESTS = {
     "packages/dispatch": "//packages/dispatch:package.json",
     "packages/dispatch/e2e": "//packages/dispatch:e2e/package.json",
     "packages/envoy-client": "//packages/envoy-client:package.json",
-    "packages/envoy/internal/dispatch/pmdoc/gen": "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
+    "dispatch/internal/pmdoc/gen": "//dispatch/internal/pmdoc/gen:package.json",
     "packages/pi-envoy": "//packages/pi-envoy:package.json",
     "packages/pi-legion": "//packages/pi-legion:package.json",
     "packages/pi-shared": "//packages/pi-shared:package.json",

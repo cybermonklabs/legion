@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
 )
 
 var relationConstant = regexp.MustCompile(`(?m)^\s*(?:const )?(Relation\w+)\s*=\s*(.+)$`)

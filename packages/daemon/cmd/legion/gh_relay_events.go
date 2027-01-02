@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/subjectforms"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/subjectforms"
 )
 
 const ghKeyedEventsVar = "LEGION_GH_KEYED_EVENTS"

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const addLanesEnvVar = "ENVOY_TOPOLOGY_ADD_LANES"

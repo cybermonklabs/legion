@@ -8,9 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/modeltoken"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/modeltoken"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 var modelTokenTimeout = 8 * time.Second

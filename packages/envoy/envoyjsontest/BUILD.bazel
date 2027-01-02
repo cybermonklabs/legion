@@ -4,7 +4,7 @@ go_library(
     name = "envoyjsontest",
     srcs = ["envoyjsontest.go"],
     data = ["//packages/contracts:envoy_json_fixtures"],  # keep
-    importpath = "github.com/sjawhar/envoy/envoyjsontest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/envoyjsontest",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/testcheckout"],
 )

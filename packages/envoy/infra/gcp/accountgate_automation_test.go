@@ -13,8 +13,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/accountgate"
-	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/accountgatetest"
 )
 
 const storesJobPath = "/apis/batch/v1/namespaces/envoy/jobs/envoy-stores"

@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/beside"
-	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/internal/buildversion"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/beside"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 func main() {

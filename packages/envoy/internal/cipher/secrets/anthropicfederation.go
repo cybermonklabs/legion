@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/internal/redirects"
 )
 
 const anthropicTokenURL = "https://api.anthropic.com/v1/oauth/token"

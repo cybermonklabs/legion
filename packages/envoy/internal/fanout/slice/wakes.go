@@ -9,11 +9,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/fanout/notice"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/notice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Recorded is what the session records say of a session at their leader. Newest is its newest list entry, nil

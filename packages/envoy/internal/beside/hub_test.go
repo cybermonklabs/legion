@@ -13,9 +13,9 @@ import (
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/internal/testtmp"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/internal/testkit/testtmp"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 const hubSession = "conversation-1"

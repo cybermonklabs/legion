@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func TestAConfigPathThatIsNotARegularFileIsRefused(t *testing.T) {

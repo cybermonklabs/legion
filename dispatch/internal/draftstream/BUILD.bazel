@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "draftstream",
+    srcs = [
+        "asked.go",
+        "draftstream.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/draftstream",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/httpanswer",
+    ],
+)
+
+go_test(
+    name = "draftstream_test",
+    srcs = ["draftstream_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/draftstream/draftstream_test.tsv",
+    deps = [
+        ":draftstream",
+        "//packages/envoy/clock/clocktest",
+        "//internal/testkit/testwait",
+    ],
+)

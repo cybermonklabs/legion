@@ -3,7 +3,7 @@ package google
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 )
 
 func MachineSubject(identity Identity, thumbprint string) string {

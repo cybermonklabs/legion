@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var leaseC, leaseLast = leaseHolder{session: "C", process: "c"}, leaseHolder{session: "last", process: "now"}

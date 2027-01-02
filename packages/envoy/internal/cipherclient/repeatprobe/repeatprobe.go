@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 type Surface struct {

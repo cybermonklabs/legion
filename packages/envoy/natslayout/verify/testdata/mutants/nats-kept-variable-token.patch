@@ -6,6 +6,6 @@
 @@ -0,0 +1,5 @@
 +package main
 +
-+import "github.com/sjawhar/envoy/internal/bus"
++import "github.com/cybermonklabs/legion/packages/envoy/bus"
 +
 +func keptAny(token string) string { return bus.KeptTopicPrefix + token }

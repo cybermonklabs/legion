@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 )
 
 func TestHistoryRefusalChangesTheNextRequestAfterResume(t *testing.T) {

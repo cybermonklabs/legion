@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
 )
 
 const (

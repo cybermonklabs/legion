@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/chains"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/chains"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (s *stocked) asksNow() (numbers []uint64) {

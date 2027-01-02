@@ -108,7 +108,7 @@ function renderImports(packages: ReadonlySet<string>): string {
   if (packages.size === 0) return 'import "encoding/json"';
   const paths = [...packages]
     .sort()
-    .map((name) => goString(`github.com/sjawhar/envoy/internal/dispatch/${name}`));
+    .map((name) => goString(`github.com/cybermonklabs/legion/dispatch/internal/${name}`));
   return `import (\n"encoding/json"\n\n${paths.join("\n")}\n)`;
 }
 

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/daemon"
 )
 
 func realGHCandidates() (candidates []string, named bool) {

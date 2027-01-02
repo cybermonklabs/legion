@@ -3,9 +3,9 @@ package store
 import (
 	"context"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func TaskWaitLaunches(ctx context.Context, pool *Pool, token claim.Token, generation uint64, session string) ([]SavedTaskLaunch, error) {

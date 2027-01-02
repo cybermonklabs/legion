@@ -25,15 +25,15 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/cli"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/driver"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/executor"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/gateway"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/tools"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cli"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 func init() {

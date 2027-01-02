@@ -6,7 +6,7 @@ go_library(
         "fileowner_other.go",
         "fileowner_unix.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fileowner",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fileowner",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

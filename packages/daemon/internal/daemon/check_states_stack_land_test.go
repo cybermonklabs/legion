@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
 )
 
 const statesLandStack = "merge-bot-land"

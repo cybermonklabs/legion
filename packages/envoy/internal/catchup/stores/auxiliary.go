@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // BucketReading retains a key's exact value under leader-confirmed identity and bounds.

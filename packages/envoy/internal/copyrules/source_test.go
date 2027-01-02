@@ -3,7 +3,7 @@ package copyrules
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func TestSourceRefusalMapsTheNativeVerdict(t *testing.T) {

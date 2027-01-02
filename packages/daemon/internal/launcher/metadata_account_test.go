@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 	"golang.org/x/oauth2"
 )
 

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
-	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/verdict"
 )
 
 func unfinishedRows(rows []report.Row) bool {

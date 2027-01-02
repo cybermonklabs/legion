@@ -10,10 +10,10 @@ build_test(
     tags = ["x86_64"],
     targets = [
         "//:bazel_pins",
-        "//packages/envoy/cmd/dispatch",
+        "//dispatch/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/cipher/wake",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/testnats/cmd/refillrig",
+        "//dispatch/internal/envoy",
+        "//internal/testkit/testnats/cmd/refillrig",
     ],
 )

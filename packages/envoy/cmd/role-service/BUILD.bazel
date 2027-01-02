@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "role-service_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/cmd/role-service",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/role-service",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/eventline",
@@ -45,11 +45,11 @@ go_test(
     })},  # keep
     deps = [
         "//packages/envoy/eventline",
-        "//packages/envoy/internal/cmdtest",
+        "//internal/testkit/cmdtest",
         "//packages/envoy/internal/roleservice/server",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",

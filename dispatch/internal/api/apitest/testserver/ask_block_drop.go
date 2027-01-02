@@ -1,0 +1,22 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apitest"
+)
+
+// refuseEdit sends ops to the document and returns the refusal's body, failing the test when the
+func RefuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) apitest.RefusalAnswer {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		"ops": ops,
+	}, "alice")
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("edit %v: status=%d body=%s, want 400", ops, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+}

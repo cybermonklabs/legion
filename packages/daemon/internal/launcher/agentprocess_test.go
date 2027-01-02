@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 func agentManager(t *testing.T) *manager {

@@ -170,12 +170,12 @@ cc_binary(
 
 postgres_snapshot(
     name = "dispatch_snapshot",
-    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    builder = "//dispatch/internal/store/storetest/cmd/buildtemplate",
 )
 
 postgres_snapshot(
     name = "dispatch_snapshot_client",
-    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    builder = "//dispatch/internal/store/storetest/cmd/buildtemplate",
     client = True,
 )
 
@@ -185,10 +185,10 @@ sh_binary(
 )
 
 _COLD_START_BUILDER_INPUTS = [
-    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    "//dispatch/internal/store/storetest/cmd/buildtemplate",
     ":bin_postgres",
-    "//packages/envoy/cmd/dispatch-seed",
-    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
+    "//dispatch/cmd/dispatch-seed",
+    "//dispatch/internal/store/kepttriggers:drop.sql",
 ]
 
 postgres_snapshot(
@@ -204,7 +204,7 @@ _DISPATCH_SNAPSHOT_INPUTS = [
     ":bin_postgres",
     ":locale_ctype",
     ":libfixed_clock.so",
-    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    "//dispatch/internal/store/storetest/cmd/buildtemplate",
     "@bsd_tar_toolchains//:resolved_target_toolchain",
 ]
 

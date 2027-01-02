@@ -12,10 +12,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/natsconn"
+	"github.com/cybermonklabs/legion/internal/googleidentity"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
 )
 
 const ServiceUser = "service"

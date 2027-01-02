@@ -12,7 +12,7 @@ filegroup(
         "target-go-main.go.txt",
     ],
     visibility = [
-        "//packages/envoy/loadtest:__pkg__",
+        "//dispatch/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts:__pkg__",
@@ -461,7 +461,7 @@ bun_test(
     ],
     data = [
         ":all_files",
-        "//packages/envoy/internal/testnats:nats.go",
+        "//internal/testkit/testnats:nats.go",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
@@ -497,7 +497,7 @@ bun_test(
     ],
     data = [
         ":all_files",
-        "//packages/envoy/internal/testnats:nats.go",
+        "//internal/testkit/testnats:nats.go",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
@@ -908,7 +908,7 @@ filegroup(
         "nats-server.sh",
         "proof-wait.sh",
     ],
-    visibility = ["//packages/envoy/loadtest:__pkg__"],
+    visibility = ["//dispatch/loadtest:__pkg__"],
 )
 
 filegroup(
@@ -1015,7 +1015,7 @@ exports_files(
         "go-tests-passed.sh",
         "print-log.sh",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//dispatch/cmd/dispatch:__pkg__"],
 )
 
 exports_files(

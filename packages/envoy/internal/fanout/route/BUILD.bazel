@@ -14,11 +14,11 @@ go_library(
         "judge.go",
         "route.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/route",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/catchup/mailrules",
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/copyform",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/visible",
@@ -40,7 +40,7 @@ go_test(
     ],
     embed = [":route"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/copyform",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",

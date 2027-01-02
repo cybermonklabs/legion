@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // Unread is the failure of a read, with what tells a request whose time was over from a pool with no free

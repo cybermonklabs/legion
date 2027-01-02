@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "legion",
     srcs = ["legion.go"],
-    importpath = "github.com/sjawhar/envoy/dispatchwire/legion",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/legion",
     visibility = ["//visibility:public"],
 )

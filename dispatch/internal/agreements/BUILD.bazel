@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "agreements",
+    srcs = [
+        "agreements.go",
+        "standing.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/agreements",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "agreements_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["agreements_test.go"],
+    deadline = 60,
+    embed = [":agreements"],
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    shared_inner = True,
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/explaintest",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "agreements_postgres17_test",
+    size = "small",
+    timeout = "short",
+    of = "agreements_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAgreeKeepsThePersonsOwn",
+            "TestTakeBackTakesThePersonsAgreements",
+            "TestStandingListsEachAgreementOfADecision",
+            "TestTheListOfOnePersonUsesItsIndex",
+        ]),
+    ],
+    deadline = 60,
+    services = ["postgres17"],
+    shared = True,
+)

@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "searchtest",
+    srcs = ["searchtest.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/searchtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//dispatch/internal/versions"],
+)

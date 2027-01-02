@@ -3,7 +3,7 @@ package requests
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 )
 
 // SessionPrincipal is an enrolled session normalized at authentication from the enrollment row

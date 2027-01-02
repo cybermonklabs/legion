@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
 )
 
 // Cause is one cause of a refused registration. The zero Cause is not in Causes and counts under

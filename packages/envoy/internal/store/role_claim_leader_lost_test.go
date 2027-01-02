@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 func TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {

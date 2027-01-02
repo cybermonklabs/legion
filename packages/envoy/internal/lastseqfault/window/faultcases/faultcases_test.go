@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
 )
 
 const root = "../../../../../.."

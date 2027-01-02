@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/ends"
-	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logindb"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy

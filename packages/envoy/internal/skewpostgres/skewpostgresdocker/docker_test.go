@@ -21,8 +21,8 @@ import (
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 
-	"github.com/sjawhar/envoy/internal/skewpostgres"
-	"github.com/sjawhar/envoy/internal/testbridge"
+	"github.com/cybermonklabs/legion/internal/testkit/testbridge"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/skewpostgres"
 )
 
 var answer = regexp.MustCompile(`\Aid=[0-9a-f]{64}\naddress=(\S+)\n\z`)

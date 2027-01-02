@@ -8,9 +8,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 func TestServiceProbeLeavesTheConnectionItAsksFor(t *testing.T) {

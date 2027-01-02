@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/internal/fanout/unanswered"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/topology"
 )
 
 func provision(t *testing.T, rig liveRig, slice int) string {

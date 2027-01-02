@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
 )
 
 const daemonTimeout = 30 * time.Second

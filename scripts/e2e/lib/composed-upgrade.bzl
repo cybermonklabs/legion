@@ -22,8 +22,8 @@ load("//bazel/go:variant.bzl", "go_variant_rule")
 load("//packages/envoy/scripts:release_builds.bzl", "DispatchReleaseSourceInfo", "UNPACK_RELEASE")
 load(":plugin_pack.bzl", "plugin_pack")
 
-_API = "github.com/sjawhar/legion/daemon/internal/api"
-_APP = "github.com/sjawhar/legion/daemon/internal/app"
+_API = "github.com/cybermonklabs/legion/packages/daemon/internal/api"
+_APP = "github.com/cybermonklabs/legion/packages/daemon/internal/app"
 _CLIENT_KEY = "STABLE_LEGION_UPGRADE_CLIENT_COMMIT"
 _LEGION = "//packages/daemon/cmd/legion"
 _LEGIOND = "//packages/daemon/cmd/legiond"

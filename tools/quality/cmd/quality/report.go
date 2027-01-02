@@ -17,13 +17,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
-	"github.com/sjawhar/legion/tools/quality/internal/jobstart"
-	"github.com/sjawhar/legion/tools/quality/internal/report"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
-	"github.com/sjawhar/legion/tools/quality/internal/textout"
-	"github.com/sjawhar/legion/tools/quality/internal/tools"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/jobstart"
+	"github.com/cybermonklabs/legion/tools/quality/internal/report"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/textout"
+	"github.com/cybermonklabs/legion/tools/quality/internal/tools"
 )
 
 const placeholder = "The report did not finish.\n"

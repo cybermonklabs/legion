@@ -20,7 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
 )
 
 func censusProcessEnv(extra ...[]string) []string {

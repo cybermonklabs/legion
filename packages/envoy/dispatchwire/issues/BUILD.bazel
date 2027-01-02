@@ -7,6 +7,6 @@ go_library(
         "patch.go",
         "state.go",
     ],
-    importpath = "github.com/sjawhar/envoy/dispatchwire/issues",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues",
     visibility = ["//visibility:public"],
 )

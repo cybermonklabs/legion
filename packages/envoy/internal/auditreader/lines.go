@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/jsaudit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/jsaudit"
 )
 
 // Schema names the form of every line the reader writes. The deployment's alert policies match this

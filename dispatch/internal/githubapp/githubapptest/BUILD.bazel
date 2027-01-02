@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "githubapptest",
+    srcs = ["options.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/githubapp/githubapptest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/githubapp",
+    ],
+)

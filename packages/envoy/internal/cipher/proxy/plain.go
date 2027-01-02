@@ -10,9 +10,9 @@ import (
 	"net/http/httputil"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 // servePlain answers an absolute-URL proxy request, which is plain HTTP: a command that asked

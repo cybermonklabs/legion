@@ -1,0 +1,232 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
+# keep
+ALONE = [
+    "TestAWriteIsEmbeddedOnItsNotification",
+    "TestReserveTokensSharesItsBudgetAcrossConnections",
+    "TestScanPassReturnsWhenThePendingRowsFallDue",
+    "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
+]
+
+# keep
+REPORT = [
+    "TestAFailedTakeOfTheReportsLeaseIsLoggedWithoutTheCredentialItNames",
+    "TestAReportThatLosesAWriteNeverKeepsItsLastLineWithoutEveryKind",
+    "TestARoundChoosesAndReadsItsCountsInOneSnapshot",
+    "TestARoundCountsTheItemsOfEveryProjectAndNamesNone",
+    "TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers",
+    "TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts",
+    "TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker",
+    "TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes",
+    "TestTwoWorkersWriteEachRoundOnce",
+]
+
+go_library(
+    name = "embedqueue",
+    srcs = [
+        "active.go",
+        "canary.go",
+        "counts.go",
+        "coverage.go",
+        "nohooks.go",
+        "queue.go",
+        "repair.go",
+        "report.go",
+        "run.go",
+        "store.go",
+        "testhooks.go",
+        "unrecorded.go",
+        "upkeep_recount.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/embedqueue",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/embed",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/serverlog",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/retry",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "//dispatch/internal/upkeep",
+        "//dispatch/internal/versions",
+        "//internal/pgmigrate",
+        "//dispatch/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
+
+go_test(
+    name = "embedqueue_test",
+    timeout = "long",  # keep
+    srcs = [
+        "active_test.go",
+        "call_bound_test.go",
+        "commit_chunks_test.go",
+        "coverage_ages_index_test.go",
+        "coverage_counts_test.go",
+        "coverage_foreign_rows_test.go",
+        "coverage_head_test.go",
+        "coverage_kept_test.go",
+        "coverage_main_statement_test.go",
+        "coverage_oracle_test.go",
+        "coverage_report_hooks_test.go",
+        "coverage_rollback_test.go",
+        "coverage_rows_test.go",
+        "coverage_test.go",
+        "coverage_version_lock_test.go",
+        "coverage_visibility_test.go",
+        "gate_answer_test.go",
+        "held_fixture_test.go",
+        "hold_renewal_test.go",
+        "hold_test.go",
+        "key_fill_order_test.go",
+        "limits_test.go",
+        "lock_order_test.go",
+        "lock_waits_test.go",
+        "nothingtoembed_test.go",
+        "pace_test.go",
+        "queue_backoff_test.go",
+        "queue_hooks_test.go",
+        "queue_nohooks_test.go",
+        "queue_test.go",
+        "removal_fence_test.go",
+        "report_hooks_test.go",
+        "report_test.go",
+        "settled_row_versions_test.go",
+        "sqlstate_sites_test.go",
+        "upkeep_recount_schedule_test.go",
+        "vector_versions_test.go",
+        "wait_clock_test.go",
+        "window_preparation_test.go",
+        "window_upgrade_test.go",
+        "write_counts_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE + REPORT),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/embedqueue/embedqueue_test.tsv",
+    data = glob(["testdata/**"]) + [
+        "//dispatch/internal/store:files_migrations_any",  # keep
+    ],
+    embed = [":embedqueue"],
+    embedsrcs = [
+        "testdata/main_coverage_query.sql",
+        "testdata/main_route_coverage_settings.sql",
+        "testdata/main_route_coverage_statement.sql",
+        "testdata/head_coverage_query.sql",
+    ],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//dispatch/internal/benchtime",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/embed",
+        "//dispatch/internal/embed/embedtest",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/refs/refsindex",
+        "//dispatch/internal/retry",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "//dispatch/internal/store/kepttriggers",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/aborttest",
+        "//dispatch/internal/store/storetest/lockstep",
+        "//dispatch/internal/text",
+        "//dispatch/internal/upkeep",
+        "//dispatch/internal/versions",
+        "//internal/testkit/explaintest",
+        "//internal/testkit/logtest",
+        "//internal/pglisten",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "embedqueue_alone_test",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/embedqueue/embedqueue_alone_test.tsv",
+    data = ["//dispatch/internal/store:files_migrations_any"],
+    deadline = 600,
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# embedqueue_test compiles with testhooks, so only this target runs the package, and what it
+# imports, as the production build compiles them.
+# keep
+go_test_part(
+    name = "embedqueue_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheUpkeepWorkerFoldsKeptCountsOnlyUntilTheSwitch"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    data = ["//dispatch/internal/store:files_migrations_any"],
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+)
+
+# keep
+go_test_part(
+    name = "embedqueue_report_test",
+    size = "small",
+    timeout = "short",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(REPORT),
+    ],
+    data = ["//dispatch/internal/store:files_migrations_any"],
+    deadline = 60,
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/head_coverage_query.sql",
+        "testdata/main_coverage_query.sql",
+        "testdata/main_route_coverage_settings.sql",
+        "testdata/main_route_coverage_statement.sql",
+    ],
+    visibility = [
+        "//dispatch/cmd/dispatch:__pkg__",
+        "//dispatch/internal/upkeep:__pkg__",
+    ],
+)

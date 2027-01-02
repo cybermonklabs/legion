@@ -14,8 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 type inventoryEnvelope struct {

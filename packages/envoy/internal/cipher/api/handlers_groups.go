@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/groups"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/groups"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 const (

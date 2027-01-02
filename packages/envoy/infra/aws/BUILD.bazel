@@ -57,7 +57,7 @@ go_library(
         "rds-global-bundle.pem",
         "secretsbroker_bootstrap.sql",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/aws",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws-provider",
@@ -67,7 +67,7 @@ go_library(
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/topology",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natsgrant",
         "@com_github_aws_aws_sdk_go_v2//aws/arn",
@@ -150,7 +150,7 @@ go_test(
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
+        "//dispatch/cmd/dispatch",  # keep
         "//packages/envoy/infra:go.mod",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
@@ -160,7 +160,7 @@ go_test(
         {
             "binaries": [{
                 "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                "path": "$(rlocationpath //dispatch/cmd/dispatch)",
             }],
             "command": "envoy-dispatch",
         },
@@ -182,19 +182,19 @@ go_test(
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/render",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/bus",
+        "//internal/testkit/cmdtest",
         "//packages/envoy/internal/config",
-        "//packages/envoy/internal/githubtest",
+        "//internal/testkit/githubtest",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/logging",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/poolguard",
+        "//dispatch/poolguard",
         "//packages/envoy/testexec",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",

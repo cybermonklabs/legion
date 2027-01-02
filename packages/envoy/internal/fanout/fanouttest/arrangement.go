@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 // Arrangement is one load of the pace measurement: a window of the staged day, how often it is laid

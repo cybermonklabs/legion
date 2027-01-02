@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 const asDriver = "DRIVER_UNDER_TEST"

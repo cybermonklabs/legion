@@ -4,17 +4,17 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
-    "//packages/envoy/internal/contracts:reads_contracts",
-    "//packages/envoy/internal/contracts/keyshape:reads_contracts",
-    "//packages/envoy/internal/dispatch/api/apitest:reads_contracts",
-    "//packages/envoy/internal/dispatch/legion:reads_contracts",
-    "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
-    "//packages/envoy/internal/dispatch/refs:reads_contracts",
-    "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
-    "//packages/envoy/internal/dispatch/text:reads_contracts",
-    "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
-    "//packages/envoy/internal/dispatch/webcaps:reads_contracts",
-    "//packages/envoy/internal/prtext:reads_contracts",
+    "//internal/contracts:reads_contracts",
+    "//internal/contracts/keyshape:reads_contracts",
+    "//dispatch/internal/api/apitest:reads_contracts",
+    "//dispatch/internal/legion:reads_contracts",
+    "//dispatch/internal/pmdoc:reads_contracts",
+    "//dispatch/internal/refs:reads_contracts",
+    "//dispatch/internal/rolesend:reads_contracts",
+    "//dispatch/internal/text:reads_contracts",
+    "//dispatch/internal/toolspec:reads_contracts",
+    "//dispatch/internal/webcaps:reads_contracts",
+    "//internal/prtext:reads_contracts",
     "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
@@ -83,9 +83,9 @@ bun_test(
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
-        "//packages/envoy/internal/contracts:reads_contracts",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
-        "//packages/envoy/internal/dispatch/text:reads_contracts",
+        "//internal/contracts:reads_contracts",
+        "//dispatch/internal/pmdoc:reads_contracts",
+        "//dispatch/internal/text:reads_contracts",
         "//packages/test-fixtures:srcs",
     ],
     overlay = API_GENERATED,
@@ -389,7 +389,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -404,8 +404,8 @@ exports_files(
     ["fixtures/approval-readers/events.json"],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//internal/contracts:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -418,8 +418,8 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
-        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+        "//dispatch/internal/outbox:__pkg__",
+        "//dispatch/internal/telemetry:__pkg__",
     ],
 )
 
@@ -432,7 +432,7 @@ exports_files(
         "fixtures/approval-readers/v1-reviews.json",
         "fixtures/approval-readers/write-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = ["//dispatch/internal/api:__subpackages__"],
 )
 
 # keep
@@ -442,8 +442,8 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/cmd/legion:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/legion:__pkg__",
     ],
 )
 
@@ -520,7 +520,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//dispatch/internal/model:__pkg__",
     ],
 )
 
@@ -535,8 +535,8 @@ filegroup(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/cicase:__pkg__",
-        "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//dispatch/internal/mergewindow:__pkg__",
+        "//dispatch/internal/model:__pkg__",
     ],
 )
 
@@ -555,7 +555,7 @@ exports_files(
 # keep
 exports_files(
     ["fixtures/dispatch-event-body.json"],
-    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+    visibility = ["//dispatch/internal/model:__pkg__"],
 )
 
 # keep
@@ -565,8 +565,8 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//internal/contracts:__pkg__",
+        "//dispatch/internal/model:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],
 )
@@ -602,7 +602,7 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
-        "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/bus:__pkg__",
         "//packages/envoy/internal/copyform:__pkg__",
         "//packages/envoy/internal/copyrules:__pkg__",
         "//packages/envoy/internal/fanout/route:__pkg__",
@@ -714,7 +714,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cicase:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//dispatch/internal/model:__pkg__",
     ],
 )
 
@@ -730,7 +730,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
-        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+        "//dispatch/internal/envoy:__pkg__",
     ],
 )
 
@@ -741,7 +741,7 @@ exports_files(
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//internal/contracts:__pkg__",
     ],
 )
 
@@ -752,8 +752,8 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/record:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+        "//internal/contracts:__pkg__",
+        "//dispatch/internal/telemetry:__pkg__",
     ],
 )
 
@@ -766,13 +766,13 @@ exports_files(
 # keep
 exports_files(
     ["fixtures/daemon-api/worker-events.json"],
-    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+    visibility = ["//dispatch/internal/telemetry:__pkg__"],
 )
 
 # keep
 exports_files(
     ["fixtures/acp-tool-calls.json"],
-    visibility = ["//packages/envoy/internal/dispatch/acpview:__pkg__"],
+    visibility = ["//dispatch/internal/acpview:__pkg__"],
 )
 
 # keep
@@ -782,8 +782,8 @@ exports_files(
         "fixtures/agent-stream-stop.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/agentstream:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/agentstream:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -799,7 +799,7 @@ exports_files(
         "fixtures/session-delivery-modes.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -811,8 +811,8 @@ exports_files(
         "fixtures/daemon-api/state-narrowed-repositories.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/legion:__pkg__",
-        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+        "//dispatch/internal/legion:__pkg__",
+        "//dispatch/internal/telemetry:__pkg__",
     ],
 )
 
@@ -820,7 +820,7 @@ exports_files(
 exports_files(
     ["fixtures/daemon-api/state-projection.json"],
     visibility = [
-        "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//dispatch/internal/legion:__pkg__",
     ],
 )
 
@@ -833,7 +833,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//dispatch/internal/legion:__pkg__",
     ],
 )
 
@@ -843,7 +843,7 @@ exports_files(
         "fixtures/go-unicode-isspace.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/text:__pkg__",
+        "//dispatch/internal/text:__pkg__",
     ],
 )
 
@@ -883,7 +883,7 @@ exports_files(
 exports_files(
     ["fixtures/minutes-attribute-values.json"],
     visibility = [
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//dispatch/internal/pmdoc:__pkg__",
         "//packages/proof-editor:__pkg__",
     ],
 )
@@ -923,7 +923,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/cistore:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
+        "//dispatch/internal/delivery:__pkg__",
     ],
 )
 
@@ -962,7 +962,7 @@ filegroup(
     name = "files_fixtures_decision_blocks_any",
     srcs = glob(["fixtures/decision-blocks/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//dispatch/internal/docs:__pkg__",
     ],
 )
 
@@ -972,7 +972,7 @@ filegroup(
     srcs = glob(["fixtures/dispatch-api/**"]),
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -982,7 +982,7 @@ filegroup(
     srcs = glob(["fixtures/dispatch-results/*"]),
     visibility = [
         "//packages/daemon/internal/record:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -993,7 +993,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -1002,7 +1002,7 @@ filegroup(
     name = "files_fixtures_github_envelopes_all",
     srcs = glob(["fixtures/github-envelopes/**"]),
     visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//internal/contracts:__pkg__",
     ],
 )
 
@@ -1012,7 +1012,7 @@ filegroup(
     srcs = glob(["fixtures/github-envelopes/*"]),
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//internal/contracts:__pkg__",
     ],
 )
 
@@ -1035,7 +1035,7 @@ filegroup(
     name = "files_fixtures_historical_tree_any",
     srcs = glob(["fixtures/historical-tree/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -1044,7 +1044,7 @@ filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -1053,8 +1053,8 @@ filegroup(
     name = "files_schemas_dispatch_openapiany_all",
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/cmd/dispatch:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )
 
@@ -1066,8 +1066,8 @@ filegroup(
         exclude = _GENERATED,
     ),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/outbox:__pkg__",
     ],
 )
 
@@ -1083,7 +1083,7 @@ filegroup(
 # keep
 exports_files(
     ["fixtures/checks-settlement/listener-rules.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = ["//dispatch/internal/api:__subpackages__"],
 )
 
 # keep
@@ -1093,11 +1093,11 @@ exports_files(
         "fixtures/github-envelopes/pull-request-opened.json",
         "fixtures/github-envelopes/pull-request-synchronize.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/delivery:__pkg__"],
+    visibility = ["//dispatch/internal/delivery:__pkg__"],
 )
 
 # keep
 exports_files(
     ["fixtures/command-reply-outcomes.json"],
-    visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
+    visibility = ["//dispatch/internal/sessionanswers:__pkg__"],
 )

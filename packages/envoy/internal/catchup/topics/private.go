@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/privatelist"
-	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/privatelist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
 )
 
 // Private keeps a list of private projects for each pair of storage connections that it follows. It reads that list on the

@@ -14,10 +14,10 @@ label=${TEST_TARGET:?Bazel sets TEST_TARGET to the label it tests}
 label=${label#@@}
 label=${label#@}
 if [[ ! $label =~ ^//(packages/envoy/internal/dispatch|dispatch/internal)/(api/tests/[^/:]+): ]]; then
-  echo "api-no-database-skips: $label is not a target of an API test package, //packages/envoy/internal/dispatch/api/tests/<subject>" >&2
+  echo "api-no-database-skips: $label is not a target of an API test package, //dispatch/internal/api/tests/<subject>" >&2
   exit 2
 fi
-package="github.com/sjawhar/envoy/internal/dispatch/${BASH_REMATCH[2]}"
+package="github.com/cybermonklabs/legion/dispatch/internal/${BASH_REMATCH[2]}"
 
 python3 - "$table" "$report" "$package" "$@" <<'PY'
 import json

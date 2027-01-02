@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
 )
 
 type clickhouseGitStore struct {

@@ -6,9 +6,9 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/chains"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/chains"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
 )
 
 const (

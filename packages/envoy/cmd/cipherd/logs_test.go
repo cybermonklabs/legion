@@ -20,13 +20,13 @@ import (
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc/grpclog"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/cipher/logmask"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/credentialform"
-	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/credentialform"
+	"github.com/cybermonklabs/legion/internal/credentialform/credentialformtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/awssdk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logmask"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
 )
 
 func captureLog(t *testing.T) *logtest.Buffer {

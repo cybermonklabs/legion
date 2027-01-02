@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
 )
 
 type checkedReads struct {

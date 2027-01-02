@@ -23,7 +23,7 @@ go_library(
         "words_signoff.go",
         "words_tree.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/core"],
 )

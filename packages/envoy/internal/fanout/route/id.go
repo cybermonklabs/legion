@@ -1,8 +1,8 @@
 package route
 
 import (
-	"github.com/sjawhar/envoy/internal/copyform"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyform"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const markerIDTag = "envoy-marker-id-v1"

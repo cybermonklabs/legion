@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 func TestAStoreKeepsForItsNextWriteWhatItsCopyDecodedOfAnotherStoresWrite(t *testing.T) {

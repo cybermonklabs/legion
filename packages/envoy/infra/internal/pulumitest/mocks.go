@@ -17,7 +17,7 @@ import (
 	comProvider "github.com/pulumi/pulumi/sdk/v3/go/pulumi/provider"
 	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 
-	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
 )
 
 type Registration struct {

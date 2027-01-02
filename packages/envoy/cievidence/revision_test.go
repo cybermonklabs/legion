@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 func revisionOf(runs ...cievidence.CheckRun) cievidence.Revision {

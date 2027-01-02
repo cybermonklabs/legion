@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Answer is the host's answer to an item.

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (b *inbox) isOwnRemoval(c native.SessionMailCopy) bool {

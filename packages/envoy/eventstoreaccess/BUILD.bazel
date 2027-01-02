@@ -13,7 +13,7 @@ go_library(
         "reader.go",
     ],
     embedsrcs = ["redpanda-connect.yaml"],
-    importpath = "github.com/sjawhar/envoy/eventstoreaccess",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess",
     visibility = ["//visibility:public"],
 )
 

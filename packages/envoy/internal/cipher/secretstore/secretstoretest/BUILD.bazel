@@ -7,10 +7,10 @@ go_library(
         "wrappers.go",
         "writer_contract.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/secretstoretest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )

@@ -14,10 +14,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscensus"
-	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
 )
 
 type answers func(reading int, servers []natscensus.ServerAccounts)

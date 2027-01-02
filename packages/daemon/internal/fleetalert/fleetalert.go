@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/timewords"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/timewords"
 )
 
 const Prefix = "LEGION FLEET ALERT"

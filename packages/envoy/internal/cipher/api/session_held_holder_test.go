@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 func TestASessionHeldRefusalNamesTheHoldersKindAndLogsTheHolder(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 // EndCauseKind names why a claim's session last ended. A failed start, a lost process, a voluntary exit and a

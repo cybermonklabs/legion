@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
 )
 
 func TestTheHelperAnswersItsRunningVersion(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
 )
 
 func TestWhenTheOwnerMayWriteThePlace(t *testing.T) {

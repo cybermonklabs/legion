@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 //nolint:paralleltest // it counts the reductions of filterLeftOuts, the one cache that every publish count and durable read of the process shares (leftOutCache.isolate, reductions).

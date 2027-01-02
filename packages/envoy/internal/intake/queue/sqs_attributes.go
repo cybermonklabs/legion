@@ -10,7 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
 )
 
 const (

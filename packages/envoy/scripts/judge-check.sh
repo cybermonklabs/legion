@@ -948,7 +948,7 @@ check_k10b() {
 		grep -qF "$sdk" "$WORK_DIR/imports.txt" && found="$found $sdk"
 	done
 	local has_agentloop=1
-	grep -qxF "github.com/sjawhar/envoy/agentloop" "$WORK_DIR/imports.txt" && has_agentloop=0
+	grep -qxF "github.com/cybermonklabs/legion/packages/envoy/agentloop" "$WORK_DIR/imports.txt" && has_agentloop=0
 	local http_files model_http=""
 	http_files="$(cd "$ENVOY_DIR/internal/cipher/judge" && grep -l '"net/http"' ./*.go | grep -v '_test\.go$' | tr '\n' ' ')"
 	contains "model.go" "$http_files" && model_http="model.go"
@@ -956,7 +956,7 @@ check_k10b() {
 	observe "go list with toolchain markers, ./internal/cipher/judge: exit $imports_status; imports: $(tr '\n' ' ' <"$WORK_DIR/imports.txt")"
 	observe "first listing stderr: $(cat "$WORK_DIR/imports.err")"
 	observe "its net/http is in [$http_files] alone, the judge's Dispatch read; model.go, the file that calls the model, imports $(cd "$ENVOY_DIR/internal/cipher/judge" && sed -n '/^import (/,/^)/p' model.go | tr -d '\t"' | tr '\n' ' ')"
-	local import_observation="go list exited $imports_status; its direct imports hold github.com/sjawhar/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+	local import_observation="go list exited $imports_status; its direct imports hold github.com/cybermonklabs/legion/packages/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
 	if [ "$imports_status" -ne 0 ]; then
 		import_observation="go list exited $imports_status; no SDK detection was established; diagnostic: $(cat "$WORK_DIR/imports.err")"
 	fi
@@ -1000,7 +1000,7 @@ check_k10b() {
 
 	local identity="$WORK_DIR/identity"
 	mkdir -p "$identity"
-	printf 'module github.com/sjawhar/envoy\n' >"$identity/go.mod"
+	printf 'module github.com/cybermonklabs/legion/packages/envoy\n' >"$identity/go.mod"
 	printf 'package identity\n' >"$identity/identity.go"
 	local local_status local_root="" local_version="" local_goenv="" local_tag="" local_tag_status="not run" local_read_failure=""
 	(cd "$ENVOY_DIR" && GOTOOLCHAIN=local go env -json GOROOT GOVERSION GOENV GOHOSTOS GOHOSTARCH) >"$WORK_DIR/local-env.json" 2>"$WORK_DIR/local-env.err"
@@ -1095,7 +1095,7 @@ check_k10b() {
 	mkdir -p "$scratch/judge"
 	cp "$ENVOY_DIR"/internal/cipher/judge/*.go "$scratch/judge/"
 	rm -f "$scratch/judge"/*_test.go
-	printf 'module github.com/sjawhar/envoy\n' >"$scratch/go.mod"
+	printf 'module github.com/cybermonklabs/legion/packages/envoy\n' >"$scratch/go.mod"
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
 	local control_imports control_status control_found=""
 	control_imports="$(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$control_go" -C "$scratch" list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"

@@ -4,13 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/identity/github"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/github"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/oidcissuer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func TestARefusedNameSaysWhoHoldsItAndWhatToDo(t *testing.T) {

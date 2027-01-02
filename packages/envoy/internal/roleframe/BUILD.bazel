@@ -7,9 +7,9 @@ go_library(
         "exact.go",
         "frame.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/roleframe",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/roleframe",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = ["//internal/contracts"],
 )
 
 go_test(
@@ -21,5 +21,5 @@ go_test(
         "frame_test.go",
     ],
     embed = [":roleframe"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = ["//internal/contracts"],
 )

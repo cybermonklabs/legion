@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 const (

@@ -7,9 +7,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
-	"github.com/sjawhar/legion/atefake/internal/fork/store"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apivalidation"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

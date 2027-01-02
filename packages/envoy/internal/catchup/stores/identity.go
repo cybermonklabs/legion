@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Identity is the name of a store as the calls carry it, and what stood in the store when it was read.

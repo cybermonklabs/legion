@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 const (

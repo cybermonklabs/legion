@@ -1,0 +1,10 @@
+package core
+
+import (
+	"github.com/cybermonklabs/legion/internal/metrics"
+)
+
+type ServerDocumentsState struct {
+	DocumentRepairs           *metrics.Counter `json:"-" dispatch:"private"`
+	UnguardedFileReplacements *metrics.Counter `json:"-" dispatch:"private"`
+}

@@ -12,11 +12,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/agentloop/requestcheck"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop/requestcheck"
 )
 
 func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {

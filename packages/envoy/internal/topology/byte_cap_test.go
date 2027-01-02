@@ -3,7 +3,7 @@ package topology_test
 import (
 	"testing"
 
-	reconcile "github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
 )
 
 func TestACapLowersAByteLimitOnlyWhereTheStoreIsMade(t *testing.T) {

@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "decisionread",
+    srcs = ["decisions.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/decisionread",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/agreements",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/versions",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "decisionread_test",
+    size = "small",
+    srcs = ["block_text_reads_test.go"],
+    embed = [":decisionread"],
+    services = ["postgres"],
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/refs/refstest",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/explaintest",
+    ],
+)

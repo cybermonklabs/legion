@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/sjawhar/envoy/clock"
 )
 
 // The request a cached prefix sends is the SDK's own request byte for byte, call after call: on

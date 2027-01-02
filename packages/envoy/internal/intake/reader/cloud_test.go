@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/queue"
-	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue/queuetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/verify"
 )
 
 type confirmCountingQueue struct {

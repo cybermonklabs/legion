@@ -3,7 +3,7 @@ package topology
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // SelectStores resolves an explicit list of names to the corresponding declarations, in registry order.

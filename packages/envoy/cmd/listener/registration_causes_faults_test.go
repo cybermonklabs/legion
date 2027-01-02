@@ -5,8 +5,8 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 var errCausePlantedRead = errors.New("a bucket read the row planted to fail")

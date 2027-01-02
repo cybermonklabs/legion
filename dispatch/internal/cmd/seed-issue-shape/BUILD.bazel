@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "seed-issue-shape_test",
+    srcs = ["seed_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/cmd/seed-issue-shape/seed-issue-shape_test.tsv",
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/events",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testpg/testdb",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -50,8 +50,8 @@ import (
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // The files a head's window and its judge read, from the repository's root: nats-server's module

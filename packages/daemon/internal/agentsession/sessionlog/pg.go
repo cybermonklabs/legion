@@ -18,11 +18,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/access"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 )
 
 // DSNSetting names the setting the log's DSN comes from, as a refusal of a DSN pgx cannot parse

@@ -7,7 +7,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
 )
 
 const ciVariable = "GITHUB_ACTIONS"

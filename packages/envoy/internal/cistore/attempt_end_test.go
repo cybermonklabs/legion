@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func (r *missedRig) attemptEnds(h head, suite string, n int, ended string) {

@@ -12,14 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvpublish"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natsurl"
 )
 
 const requestWait = 15 * time.Second

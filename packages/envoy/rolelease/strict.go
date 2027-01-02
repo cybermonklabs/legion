@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // ErrUnreadable is a stored record that this release cannot read: one of another version, or one with a

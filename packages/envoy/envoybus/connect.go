@@ -1,6 +1,6 @@
 package envoybus
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/bus"
 
 const (
 	ReplicasEnvVar            string = bus.ReplicasEnvVar

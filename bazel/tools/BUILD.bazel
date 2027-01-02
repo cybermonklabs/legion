@@ -56,7 +56,7 @@ go_stdlib_cache(
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/daemon/cmd/migration-rollback-check:__pkg__",
-        "//packages/envoy/loadtest:__pkg__",
+        "//dispatch/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",

@@ -11,11 +11,11 @@ go_library(
         "words.go",
         "writer.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
-        "//packages/envoy/internal/ratelimit",
+        "//internal/ratelimit",
     ],
 )
 

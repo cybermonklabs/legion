@@ -6,9 +6,9 @@
 that they require. Bazel's go_library of the server takes it through
 `//patches:nats-server-stamp.patch`, and every build outside Bazel through
 `packages/envoy/scripts/nats-server-stamp.sh`. Each reader takes its line below as it stands, so
-keep it one line. `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) holds
+keep it one line. `TestTheStampValueIsTheReplacedCommit` (`internal/testkit/testnats`) holds
 it to that commit and refuses a `replace` in only some of the three files, and
-`//packages/envoy/internal/testnats:testnats_bazel_test` holds the server every `//bazel/nats`
+`//internal/testkit/testnats:testnats_bazel_test` holds the server every `//bazel/nats`
 service runs to that commit and release.
 
 `NATS_SERVER_RELEASE_COMMITS` gives the whole commit of each NATS release's tag in

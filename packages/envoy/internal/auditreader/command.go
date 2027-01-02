@@ -15,10 +15,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 // Command is the envoy-audit-reader program: its lines go to Stdout, and its own log to Stderr.

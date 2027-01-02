@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	clocks "github.com/sjawhar/envoy/clock"
+	clocks "github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type retainedRelist struct {

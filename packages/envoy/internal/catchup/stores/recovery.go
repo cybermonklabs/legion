@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Recovery is what an operator's recovery writes beside the new id of a store: the id before it, and the time up to

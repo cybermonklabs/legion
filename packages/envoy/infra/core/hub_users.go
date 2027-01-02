@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // HubUser selects the topology grant to build for a static NATS account.

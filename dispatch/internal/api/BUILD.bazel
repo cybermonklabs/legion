@@ -1,0 +1,211 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
+
+# keep
+exports_files(
+    ["artifact_upload_multipart_LICENSE"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "recorded_ci",
+    srcs = glob([
+        "testdata/check-runs-*.jsonl",
+        "testdata/workflow-run*.jsonl",
+    ]),
+    visibility = ["//dispatch/cmd/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//dispatch/internal/api:__subpackages__"],
+)
+
+# gazelle:build_tags basebuild
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "api",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/api",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipherwire",
+        "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/invocations",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//internal/contracts",
+        "//dispatch/internal/access",
+        "//dispatch/internal/accesslog",
+        "//dispatch/internal/acpview",
+        "//dispatch/internal/agentstream",
+        "//dispatch/internal/api/access",
+        "//dispatch/internal/api/allroutes",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/api/asks",
+        "//dispatch/internal/api/checks",
+        "//dispatch/internal/api/conversations",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/api/core/checkkit",
+        "//dispatch/internal/api/core/conversationkit",
+        "//dispatch/internal/api/core/documentkit",
+        "//dispatch/internal/api/core/legionkit",
+        "//dispatch/internal/api/core/requestkit",
+        "//dispatch/internal/api/delivery",
+        "//dispatch/internal/api/documents",
+        "//dispatch/internal/api/github",
+        "//dispatch/internal/api/going",
+        "//dispatch/internal/api/graph",
+        "//dispatch/internal/api/graph/graphkit",
+        "//dispatch/internal/api/inbox",
+        "//dispatch/internal/api/issues",
+        "//dispatch/internal/api/issues/issuekit",
+        "//dispatch/internal/api/issues/lists",
+        "//dispatch/internal/api/issues/results",
+        "//dispatch/internal/api/legion",
+        "//dispatch/internal/api/platform",
+        "//dispatch/internal/api/search",
+        "//dispatch/internal/api/search/searchkit",
+        "//dispatch/internal/api/usecases",
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/routes",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/envoy",
+        "//dispatch/internal/events",
+        "//dispatch/internal/files",
+        "//dispatch/internal/githubapi",
+        "//dispatch/internal/goingplan",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/httpanswer",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/inbox/inboxsql",
+        "//dispatch/internal/issuetree",
+        "//dispatch/internal/itemblocks",
+        "//dispatch/internal/legion",
+        "//dispatch/internal/memorybudget",
+        "//dispatch/internal/model",
+        "//dispatch/internal/modelrun",
+        "//dispatch/internal/platform/refusalform",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/platform/threadpage",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/reviewer",
+        "//dispatch/internal/roles",
+        "//dispatch/internal/rolesend",
+        "//dispatch/internal/searchorigin",
+        "//dispatch/internal/store",
+        "//dispatch/internal/telemetry",
+        "//dispatch/internal/text",
+        "//dispatch/internal/texttrees",
+        "//dispatch/internal/versions",
+        "//dispatch/internal/webcaps",
+        "//dispatch/internal/workflowstore",
+        "//packages/envoy/internal/frameprojects",
+        "//internal/metrics",
+        "//internal/pglisten",
+        "//dispatch/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+        "@com_github_swaggest_openapi_go//openapi31",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob([
+        "testdata/search_task_origins/**",
+        "testdata/status-change/*.json",
+    ]) + [
+        "testdata/inbox-counts.json",
+        "testdata/text-refusals.json",
+        "testdata/visual-shot-reads.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "search_origin_baselines",
+    srcs = glob(["testdata/search_task_origins/**"]),
+    visibility = ["//dispatch/internal/pmdoc:__pkg__"],
+)
+
+exports_files(
+    [
+        "server.go",
+    ],
+    visibility = ["//dispatch/internal/legion/fencemodel:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_accept_dependency_cycle",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = "//dispatch/internal/api/issues/issuekit",
+    patch = "//scripts:e2e/controls/composed-workflows/accept-dependency-cycle.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_access_bypass",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = "//dispatch/internal/api/legion",
+    patch = "//scripts:e2e/controls/composed-workflows/access-bypass.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_removal_notice",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = "//dispatch/internal/api/issues",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-removal-notice.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_management_fence",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = "//dispatch/internal/api/core",
+    patch = "//scripts:e2e/controls/composed-workflows/management-fence.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_parent_approval",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = "//dispatch/internal/api/core/legionkit",
+    patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
+)

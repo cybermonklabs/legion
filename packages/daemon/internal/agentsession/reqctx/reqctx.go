@@ -20,11 +20,11 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/modelcall"
 )
 
 // Head is the part of every request of a window that comes from no event: the agent's role prompt,

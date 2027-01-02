@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 func noSettings(string) (string, bool) { return "", false }

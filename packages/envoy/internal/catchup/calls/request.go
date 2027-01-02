@@ -1,8 +1,8 @@
 package calls
 
 import (
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func changeOf(request native.SessionListRequest) mailrules.ListChange {

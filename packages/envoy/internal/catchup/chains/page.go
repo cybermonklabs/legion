@@ -6,11 +6,11 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/catchup/copies"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/copies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // OldBehind is how many newer entries make a copy old.

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
 )
 
 var configXML = template.Must(template.New(ConfigFile).Parse(`<!--

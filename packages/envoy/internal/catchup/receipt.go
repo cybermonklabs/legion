@@ -5,8 +5,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/catchup/calls"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/calls"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (s *Service) serveReceipt(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {

@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/intake/queue"
-	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiverconfig"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serviceboot"
 )
 
 var defaultListen = ":" + strconv.Itoa(receiverconfig.Port)

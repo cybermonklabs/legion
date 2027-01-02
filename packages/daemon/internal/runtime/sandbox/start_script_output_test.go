@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 )
 
 func TestTheStartOfARunOfTheNewWayKeepsTheStartScript(t *testing.T) {

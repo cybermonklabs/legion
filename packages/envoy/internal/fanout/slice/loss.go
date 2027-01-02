@@ -14,15 +14,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/copywrite"
-	"github.com/sjawhar/envoy/internal/fanout/logread"
-	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/internal/fanout/state"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/copywrite"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/logread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/state"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // ErrLossUnproven ends Take where a store's loss value is missing, copies stand, and neither a recovery nor a

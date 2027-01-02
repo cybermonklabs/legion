@@ -27,14 +27,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func rigHeadListener(t *testing.T) (string, string) {

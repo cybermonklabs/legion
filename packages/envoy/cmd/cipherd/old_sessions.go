@@ -7,7 +7,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 )
 
 const oldSessionsCommand = "old-sessions"

@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest/brokercontract"
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
-	"github.com/sjawhar/envoy/internal/cipher/judge"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest/brokercontract"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread/dispatchreadtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/judge"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing.T) {

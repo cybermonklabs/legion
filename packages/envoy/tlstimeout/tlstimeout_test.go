@@ -15,10 +15,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/roundtrip"
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest"
 )
 
 const shortHandshake = 200 * time.Millisecond

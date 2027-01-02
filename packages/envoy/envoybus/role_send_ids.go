@@ -1,8 +1,8 @@
 package envoybus
 
 import (
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // PublishDedupePrefix starts the dedupe key of a comment or a message that Dispatch sends to a role.

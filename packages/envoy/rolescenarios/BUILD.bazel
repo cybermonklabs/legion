@@ -43,18 +43,18 @@ go_test(
     shared_inner = True,  # keep
     tags = ["cpu:4"],  # keep
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/bus",
+        "//internal/contracts",
         "//packages/envoy/internal/copyrules",
-        "//packages/envoy/internal/metrics",
+        "//internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/presence",
         "//packages/envoy/rolecaller",

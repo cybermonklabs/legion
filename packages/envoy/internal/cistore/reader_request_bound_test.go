@@ -9,8 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 func TestBoundedHeadReadKeepsTimeoutAndRefusalDistinct(t *testing.T) {

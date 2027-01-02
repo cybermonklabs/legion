@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "jsaudit",
     srcs = ["jsaudit.go"],
-    importpath = "github.com/sjawhar/envoy/internal/jsaudit",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/jsaudit",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

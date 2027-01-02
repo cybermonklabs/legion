@@ -9,12 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/cybermonklabs/legion/dispatch/internal/events"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/outbox"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
 )
 
 type delayedSamplerHolder struct {

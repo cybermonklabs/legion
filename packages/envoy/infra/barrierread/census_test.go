@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
-	"github.com/sjawhar/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
 )
 
 func censusLog(t *testing.T, reading census.Reading) string {

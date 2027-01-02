@@ -15,7 +15,7 @@ go_library(
         "replay.go",
         "sql.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/cmd/migration-rollback-check",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/cmd/migration-rollback-check",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/daemon/internal/platform/pg",

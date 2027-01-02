@@ -12,10 +12,10 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/aws/rendering"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/topology"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/aws/rendering"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
 )
 
 const natsTopologyContainer = "envoy-topology"

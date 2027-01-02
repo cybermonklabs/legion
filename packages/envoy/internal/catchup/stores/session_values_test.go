@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
 )
 
 func rewritten[T any](t *testing.T, stored string, decode func(json.RawMessage) (T, error), encode func(T) (json.RawMessage, error)) string {

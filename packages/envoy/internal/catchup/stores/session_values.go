@@ -5,9 +5,9 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // StoredGap is a gap as the record holds it.

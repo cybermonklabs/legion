@@ -1,8 +1,8 @@
 package bus
 
 import (
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 func readStreamServed(js nats.JetStreamContext, stream string) error {

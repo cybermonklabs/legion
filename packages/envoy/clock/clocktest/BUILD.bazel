@@ -7,11 +7,11 @@ go_library(
         "clocktest.go",
         "timeouts.go",
     ],
-    importpath = "github.com/sjawhar/envoy/clock/clocktest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/clock/clocktest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )
 
@@ -26,6 +26,6 @@ go_test(
     deps = [
         ":clocktest",
         "//packages/envoy/clock",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )

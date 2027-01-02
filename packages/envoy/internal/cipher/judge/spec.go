@@ -3,7 +3,7 @@ package judge
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 const specRunes = 12000

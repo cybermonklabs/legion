@@ -6,7 +6,7 @@ go_library(
         "main.go",
         "sink.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/e2e/historyfixture",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/daemon/internal/agentsession/event",

@@ -4,10 +4,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # keep
 _BINARIES = {
-    "calloutd": {"//packages/envoy/internal/testnats/cmd/calloutd": []},
+    "calloutd": {"//internal/testkit/testnats/cmd/calloutd": []},
     "envoy-dispatch": {
-        "//packages/envoy/cmd/dispatch:dispatch_audited": [],
-        "//packages/envoy/cmd/dispatch:dispatch_audited_testhooks": [
+        "//dispatch/cmd/dispatch:dispatch_audited": [],
+        "//dispatch/cmd/dispatch:dispatch_audited_testhooks": [
             "-tags",
             "testhooks",
         ],
@@ -73,15 +73,15 @@ go_test(
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchlog",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/bus",
+        "//internal/testkit/cmdtest",
+        "//internal/contracts",
+        "//internal/testkit/githubtest",
         "//packages/envoy/internal/session",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testnats/processhub",
-        "//packages/envoy/internal/testpg",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testnats/processhub",
+        "//internal/testkit/testpg",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",

@@ -12,9 +12,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk/kvchunktest"
 )
 
 type writingAfterDeleteKeyValue struct {

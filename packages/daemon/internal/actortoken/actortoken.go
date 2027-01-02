@@ -37,10 +37,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/go-jose/go-jose/v4"
 	jjson "github.com/go-jose/go-jose/v4/json"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"github.com/sjawhar/envoy/clock"
 )
 
 // Leeway is the clock skew that the expiry and not-before checks allow.

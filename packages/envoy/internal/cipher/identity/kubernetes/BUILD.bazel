@@ -13,7 +13,7 @@ go_library(
         "principal.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/kubernetes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
@@ -22,8 +22,8 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/redact",
+        "//internal/oidc",
+        "//internal/redact",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
 )
@@ -47,9 +47,9 @@ go_test(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/cipher/podperson",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testwait",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testwait",
     ],
 )
 

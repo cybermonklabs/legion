@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
 )
 
 func skillScenariosUploadArtifactFor(w http.ResponseWriter, r *http.Request) {

@@ -11,10 +11,10 @@ go_library(
         "look.go",
         "owner.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/owner",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/owner",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/listenerwire/native",
@@ -38,10 +38,10 @@ go_test(
     shards = 2,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/state",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",

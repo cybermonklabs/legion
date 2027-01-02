@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/vwsclient"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient"
 )
 
 func TestRoleCannotReachAdminSocket(t *testing.T) {

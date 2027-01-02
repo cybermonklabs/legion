@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // TestProjects runs the cases of the projects. open gives a store in which every project is public, with a

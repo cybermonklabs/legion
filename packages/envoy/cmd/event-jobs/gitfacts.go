@@ -22,9 +22,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/eventstoreaccess"
-	"github.com/sjawhar/envoy/internal/codesurvival"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival"
 )
 
 var gitBackfillSince = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)

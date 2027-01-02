@@ -5,7 +5,7 @@ load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:go_visibility //packages/envoy:__subpackages__
-# gazelle:prefix github.com/sjawhar/envoy/internal/dispatch
+# gazelle:prefix github.com/cybermonklabs/legion/dispatch/internal
 
 all_files()
 
@@ -58,7 +58,7 @@ go_vet(
 go_library(
     name = "dispatch",
     srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch",
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal",
     visibility = [
         "//dispatch:__subpackages__",
         "//packages/envoy:__subpackages__",

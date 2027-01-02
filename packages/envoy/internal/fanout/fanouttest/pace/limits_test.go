@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
 )
 
 func writeFiles(t *testing.T, files map[string]string) string {

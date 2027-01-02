@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workerevent"
 )
 
 func TestWorkerOutboxRowDecodesAsItsOwnLane(t *testing.T) {

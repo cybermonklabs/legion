@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "routing",
     srcs = ["match.go"],
-    importpath = "github.com/sjawhar/envoy/internal/routing",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/routing",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

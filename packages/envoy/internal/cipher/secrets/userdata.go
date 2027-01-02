@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/internal/redirects"
 )
 
 const googleSTSURL = "https://sts.googleapis.com/v1/token"

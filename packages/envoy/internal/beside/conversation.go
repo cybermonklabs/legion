@@ -31,8 +31,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 const (

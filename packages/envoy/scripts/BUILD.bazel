@@ -127,8 +127,8 @@ static_binaries(
     name = "e2e_local_binaries",
     binaries = {
         "//packages/envoy/cmd/listener": "listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+        "//internal/testkit/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//internal/testkit/testnats/cmd/natsd": "natsd",
     },
 )
 
@@ -157,17 +157,17 @@ static_binaries(
         "//packages/envoy/cmd/listener:listener_test_quick_reread": "listener-quick-reread",
         "//packages/envoy/cmd/listener:listener_test_refill": "listener",
         "//packages/envoy/cmd/listener:listener_test_refill_short_stale": "listener-short-stale",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/loopbackhost": "loopbackhost",
-        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
-        "//packages/envoy/internal/testnats/cmd/refillrig": "refillrig",
+        "//internal/testkit/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//internal/testkit/testnats/cmd/loopbackhost": "loopbackhost",
+        "//internal/testkit/testnats/cmd/natsd": "natsd",
+        "//internal/testkit/testnats/cmd/refillrig": "refillrig",
     },
 )
 
 filegroup(
     name = "reads_dispatch_config",
     srcs = ["fixtures/shell-quote.json"],
-    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
+    visibility = ["//dispatch/internal/config:__pkg__"],
 )
 
 filegroup(
@@ -224,8 +224,8 @@ filegroup(
 exports_files(
     ["fixtures/github/push.json"],
     visibility = [
-        "//packages/envoy/internal/dispatch/architecture:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
+        "//dispatch/internal/architecture:__pkg__",
+        "//dispatch/internal/delivery:__pkg__",
     ],
 )
 
@@ -241,7 +241,7 @@ filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
     visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//internal/contracts:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
@@ -253,18 +253,18 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//dispatch/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/cistore:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/cievents:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
+        "//internal/contracts:__pkg__",
+        "//dispatch/internal/cievents:__pkg__",
+        "//dispatch/internal/delivery:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
-        "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
-        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+        "//dispatch/loadtest/cmd/ci-webhook-replay:__pkg__",
+        "//dispatch/loadtest/cmd/webhook-corpus:__pkg__",
     ],
 )
 
@@ -274,7 +274,7 @@ filegroup(
     srcs = glob(["fixtures/slack/*"]),
     visibility = [
         "//packages/envoy/internal/intake/receiver:__pkg__",
-        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+        "//dispatch/loadtest/cmd/webhook-corpus:__pkg__",
     ],
 )
 
@@ -342,7 +342,7 @@ exports_files(
 # keep
 exports_files(
     ["excerpt-writes.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
+    visibility = ["//dispatch/internal/processes:__pkg__"],
 )
 
 _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.golden" % name for name in [
@@ -386,7 +386,7 @@ with_tools_test(
 exports_files(
     ["nats-server-stamp.sh"],
     visibility = [
-        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//internal/testkit/cmdtest:__pkg__",
         "//tests/models:__pkg__",
     ],
 )
@@ -400,8 +400,8 @@ _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
     "//packages/envoy/consumernames:all_files",
-    "//packages/envoy/internal/bus:all_files",
-    "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/bus:all_files",
+    "//internal/testkit/testnats:all_files",
 ]
 
 _FORCED_ORDER_DISPATCH = {
@@ -415,10 +415,10 @@ _FORCED_ORDER_DISPATCH = {
 _FORCED_ORDER_DISPATCH_SOURCES = [
     ":forced_order_dispatch_go_srcs",
     "//:go_work",
-    "//packages/envoy/cmd/dispatch:all_files",
+    "//dispatch/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/dispatch/legion:all_files",
-    "//packages/envoy/internal/testnats:all_files",
+    "//dispatch/internal/legion:all_files",
+    "//internal/testkit/testnats:all_files",
 ]
 
 _FORCED_ORDER_V2_10_29 = ["./consumernames"]
@@ -426,7 +426,7 @@ _FORCED_ORDER_V2_10_29 = ["./consumernames"]
 _FORCED_ORDER_V2_10_29_SOURCES = [
     ":forced_order_go_srcs",
     "//:go_work",
-    "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
+    "//internal/testkit/testnats:forced_order_v2_10_29_hooks",
 ]
 
 # keep
@@ -455,11 +455,11 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//dispatch/cmd/dispatch:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/consumernames:consumernames_test_shard_1",
-        "//packages/envoy/internal/bus:bus_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
+        "//packages/envoy/bus:bus_test_shard_1",
+        "//dispatch/internal/legion:legion_test_shard_1",
     ],
 )
 
@@ -503,7 +503,7 @@ with_tools_test(
     size = "small",
     args = [
         "packages/envoy",
-        "github.com/sjawhar/envoy",
+        "github.com/cybermonklabs/legion/packages/envoy",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath //bazel/go:test2json)",
     ] + _FORCED_ORDER_LINKED,
@@ -531,7 +531,7 @@ _OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheN
         size = "small",
         args = [
             "packages/envoy",
-            "github.com/sjawhar/envoy",
+            "github.com/cybermonklabs/legion/packages/envoy",
             "$(rootpath :forced_order_dispatch_binaries)",
             "$(rootpath //bazel/go:test2json)",
             "./cmd/listener",
@@ -563,7 +563,7 @@ _OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheN
         size = "small",
         args = [
             "packages/envoy",
-            "github.com/sjawhar/envoy",
+            "github.com/cybermonklabs/legion/packages/envoy",
             "$(rootpath :forced_order_dispatch_binaries)",
             "$(rootpath //bazel/go:test2json)",
         ] + packages,
@@ -593,7 +593,7 @@ with_tools_test(
     size = "small",
     args = [
         "packages/envoy",
-        "github.com/sjawhar/envoy",
+        "github.com/cybermonklabs/legion/packages/envoy",
         "$(rootpath :forced_order_v2_10_29_binaries)",
         "$(rootpath //bazel/go:test2json)",
     ] + _FORCED_ORDER_V2_10_29,
@@ -661,7 +661,7 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/envoy/consumernames:consumernames_test_shard_1",
-        "//packages/envoy/internal/bus:bus_test_shard_1",
+        "//packages/envoy/bus:bus_test_shard_1",
     ],
 )
 
@@ -670,9 +670,9 @@ go_srcs(
     name = "forced_order_dispatch_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//dispatch/cmd/dispatch:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
+        "//dispatch/internal/legion:legion_test_shard_1",
     ],
 )
 
@@ -724,14 +724,14 @@ _LASTSEQFAULT_SRCS = [
     "forced-order.sh",
     ":lastseqfault_go_srcs",
     "//:go_work",
-    "//packages/envoy/internal/testnats:all_files",
+    "//internal/testkit/testnats:all_files",
 ]
 
 _LASTSEQFAULT_LISTENER_SRCS = [
     "forced-order.sh",
     ":lastseqfault_listener_go_srcs",
     "//:go_work",
-    "//packages/envoy/internal/testnats:all_files",
+    "//internal/testkit/testnats:all_files",
 ]
 
 go_module_seed(
@@ -874,11 +874,11 @@ static_binaries(
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//dispatch/cmd/dispatch": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/natsprobe": "natsprobe",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+        "//internal/testkit/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//internal/testkit/testnats/cmd/natsd": "natsd",
     },
 )
 
@@ -953,14 +953,14 @@ exports_files(
         "lib/dispatch-export.sh",
         "near-copy-replay.sh",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//dispatch/cmd/dispatch:__pkg__"],
 )
 
 sh_binary(
     name = "require_each_go_test_pass",
     srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//dispatch/cmd/dispatch:__pkg__"],
 )
 
 tool_harness_test(
@@ -1007,7 +1007,7 @@ filegroup(
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
-        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+        visibility = ["//dispatch/cmd/dispatch:__pkg__"] + (
             ["//packages/dispatch:__pkg__"] if build in ("earlier_page", "previous") else []
         ),
     )
@@ -1066,15 +1066,15 @@ sh_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/docs:__pkg__",
-        "//packages/envoy/internal/dispatch/github:__pkg__",
-        "//packages/envoy/internal/dispatch/githubapi:__pkg__",
-        "//packages/envoy/internal/dispatch/githubreads:__pkg__",
-        "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
-        "//packages/envoy/internal/dispatch/issues:__pkg__",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
-        "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/docs:__pkg__",
+        "//dispatch/internal/github:__pkg__",
+        "//dispatch/internal/githubapi:__pkg__",
+        "//dispatch/internal/githubreads:__pkg__",
+        "//dispatch/internal/inbox/integration:__pkg__",
+        "//dispatch/internal/issues:__pkg__",
+        "//dispatch/internal/mergebot/mergebotgithub:__pkg__",
+        "//dispatch/internal/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
@@ -1089,13 +1089,13 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
-        "//packages/envoy/internal/dispatch/docs:__pkg__",
-        "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
-        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
-        "//packages/envoy/internal/dispatch/legion:__pkg__",
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/apirefusal:__pkg__",
+        "//dispatch/internal/docs:__pkg__",
+        "//dispatch/internal/docs/roombus:__pkg__",
+        "//dispatch/internal/embedqueue:__pkg__",
+        "//dispatch/internal/legion:__pkg__",
+        "//dispatch/internal/pmdoc:__pkg__",
         "//packages/envoy/internal/session:__pkg__",
     ],
 )
@@ -1119,7 +1119,7 @@ sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = ["//dispatch/internal/api:__subpackages__"],
 )
 
 exports_files(

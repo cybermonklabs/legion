@@ -3,7 +3,7 @@
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
-_DISPATCH = "//packages/envoy/cmd/dispatch:dispatch_test_plain"
+_DISPATCH = "//dispatch/cmd/dispatch:dispatch_test_plain"
 _LEGION = "//packages/daemon/cmd/legion:legion"
 _CODEX = "//packages/claude-envoy:built"
 _CLIENT_DRIVER = "//packages/claude-envoy:delivery_rank_clients_bundle"

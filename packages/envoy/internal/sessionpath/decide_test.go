@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/sessionpath"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func path(name string) *sessionpath.Told { return &sessionpath.Told{Path: name} }

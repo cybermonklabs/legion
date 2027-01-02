@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "benchtime",
+    srcs = [
+        "benchtime.go",
+        "buffers.go",
+        "subjects.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/benchtime",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/answerswindow",
+        "//dispatch/internal/store",
+        "//internal/testkit/explaintest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

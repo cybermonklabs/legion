@@ -10,7 +10,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 const word = `(?:(?:[^\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`

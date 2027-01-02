@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
 )
 
 const promptListenerBuildFlags = "-X main.publishBusCallLinesBuild=1" +

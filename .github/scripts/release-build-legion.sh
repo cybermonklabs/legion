@@ -49,12 +49,12 @@ for_target() {
 release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
 
 release_ldflags() {
-  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=$5"
 }
 
 daemon_ldflags() {
-  local app=github.com/sjawhar/legion/daemon/internal/app
-  printf '%s' "-X $app.revision=$1 -X $app.release=$2 -X $app.piLegionVersion=$3 -X $app.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  local app=github.com/cybermonklabs/legion/packages/daemon/internal/app
+  printf '%s' "-X $app.revision=$1 -X $app.release=$2 -X $app.piLegionVersion=$3 -X $app.piEnvoyVersion=$4 -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=$5"
 }
 
 go_build() {

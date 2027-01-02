@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/sessionmove"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 const (

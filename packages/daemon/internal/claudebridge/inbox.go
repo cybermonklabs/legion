@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 	"github.com/google/uuid"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 const InboxVariable = "LEGION_CLAUDE_INBOX"

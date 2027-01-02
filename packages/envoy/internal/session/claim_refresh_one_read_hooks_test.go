@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // A role claim's refresh through a listener that relays no session (PutClearingGapKeepingMachine)

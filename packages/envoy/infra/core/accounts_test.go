@@ -14,13 +14,13 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natslayout/reviewed"
-	"github.com/sjawhar/envoy/natslayout/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout/reviewed"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout/verify"
 )
 
 var updateStepGoldens = flag.Bool("update-step-goldens", false, "rewrite the step renders' goldens in testdata")

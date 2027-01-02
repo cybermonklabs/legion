@@ -1,8 +1,8 @@
 package boot
 
 import (
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/oidcissuer"
 )
 
 // The oidc provider reads no account of a setting that names a caller (parseAccount): its

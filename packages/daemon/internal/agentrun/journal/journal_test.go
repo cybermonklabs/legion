@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 var start = time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)

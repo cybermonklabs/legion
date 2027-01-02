@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // The pace a slice must keep (R12, spec-v105's "Values"): 290 messages a second over the day and its

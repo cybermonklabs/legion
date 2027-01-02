@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 func projectsPodBroker(t *testing.T) (*httptest.Server, func() []map[string]any) {

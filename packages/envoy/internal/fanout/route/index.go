@@ -3,7 +3,7 @@ package route
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 type topicIndex struct{ root *topicNode }

@@ -3,12 +3,12 @@ package rolestore_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
-	"github.com/sjawhar/envoy/internal/roleservice/storetest"
-	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore/rolestoretest"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch/kvwatchtest"
 )
 
 func TestTheCopyOfTheLeasesNamesALeaseThatTheLeaderCannotRead(t *testing.T) {

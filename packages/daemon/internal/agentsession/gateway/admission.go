@@ -5,14 +5,14 @@ import (
 	"fmt"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/legionacp"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/modelcall"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/reqctx"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
 )
 
 func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {

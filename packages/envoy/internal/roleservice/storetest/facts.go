@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox/rolemailboxtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // World is every store of the role service in memory, with a clock that a test moves. The service

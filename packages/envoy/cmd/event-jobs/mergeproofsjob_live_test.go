@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
 )
 
 func testMergeProofsLiveRoundTrip(t *testing.T, live liveEventStore, factLogin eventstoreaccess.Login,

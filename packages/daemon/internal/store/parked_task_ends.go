@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 )
 
 // parkedTaskEndsTable is the table the way back of 20270101215502_outbox_first_attempt moves each

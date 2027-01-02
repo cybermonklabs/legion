@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "defaults",
     srcs = ["defaults.go"],
-    importpath = "github.com/sjawhar/legion/atefake/internal/fork/defaults",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/internal/fork/defaults",
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",

@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/dispatch/internal/model"
 
 func skillScenariosBatch(start *batchTree, ops []model.EditOp) (editBatch, error) {
 	return applyBatch(start, ops, nil, notInTransaction)

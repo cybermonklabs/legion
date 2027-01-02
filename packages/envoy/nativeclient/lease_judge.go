@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (l *lease) closes(epoch uint64, now time.Time) {

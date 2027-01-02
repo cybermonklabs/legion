@@ -21,14 +21,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/google"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/klauspost/compress/zstd"
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
 const (

@@ -3,7 +3,7 @@ package visible
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 // JudgeSubject is what a message's subject alone decides, for a caller who would else read a text in vain. It knows

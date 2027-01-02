@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 const SignInBoxesNamed = "the record of the boxes this helper enrolled under a person's sign-in (beside the session records, their file name with .signin-boxes after it)"

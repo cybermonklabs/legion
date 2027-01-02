@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cipherappops",
     srcs = ["cipherappops.go"],
-    importpath = "github.com/sjawhar/envoy/cipherappops",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cipherappops",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/internal/cipher/wire"],
 )

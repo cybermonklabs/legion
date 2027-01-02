@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "serverlog",
+    srcs = ["serverlog.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/platform/serverlog",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/credentialform",
+        "//dispatch/internal/text/logform",
+        "//internal/logging",
+    ],
+)
+
+go_test(
+    name = "serverlog_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["serverlog_test.go"],
+    embed = [":serverlog"],
+    deps = [
+        "//internal/credentialform",
+        "//internal/credentialform/credentialformtest",
+    ],
+)

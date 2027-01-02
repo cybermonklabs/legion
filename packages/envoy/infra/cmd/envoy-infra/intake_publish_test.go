@@ -11,9 +11,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/queue"
-	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue/queuetest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

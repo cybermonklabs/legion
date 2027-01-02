@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "prioritytest",
+    srcs = [
+        "members.go",
+        "work.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/prioritystore/prioritytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/model",
+        "//dispatch/internal/prioritystore",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

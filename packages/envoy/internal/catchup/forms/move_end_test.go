@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/forms"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/forms"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
 )
 
 func TestAnEndByAMoveRepeatsTheListOfWhateverStoodLast(t *testing.T) {

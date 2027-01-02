@@ -5,9 +5,9 @@
 +++ b/packages/envoy/natsproof/natsproof.go
 @@ -26,6 +26,7 @@
  
- 	"github.com/sjawhar/envoy/clock"
- 	"github.com/sjawhar/envoy/natscensus"
-+	"github.com/sjawhar/envoy/natslayout"
+ 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
++	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
  )
  
  const (

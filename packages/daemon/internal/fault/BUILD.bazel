@@ -11,7 +11,7 @@ go_library(
         "proc.go",
         "provider.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/fault",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/fault",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/envoy/httpoutage",

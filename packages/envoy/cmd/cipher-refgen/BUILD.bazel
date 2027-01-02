@@ -13,7 +13,7 @@ go_library(
         "routes.go",
         "source.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipher-refgen",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher-refgen",
     visibility = ["//visibility:private"],
 )
 
@@ -43,6 +43,6 @@ exports_files(
     ["testdata/refusals.json"],
     visibility = [
         "//docs/site:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//dispatch/internal/api:__subpackages__",
     ],
 )

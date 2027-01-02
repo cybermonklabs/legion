@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
 )
 
 var update = flag.Bool("update", false, "rewrite census/testdata/cli-envelopes from the CLI's outputs")

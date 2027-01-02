@@ -16,8 +16,8 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/internal/googleidentity"
+	"github.com/cybermonklabs/legion/internal/redirects"
 )
 
 const GoogleAccountMintTimeout = 10 * time.Second

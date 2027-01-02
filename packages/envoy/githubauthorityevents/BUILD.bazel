@@ -3,10 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubauthorityevents",
     srcs = ["githubauthorityevents.go"],
-    importpath = "github.com/sjawhar/envoy/githubauthorityevents",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/githubauthorityevents",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/listenerwire",
     ],
 )

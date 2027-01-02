@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/fanout/slice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/slice"
 )
 
 // ErrNotCompared says that the session records came back from a backup, or are new, and that the read service has

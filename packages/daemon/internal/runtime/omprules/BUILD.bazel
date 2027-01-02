@@ -4,6 +4,6 @@ go_library(
     name = "omprules",
     srcs = ["omprules.go"],
     embedsrcs = ["rules/github-api-budget.md"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/omprules",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime/omprules",
     visibility = ["//packages/daemon:__subpackages__"],
 )

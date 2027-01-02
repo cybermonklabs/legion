@@ -29,7 +29,7 @@ go_library(
         "resumed_starts.sql",
         "reviewed.json",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-store-check",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-store-check",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/daemon/internal/claim",

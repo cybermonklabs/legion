@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/redirects"
-	"github.com/sjawhar/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
 	authenticationv1 "k8s.io/api/authentication/v1"

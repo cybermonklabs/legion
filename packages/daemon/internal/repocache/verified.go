@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 const verifiedHistoryFile = ".legion-verified-history"

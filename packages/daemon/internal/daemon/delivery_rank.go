@@ -8,12 +8,12 @@ import (
 	"slices"
 	"time"
 
-	legionclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	legionclock "github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
 const rankRetryBase = time.Second

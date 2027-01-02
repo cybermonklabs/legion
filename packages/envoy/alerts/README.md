@@ -3,7 +3,7 @@
 `delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on fan-out's.
 `docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's and `cmd/fanout/README.md` fan-out's.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
-The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
+The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/cybermonklabs/legion/packages/envoy/alertrules`, which loads and renders it.
 
 ## The rules file
 
@@ -691,7 +691,7 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 ## The check module
 
-`check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
+`check/` is a Go module of its own, `github.com/cybermonklabs/legion/packages/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and fan-out serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `cmd/fanout`.
 `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramCopiesOnTwoSetsOfServers` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
@@ -713,7 +713,7 @@ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the s
 
 The parser cannot enter the envoy module.
 Prometheus `v0.316.0` requires later versions of modules the envoy module shares, `github.com/Microsoft/go-winio`, `github.com/docker/go-connections` and `github.com/klauspost/compress` among them, and Go's version selection would raise each of them in every envoy, daemon and infra binary.
-So the check module requires the parser, and `github.com/sjawhar/envoy` with `replace github.com/sjawhar/envoy => ../..`.
+So the check module requires the parser, and `github.com/cybermonklabs/legion/packages/envoy` with `replace github.com/cybermonklabs/legion/packages/envoy => ../..`.
 It compiles only `alertrules`, the parser and the packages the parser imports, so the versions its own graph selects reach no other binary, and the envoy, daemon and infra modules require nothing new.
 It is in no `go.work`, so its commands run with `GOWORK=off`.
 `//bazel/go:check_go_work_sum` fails when `GOWORK=off go mod tidy -diff` would change its `go.mod` or `go.sum`, as it does for each module of the root `go.work` that commits a `go.sum`.

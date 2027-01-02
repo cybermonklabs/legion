@@ -3,7 +3,7 @@ package record
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 type AttemptRun struct {

@@ -68,7 +68,7 @@ genrule(
 go_library(
     name = "sim",
     srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sim",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sim",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

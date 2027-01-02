@@ -5,8 +5,8 @@ package catchup
 import (
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // GateBy has the gate go by rule in place of the hub's own one.

@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Mover moves sessions. NewID gives a new id of 32 lower-case hexadecimal characters, and Progress

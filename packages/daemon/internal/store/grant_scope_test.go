@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/pgplan"
 )
 
 func TestAGrantReadsNoClaimOfAnotherIssue(t *testing.T) {

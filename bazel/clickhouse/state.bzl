@@ -9,7 +9,7 @@ _SERVER_RESOURCES = {
     "1717986918": _two_gib_server,
 }
 
-_SCHEMA = "packages/envoy/internal/dispatch/telemetry/schema"
+_SCHEMA = "dispatch/internal/telemetry/schema"
 
 def _basename(file):
     return file.basename
@@ -70,10 +70,10 @@ clickhouse_state = rule(
         "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
-        "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),
-        "_fixture_users": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/users.xml", allow_single_file = True),
+        "_fixture_config": attr.label(default = "//dispatch/internal/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),
+        "_fixture_users": attr.label(default = "//dispatch/internal/telemetry/telemetrytest:clickhouse/users.xml", allow_single_file = True),
         "_launcher": attr.label(default = "//bazel/clickhouse:run-clickhouse.sh", allow_single_file = True),
-        "_tool": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate", executable = True, cfg = "exec"),
+        "_tool": attr.label(default = "//dispatch/internal/telemetry/telemetrytest/cmd/storestate", executable = True, cfg = "exec"),
         "_users": attr.label(default = "//bazel/clickhouse:users.xml", allow_single_file = True),
     },
 )

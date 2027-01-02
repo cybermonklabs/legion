@@ -13,10 +13,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/fanout/state"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/state"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // silentPlaces is the state over a connection on which no place write gets an answer.

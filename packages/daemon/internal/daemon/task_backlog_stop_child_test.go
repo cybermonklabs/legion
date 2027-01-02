@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // A person's backlog of a root holds the child at work beneath it (R36, spec.md:305-307). Where the

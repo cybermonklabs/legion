@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 // PostNoticeComment sends raw queued intent and optional supplementary refusal metadata.

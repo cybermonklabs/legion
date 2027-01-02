@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 // Reader is who a message is cut for. What names a session of Replaced counts as naming the reader.

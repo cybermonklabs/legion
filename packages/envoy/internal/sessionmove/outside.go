@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // The ways in which Records answers that it has no record to give or did not write one. Any other

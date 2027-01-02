@@ -11,9 +11,9 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/util/retry"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
-	"github.com/sjawhar/envoy/natsproof"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
 )
 
 const (

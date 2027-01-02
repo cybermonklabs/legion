@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wakepace"
 )
 
 func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToTheFirst(t *testing.T) {

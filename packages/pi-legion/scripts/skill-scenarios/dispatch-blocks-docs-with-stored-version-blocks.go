@@ -1,8 +1,8 @@
 package docs
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/versions"
 )
 
 func SkillScenariosVersionBlocks(_, stored string) (markdown string, blocks []model.ArtifactBlock, read bool, err error) {

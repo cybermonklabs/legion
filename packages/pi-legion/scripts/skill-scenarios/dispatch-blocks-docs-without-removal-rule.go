@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/dispatch/internal/model"
 
 const SkillScenariosRemovalRule = false
 

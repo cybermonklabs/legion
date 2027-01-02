@@ -6,7 +6,7 @@ go_library(
         "startmark.go",
         "testexec.go",
     ],
-    importpath = "github.com/sjawhar/envoy/testexec",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testexec",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/programfile"],
 )

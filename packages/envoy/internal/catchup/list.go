@@ -9,17 +9,17 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/calls"
-	"github.com/sjawhar/envoy/internal/catchup/lists"
-	"github.com/sjawhar/envoy/internal/catchup/search"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natsversion"
-	"github.com/sjawhar/envoy/presence"
-	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/calls"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/lists"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
+	"github.com/cybermonklabs/legion/packages/envoy/rolecaller"
 )
 
 const (

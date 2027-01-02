@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/ateinterceptors"
-	"github.com/sjawhar/legion/atefake/internal/fork/preview"
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/ateinterceptors"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/preview"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources"
 	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )

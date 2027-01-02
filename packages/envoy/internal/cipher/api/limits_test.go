@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
 )
 
 var mountedRereadBuckets = []struct {

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 func (f *reviewFixture) at(when int) *reviewFixture {

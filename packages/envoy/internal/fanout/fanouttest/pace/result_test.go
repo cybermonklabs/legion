@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/unanswered"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var measuredArrangement = fanouttest.Arrangement{Name: "measured", Sets: 1, Span: 2 * time.Minute, Paced: true, Bars: fanouttest.CopyBars}

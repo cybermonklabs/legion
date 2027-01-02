@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 )
 
 // CloudLines is each line of written, a log every line of which logging.NewCloudHandler wrote,

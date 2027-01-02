@@ -18,7 +18,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue"
 )
 
 const (

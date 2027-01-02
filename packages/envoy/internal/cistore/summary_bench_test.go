@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const benchDebounce = time.Hour

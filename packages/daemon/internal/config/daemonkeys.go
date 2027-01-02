@@ -18,8 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/ssocreds"
 	"github.com/jackc/pgservicefile"
 
-	"github.com/sjawhar/envoy/pgdsn"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/alertline"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 )
 
 type KeyFile struct {

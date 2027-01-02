@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/natsholdwire"
+	"github.com/cybermonklabs/legion/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 )
 
 func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {

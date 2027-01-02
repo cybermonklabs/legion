@@ -8,8 +8,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
 )
 
 func withdrawProofsFirst(ctx *pulumi.Context, urn, namespace string, kubeconfig pulumi.StringInput) (pulumi.ResourceTransform, error) {

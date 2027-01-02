@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestCodeSurvivalStoreSendsJSONRowsWithTheJobLogin(t *testing.T) {

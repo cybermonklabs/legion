@@ -15,7 +15,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tclog "github.com/testcontainers/testcontainers-go/log"
 
-	"github.com/sjawhar/envoy/internal/testbridge"
+	"github.com/cybermonklabs/legion/internal/testkit/testbridge"
 )
 
 type realDocker struct {

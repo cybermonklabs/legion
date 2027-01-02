@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 )
 
 // PageLimit is the limit that Page assumes for a query that names none. Dispatch has a limit of its own

@@ -8,7 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvpublish"
 )
 
 type Outage struct {

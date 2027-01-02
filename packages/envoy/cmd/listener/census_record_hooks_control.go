@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/internal/logging"
 )
 
 type censusRecordHook string

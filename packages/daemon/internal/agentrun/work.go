@@ -4,9 +4,9 @@ import (
 	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 var loggedStopReasons = []acp.StopReason{

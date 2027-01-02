@@ -14,7 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 )
 
 func webhookIntakeRoutedConditions(t *testing.T, alarm pulumitest.Registration, severity, route string) []resource.PropertyValue {

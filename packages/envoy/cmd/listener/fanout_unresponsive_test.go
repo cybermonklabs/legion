@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/session"
 )
 
 // envoy_fanout_unresponsive_skipped_total counts what its name and its help say: one for each

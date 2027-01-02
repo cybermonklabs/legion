@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 type EndedWork struct {

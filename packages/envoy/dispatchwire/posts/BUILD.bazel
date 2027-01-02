@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "posts",
     srcs = ["posts.go"],
-    importpath = "github.com/sjawhar/envoy/dispatchwire/posts",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/posts",
     visibility = ["//visibility:public"],
 )

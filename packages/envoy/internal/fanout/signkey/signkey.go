@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // EndedAge is the age from which a message below its store's first number has ended by age: the 72

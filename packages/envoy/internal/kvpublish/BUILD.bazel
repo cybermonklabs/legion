@@ -8,7 +8,7 @@ go_library(
         "kvpublish.go",
         "once.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/kvpublish",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/kvpublish",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "@com_github_nats_io_nats_go//:nats_go",
@@ -27,8 +27,8 @@ go_test(
     shards = 1,  # keep
     deps = [
         ":kvpublish",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/testnats",
+        "//packages/envoy/bus",
+        "//internal/testkit/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",

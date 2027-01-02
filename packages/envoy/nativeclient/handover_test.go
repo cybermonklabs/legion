@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func TestInbox_SU32_IDsFromTheSessionBeforeTakeTheirSlotsOnlyAtTheirTurn(t *testing.T) {

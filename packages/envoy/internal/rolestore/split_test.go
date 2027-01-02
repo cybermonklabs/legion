@@ -6,11 +6,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore/rolestoretest"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 func TestStoreContractBehind(t *testing.T) {

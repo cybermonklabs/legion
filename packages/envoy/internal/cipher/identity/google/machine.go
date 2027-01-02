@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"path"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func (p *Provider) machine(token map[string]any, session string, projects []string) (exchange.Claims, error) {

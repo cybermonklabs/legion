@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
 )
 
 const (

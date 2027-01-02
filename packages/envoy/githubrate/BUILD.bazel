@@ -24,7 +24,7 @@ go_library(
         "repair_testhooks.go",
         "untagged.go",
     ],
-    importpath = "github.com/sjawhar/envoy/githubrate",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/githubrate",
     visibility = ["//visibility:public"],
 )
 
@@ -53,9 +53,9 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":githubrate"],
     deps = [
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/githubtest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/roundtrip",
     ],
 )

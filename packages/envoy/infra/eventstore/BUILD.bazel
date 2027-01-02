@@ -12,12 +12,12 @@ go_library(
         "scripts.go",
         "server.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/eventstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/eventstore",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/eventstoreaccess",
         "//packages/envoy/infra/core",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
     ],
 )
 
@@ -37,10 +37,10 @@ go_test(
         ":eventstore",
         "//packages/envoy/eventstoreaccess",
         "//packages/envoy/infra/core",
-        "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//dispatch/internal/telemetry",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
     ],
@@ -56,7 +56,7 @@ go_tagged_test(
     data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
-        "//packages/envoy/internal/dispatch/telemetry:testdata",
+        "//dispatch/internal/telemetry:testdata",
     ],
     deadline = 180,
     env = {

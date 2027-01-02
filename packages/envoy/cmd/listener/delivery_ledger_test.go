@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dedupe"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dedupe"
 )
 
 // A pod that starts with no lease delivers on a ledger it keeps in process and joins to its

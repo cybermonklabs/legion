@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 var scheduleStart = time.Date(2026, 12, 31, 7, 0, 0, 0, time.UTC)

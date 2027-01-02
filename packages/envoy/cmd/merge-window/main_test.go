@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergewindow/mergewindowtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return mergewindowtest.Main(m) })) }

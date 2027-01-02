@@ -3,7 +3,7 @@ package refusal
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
 )
 
 func TestACauseNamedOtherPanics(t *testing.T) {

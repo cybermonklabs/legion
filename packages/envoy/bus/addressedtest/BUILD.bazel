@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "addressedtest",
+    srcs = ["addressedtest.go"],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/bus/addressedtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/bus",
+        "//packages/envoy/bus/bustest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

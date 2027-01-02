@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/sessionmove"
-	"github.com/sjawhar/envoy/internal/sessionmove/live"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove/live"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 const moveUsage = `usage: envoy-admin session move <session> --to native|legacy [flags]

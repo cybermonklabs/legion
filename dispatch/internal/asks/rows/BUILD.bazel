@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rows",
+    srcs = [
+        "answer.go",
+        "found.go",
+        "logins.go",
+        "rewriting.go",
+        "select.go",
+        "waiting.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/asks/rows",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/asks/followrows",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+    ],
+)
+
+go_test(
+    name = "rows_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "moved_test.go",
+        "present_test.go",
+    ],
+    embed = [":rows"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/asof",
+        "//dispatch/internal/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

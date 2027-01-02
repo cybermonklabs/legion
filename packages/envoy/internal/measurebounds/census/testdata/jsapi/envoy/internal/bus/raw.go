@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 func jsAPI(kind, stream string) string {

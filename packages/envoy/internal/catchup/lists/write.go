@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/catchup/forms"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/forms"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
 )
 
 const sendRounds = 4

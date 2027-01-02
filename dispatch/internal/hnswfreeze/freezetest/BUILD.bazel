@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "freezetest",
+    srcs = [
+        "scenarios.go",
+        "seed.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/hnswfreeze/freezetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchlog",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/hnswfreeze",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "//dispatch/internal/store/meaningwork",
+        "//dispatch/internal/upkeep",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "threadpage",
+    srcs = [
+        "log.go",
+        "threadpage.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/platform/threadpage",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/contracts",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/platform/apiform",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/store",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

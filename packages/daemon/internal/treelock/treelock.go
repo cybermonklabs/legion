@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 type Kind uint8

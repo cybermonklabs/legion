@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
 )
 
 const citationsJob = "spec-citations"

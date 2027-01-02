@@ -8,10 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natslayout/reviewed"
-	"github.com/sjawhar/envoy/natslayout/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout/reviewed"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout/verify"
 )
 
 type deliveryFaultRow struct {

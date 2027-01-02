@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func (c *Client) StartJournal(ctx context.Context, holdID string, w Workflow, step1 map[string]string) error {

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
 )
 
 type answerCache struct {

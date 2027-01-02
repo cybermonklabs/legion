@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {

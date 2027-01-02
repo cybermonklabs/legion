@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/cipher/answer"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 
 // Principal is who an authenticated request comes from, normalized once from the credential its
 // route's adapter proved (caller.principal): its kind, the answer record's caller class

@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func boundedContext(ctx context.Context) (context.Context, context.CancelFunc) {

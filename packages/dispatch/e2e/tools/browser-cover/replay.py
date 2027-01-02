@@ -49,7 +49,7 @@ for r in ci_rows:
     rows_by_spec[r["spec"]].append(r)
 
 shards = [json.load(open(os.path.join(results_dir, f))) for f in sorted(os.listdir(results_dir)) if f.endswith(".json")]
-PLANT = {"github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go"}
+PLANT = {"github.com/cybermonklabs/legion/dispatch/cmd/dispatch/zz_browserselect_cover.go"}
 golist = {}
 closure = {}
 chunks_web: dict[str, set[str]] = {}
@@ -77,7 +77,7 @@ for shard in shards:
         })
 meta = [s["meta"] for s in shards]
 
-GO_MODULE_PREFIX = "github.com/sjawhar/envoy/"
+GO_MODULE_PREFIX = "github.com/cybermonklabs/legion/packages/envoy/"
 
 
 def go_repo_path(path: str) -> str:

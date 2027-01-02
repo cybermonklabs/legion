@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 )
 
 func waitingMember(key string, place, length int, part, reason string) api.Issue {

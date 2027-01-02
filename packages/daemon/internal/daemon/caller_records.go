@@ -6,10 +6,10 @@ import (
 
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/legion/daemon/internal/callerrecord"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/callerrecord"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 const callerRecordsKey = "caller_records"

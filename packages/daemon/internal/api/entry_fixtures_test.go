@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/apifixture"
 )
 
 var updateEntry = flag.String("update-entry", "", "write again the fixture of the entry of this id, as -update writes the fixture of an entry that has none")

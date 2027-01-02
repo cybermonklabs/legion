@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "kubeclient",
     srcs = ["client.go"],
-    importpath = "github.com/sjawhar/envoy/infra/internal/kubeclient",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "@io_k8s_api//apps/v1:apps",

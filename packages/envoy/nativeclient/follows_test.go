@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var slowFollowSeed = flag.Uint64("slow-follow-seed", 1, "the seed of the random orders with slow saves")

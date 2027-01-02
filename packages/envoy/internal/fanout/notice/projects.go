@@ -8,9 +8,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	fanoutlook "github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	fanoutlook "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionagents"
 )
 
 const (

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serviceboot"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 const (

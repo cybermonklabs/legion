@@ -7,8 +7,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/rolemailbox"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // Stores are the records of the role service over one connection. A connection that ends takes them with it: a

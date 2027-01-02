@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/cuts"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/cuts"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 const cutRecords = "../internal/testnats/testdata/hooked/cuts"

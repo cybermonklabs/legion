@@ -10,7 +10,7 @@
 +	"github.com/jackc/pgx/v5/pgproto3"
  	"github.com/jackc/pgx/v5/pgxpool"
  
- 	"github.com/sjawhar/envoy/internal/cipher/store"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 @@ -124,6 +125,19 @@
  	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
  	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {

@@ -22,11 +22,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
-	"github.com/sjawhar/legion/daemon/internal/xdgstate"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghbranch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/xdgstate"
 )
 
 const ghKeyedWindow = 15 * time.Minute

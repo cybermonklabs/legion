@@ -17,10 +17,10 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 type Config struct {

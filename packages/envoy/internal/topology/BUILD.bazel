@@ -5,7 +5,7 @@ _CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
     "command": "calloutd",
     "binaries": [{
         "flags": [],
-        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        "path": "$(rlocationpath //internal/testkit/testnats/cmd/calloutd)",
     }],
 })}
 
@@ -40,12 +40,12 @@ go_library(
         "readers.go",
         "topology.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/topology",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/topology",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/eventline",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/id",
+        "//packages/envoy/bus",
+        "//internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -75,7 +75,7 @@ go_test(
         anchored(_DRIFT_CASES + _SECOND_PART_CASES),
         _PARALLEL,
     ],  # keep
-    data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    data = ["//internal/testkit/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":topology"],
     env = _CALLOUTD_ENV,  # keep
@@ -84,10 +84,10 @@ go_test(
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//packages/envoy/bus",
+        "//packages/envoy/bus/bustest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
@@ -99,67 +99,67 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
-            "//packages/envoy/internal/cmdtest",
+            "//internal/testkit/cmdtest",
             "//packages/envoy/testcheckout",
         ],
         "//conditions:default": [],

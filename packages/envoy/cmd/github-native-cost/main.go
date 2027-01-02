@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/githubreceipts"
+	"github.com/cybermonklabs/legion/packages/envoy/githubreceipts"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

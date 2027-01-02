@@ -23,10 +23,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
-	"github.com/sjawhar/envoy/infra/eventstore"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/dispatch/internal/telemetry"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/eventstore"
 )
 
 const clickhouseRelease = "26.8.34.13"

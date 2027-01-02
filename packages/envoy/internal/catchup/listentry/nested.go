@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
 )
 
 func checkIdentity(fields map[string]json.RawMessage, name, value string) error {

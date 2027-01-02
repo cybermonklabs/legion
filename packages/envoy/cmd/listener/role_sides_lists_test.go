@@ -13,15 +13,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore/rolestoretest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (r *sidesRig) serve(t *testing.T, small, rest roles.Group) {

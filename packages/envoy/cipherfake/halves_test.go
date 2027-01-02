@@ -14,11 +14,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/cipherfake"
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/cipherwire"
-	internalciphertest "github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherfake"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
+	internalciphertest "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 const boxMachine = "boxes@example-project.iam.gserviceaccount.com"

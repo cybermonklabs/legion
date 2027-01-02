@@ -57,8 +57,8 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and

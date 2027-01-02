@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // 20261125182642 agent-actions: #4065 -- the project's controller gets the actions on an agent

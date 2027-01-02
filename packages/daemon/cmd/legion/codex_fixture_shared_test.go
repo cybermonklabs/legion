@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 )
 
 func codexFixturePrograms(t *testing.T) (codex, bun string) {

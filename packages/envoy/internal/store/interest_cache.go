@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"reflect"
 
-	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 func newInterestCopy(r *Registry) kvwatch.Copy[storedRow] {

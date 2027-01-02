@@ -3,8 +3,8 @@ package envoybus
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // Publisher stores messages in the notification stream for Dispatch, on a connection of its own.

@@ -3,13 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "approvalload",
     srcs = ["approvalload.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/approvalload",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/approvalload",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
-        "//packages/envoy/internal/oidc",
+        "//internal/oidc",
     ],
 )
 

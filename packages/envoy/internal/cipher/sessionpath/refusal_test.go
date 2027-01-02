@@ -3,8 +3,8 @@ package sessionpath
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testpool"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testpool"
 )
 
 func otherProcess(t *testing.T, s Store) Store {

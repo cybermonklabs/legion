@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "quotametrics",
     srcs = ["metrics.go"],
-    importpath = "github.com/sjawhar/envoy/githubrate/quotametrics",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/githubrate/quotametrics",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/metrics",
+        "//internal/metrics",
     ],
 )
 

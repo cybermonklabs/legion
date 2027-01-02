@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 // A record decodes from the decoder it is handed (State.UnmarshalJSONFrom, Check.UnmarshalJSONFrom)

@@ -7,7 +7,7 @@ go_library(
         "pubsub.go",
         "sqs.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/intake/queue/queuetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue/queuetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/intake/queue",

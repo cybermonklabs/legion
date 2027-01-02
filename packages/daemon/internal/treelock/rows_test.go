@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 )
 
 // A transaction can write one issue several times, from the copy that it read before its first write or from a later one. Only

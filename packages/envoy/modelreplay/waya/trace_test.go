@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
 )
 
 // storedCopy is a trace that Quint wrote: it ends when the mailbox stream has stored the first copy of a message.

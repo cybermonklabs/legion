@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
 var rankClientForms = []string{"next-issue", "delivery-rank-project", "delivery-rank-keys"}

@@ -3,8 +3,8 @@ package ciphertoken_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 func TestTheLegionDaemonSessionPrefixIsCiphers(t *testing.T) {

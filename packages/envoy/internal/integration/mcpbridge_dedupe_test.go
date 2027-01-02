@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mcpbridge"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge"
 )
 
 func TestMCPBridge_TwoEventsSharingADedupeKeyBothLand(t *testing.T) {

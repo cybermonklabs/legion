@@ -32,8 +32,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherfake"
-	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherfake"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 )
 
 const (

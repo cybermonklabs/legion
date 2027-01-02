@@ -18,7 +18,7 @@ go_library(
         "size.go",
         "translate.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/driver",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/driver",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",

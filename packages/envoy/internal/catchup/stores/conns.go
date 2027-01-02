@@ -7,7 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // Conns are the storage connections of one replica, one for each set of NATS servers. Where one set holds all streams,

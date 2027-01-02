@@ -1,8 +1,8 @@
 package forms
 
 import (
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
 )
 
 // Handover is the text of an entry that gives the mail of last's session to the session to, from since on. It repeats the

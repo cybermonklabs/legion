@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 func withRunOrigin(ctx context.Context, record *relayRecord, run *relayRun) context.Context {

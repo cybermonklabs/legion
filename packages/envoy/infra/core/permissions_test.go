@@ -10,12 +10,12 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/routing"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/legiontasks"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/legiontasks"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 var sessionConsumerPublish = []string{

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
 )
 
 func TestDecodeRecordTakesOnlyTheRecordOfTheKeyItRead(t *testing.T) {

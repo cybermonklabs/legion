@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 
-	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
-	command "github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/natsproof"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/accountgatetest"
+	command "github.com/cybermonklabs/legion/packages/envoy/infra/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func (s *stack) makesStores(hash, list string) {

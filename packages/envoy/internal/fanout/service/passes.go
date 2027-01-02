@@ -9,10 +9,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/fanout/logread"
-	"github.com/sjawhar/envoy/internal/fanout/oldlog"
-	"github.com/sjawhar/envoy/internal/fanout/state"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/logread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/oldlog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/state"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // passes runs the old-log pass of one slice beside its run, from begin to stop and again from the next begin.

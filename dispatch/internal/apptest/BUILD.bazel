@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "apptest",
+    testonly = True,  # keep
+    srcs = [
+        "apptest.go",
+        "modules_testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/apptest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api",
+        "//dispatch/internal/api/apitest/testserver",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/app",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/docs/docstest",
+        "//dispatch/internal/events",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/roles",
+        "//dispatch/internal/routes",
+        "//internal/testkit/testcleanup",
+    ],
+)

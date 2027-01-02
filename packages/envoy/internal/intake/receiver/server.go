@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiverconfig"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 const DrainLimit = 8 * time.Second

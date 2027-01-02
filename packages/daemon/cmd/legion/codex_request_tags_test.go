@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(printf %s "$OTEL_RESOURCE_ATTRIBUTES" | tr , '\n' | sed -n 's|^legion\.repository=\(.*\)%2F\(.*\)$|legion-repository:\1/\2|p')"`

@@ -5,8 +5,8 @@
 package topicmatch
 
 import (
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/routing"
 )
 
 // Match reports whether topic matches pattern, whose tokens may be `*` (one token) or a last `>`

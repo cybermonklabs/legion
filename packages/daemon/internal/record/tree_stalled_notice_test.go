@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // TestATreeStalledNoticeIsForTheRootsArchitectAndALeftoverControllerOneStillDecodes builds the notice of a stopped

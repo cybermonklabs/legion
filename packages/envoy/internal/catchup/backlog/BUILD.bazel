@@ -20,7 +20,7 @@ go_library(
         "position.go",
         "types.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/catchup/backlog",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/backlog",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

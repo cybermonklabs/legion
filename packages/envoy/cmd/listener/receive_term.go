@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/logging"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 type receiveTerm struct {

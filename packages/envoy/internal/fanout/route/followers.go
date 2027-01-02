@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Begin lets each loaded entry count whose number is at or below seq, where the log's next message is not

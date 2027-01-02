@@ -15,9 +15,9 @@ import (
 	"github.com/pulumi/pulumi-go-provider/integration/fake"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func TestAStrayAddressProbeCannotConnectToItself(t *testing.T) {

@@ -3,7 +3,7 @@ package runtime
 import (
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 )
 
 type SecretFile struct {

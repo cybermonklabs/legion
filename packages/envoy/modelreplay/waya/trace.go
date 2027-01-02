@@ -8,7 +8,7 @@ import (
 	"math/big"
 	"reflect"
 
-	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
 )
 
 // Trace is one run of the model: the state it starts from and its steps in order.

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 )
 
 // mintCallMessage records a GitHub App answer that did not produce a quota refusal.

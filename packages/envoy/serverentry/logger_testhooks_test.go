@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/serverentry"
+	"github.com/cybermonklabs/legion/packages/envoy/serverentry"
 )
 
 func TestLoggerConstructor(t *testing.T) {

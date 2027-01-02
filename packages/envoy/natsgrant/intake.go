@@ -1,6 +1,6 @@
 package natsgrant
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/bus"
 
 func IntakeReceiver() Permissions {
 	stream := "OBJ_" + bus.IntakeBodiesBucket

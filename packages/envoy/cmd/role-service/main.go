@@ -12,9 +12,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/roleservice/server"
-	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/server"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serviceboot"
 )
 
 const name = "envoy-role-service"

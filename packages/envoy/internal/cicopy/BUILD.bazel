@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cicopy",
     srcs = ["cicopy.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cicopy",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cicopy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/bus",
+        "//internal/contracts",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/roleframe",
@@ -20,8 +20,8 @@ go_test(
     srcs = ["cicopy_test.go"],
     embed = [":cicopy"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/bus",
+        "//internal/contracts",
         "//packages/envoy/internal/ghrename",
         "@com_github_stretchr_testify//require",
     ],

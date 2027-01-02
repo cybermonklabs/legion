@@ -10,16 +10,16 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/followers"
-	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
-	"github.com/sjawhar/envoy/internal/fanout/owner"
-	"github.com/sjawhar/envoy/internal/fanout/state"
-	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsversion"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/followers"
+	fanoutmetrics "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/owner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/state"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // Take starts the slice that taken names and returns at once. The slice ends with ctx, which ends with

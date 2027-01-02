@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 const (

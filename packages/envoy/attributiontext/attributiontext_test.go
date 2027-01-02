@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/cybermonklabs/legion/packages/envoy/attributiontext"
 )
 
 func TestBodyInputsPreservesWireLists(t *testing.T) {

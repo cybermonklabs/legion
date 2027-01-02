@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // fetchSchedule decides when the cache fetches from GitHub. A push notice or a reader

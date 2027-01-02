@@ -8,6 +8,6 @@ go_library(
         "request.go",
         "write.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/modelfake",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/modelfake",
     visibility = ["//packages/daemon:__subpackages__"],
 )

@@ -3,7 +3,7 @@ package workspace
 import (
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/memoryguard"
 	"golang.org/x/sys/unix"
 )
 

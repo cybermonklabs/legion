@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	fanoutservice "github.com/sjawhar/envoy/internal/fanout/service"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	fanoutservice "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/service"
 )
 
 const (

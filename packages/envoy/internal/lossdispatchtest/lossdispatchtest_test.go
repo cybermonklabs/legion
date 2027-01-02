@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }

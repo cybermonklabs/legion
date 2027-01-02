@@ -12,9 +12,9 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/codex"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
 )
 
 func rows(t *testing.T, name string) []acpclient.Update {

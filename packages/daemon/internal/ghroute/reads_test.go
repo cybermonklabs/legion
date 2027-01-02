@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
 )
 
 func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {

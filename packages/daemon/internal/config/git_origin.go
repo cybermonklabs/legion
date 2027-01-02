@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 func resolveGitOrigin(file fileConfig, configDir string, cfg *Config) error {

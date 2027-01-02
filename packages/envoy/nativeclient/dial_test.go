@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/nativeclient"
 )
 
 func TestADialThroughNATSLastsAsLongAsTheHostSets(t *testing.T) {

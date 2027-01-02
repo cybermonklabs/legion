@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/nativeclient"
 )
 
 const replacedA, replacedB = "01a2a80a-e8ad-7241-9081-00000000000a", "01a2a80a-e8ad-7241-9081-00000000000b"

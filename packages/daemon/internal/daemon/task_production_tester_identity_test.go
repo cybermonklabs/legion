@@ -3,10 +3,10 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 // TestTheProductionCheckOfATestedMergeStartsUnderItsTestersClaim reads the workflow as Dispatch

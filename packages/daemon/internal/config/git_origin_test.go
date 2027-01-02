@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 func TestTheGitOriginIsAnHTTPSBaseWithItsOptionalBundle(t *testing.T) {

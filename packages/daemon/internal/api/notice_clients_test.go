@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 func (r *statusRecorder) PostNoticeComment(ctx context.Context, key, body, id string, refusal *dispatchbody.ArtifactRefusal) error {

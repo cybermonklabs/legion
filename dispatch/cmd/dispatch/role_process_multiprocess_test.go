@@ -1,0 +1,65 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"maps"
+	"testing"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/internal/testkit/testpg/testdb"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+)
+
+const roleJobsLog = "dispatch: jobs"
+
+func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
+	t.Helper()
+	address := testdb.WithApplicationName(t, databaseURLOf(t, database), tag)
+	options.Env = maps.Clone(options.Env)
+	if options.Env == nil {
+		options.Env = make(map[string]string)
+	}
+	if setting == "" {
+		options.Without = append(options.Without, "DISPATCH_ROLES")
+	} else {
+		options.Env["DISPATCH_ROLES"] = setting
+	}
+	p := startDispatchProcessWith(t, address, options)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("%s (%s):\n%s", dispatchOutputHeading, tag, p.Output.String())
+		}
+	})
+	return p
+}
+
+func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
+	t.Helper()
+	p.awaitLoggedLine(t, logLine(message))
+	line := p.linesMatching(logLine(message))[0]
+	fields := e2eLogFields(line)
+	fields["level"] = line.Level
+	delete(fields, "time")
+	return fields
+}
+
+func roleRegistryInstance(t *testing.T, database *store.Store, p *dispatchProcess) string {
+	t.Helper()
+	id := roleLogFields(t, p, "dispatch: registered this server process")["instance"]
+	if id == "" || !roleRegistryHas(t, database, id) {
+		t.Fatalf("server_processes has no row for instance %q", id)
+	}
+	return id
+}
+
+func roleRegistryHas(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var present bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select exists (select 1 from server_processes where $1 = '' or instance::text = $1)
+	`, id).Scan(&present); err != nil {
+		t.Fatalf("read server_processes: %v", err)
+	}
+	return present
+}

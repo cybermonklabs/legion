@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/cybermonklabs/legion/dispatch/internal/modelpace"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 )
 
 func PromptChars(system string, messages []agentloop.Message, tools []agentloop.Tool) int {

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "connend",
     srcs = ["connend.go"],
-    importpath = "github.com/sjawhar/envoy/internal/connend",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/connend",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )
@@ -14,8 +14,8 @@ go_test(
     srcs = ["connend_test.go"],
     deps = [
         ":connend",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

@@ -9,13 +9,13 @@ go_library(
         "sessions.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipher-fake",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher-fake",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipherfake",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/cipherwire",
-        "//packages/envoy/internal/fold",
+        "//internal/fold",
         "@com_github_google_uuid//:uuid",
     ],
 )

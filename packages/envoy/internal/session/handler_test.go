@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	session "github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/nats-io/nats.go"
-	session "github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID string) error {

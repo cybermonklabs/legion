@@ -3,8 +3,8 @@ package cicase
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 func Ended(ciCase string) bool {

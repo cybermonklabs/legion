@@ -36,13 +36,13 @@ load(":composed-upgrade.bzl", "UPGRADE_WRITERS", "composed_upgrade")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
-_LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
+_LOOPBACKHOST = "//internal/testkit/testnats/cmd/loopbackhost"
 _LEGION = "//packages/daemon/cmd/legion"
 _LEGIOND = "//packages/daemon/cmd/legiond"
 
 _ENVOY_COMMANDS = {
-    "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-    "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+    "LEGION_TEST_BUILD_DISPATCH": "//dispatch/cmd/dispatch:dispatch_test_plain",
+    "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//internal/testkit/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
 }
 

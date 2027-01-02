@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "peoplestore",
+    srcs = [
+        "browser_principals.go",
+        "people.go",
+        "refresh_token_seal.go",
+        "sessions.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/peoplestore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "peoplestore_test",
+    srcs = [
+        "browser_principals_test.go",
+        "client_left_test.go",
+        "lock_waits_test.go",
+        "main_test.go",
+        "people_name_test.go",
+        "people_test.go",
+        "refresh_token_seal_test.go",
+        "sessions_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/store/peoplestore/peoplestore_test.tsv",
+    embed = [":peoplestore"],
+    race = "on",  # keep
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/auth",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/aborttest",
+        "//internal/testkit/logtest",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

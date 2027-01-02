@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/presence"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
 )
 
 func TestAnAbsenceIsKnownOnlyWhileTheServiceWrites(t *testing.T) {

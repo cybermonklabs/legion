@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 const (

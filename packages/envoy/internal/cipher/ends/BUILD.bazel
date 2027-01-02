@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ends",
     srcs = ["ends.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/ends",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/logindb",
@@ -23,7 +23,7 @@ go_test(
         ":ends",
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

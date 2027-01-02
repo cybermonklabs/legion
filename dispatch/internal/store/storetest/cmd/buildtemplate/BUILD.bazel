@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "buildtemplate_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/storetest/cmd/buildtemplate",
+    visibility = ["//visibility:private"],
+    deps = ["//dispatch/internal/store/storetest"],
+)
+
+go_binary(
+    name = "buildtemplate",
+    embed = [":buildtemplate_lib"],
+    visibility = ["//bazel/postgres:__pkg__"],
+)

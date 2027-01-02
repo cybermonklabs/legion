@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
 )
 
 // ErrRecordVersion prevents an older build from overwriting a newer record format.

@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/envconf"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
 )
 
 const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"

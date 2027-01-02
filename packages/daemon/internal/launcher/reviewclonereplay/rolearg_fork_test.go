@@ -5,7 +5,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestAFakeLegionWrittenWhileTheProcessForksAnswersItsHelp(t *testing.T) {

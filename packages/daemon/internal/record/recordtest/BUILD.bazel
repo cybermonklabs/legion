@@ -8,7 +8,7 @@ go_library(
         "roles.go",
         "write_issue.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/record/recordtest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/record/recordtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

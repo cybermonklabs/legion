@@ -4,7 +4,7 @@ go_library(
     name = "rolestandin",
     srcs = ["rolestandin.go"],
     data = ["//packages/contracts:fixtures/envoy-native/role-service.json"],  # keep
-    importpath = "github.com/sjawhar/legion/daemon/internal/notify/rolestandin",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/notify/rolestandin",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/notify",

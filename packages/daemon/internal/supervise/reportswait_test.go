@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 )
 
 var reportsWait = fake.SpawnResult{Err: errors.Join(errors.New("the report r1 of the run before has no answer of Dispatch yet"), runtime.ErrReportsWait)}

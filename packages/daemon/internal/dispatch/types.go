@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/dispatchwire/documents"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 type Client interface {

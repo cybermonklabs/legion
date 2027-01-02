@@ -9,7 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func TestRecordsWithUnsafeSettingsAreNeitherReadNorWritten(t *testing.T) {

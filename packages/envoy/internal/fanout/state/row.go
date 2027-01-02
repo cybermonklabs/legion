@@ -1,7 +1,7 @@
 package state
 
 import (
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // MailboxEntry is one entry that stands in a session's mailbox: its number, the number before it that it

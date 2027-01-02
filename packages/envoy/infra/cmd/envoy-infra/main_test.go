@@ -15,12 +15,12 @@ import (
 
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/envoy/infra/accountgate"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/routes"
-	"github.com/sjawhar/envoy/infra/seed"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/seed"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }

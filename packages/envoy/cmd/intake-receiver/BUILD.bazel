@@ -3,14 +3,14 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "intake-receiver_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/cmd/intake-receiver",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/intake-receiver",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/eventline",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/metrics",
+        "//internal/metrics",
         "//packages/envoy/internal/serviceboot",
     ],
 )
@@ -87,15 +87,15 @@ go_test(
     })},  # keep
     deps = [
         "//packages/envoy/eventline/eventlinetest",
-        "//packages/envoy/internal/cmdtest",
+        "//internal/testkit/cmdtest",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/queue/queuetest",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/metrics",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire",
         "@com_github_stretchr_testify//require",
         "@org_golang_google_grpc//codes",

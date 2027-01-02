@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {

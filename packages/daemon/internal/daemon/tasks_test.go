@@ -8,8 +8,8 @@ package daemon
 import (
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 func (r *tasksRig) startedAfter(task string, needs ...string) {

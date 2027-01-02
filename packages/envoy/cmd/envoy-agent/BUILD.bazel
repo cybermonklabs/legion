@@ -3,13 +3,13 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 go_library(
     name = "envoy-agent_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/cmd/envoy-agent",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-agent",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/beside",
-        "//packages/envoy/internal/buildversion",
-        "//packages/envoy/internal/bus",
+        "//internal/buildversion",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/legionacp",
         "//packages/envoy/natscred",

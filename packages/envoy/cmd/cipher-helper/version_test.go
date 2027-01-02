@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
 )
 
 func TestVersionNamesTheStampedRelease(t *testing.T) {

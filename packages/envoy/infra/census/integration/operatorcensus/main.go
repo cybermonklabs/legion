@@ -16,8 +16,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
 )
 
 func main() {

@@ -10,8 +10,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/documents"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 func TestArtifactChangesReadsTheChangeSetDispatchAnswers(t *testing.T) {

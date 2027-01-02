@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
 )
 
 func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {

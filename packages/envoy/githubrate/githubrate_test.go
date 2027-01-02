@@ -18,8 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/githubtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 type limitServer struct {

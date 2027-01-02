@@ -25,9 +25,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/sjawhar/envoy/infra/accountgate"
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
-	"github.com/sjawhar/envoy/natsproof"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
 )
 
 const (

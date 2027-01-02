@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/rolenotice"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolenotice"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const leftNamesShown = 8

@@ -3,7 +3,7 @@ package visible
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func TestJudgeSubject(t *testing.T) {

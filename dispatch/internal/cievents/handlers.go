@@ -1,0 +1,414 @@
+package cievents
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/retry"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/internal/contracts"
+)
+
+// Message is one CI-lane message as the intake read it: a GitHub delivery, or a repair or backfill
+// answer (Repair != nil). Kind is the kind its handlers are registered under: the subject's last
+// token for a delivery, the payload's kind for a repair. ID is its claim in applied_deliveries: a
+// delivery's X-GitHub-Delivery, a repair's message id. StreamEpoch and StreamSeq are the pair every
+// row the message writes keeps, epoch first (D6); PublishedAt is its publish time.
+//
+// A replay (contracts.RepairReplay) reaches a handler as the delivery it stands for: Repair nil, the
+// original body in Envelope.Payload, ID the original delivery, and StreamEpoch, StreamSeq and
+// PublishedAt the parked message's own, with Replayed true.
+type Message struct {
+	Subject     string
+	Kind        string
+	StreamEpoch int64
+	StreamSeq   uint64
+	PublishedAt time.Time
+	ID          string
+	Envelope    contracts.Envelope
+	Repair      *contracts.CIRepair
+	LaneControl *contracts.CILaneControl
+	Receipt     *contracts.GitHubCIReceipt
+	Replayed    bool
+}
+
+// Applied is what one handler's apply changed: the head (lower(repo) as the payload names it, and the
+// commit) whose record it wrote, and whether any stored fact changed. Lane says the apply changed
+// the CI lane itself, an activation or a suspension (LaneControlHandler), which decides whether any
+// head reads whole, so every head's answer may change though no fact of it did.
+type Applied struct {
+	Repo, SHA       string
+	Changed         bool
+	Lane            bool
+	evidenceChanged bool
+}
+
+// EvidenceChanged includes record writes that can change window coverage without changing a check's state.
+func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
+
+// Handler applies one kind; several may register on a kind, each under its own effect name, the
+// claim of a message's apply in applied_deliveries (delivery_id, effect).
+type Handler struct {
+	Kind, Effect string
+	Version      int
+	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
+	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
+}
+
+func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
+	byKind := map[string][]Message{}
+	for _, d := range batch {
+		if d.err == nil {
+			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		for _, handler := range registry.Handlers(kind) {
+			if handler.Lock == nil {
+				continue
+			}
+			if err := handler.Lock(ctx, tx, byKind[kind]); err != nil {
+				return fmt.Errorf("cievents: lock the batch's %s rows (%s): %w", kind, handler.Effect, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
+// with the error text, unless the handler's error also holds an error the intake reads as a lock
+// conflict (ApplyAlone): then the message is handed back instead.
+var ErrPoison = errors.New("cievents: a CI-lane message no retry can apply")
+
+// ErrNoHandler names a message whose kind this build has no handler for: the intake parks it as
+// no_handler, payload kept, and the kind's first handler replays it.
+var ErrNoHandler = errors.New("cievents: no handler for the message's kind in this build")
+
+// RetryLater hands the message back with a 1-minute delay; for a replayed row it leaves the row
+// parked until its backoff passes. A handler may wrap it to say why. The intake keeps its
+// hand-backs in memory alone: after a new bind, the loss of one that expires in the stream is
+// recorded as no gap. So a handler of a GitHub event stores the event before it answers RetryLater.
+var RetryLater = errors.New("cievents: hold the message later")
+
+// Registry holds the handlers of each kind. The intake applies a message with every handler of its
+// kind, in the order they registered.
+type Registry struct {
+	mu       sync.RWMutex
+	handlers map[string][]Handler
+}
+
+// NewRegistry is a registry holding handlers.
+func NewRegistry(handlers ...Handler) *Registry {
+	r := &Registry{handlers: map[string][]Handler{}}
+	for _, h := range handlers {
+		r.Register(h)
+	}
+	return r
+}
+
+// Register adds h to its kind's handlers.
+func (r *Registry) Register(h Handler) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.handlers[h.Kind] = append(r.handlers[h.Kind], h)
+}
+
+// Handlers are kind's handlers, none where this build has no handler for it.
+func (r *Registry) Handlers(kind string) []Handler {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.handlers[kind])
+}
+
+// Kinds are the kinds the registry holds a handler for, sorted.
+func (r *Registry) Kinds() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	kinds := make([]string, 0, len(r.handlers))
+	for kind := range r.handlers {
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
+var defaultRegistry = NewRegistry()
+
+// Register adds h to the build's registry (Default), which the server's intake applies by.
+func Register(h Handler) { defaultRegistry.Register(h) }
+
+// Default is the build's registry: every handler a package of this build registered.
+func Default() *Registry { return defaultRegistry }
+
+// ReplayBatchSize is how many parked rows one replay transaction takes (D6): one parked batch runs
+// between two fetched batches until none remains.
+const ReplayBatchSize = 100
+
+// MaxReplayAttempts is how many RetryLater answers a parked row waits through before it is parked
+// poison with the last one's error (D6, ledger row 22).
+const MaxReplayAttempts = 24
+
+var replayBackoff = retry.Backoff{Base: time.Minute, Cap: time.Hour}
+
+// Replayer replays the parked no_handler and lock_conflict rows of the kinds its registry handles
+// (D6, "Projection versions, and replay at every bind"), whatever version parked them: in
+// (stream_epoch, stream_seq) order, a batch of ReplayBatchSize rows a transaction, each row under its own
+// savepoint with its claims. A handler applies the row and the row is deleted, or answers
+// RetryLater, which leaves it parked with attempts + 1 and not_before its backoff on. Its gauge of
+// attempts per kind (Attempts) is set by each due check (Due), from the same index-only read, never
+// by a periodic query.
+type Replayer struct {
+	registry *Registry
+
+	mu       sync.Mutex
+	attempts map[string]int
+}
+
+type parkedKey struct {
+	epoch int64
+	seq   uint64
+}
+
+// NewReplayer is a replayer of registry's kinds.
+func NewReplayer(registry *Registry) *Replayer {
+	return &Replayer{registry: registry, attempts: map[string]int{}}
+}
+
+// Due reports whether a no_handler or lock_conflict row of a kind the registry handles is parked
+// and due at now, and sets the gauge of attempts (Attempts) to the most attempts of a retried row
+// of each such kind. It is one statement of two index-only probes per kind, each reading one index
+// entry whatever the backlog: the kind's earliest not_before from ci_event_parked_due (kind,
+// not_before, ...), and its most attempts from ci_event_parked_retried (kind, attempts) where
+// attempts > 0.
+func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (bool, error) {
+	kinds := r.registry.Kinds()
+	most := map[string]int{}
+	due := false
+	if len(kinds) > 0 {
+		rows, err := q.Query(ctx, `select k.kind,
+				coalesce((select min(p.not_before) from ci_event_parked p
+					where p.reason in ('no_handler', 'lock_conflict') and p.kind = k.kind) <= $2, false),
+				coalesce((select max(p.attempts) from ci_event_parked p
+					where p.reason in ('no_handler', 'lock_conflict') and p.kind = k.kind and p.attempts > 0), 0)
+			from unnest($1::text[]) as k(kind)`, kinds, now)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var kind string
+			var kindDue bool
+			var attempts int
+			if err := rows.Scan(&kind, &kindDue, &attempts); err != nil {
+				rows.Close()
+				return false, err
+			}
+			due = due || kindDue
+			if attempts > 0 {
+				most[kind] = attempts
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+	}
+	r.mu.Lock()
+	r.attempts = most
+	r.mu.Unlock()
+	return due, nil
+}
+
+// Attempts is the gauge envoy_dispatch_ci_parked_retry_attempts{kind} as the last due check (Due)
+// read it: for each handled kind with a row that waits after a RetryLater, the most attempts of any.
+func (r *Replayer) Attempts() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.attempts)
+}
+
+// ReplayOutcome is what one replay batch did: the rows it took, the rows applied and deleted by
+// kind, and the rows left to wait and parked poison.
+type ReplayOutcome struct {
+	Rows     int
+	Applied  map[string]int
+	Retried  int
+	Poisoned int
+}
+
+type parkedRow struct {
+	key       parkedKey
+	kind      string
+	subject   string
+	payload   string
+	published time.Time
+	attempts  int
+}
+
+// Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
+// it the check states of the issues at each head the rows changed (MarkOwed). An error other than a
+// row's own (RetryLater, ErrPoison, a data or integrity error) rolls the whole batch back, leaving
+// every row as it was, and a lock conflict (ApplyAlone) is read before all of those, so a row whose
+// handler answers one inside its ErrPoison or its RetryLater is left as it was too.
+func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
+	outcome := ReplayOutcome{Applied: map[string]int{}}
+	kinds := r.registry.Kinds()
+	if len(kinds) == 0 {
+		return outcome, nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return outcome, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	parked, err := dueRows(ctx, tx, kinds, now)
+	if err != nil {
+		return outcome, err
+	}
+	outcome.Rows = len(parked)
+	var applied []Applied
+	for _, row := range parked {
+		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {
+			return outcome, err
+		}
+	}
+	if err := MarkOwed(ctx, tx, applied); err != nil {
+		return outcome, err
+	}
+	return outcome, tx.Commit(ctx)
+}
+
+func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]parkedRow, error) {
+	rows, err := tx.Query(ctx, `select stream_epoch, stream_seq, kind, subject, payload, published_at, attempts
+		from ci_event_parked
+		where reason in ('no_handler', 'lock_conflict') and kind = any($1) and not_before <= $2
+		order by stream_epoch, stream_seq
+		limit $3
+		for update skip locked`, kinds, now, ReplayBatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var parked []parkedRow
+	for rows.Next() {
+		var row parkedRow
+		var seq int64
+		if err := rows.Scan(&row.key.epoch, &seq, &row.kind, &row.subject, &row.payload, &row.published, &row.attempts); err != nil {
+			return nil, err
+		}
+		row.key.seq = uint64(seq)
+		parked = append(parked, row)
+	}
+	return parked, rows.Err()
+}
+
+func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
+	msg, err := Decode(Raw{
+		Stream:  parkedStream(row.subject),
+		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
+		PublishedAt: row.published,
+	})
+	if err != nil {
+		outcome.Poisoned++
+		return false, setParked(ctx, tx, row.key, ParkedUndecodable, err)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	changed, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg)
+	if applyErr == nil {
+		if err := finishReceipt(ctx, savepoint, msg, changed); err != nil {
+			return false, err
+		}
+		if err := savepoint.Commit(ctx); err != nil {
+			return false, err
+		}
+		*applied = append(*applied, changed...)
+		outcome.Applied[row.kind]++
+		return false, deleteParked(ctx, tx, row.key)
+	}
+	if err := savepoint.Rollback(ctx); err != nil {
+		return false, err
+	}
+	switch {
+	case lockConflict(ctx, applyErr):
+		return false, applyErr
+	case errors.Is(applyErr, RetryLater):
+		return r.retry(ctx, tx, row, now, applyErr, outcome)
+	case poisonous(applyErr):
+		outcome.Poisoned++
+		return false, setParked(ctx, tx, row.key, ParkedPoison, applyErr)
+	default:
+		return false, applyErr
+	}
+}
+
+func (r *Replayer) retry(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, cause error, outcome *ReplayOutcome) (bool, error) {
+	if row.attempts >= MaxReplayAttempts {
+		outcome.Poisoned++
+		return false, setParked(ctx, tx, row.key, ParkedPoison, cause)
+	}
+	outcome.Retried++
+	_, err := tx.Exec(ctx, `update ci_event_parked set attempts = attempts + 1, not_before = $3, error = $4
+		where stream_epoch = $1 and stream_seq = $2`,
+		row.key.epoch, int64(row.key.seq), now.Add(replayBackoff.Ceiling(row.attempts+1)), storable(cause.Error()))
+	return true, err
+}
+
+func setParked(ctx context.Context, tx pgx.Tx, key parkedKey, reason string, cause error) error {
+	_, err := tx.Exec(ctx, `update ci_event_parked set reason = $3, error = $4 where stream_epoch = $1 and stream_seq = $2`,
+		key.epoch, int64(key.seq), reason, storable(cause.Error()))
+	return err
+}
+
+func deleteParked(ctx context.Context, tx pgx.Tx, key parkedKey) error {
+	_, err := tx.Exec(ctx, `delete from ci_event_parked where stream_epoch = $1 and stream_seq = $2`, key.epoch, int64(key.seq))
+	return err
+}
+
+// RecordVersions records in ci_event_projections, for each kind of registry, the highest version of
+// the kind's handlers, where the table holds none or a lower one.
+func RecordVersions(ctx context.Context, pool *store.Pool, registry *Registry) error {
+	recorded := map[string]int{}
+	rows, err := pool.Query(ctx, `select kind, version from ci_event_projections`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var kind string
+		var version int
+		if err := rows.Scan(&kind, &version); err != nil {
+			rows.Close()
+			return err
+		}
+		recorded[kind] = version
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, kind := range slices.Sorted(maps.Keys(registry.handlersByKind())) {
+		highest := 0
+		for _, handler := range registry.Handlers(kind) {
+			highest = max(highest, handler.Version)
+		}
+		if highest > recorded[kind] {
+			if _, err := pool.Exec(ctx, `insert into ci_event_projections (kind, version, applied_at) values ($1, $2, now())
+				on conflict (kind) do update set version = excluded.version, applied_at = excluded.applied_at`, kind, highest); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Registry) handlersByKind() map[string][]Handler {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return maps.Clone(r.handlers)
+}

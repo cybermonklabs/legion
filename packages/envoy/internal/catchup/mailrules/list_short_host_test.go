@@ -1,6 +1,6 @@
 package mailrules_test
 
-import rules "github.com/sjawhar/envoy/internal/catchup/mailrules"
+import rules "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
 
 func (q *Prog) fresh() { q.Fs, q.Wt = 1, 0 }
 

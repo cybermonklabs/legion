@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/memoryguard"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/memoryguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 type stillClock struct{ at time.Time }

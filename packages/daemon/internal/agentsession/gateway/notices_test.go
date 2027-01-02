@@ -11,12 +11,12 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/legionacp"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/access"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
 )
 
 // An idle stream holds no buffer of live events: a gateway with many idle streams holds memory

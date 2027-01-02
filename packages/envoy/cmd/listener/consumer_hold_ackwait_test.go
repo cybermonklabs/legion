@@ -7,8 +7,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
 )
 
 // TestAHoldNAKOutlastsTheDurablesAckWait pins what the consumer-copy hold rests on now that the

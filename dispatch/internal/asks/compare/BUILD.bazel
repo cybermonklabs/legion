@@ -1,0 +1,73 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "compare",
+    srcs = [
+        "answered.go",
+        "compare.go",
+        "row.go",
+        "run.go",
+        "tie.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/asks/compare",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//internal/contracts",
+        "//dispatch/internal/access",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/credentialtext",
+        "//dispatch/internal/issues",
+        "//dispatch/internal/model",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+go_test(
+    name = "compare_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "operators_counts_test.go",
+        "run_test.go",
+        "tie_test.go",
+        "verdict_test.go",
+        "world_test.go",
+    ],
+    data = ["//docs/site:src/content/docs/dispatch/server/ask-comparison.md"],  # keep
+    embed = [":compare"],
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/askstest",
+        "//dispatch/internal/events",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/writequeue",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/text",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "compare_postgres17_test",
+    size = "small",
+    of = "compare_test",
+    args = [],
+    services = ["postgres17"],
+)

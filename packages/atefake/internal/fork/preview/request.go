@@ -21,7 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
 )
 
 // Header is the gRPC metadata key with which an API client says it intends

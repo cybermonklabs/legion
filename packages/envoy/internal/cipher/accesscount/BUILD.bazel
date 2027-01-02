@@ -3,10 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "accesscount",
     srcs = ["accesscount.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/accesscount",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/fold",
+        "//internal/fold",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -19,7 +19,7 @@ go_test(
     deps = [
         ":accesscount",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

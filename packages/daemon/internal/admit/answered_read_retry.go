@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
 )
 
 // answeredReadRetryFirst is the wait before admission owes another pass for an answered root whose

@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "webcaps",
+    srcs = [
+        "generated.go",
+        "webcaps.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/webcaps",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//internal/contracts"],
+)
+
+go_test(
+    name = "webcaps_test",
+    size = "small",
+    srcs = ["webcaps_test.go"],
+    embed = [":webcaps"],
+    deps = ["//internal/contracts"],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

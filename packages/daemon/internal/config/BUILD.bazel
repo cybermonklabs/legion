@@ -39,7 +39,7 @@ go_library(
         "stage3.go",
         "tmux.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/config",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/config",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/alertline",

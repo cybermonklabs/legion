@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 )
 
 //nolint:paralleltest // workflowConfig sets process-wide executable paths.

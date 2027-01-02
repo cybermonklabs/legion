@@ -3,7 +3,7 @@ package rolelease
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Standing says whether a session may act as the holder of a role.

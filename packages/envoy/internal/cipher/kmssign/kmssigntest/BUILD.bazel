@@ -3,12 +3,12 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "kmssigntest",
     srcs = ["kmssigntest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/kmssign/kmssigntest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/kmssign",
         "//packages/envoy/internal/testgrpc",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "@com_google_cloud_go_kms//apiv1/kmspb",
         "@org_golang_google_api//option",
         "@org_golang_google_grpc//:grpc",

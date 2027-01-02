@@ -5,9 +5,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/eventstoreaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 func ReaderConfig() string {

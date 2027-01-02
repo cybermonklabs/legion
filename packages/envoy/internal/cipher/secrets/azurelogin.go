@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/internal/oidc"
 )
 
 const DefaultAzureTokenFile = "/var/run/secrets/azure/tokens/azure-identity-token"

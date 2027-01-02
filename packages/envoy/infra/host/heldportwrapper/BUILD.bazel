@@ -6,7 +6,7 @@ go_library(
         "main.go",
         "main_other.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/host/heldportwrapper",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/host/heldportwrapper",
     visibility = ["//visibility:private"],
     deps = select({
         "@rules_go//go/platform:android": [
@@ -59,11 +59,11 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/infra/internal/heldport",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/bus/bustest",
+        "//internal/testkit/cmdtest",
         "//packages/envoy/internal/sockettest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
     ] + select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/procchildren",

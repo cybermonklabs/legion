@@ -11,12 +11,12 @@ go_library(
         "server.go",
         "session.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/mcpbridge",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/id",
+        "//packages/envoy/bus",
+        "//internal/contracts",
+        "//internal/id",
     ],
 )
 
@@ -46,7 +46,7 @@ go_test(
         }],
     })},  # keep
     deps = [
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/cmdtest",
+        "//internal/testkit/testwait",
     ],
 )

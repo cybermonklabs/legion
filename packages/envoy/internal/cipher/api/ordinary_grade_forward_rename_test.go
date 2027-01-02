@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade"
 )
 
 // A forward reads a repository by its scope's name only while GitHub still names the repository ID

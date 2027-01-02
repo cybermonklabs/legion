@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/groups/groupstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/podperson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 )
 
 type countedRoster struct {

@@ -6,7 +6,7 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/dispatchsettings"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchsettings"
 )
 
 func TestDispatchRerankerRequiresFederationAndCompleteInputs(t *testing.T) {

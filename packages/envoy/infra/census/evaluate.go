@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsversion.HubRule) *Reason {

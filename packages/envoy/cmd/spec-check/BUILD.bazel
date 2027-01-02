@@ -37,12 +37,12 @@ go_library(
         "sys_unix.go",
         "tree.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/spec-check",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/spec-check",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/specgraph",
-        "//packages/envoy/internal/runnerlog",
+        "//dispatch/internal/architecture/notes",
+        "//dispatch/internal/specgraph",
+        "//dispatch/internal/runnerlog",
     ] + select({
         "@rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",
@@ -120,7 +120,7 @@ go_test(
     ],  # keep
     data = [
         ":spec-check",  # keep
-        "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
+        "//dispatch/internal/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -137,10 +137,10 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/specgraph",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/cmdtest",
+        "//dispatch/internal/architecture/notes",
+        "//dispatch/internal/specgraph",
+        "//internal/testkit/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -219,7 +219,7 @@ filegroup(
     name = "files_testdata_all",
     srcs = glob(["testdata/**"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/specgraph:__pkg__",
+        "//dispatch/internal/specgraph:__pkg__",
     ],
 )
 

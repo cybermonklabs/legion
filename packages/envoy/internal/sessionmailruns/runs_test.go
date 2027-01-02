@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	runs "github.com/sjawhar/envoy/internal/sessionmailruns"
+	runs "github.com/cybermonklabs/legion/packages/envoy/internal/sessionmailruns"
 )
 
 func shared(t *testing.T) *runs.Runs {

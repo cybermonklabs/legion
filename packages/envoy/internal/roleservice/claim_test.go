@@ -3,8 +3,8 @@ package roleservice_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleservice/storetest"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // A key that stays until the next pass would give the role back to the suspended session if the leases are

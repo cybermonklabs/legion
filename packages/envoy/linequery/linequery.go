@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/docs/queries"
-	"github.com/sjawhar/envoy/internal/testtmp"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testtmp"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/docs/queries"
 )
 
 // Entry is one line or record that a program wrote to standard error, as the copy keeps it.

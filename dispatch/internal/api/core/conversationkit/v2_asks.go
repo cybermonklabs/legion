@@ -1,0 +1,18 @@
+package conversationkit
+
+import (
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/platform/routing"
+)
+
+var (
+	AskMarkAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: "mark", Scopes: routing.Scopes{model.ScopePerson},
+	}
+)
+
+const AskRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
+	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
+	"caller's mark on it."
+
+var V2AskList = routing.ListBounds{}

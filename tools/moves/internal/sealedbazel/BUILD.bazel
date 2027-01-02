@@ -5,7 +5,7 @@ load(":scratch_command_test.bzl", "scratch_command_file")
 go_library(
     name = "sealedbazel",
     srcs = ["sealedbazel.go"],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/sealedbazel",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/sealedbazel",
     visibility = ["//tools/moves:__subpackages__"],
 )
 

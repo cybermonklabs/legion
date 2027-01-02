@@ -3,7 +3,7 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
 )
 
 func siblingTesterTask(id, joined string) Task {

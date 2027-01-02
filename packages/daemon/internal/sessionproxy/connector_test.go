@@ -26,7 +26,7 @@ import (
 	"cloud.google.com/go/cloudsqlconn"
 	sqladmin "google.golang.org/api/sqladmin/v1beta4"
 
-	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 const (

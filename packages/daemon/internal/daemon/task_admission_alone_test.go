@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/taskgraph"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 // TestAnAdmissionSlotAloneStartsNoTaskAndNeitherDoesAStop reads the decision the daemon takes

@@ -44,8 +44,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/launcherwire"
 )
 
 var (

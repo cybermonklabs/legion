@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/send-maybe-stored-answers.json, testdata/stalled-session-read-answer.json, a file of testdata/client-exchanges or packages/contracts/fixtures/relay-too-large-notice.json, at this tree")

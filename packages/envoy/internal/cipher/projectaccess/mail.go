@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // MailAnswerWait is the most that LiveMailAccess waits for Dispatch's answer.

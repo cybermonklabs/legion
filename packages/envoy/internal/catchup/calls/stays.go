@@ -6,14 +6,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/chains"
-	"github.com/sjawhar/envoy/internal/catchup/copies"
-	"github.com/sjawhar/envoy/internal/catchup/forms"
-	"github.com/sjawhar/envoy/internal/catchup/lists"
-	"github.com/sjawhar/envoy/internal/catchup/mailrules"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/chains"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/copies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/forms"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/lists"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 type stayingMail struct {

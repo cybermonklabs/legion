@@ -12,12 +12,12 @@ ln -s "$scripts/database-skips-check.sh" "$scripts/pinned-jq" "$work/runfiles/_m
 # The real EXPECTED_SKIPS holds no line of the API package, so the allowed skip is this test's own
 # line, which the checker reads in place of the table (--expected-skips).
 allowed=TestAnAllowedSkip
-printf '["github.com/sjawhar/envoy/internal/dispatch/api", "%s", "is the allowed skip of this test"]\n' "$allowed" >"$work/expected-skips"
+printf '["github.com/cybermonklabs/legion/dispatch/internal/api", "%s", "is the allowed skip of this test"]\n' "$allowed" >"$work/expected-skips"
 printf '#!/usr/bin/env bash\nexec %q --expected-skips %q "$@"\n' "$scripts/database-skips.sh" "$work/expected-skips" \
   >"$work/runfiles/_main/packages/envoy/scripts/database-skips.sh"
 chmod +x "$work/runfiles/_main/packages/envoy/scripts/database-skips.sh"
 export TEST_SRCDIR=$work/runfiles TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs GO_TEST_WRAP_TESTV=1
-export TEST_TARGET=//packages/envoy/internal/dispatch/api:api_norace_test
+export TEST_TARGET=//dispatch/internal/api:api_norace_test
 unset GO_TEST_SHARD_TESTS GO_TEST_DECLARED_TESTS LEGION_GO_SHARD_FILTER REQUIRED_CASES
 
 expect() {
@@ -46,7 +46,7 @@ both='^(TestFirst|TestSecond)$'
 expect 'both ran' 0 'each of the 2 listed tests ran once' 'TestSecond TestFirst' -test.paniconexit0 -test.run "$both"
 expect 'both ran, one argument' 0 'each of the 2 listed tests ran once' 'TestFirst TestSecond' "-test.run=$both" -test.timeout 30s
 expect 'an allowed skip' 0 'each of the 2 listed tests ran once' "TestFirst $allowed:SKIP" -test.run "^(TestFirst|$allowed)\$"
-expect 'another skip' 1 'SKIP github.com/sjawhar/envoy/internal/dispatch/api TestSecond' 'TestFirst TestSecond:SKIP' -test.run "$both"
+expect 'another skip' 1 'SKIP github.com/cybermonklabs/legion/dispatch/internal/api TestSecond' 'TestFirst TestSecond:SKIP' -test.run "$both"
 expect 'one missing' 1 '< TestSecond' 'TestFirst' -test.run "$both"
 expect 'one unlisted' 1 '> TestThird' 'TestFirst TestSecond TestThird' -test.run "$both"
 expect 'one run twice' 1 '> TestSecond' 'TestFirst TestSecond TestSecond' -test.run "$both"

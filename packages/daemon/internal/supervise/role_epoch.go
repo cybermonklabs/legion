@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
 )
 
 // RuleSuperseded is the rule of a write that rests on an answer about an earlier holder of a role.

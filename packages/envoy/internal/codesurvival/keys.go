@@ -3,7 +3,7 @@ package codesurvival
 import (
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+	"github.com/cybermonklabs/legion/internal/contracts/keyshape"
 )
 
 var (

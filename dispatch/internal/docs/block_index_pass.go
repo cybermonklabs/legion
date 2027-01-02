@@ -1,0 +1,640 @@
+package docs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/platform/writequeue"
+	"github.com/cybermonklabs/legion/dispatch/internal/pmdoc"
+	"github.com/cybermonklabs/legion/dispatch/internal/refs"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/versions"
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
+)
+
+const (
+	// defaultBlockBatchSize is the most rows and links that an early batch of a pass writes. The last one
+	// also writes what no early batch may.
+	defaultBlockBatchSize = 2000
+	// defaultBlockPassRun is the time after which a run for one document lets the loop go on to the
+	// others.
+	defaultBlockPassRun = 30 * time.Second
+	// overtakenReadsBeforeLock is how many reads of a document a newer version may overtake, also after they
+	// gave some batches, before the pass reads it under the owner's lock, where no version can come in between.
+	overtakenReadsBeforeLock = 3
+	// defaultLockedReadBound is the time of that read, and lockedBatchTime what it and the batch
+	// after it are to take together.
+	defaultLockedReadBound = 2 * time.Second
+	lockedBatchTime        = 2500 * time.Millisecond
+	// blockPassStateIdle is when the state of a pass goes that no run came back to: no pass sees that
+	// a document was retired, or that another process finished its index.
+	blockPassStateIdle = time.Hour
+)
+
+// errPassUnfinished says that a run for one document ended before its pass did. The batches that it
+// committed stand, and the next run goes on from them.
+var errPassUnfinished = errors.New("the block index pass of the document is not finished")
+
+var errLockedReadOver = errors.New("the read of the document under its owner's lock reached its bound")
+
+// passText is how the text that a pass read stands to the text of the version it indexes.
+type passText int
+
+const (
+	textSame passText = iota
+	// textStored is the document of the version itself, read from the stored edits.
+	textStored
+	// textAhead is a later text, which no version holds yet.
+	textAhead
+	// textOlder is the document of a version that an older build wrote in another way, so the two texts
+	// differ although no edit changed the document since.
+	textOlder
+	// textUnreadable is a document this build cannot read, or one with no stored edits: its version
+	// is indexed with no blocks.
+	textUnreadable
+)
+
+// preparedPass is what a pass over a document's newest version reads and renders before it takes
+// the owner's lock.
+type preparedPass struct {
+	artifactID string
+	version    int
+	versionAt  time.Time
+	issueKey   *string
+	eventID    int64
+	text       passText
+	// cursor is the place of the version in the stored edits.
+	cursor int64
+	// read is where the stored document stood before the page was read.
+	read     DocumentStamp
+	markdown string
+	blocks   []pmdoc.BlockOffset
+	tree     *pmdoc.Node
+	ages     *refs.TextAges
+}
+
+type batchOutcome int
+
+const (
+	// batchWritten: an early batch stands, and more follow.
+	batchWritten batchOutcome = iota
+	// batchLast: the rest of the pass is written, and the version is indexed.
+	batchLast
+	// batchOvertaken: the read is of no use any more, so the pass reads the document again.
+	batchOvertaken
+	// batchLiveAhead: the page is ahead of its newest version, and a settlement will write the next.
+	batchLiveAhead
+	// batchStaysOwed: what the pass read is not the document of the newest version, and a later pass
+	// reads it again.
+	batchStaysOwed
+	// batchGone: no index of the document is owed.
+	batchGone
+	// batchSettled: the row that asked for the index is gone from its queue.
+	batchSettled
+)
+
+type batchResult struct {
+	outcome batchOutcome
+	// overtaken says that a version newer than the one the pass read stands.
+	overtaken bool
+	writes    int
+	event     model.Event // to publish after the commit; its ID is 0 where the batch needs none
+	// owedSince is since when the index was owed, for the last batch of a document that a version left
+	// unindexed, or of a large one.
+	owedSince time.Time
+	large     bool
+}
+
+func (r batchResult) wrote() bool { return r.outcome == batchWritten || r.outcome == batchLast }
+
+// blockPasses keeps, by document, what a pass carries from one run to the next. The block-index loop
+// and the forms loop share it, also for one document at once.
+type blockPasses struct {
+	mu        sync.Mutex
+	documents map[string]blockPassState
+}
+
+type blockPassState struct {
+	overtaken int
+	batches   int
+	ages      refs.TextAges
+	used      time.Time
+}
+
+func (p *blockPasses) update(artifactID string, change func(*blockPassState)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	for id, state := range p.documents {
+		if now.Sub(state.used) > blockPassStateIdle {
+			delete(p.documents, id)
+		}
+	}
+	state := p.documents[artifactID]
+	change(&state)
+	state.used = now
+	if p.documents == nil {
+		p.documents = map[string]blockPassState{}
+	}
+	p.documents[artifactID] = state
+}
+
+func (p *blockPasses) of(artifactID string) blockPassState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.documents[artifactID]
+}
+
+func (p *blockPasses) forget(artifactID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.documents, artifactID)
+}
+
+func (s *blockPassState) keepAges(ages *refs.TextAges) {
+	if ages != nil && (ages.Schema != s.ages.Schema ||
+		ages.Before > s.ages.Before || ages.Before == s.ages.Before && ages.Version > s.ages.Version) {
+		s.ages = *ages
+	}
+}
+
+// indexOwedDocument runs the pass of one document whose block index is owed. The pass commits in
+// batches, each in a transaction of its own that takes the owner's lock, and what stands is where
+// the next run goes on. settle is the queue row that asks for the index, and the last batch ends it.
+// It answers errPassUnfinished where its time ended with work left.
+func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
+	return s.runBlockPass(ctx, document, settle, s.blockPassRun)
+}
+
+func (s *Service) runBlockPass(ctx context.Context, document owedDocument, settle *refs.Owed, limit time.Duration) (indexed, liveAhead bool, err error) {
+	// The loops mark their context. The pass marks it too, so that the pool refuses a second connection also in
+	// a test that calls the pass by itself.
+	ctx = poolguard.WithTransactionTracking(ctx)
+	if document.version == 0 {
+		return false, false, nil
+	}
+	started := time.Now()
+	for {
+		result, err := s.passOverOneRead(ctx, document.id, settle, func() bool { return time.Since(started) >= limit })
+		if err != nil {
+			return false, false, err
+		}
+		switch result.outcome {
+		case batchOvertaken:
+			if time.Since(started) >= limit {
+				return false, false, errPassUnfinished
+			}
+		case batchLast:
+			return true, false, nil
+		case batchLiveAhead:
+			return false, true, nil
+		default:
+			return false, false, nil
+		}
+	}
+}
+
+// passOverOneRead reads the document once and writes batches of it until none is left, or until the
+// read is of no use, and answers what ended them. The read and its batches are of one block schema: a
+// batch of two would hold texts that no renderer writes together. So an install that comes between them
+// ends the pass, what stands is kept, and the document stays owed.
+func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle *refs.Owed, over func() bool) (batchResult, error) {
+	result, err := underIndexSchema(ctx, func(ctx context.Context) (batchResult, error) {
+		return s.batchesOfOneRead(ctx, artifactID, settle, over)
+	})
+	// After a batch stands, the refusal of a later one comes back as the schema check gave it.
+	if errors.Is(err, errIndexSchemaOvertaken) || IsTransactionSchemaChanged(err) {
+		s.log().Info("dispatch: an install of a block schema overtook the block index of a document; it stays owed for a later pass",
+			"artifact", artifactID)
+		return batchResult{outcome: batchStaysOwed}, nil
+	}
+	return result, err
+}
+
+func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settle *refs.Owed, over func() bool) (batchResult, error) {
+	state := s.blockPasses.of(artifactID)
+	var pass preparedPass
+	var result batchResult
+	var err error
+	if state.overtaken < overtakenReadsBeforeLock {
+		var found bool
+		pass, found, err = s.preparePass(ctx, s.store.Pool, artifactID, state.ages)
+		if err != nil || !found {
+			return batchResult{outcome: batchGone}, err
+		}
+		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(pass.ages) })
+		result, err = s.commitBlockBatch(ctx, artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error) {
+			return s.writeBlockBatch(ctx, tx, owner, &pass, s.blockBatchSize, s.blockBatchSize, settle)
+		})
+	} else {
+		pass, result, err = s.batchFromLockedRead(ctx, artifactID, settle, state.ages)
+	}
+	counted := false
+	for {
+		if err != nil {
+			return batchResult{}, err
+		}
+		if (result.overtaken || result.outcome == batchOvertaken) && !counted {
+			counted = true
+			s.blockPasses.update(artifactID, func(state *blockPassState) { state.overtaken++ })
+		}
+		if result.outcome == batchGone {
+			s.blockPasses.forget(artifactID)
+		}
+		if result.outcome != batchWritten {
+			return result, nil
+		}
+		if over() {
+			return batchResult{}, errPassUnfinished
+		}
+		result, err = s.commitBlockBatch(ctx, artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error) {
+			return s.writeBlockBatch(ctx, tx, owner, &pass, s.blockBatchSize, s.blockBatchSize, settle)
+		})
+	}
+}
+
+// batchFromLockedRead prepares the pass under the owner's lock and writes its next batch there. The
+// read has a bound of its own, and the batch the share of its size that the read left.
+func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, settle *refs.Owed, ages refs.TextAges) (pass preparedPass, result batchResult, err error) {
+	result, err = s.commitBlockBatch(ctx, artifactID, func(queued context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error) {
+		began := time.Now()
+		// The document is read through the rooms' own connections, outside the transaction.
+		read, stop := context.WithTimeout(WithoutRecoveryWait(ctx), s.lockedReadBound)
+		defer stop()
+		var found bool
+		pass, found, err = s.preparePass(read, tx, artifactID, ages)
+		switch {
+		case err != nil && read.Err() != nil && ctx.Err() == nil:
+			return batchResult{}, errLockedReadOver
+		case err != nil || !found:
+			return batchResult{outcome: batchGone}, err
+		}
+		return s.writeBlockBatch(queued, tx, owner, &pass, s.blockBatchSize, lockedBatchShare(s.blockBatchSize, time.Since(began)), settle)
+	})
+	// The count starts again after an error too: what fails under the lock can succeed without it.
+	s.blockPasses.update(artifactID, func(state *blockPassState) {
+		state.overtaken = 0
+		state.keepAges(pass.ages)
+	})
+	if errors.Is(err, errLockedReadOver) {
+		s.log().Warn("dispatch: block index could not read the document in time under its owner's lock; a later pass goes on from what stands",
+			"artifact", artifactID, "bound", s.lockedReadBound)
+		return pass, batchResult{}, errPassUnfinished
+	}
+	return pass, result, err
+}
+
+// lockedBatchShare is the most that a batch writes after a read under the lock that took read.
+func lockedBatchShare(size int, read time.Duration) int {
+	left := max(lockedBatchTime-read, 0)
+	return max(int(int64(size)*int64(left)/int64(lockedBatchTime)), size/4, 1)
+}
+
+// commitBlockBatch runs write in a transaction that holds the lock of the document's owner, and
+// commits what it wrote.
+func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write func(ctx context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error)) (batchResult, error) {
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
+	if err != nil {
+		return batchResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	tx = FenceTransactionSchema(ctx, tx)
+	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
+	owner, _, err := lockArtifactOwner(queued, tx, artifactID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return batchResult{outcome: batchGone}, nil
+	case err != nil:
+		return batchResult{}, err
+	case owner.Retired:
+		return batchResult{outcome: batchGone}, nil
+	}
+	result, err := write(queued, tx, owner)
+	result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
+	if err != nil || !result.wrote() {
+		return result, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return batchResult{}, err
+	}
+	if result.event.ID != 0 {
+		s.events.Publish(result.event)
+	}
+	if !result.owedSince.IsZero() {
+		s.blockIndexMetered.observeOwed(result.owedSince)
+	}
+	if result.large {
+		s.log().Info("dispatch: block index ended the pass of a large document", "artifact", artifactID,
+			"batches", s.blockPasses.of(artifactID).batches+1, "writes", result.writes,
+			"owed_since", result.owedSince, "owed_seconds", time.Since(result.owedSince).Seconds())
+	}
+	if result.outcome == batchLast {
+		s.blockPasses.forget(artifactID)
+	} else {
+		s.blockPasses.update(artifactID, func(state *blockPassState) { state.batches++ })
+	}
+	return s.blockIndexSeams.afterBatch(artifactID, result)
+}
+
+// writeBlockBatch writes the next batch of pass in tx, which holds the owner's lock: at most most
+// rows and links, of a full size of size. It checks there what the pass read before the lock. The
+// caller commits, and then publishes the event of the result.
+func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifactOwner, pass *preparedPass, size, most int, settle *refs.Owed) (batchResult, error) {
+	artifactID := pass.artifactID
+	// The owner's lock, then this row, is the order of every writer under the fence.
+	if err := lockSettlementFence(ctx, tx, artifactID); err != nil {
+		return batchResult{}, err
+	}
+	var newest int
+	var unindexed, owed bool
+	var markedAt *time.Time
+	var since time.Time
+	err := tx.QueryRow(ctx, `
+		select v.number, b.version is null, `+owedBlockIndexCondition+`,
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
+		       `+blockIndexOwedSince+`
+		from document_block_versions b
+		join lateral (
+			select latest.number from artifact_versions latest
+			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
+			order by latest.number desc limit 1
+		) v on true
+		where b.artifact_id = $1
+	`, artifactID, s.markingRule).Scan(&newest, &unindexed, &owed, &markedAt, &since)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return batchResult{outcome: batchGone}, nil
+	case err != nil:
+		return batchResult{}, fmt.Errorf("re-read the block index owed by %s: %w", artifactID, err)
+	case !owed:
+		return batchResult{outcome: batchGone}, nil
+	}
+	result := batchResult{overtaken: newest != pass.version}
+	if pass.text == textUnreadable {
+		// A rebuild writes no version, so only the stamp shows that the document can be read now.
+		if replaced, err := documentReplaced(ctx, tx, artifactID, pass.read); err != nil || replaced {
+			result.outcome = batchStaysOwed
+			return result, err
+		}
+	}
+	ahead := pass.text == textAhead
+	if pass.text == textOlder {
+		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, pass.cursor)
+		if err != nil {
+			return batchResult{}, err
+		}
+		// The settlement that a mark asks for writes the version again, in the words of this build.
+		ahead = changed || result.overtaken || markedAt != nil && !owner.Removed
+	}
+	switch {
+	case result.overtaken && ahead:
+		result.outcome = batchOvertaken
+		return result, nil
+	case result.overtaken:
+	case ahead && markedAt != nil && !owner.Removed:
+		s.log().Info("dispatch: block index waits for the first pause in the document's edits",
+			"artifact", artifactID, "version", pass.version, "owed_since", since)
+		result.outcome = batchLiveAhead
+		return result, nil
+	case ahead:
+		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+			"artifact", artifactID, "version", pass.version, "owed_since", since)
+		result.outcome = batchStaysOwed
+		return result, nil
+	}
+	if settle != nil {
+		if owes, err := refs.StillOwed(ctx, tx, *settle); err != nil || !owes {
+			result.outcome = batchSettled
+			return result, err
+		}
+	}
+	publicationSeq := graphstore.LatestEvent
+	rendered := pass.rendered(&publicationSeq)
+	planned, err := s.versionBlocks(ctx, tx, rendered)
+	if err != nil {
+		return batchResult{}, err
+	}
+	indexing, due, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{Size: size, Most: most, Newest: newest})
+	switch {
+	case errors.Is(err, refs.ErrTextAgesMoved):
+		result.outcome = batchOvertaken
+		return result, nil
+	case err != nil:
+		return batchResult{}, err
+	case due:
+		result.writes = indexing.Writes()
+		result.event, err = s.writeEarlyBatch(ctx, tx, pass, indexing)
+		return result, err
+	case result.overtaken:
+		result.outcome = batchOvertaken
+		return result, nil
+	}
+	result.large = len(pass.blocks) > defaultBlockBatchSize
+	if unindexed || result.large {
+		result.owedSince = since
+	}
+	rendered.planned = &planned
+	result.outcome = batchLast
+	result.event, result.writes, err = s.indexPreparedPass(ctx, tx, pass, rendered, unindexed)
+	if errors.Is(err, refs.ErrTextAgesMoved) {
+		return batchResult{outcome: batchOvertaken}, nil
+	}
+	return result, err
+}
+
+func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, bool, error) {
+	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
+	if err != nil {
+		return refs.BlockIndexing{}, false, err
+	}
+	// The last batch plans against the same read.
+	recordBlockIndex(ctx, tx, version.ArtifactID, index)
+	now, err := transactionNow(ctx, tx)
+	if err != nil {
+		return refs.BlockIndexing{}, false, err
+	}
+	indexing, due, err := refs.PlanBlockBatch(ctx, tx, versions.HeadForm, index, rule, now, version, batch)
+	if err != nil || !due {
+		return refs.BlockIndexing{}, false, err
+	}
+	return indexing, true, indexing.KeepRespelled(ctx, tx)
+}
+
+// writeEarlyBatch writes a part of the version's blocks and links. The references of the document
+// and the version's row of the index wait for the last batch.
+func (s *Service) writeEarlyBatch(ctx context.Context, tx pgx.Tx, pass *preparedPass, indexing refs.BlockIndexing) (model.Event, error) {
+	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.Queue(b)
+		return nil
+	}); err != nil {
+		return model.Event{}, err
+	}
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		if err := ledger.writes.Send(ctx); err != nil {
+			return model.Event{}, err
+		}
+	}
+	var stamp writequeue.Step
+	if indexing.Unpositioned() {
+		stamp = func(b *store.WriteBatch) error {
+			indexing.QueueStampPlanned(b)
+			return nil
+		}
+	}
+	return s.statePass(ctx, tx, pass, indexing.Stated(), stamp, false)
+}
+
+func (p *preparedPass) rendered(publicationSeq *int64) renderedVersion {
+	return renderedVersion{
+		artifactID: p.artifactID, number: p.version, at: p.versionAt,
+		markdown: p.markdown, blocks: p.blocks, tree: p.tree,
+		publicationSeq: publicationSeq, ages: p.ages,
+	}
+}
+
+// blockIndexOwedSince is since when the index of the document that b names is owed: the time of the
+// first version that no pass indexed, or of the mark where a pass indexed them all.
+var blockIndexOwedSince = `coalesce(
+			(select min(waiting.created_at) from artifact_versions waiting
+			 where waiting.artifact_id = b.artifact_id and ` + versions.IsDocument("waiting") + `
+			   and waiting.number > coalesce((select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id), 0)),
+			b.store_owed_at, now())`
+
+var indexedVersionRead = `
+	select v.number, ` + versions.TextOf("v") + `, v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0),
+	       ` + versions.SchemaDigestOf("v") + `, v.doc_update_version, v.created_at, a.issue_key,
+	       exists (` + firstEditPastVersionSQL + `)
+	from artifact_versions v join artifacts a on a.id = v.artifact_id
+	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
+	order by v.number desc limit 1
+`
+
+// versionRendering is the stored text of a version, as a pass compares the text it read with it.
+type versionRendering struct {
+	markdown string
+	stamp    *int
+	declared int
+	digest   string
+}
+
+func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
+	return holdsRenderingUnder(schema, v.markdown, v.stamp, v.declared, v.digest, rendering)
+}
+
+// preparePass reads the number of the newest version before the document, so that an edit between
+// the two reads can only make the text newer than the version, which the check of the number under
+// the lock finds. It answers false for a document with no version.
+//
+// Where no stored edit after the version changed the text, the open page holds the version, and it is
+// often in memory. Else the stored edits up to the version's end give its document while somebody
+// types on.
+func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifactID string, earlier refs.TextAges) (pass preparedPass, found bool, err error) {
+	pass.artifactID = artifactID
+	var stored versionRendering
+	var changed bool
+	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.markdown, &stored.stamp, &stored.declared, &stored.digest,
+		&pass.cursor, &pass.versionAt, &pass.issueKey, &changed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return preparedPass{}, false, nil
+	case err != nil:
+		return preparedPass{}, false, fmt.Errorf("read the newest version of %s for its block index: %w", artifactID, err)
+	}
+	if !changed {
+		if err := s.readPage(ctx, q, &pass, stored); err != nil {
+			return preparedPass{}, false, err
+		}
+	}
+	if changed || pass.text == textAhead {
+		fromEdits, err := s.readStoredEdits(ctx, q, &pass)
+		if err == nil && !fromEdits && changed {
+			err = s.readPage(ctx, q, &pass, stored)
+		}
+		if err != nil {
+			return preparedPass{}, false, err
+		}
+	}
+	if pass.text == textAhead {
+		return pass, true, nil
+	}
+	if pass.eventID, err = versionEventID(ctx, q, pass.issueKey, artifactID, pass.version); err != nil {
+		return preparedPass{}, false, err
+	}
+	pass.tree = versionTree(s.logger, artifactID, pass.markdown, pass.blocks, nil)
+	before, err := refs.LatestIndexedBelow(ctx, q, artifactID, pass.version)
+	if err != nil {
+		return preparedPass{}, false, err
+	}
+	ages, err := refs.ReadTextAges(ctx, q, versions.HeadForm, artifactID, before, pass.version, earlier)
+	if err != nil {
+		return preparedPass{}, false, err
+	}
+	pass.ages = &ages
+	return pass, true, nil
+}
+
+// readPage takes the document as the open page or its stored edits hold it now.
+func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+	schema := pmdoc.ServedSchema()
+	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
+	pass.read = read
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
+		s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
+			"artifact", pass.artifactID, "error", LoggedError(err))
+		pass.text = textUnreadable
+	case err != nil:
+		return err
+	case !hasState:
+		pass.text = textUnreadable
+	case stored.holds(schema, rendered.markdown):
+		pass.text = textSame
+	case olderRendering(stored, pass.cursor, rendered.loaded):
+		pass.text = textOlder
+	default:
+		pass.text = textAhead
+	}
+	pass.markdown, pass.blocks = rendered.markdown, rendered.offsets
+	if pass.text == textUnreadable {
+		pass.markdown, pass.blocks = stored.markdown, nil
+	}
+	return nil
+}
+
+// olderRendering says that an older build wrote the text of the version whose place in the stored edits is cursor,
+// and that the document was read from those edits at that place or a later one. Only the owner's lock shows whether
+// an edit changed it since.
+func olderRendering(stored versionRendering, cursor int64, loaded DocumentStamp) bool {
+	if stored.stamp != nil && *stored.stamp >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
+		return false
+	}
+	_, err := versions.Stored{Text: stored.markdown, RendererVersion: stored.stamp, SchemaVersion: stored.declared}.Tree()
+	return err == nil
+}
+
+// readStoredEdits takes the document of the newest version from the stored edits, with the number
+// that this version has by then, and answers false where they do not give it any more.
+func (s *Service) readStoredEdits(ctx context.Context, q store.Queryer, pass *preparedPass) (bool, error) {
+	document, found, err := s.readVersionDocument(ctx, pass.artifactID)
+	if err != nil || !found {
+		return false, err
+	}
+	if document.version != pass.version {
+		pass.version = document.version
+		if err := q.QueryRow(ctx, `select created_at from artifact_versions where artifact_id = $1 and number = $2`,
+			pass.artifactID, pass.version).Scan(&pass.versionAt); err != nil {
+			return false, fmt.Errorf("read the time of version %d of %s: %w", pass.version, pass.artifactID, err)
+		}
+	}
+	pass.text, pass.markdown, pass.blocks = textStored, document.markdown, document.blocks
+	return true, nil
+}

@@ -6,7 +6,7 @@ go_library(
         "looks.go",
         "sessionlist.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/sessionlist",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/logindb",
@@ -30,7 +30,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

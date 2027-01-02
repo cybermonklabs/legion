@@ -13,7 +13,7 @@ import (
 
 	nats "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
 )
 
 type (

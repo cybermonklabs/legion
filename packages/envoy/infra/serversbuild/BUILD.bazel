@@ -26,9 +26,9 @@ go_test(
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/internal/accountgatetest",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/cmdtest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/natscensus",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",

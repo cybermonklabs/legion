@@ -6,11 +6,11 @@ go_library(
         "ghrename.go",
         "publisher.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/ghrename",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/ghrename",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/logging",
+        "//internal/contracts",
+        "//internal/logging",
     ],
 )
 
@@ -27,13 +27,13 @@ go_test(
     tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/id",
-        "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//packages/envoy/bus",
+        "//internal/contracts",
+        "//internal/id",
+        "//internal/logging",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/webhook",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

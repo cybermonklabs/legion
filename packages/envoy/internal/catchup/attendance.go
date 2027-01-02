@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // AttendsFor is how long a replica attends without a break before it writes the service's own record: until

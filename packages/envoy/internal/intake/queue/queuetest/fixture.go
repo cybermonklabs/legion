@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"cloud.google.com/go/pubsub/v2/pstest"
-	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue"
 )
 
 // Hook intercepts a request before the server acts. The operation is its API

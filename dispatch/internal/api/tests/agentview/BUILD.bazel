@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "agentview_test",
+    size = "small",
+    srcs = ["rights_test.go"],
+    race = "on",
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/agentstream",
+        "//dispatch/internal/api/apitest",
+        "//dispatch/internal/api/apitest/testserver",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testwait",
+    ],
+)

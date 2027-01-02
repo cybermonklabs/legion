@@ -9,9 +9,9 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/credentialform"
-	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
+	"github.com/cybermonklabs/legion/internal/credentialform"
+	"github.com/cybermonklabs/legion/internal/credentialform/credentialformtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
 )
 
 func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {

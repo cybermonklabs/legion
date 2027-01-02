@@ -7,10 +7,10 @@ go_library(
         "mail.go",
         "output.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/sessionmail",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/sessionmail",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/id",
+        "//internal/id",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",

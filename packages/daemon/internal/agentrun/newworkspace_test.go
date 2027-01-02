@@ -9,8 +9,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 // onANewDisk is an agent that worked before its disk was lost. Its conversation goes on, and its journal is gone.

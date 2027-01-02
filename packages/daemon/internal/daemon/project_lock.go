@@ -8,10 +8,10 @@ import (
 	"os"
 	"time"
 
-	legionclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	legionclock "github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const (

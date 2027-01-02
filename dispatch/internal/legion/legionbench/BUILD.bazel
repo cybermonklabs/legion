@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legionbench",
+    srcs = [
+        "delivery.go",
+        "infra.go",
+        "legionbench.go",
+        "standin.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/legion/legionbench",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/delivery/linearhistory",
+        "//dispatch/internal/events",
+        "//dispatch/internal/legion",
+        "//dispatch/internal/legion/legionseed",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "//dispatch/internal/textversions",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "legionbench_test",
+    srcs = ["load_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/legion/legionbench/legionbench_test.tsv",
+    data = [
+        "//dispatch/internal/store:files_migrations_any",  # keep
+    ],
+    embed = [":legionbench"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/explaintest",
+    ],
+)

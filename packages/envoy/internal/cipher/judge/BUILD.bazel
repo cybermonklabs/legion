@@ -8,7 +8,7 @@ go_library(
         "model.go",
         "spec.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/judge",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/judge",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
@@ -62,7 +62,7 @@ go_test(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/roundtrip",
     ],
 )
@@ -73,5 +73,5 @@ exports_files(
         "testdata/dispatch-answers.json",
         "testdata/spec-and-ask-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
+    visibility = ["//dispatch/internal/api/tests/writes:__pkg__"],
 )

@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/internal/pgmigrate"
 )
 
 // withdrawn78 is the identity a database that legion-envoy-v65.8.0 through v67.4.1 migrated

@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "azurefoundry",
+    srcs = [
+        "poster.go",
+        "tokens_testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/azurefoundry",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/redact",
+        "//internal/redirects",
+    ],
+)
+
+go_test(
+    name = "azurefoundry_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["poster_test.go"],
+    embed = [":azurefoundry"],
+    deps = [
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
+    ],
+)

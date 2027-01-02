@@ -3,7 +3,7 @@ package api
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // 20261231051937 claims-exhausted: a claim whose retry budget ran out now ends in a state of its

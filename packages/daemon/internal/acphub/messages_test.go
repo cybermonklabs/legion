@@ -10,8 +10,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/acphub"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/acphub"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 const ana, ben = "person:ana@example.com", "person:ben@example.com"

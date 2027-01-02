@@ -6,7 +6,7 @@
 // internal code.
 package cipherwire
 
-import "github.com/sjawhar/envoy/internal/cipher/wire"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 
 // RelayedDeadline is internal/cipher/wire.RelayedDeadline: how long the broker lets the two routes
 // Dispatch's server relays work (GET /v1/pending and POST /v1/grants/{id}/revoke-by-approver),

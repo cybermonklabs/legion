@@ -9,9 +9,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/topology"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 const trialRouteSecret = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/nats-route-Ab12Cd"

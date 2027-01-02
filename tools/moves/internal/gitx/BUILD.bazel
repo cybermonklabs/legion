@@ -8,7 +8,7 @@ go_library(
         "patch.go",
         "patch_merge.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/gitx",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/gitx",
     visibility = ["//tools/moves:__subpackages__"],
     deps = ["//tools/moves/internal/refuse"],
 )

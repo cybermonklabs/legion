@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/go-jose/go-jose/v4"
 	jjson "github.com/go-jose/go-jose/v4/json"
-	"github.com/sjawhar/envoy/clock"
 )
 
 const (

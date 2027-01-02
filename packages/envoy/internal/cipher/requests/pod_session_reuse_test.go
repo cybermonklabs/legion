@@ -5,11 +5,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/oidc"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/groups/groupstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/podperson"
 )
 
 // TestTheRolePodASessionMovedIntoGetsTheGrantItsPersonApprovedOnTheBox: a person's box session

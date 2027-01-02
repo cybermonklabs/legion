@@ -6,8 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/machine"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/machine"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // RecordWriter is the machine.RecordWriter a machine.Service writes each machine login's record

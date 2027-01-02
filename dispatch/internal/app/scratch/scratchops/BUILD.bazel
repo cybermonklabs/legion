@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "scratchops",
+    srcs = [
+        "answers.go",
+        "past.go",
+        "requests.go",
+        "scratchops.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/app/scratch/scratchops",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/platform/absent",
+        "//dispatch/internal/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

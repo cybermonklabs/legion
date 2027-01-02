@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "processhub",
+    srcs = ["processhub.go"],
+    importpath = "github.com/cybermonklabs/legion/internal/testkit/testnats/processhub",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/testkit/cmdtest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "processhub_test",
+    size = "small",
+    srcs = ["processhub_test.go"],
+    data = [
+        "//bazel/tools:nats_server_2_15_4",
+        "//internal/testkit/testnats/cmd/calloutd",
+    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+            }],
+            "command": "nats-server",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //internal/testkit/testnats/cmd/calloutd)",
+            }],
+            "command": "calloutd",
+        },
+    ])},  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        ":processhub",
+        "//internal/testkit/cmdtest",
+        "//internal/testkit/testnats",
+        "@com_github_stretchr_testify//require",
+    ],
+)

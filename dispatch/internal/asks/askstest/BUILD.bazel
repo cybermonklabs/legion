@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "askstest",
+    srcs = ["askstest.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/asks/askstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "askstest_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "settle_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":askstest",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/facts",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 )
 
 const (

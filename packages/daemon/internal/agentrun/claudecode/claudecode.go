@@ -19,13 +19,13 @@ import (
 	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
-	"github.com/sjawhar/legion/daemon/internal/claudebridge"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/rows"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudebridge"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 	"golang.org/x/sys/unix"
 )
 

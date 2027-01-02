@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "processestest",
+    srcs = ["processestest.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/processes/processestest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//dispatch/internal/store"],
+)

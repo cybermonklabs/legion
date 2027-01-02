@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // One acquisition keeps its first qualifying read across later holder, unbound and missing

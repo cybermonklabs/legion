@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 var sessionKinds = []string{"session", "replaced", "list", "look"}

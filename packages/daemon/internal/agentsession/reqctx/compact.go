@@ -11,12 +11,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
-	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/filetool"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/modelcall"
+	core "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
 )
 
 // Checkpoint is the checkpoint event a compaction by method writes: the window items that cover the

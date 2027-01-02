@@ -2,7 +2,7 @@
 
 package session
 
-import "github.com/sjawhar/envoy/internal/kvwatch"
+import "github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 
 // BeforeMoveHeard, when not nil, is offered each record the session cache's watcher delivers, by
 // the session it is keyed by, before the cache applies it. It answers true when it takes the

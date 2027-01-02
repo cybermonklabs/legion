@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // TestGraphQLBlockStringsAreReadOnce: a block string ("""…""") is one string token, its \"""

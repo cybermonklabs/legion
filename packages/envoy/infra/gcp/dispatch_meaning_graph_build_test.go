@@ -6,7 +6,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 // Unset, the meaning graph build's three inputs leave existing pods unchanged, and the server

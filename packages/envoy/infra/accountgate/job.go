@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
 )
 
 // JobName is the name of the comparison's Job. A deploy removes one of an earlier deploy first.

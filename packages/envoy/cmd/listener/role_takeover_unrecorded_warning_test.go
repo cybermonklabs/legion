@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 //nolint:paralleltest // it writes entries of the package variable takeoverUnrecordedWarnings (warnTakeoverUnrecorded, roles role-warned and role-other) and asserts on the warnings they let through.

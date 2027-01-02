@@ -6,7 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
 )
 
 func TestSessionEvidenceNeedsAnExactSessionIdentity(t *testing.T) {

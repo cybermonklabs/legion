@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/procgroup"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/procgroup"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 const readerFixtures = "leanreader/testdata"

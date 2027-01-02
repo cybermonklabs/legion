@@ -7,7 +7,7 @@ go_library(
         "start.go",
         "start_left.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/taskgraph",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/core/taskgraph",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

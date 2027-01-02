@@ -7,10 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/podperson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 func (m *Machine) requesterForNames(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts, set *policy.Set, names []string) (policy.Requester, error) {

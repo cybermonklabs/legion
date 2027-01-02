@@ -10,7 +10,7 @@
 +
 +	"github.com/nats-io/nats-server/v2/server"
  
- 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/cybermonklabs/legion/packages/envoy/bus"
  )
 @@ -51,7 +53,7 @@
  // nats-server applies (bus.SubjectsOverlap): the one overlap rule of the grants, their census and

@@ -6,7 +6,7 @@ go_library(
         "pacer.go",
         "wakepace.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/wakepace",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/wakepace",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

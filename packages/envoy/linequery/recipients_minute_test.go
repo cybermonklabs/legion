@@ -3,7 +3,7 @@ package linequery_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/linequery"
+	"github.com/cybermonklabs/legion/packages/envoy/linequery"
 )
 
 // TestRecipientsAcrossMinutes runs recipients.sql over consumer-list reads of two minutes, one read

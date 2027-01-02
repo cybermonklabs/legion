@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/topicmatch"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/topicmatch"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 )
 
 type ghRelayEventScript struct {

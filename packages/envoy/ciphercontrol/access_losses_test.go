@@ -8,9 +8,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
-	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphercontrol"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestOnlyTheLossesOutlastTheCallTimeout(t *testing.T) {

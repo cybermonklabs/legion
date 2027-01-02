@@ -6,14 +6,14 @@ go_library(
         "hold.go",
         "verdict.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/hold",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/metrics",
+        "//internal/metrics",
     ],
 )
 
@@ -37,9 +37,9 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/logtest",
+        "//internal/metrics",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
     ],
 )

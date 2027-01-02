@@ -6,7 +6,7 @@ go_library(
         "authconf.go",
         "staticcensus.go",
     ],
-    importpath = "github.com/sjawhar/envoy/staticcensus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/staticcensus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/natscred",
@@ -24,7 +24,7 @@ go_test(
     deadline = 60,  # keep
     deps = [
         ":staticcensus",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nkeys//:nkeys",

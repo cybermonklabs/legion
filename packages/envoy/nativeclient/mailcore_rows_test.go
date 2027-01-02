@@ -3,7 +3,7 @@ package nativeclient
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func TestMailCore_GP10_ALossThatTheRecordsNameAnewIsToldOnce(t *testing.T) {

@@ -80,11 +80,11 @@ filegroup(
 
 _TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
     "//packages/contracts:reads_envoy_client",
-    "//packages/envoy/internal/bus:reads_envoy_client",
+    "//packages/envoy/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
-    "//packages/envoy/internal/dispatch/api:reads_envoy_client",
-    "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
-    "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
+    "//dispatch/internal/api:reads_envoy_client",
+    "//dispatch/internal/asof:testdata/absent-fields.json",
+    "//dispatch/internal/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/natscred:testdata/refusals.json",
     "//scripts/e2e/lib:dispatch-log-line.ts",
 ]

@@ -9,7 +9,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
 )
 
 var stagedFrom = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)

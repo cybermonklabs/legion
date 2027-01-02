@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
 )
 
 const statesWriterApp int64 = 5341240

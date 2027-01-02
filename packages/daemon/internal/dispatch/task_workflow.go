@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 type TaskLaunchExecutionClient interface {

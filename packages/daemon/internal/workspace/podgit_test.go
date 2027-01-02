@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 )
 
 func podGitWrapper(t *testing.T, git string) string {

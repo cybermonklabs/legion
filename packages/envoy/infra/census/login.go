@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/strictjson"
-	"github.com/sjawhar/envoy/natslevel"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 const (

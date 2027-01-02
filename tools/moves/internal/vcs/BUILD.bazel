@@ -8,7 +8,7 @@ go_library(
         "jj.go",
         "vcs.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/vcs",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/vcs",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

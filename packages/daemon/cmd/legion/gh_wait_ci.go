@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 const ghWaitReplyGrace = 2 * time.Second

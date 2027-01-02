@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "awssdk",
     srcs = ["awssdk.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/awssdk",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/awssdk",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
@@ -19,7 +19,7 @@ go_test(
     srcs = ["awssdk_test.go"],
     deps = [
         ":awssdk",
-        "//packages/envoy/internal/logtest",
+        "//internal/testkit/logtest",
         "@com_github_aws_smithy_go//logging",
     ],
 )

@@ -17,12 +17,12 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its

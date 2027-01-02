@@ -10,7 +10,7 @@ go_library(
         "stacks.go",
         "watch.go",
     ],
-    importpath = "github.com/sjawhar/envoy/testwait",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testwait",
     visibility = ["//visibility:public"],
 )
 

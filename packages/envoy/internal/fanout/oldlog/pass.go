@@ -9,10 +9,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/fanout/logread"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/logread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // Run makes one pass after another until ctx ends, another process sets the slice's old-log reader back,

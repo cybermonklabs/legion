@@ -3,7 +3,7 @@ package sessionmove
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Act is what a run does next about an open record.

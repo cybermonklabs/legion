@@ -11,9 +11,9 @@ import (
 	"testing/synctest"
 	"weak"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 var errOrderReceiptRefused = fmt.Errorf("the receipt store refused it: %w", bus.ErrRefused)

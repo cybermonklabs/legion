@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "resource",
+    srcs = ["paging.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/platform/resource",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/platform/keyset",
+        "//dispatch/internal/platform/routing",
+    ],
+)
+
+go_test(
+    name = "resource_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["paging_test.go"],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":resource",
+        "//packages/envoy/dispatchwire",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/platform/keyset",
+        "//dispatch/internal/platform/routing",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

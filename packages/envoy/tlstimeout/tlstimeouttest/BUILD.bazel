@@ -3,10 +3,10 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "tlstimeouttest",
     srcs = ["tlstimeouttest.go"],
-    importpath = "github.com/sjawhar/envoy/tlstimeout/tlstimeouttest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
     ],
 )

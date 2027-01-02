@@ -3,10 +3,10 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apicode"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+	apidocuments "github.com/cybermonklabs/legion/dispatch/internal/api/documents"
+	apiissues "github.com/cybermonklabs/legion/dispatch/internal/api/issues"
 )
 
 type (

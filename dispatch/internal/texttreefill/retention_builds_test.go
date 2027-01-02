@@ -1,0 +1,375 @@
+package texttreefill
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/pmdoc"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+)
+
+var retentionFillTemplate = storetest.Filled{
+	Key: "display tree retention without baseline constraint and lens nodes",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := database.Pool.Exec(ctx, `delete from graph_nodes where kind in ($1, $2)`, kindLensKind, kindConstraint)
+		return err
+	},
+}
+
+func openRetentionFill(t *testing.T) (*store.Store, *store.Pool) {
+	t.Helper()
+	database := storetest.OpenFilled(t, retentionFillTemplate)
+	fill, err := database.Pool.TextTrees()
+	if err != nil {
+		t.Fatalf("open the display tree fill's pool: %v", err)
+	}
+	return database, fill
+}
+
+// A step-off boot can make the next version's partition before any row exists. It must not count toward the two-version fallback.
+func TestRetentionUsesBuildVersions(t *testing.T) {
+	t.Parallel()
+	type build struct {
+		commit  string
+		version int
+	}
+	for _, tc := range []struct {
+		name    string
+		builds  []build
+		running string
+		version int
+		trees   []int
+		empty   []int
+		want    map[int]int
+	}{
+		{name: "same version", builds: []build{{"A", 8}, {"B", 8}}, running: "B", version: 8, trees: []int{7, 8}, want: map[int]int{8: 1}},
+		{name: "rolling older build", builds: []build{{"A", 8}, {"B", 9}}, running: "A", version: 8, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "rolling newer build", builds: []build{{"A", 8}, {"B", 9}}, running: "B", version: 9, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "no other build", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{6, 7, 8}, want: map[int]int{7: 1, 8: 1}},
+		{name: "future version", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "newest other build", builds: []build{{"old", 7}, {"previous", 8}, {"current", 9}}, running: "current", version: 9, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "an empty partition counts as no version", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{7, 8}, empty: []int{9}, want: map[int]int{7: 1, 8: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, fill := openRetentionFill(t)
+			for _, version := range tc.trees {
+				seedTrees(t, database, version, 1)
+			}
+			for _, version := range tc.empty {
+				if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, build := range tc.builds {
+				_, err := database.Pool.Exec(ctx, `insert into text_tree_builds (build_commit, version, last_started) values ($1, $2, '2026-01-01'::timestamptz + $3 * interval '1 second')`, build.commit, build.version, i)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := retain(ctx, fill, tc.version, tc.running); err != nil {
+				t.Fatal(err)
+			}
+			if got := versionCounts(t, database); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("retention left %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The fallback must count both versions even when they share a single legacy partition.
+func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	shipped, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, partition := range shipped {
+		seed(t, database, `drop table `+partition.Name)
+	}
+	seed(t, database, `create table text_trees_legacy partition of text_trees for values from (minvalue) to (10)`)
+	for _, version := range []int{8, 9} {
+		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
+			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))
+	}
+	partitions, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].To != 10 {
+		t.Fatalf("control: text_trees holds %+v, want text_trees_legacy alone, below 10", partitions)
+	}
+	fill, err := database.Pool.TextTrees()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := retain(ctx, fill, 9, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.keptFrom != 8 || len(done.dropped) != 0 {
+		t.Errorf("the retention kept from %d and dropped %v, want 8 and nothing", done.keptFrom, done.dropped)
+	}
+	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+		t.Errorf("the cursors left are %v, want %v", got, want)
+	}
+	if got, want := versionCounts(t, database), (map[int]int{8: 1, 9: 1}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the table holds %v, want %v", got, want)
+	}
+}
+
+func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	if err := RecordBuild(ctx, database.Pool, commit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update text_tree_builds set last_started = now() - make_interval(secs => $2) where build_commit = $1`,
+		commit, ago.Seconds()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Builds before text_tree_builds have no version to record.
+func serveUnrecorded(t *testing.T, database *store.Store, ago time.Duration) {
+	t.Helper()
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f), %d)`, ago.Seconds(), store.OwnerLockProtocol))
+}
+
+func cursorVersions(t *testing.T, database *store.Store) []int {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select version from text_tree_rebuild order by version`)
+	if err != nil {
+		t.Fatalf("read the cursors: %v", err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatalf("read the cursors: %v", err)
+	}
+	return versions
+}
+
+func announce(t *testing.T, database *store.Store, commit string, ago time.Duration) {
+	t.Helper()
+	seed(t, database, fmt.Sprintf(`insert into server_build_announcements (commit, announced_at)
+		values ('%s', now() - make_interval(secs => %f))`, commit, ago.Seconds()))
+}
+
+func unknownBuildRowVersions(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select build_commit, xmin::text from text_tree_builds`)
+	if err != nil {
+		t.Fatalf("read the rows of text_tree_builds: %v", err)
+	}
+	versions := map[string]string{}
+	for rows.Next() {
+		var commit, xmin string
+		if err := rows.Scan(&commit, &xmin); err != nil {
+			t.Fatalf("read the rows of text_tree_builds: %v", err)
+		}
+		versions[commit] = xmin
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows of text_tree_builds: %v", err)
+	}
+	return versions
+}
+
+func TestRecordingUnknownBuildsAgainRewritesOnlyTheRowANewerStartMoves(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenFilled(t, retentionFillTemplate)
+	announce(t, database, "first", 3*time.Hour)
+	announce(t, database, "second", 2*time.Hour)
+	record := func() map[string]string {
+		t.Helper()
+		before := unknownBuildRowVersions(t, database)
+		if err := recordUnknownBuilds(ctx, database.Pool); err != nil {
+			t.Fatal(err)
+		}
+		after := unknownBuildRowVersions(t, database)
+		rewritten := map[string]string{}
+		for commit, xmin := range after {
+			if before[commit] != xmin {
+				rewritten[commit] = xmin
+			}
+		}
+		return rewritten
+	}
+	if got := record(); len(got) != 2 {
+		t.Fatalf("the first recording wrote the rows of %v, want first and second", got)
+	}
+
+	if got := record(); len(got) != 0 {
+		t.Errorf("a recording with nothing newer rewrote the rows of %v, want none", got)
+	}
+
+	announce(t, database, "second", time.Hour)
+	got := record()
+	if _, moved := got["second"]; !moved || len(got) != 1 {
+		t.Errorf("a recording after a newer announcement of second rewrote the rows of %v, want second's alone", got)
+	}
+	var latest bool
+	if err := database.Pool.QueryRow(ctx, `select last_started = (select max(announced_at) from server_build_announcements where commit = 'second')
+		from text_tree_builds where build_commit = 'second'`).Scan(&latest); err != nil || !latest {
+		t.Errorf("second's last_started is its latest announcement: %v, %v", latest, err)
+	}
+}
+
+func partitionCalled(t *testing.T, database *store.Store, name string) (store.TextTreePartition, bool) {
+	t.Helper()
+	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the partitions of text_trees: %v", err)
+	}
+	for _, p := range partitions {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return store.TextTreePartition{}, false
+}
+
+// If the fill cannot repair the pending detach, it fails before it can get to retention.
+func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, fill := openRetentionFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	for _, version := range []int{now, now + 1} {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+			t.Fatalf("make the partition of version %d: %v", version, err)
+		}
+	}
+	seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree)
+		select sha256(convert_to('kept/' || n, 'UTF8')), 0, %d, '\x7b7d'::bytea from generate_series(1, 5) n`, now))
+	bootBuild(t, database, "newer", time.Hour)
+	seed(t, database, fmt.Sprintf(`update text_tree_builds set version = %d where build_commit = 'newer'`, now+1))
+	bodies := seedBroadcasts(t, database, 3)
+	partition := fmt.Sprintf("text_trees_v%d", now)
+	storetest.LeaveTextTreePartitionPending(t, database, partition)
+
+	pass(ctx, database.Pool, unpaced(), "current")
+	if p, found := partitionCalled(t, database, partition); !found || p.DetachPending || p.From != now || p.To != now+1 {
+		t.Fatalf("%s is %+v (found %t) after the first pass, want it attached from %d to %d", partition, p, found, now, now+1)
+	}
+	if got := versionCounts(t, database)[now]; got != 5+len(bodies) {
+		t.Errorf("text_trees holds %d rows at version %d after the first pass, want the 5 it held and a tree of each of the %d texts", got, now, len(bodies))
+	}
+	for _, body := range bodies {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
+			t.Errorf("no tree of %q at version %d after the first pass", body, now)
+		}
+	}
+}
+
+func passLog(t *testing.T, database *store.Store) []map[string]any {
+	t.Helper()
+	var logs logtest.Buffer
+	pace := unpaced()
+	pace.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	pass(context.Background(), database.Pool, pace, "current")
+	return logtest.JSONLines(t, logs.String())
+}
+
+// The lock on text_trees is the control: this capture must log a failed ensure at ERROR.
+func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenFilled(t, retentionFillTemplate)
+	now := pmdoc.DisplayTreeVersionNow()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, now); err != nil {
+		t.Fatalf("make the partition of version %d: %v", now, err)
+	}
+	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", now))
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.TextTreePartitionLockKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+	lines := passLog(t, database)
+	skips := 0
+	for _, line := range lines {
+		msg, _ := line["msg"].(string)
+		switch {
+		case line["level"] == "ERROR":
+			t.Errorf("the pass beside another process's repair logged %q at ERROR, want its skip at INFO", msg)
+		case line["level"] == "INFO" && strings.Contains(msg, "skipped its pass"):
+			skips++
+		}
+	}
+	if skips != 1 {
+		t.Errorf("the pass beside another process's repair logged %d skips at INFO, want 1: %v", skips, lines)
+	}
+
+	control := storetest.OpenFilled(t, retentionFillTemplate)
+	storetest.DropTextTreePartition(t, control, now)
+	locker, err := pgx.ConnectConfig(ctx, control.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locker.Close(context.Background()) })
+	held, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `lock table only public.text_trees in share update exclusive mode`); err != nil {
+		t.Fatalf("control: hold text_trees: %v", err)
+	}
+	failed := 0
+	for _, line := range passLog(t, control) {
+		if line["level"] == "ERROR" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("control: a pass whose ensure timed out on a lock on text_trees logged %d lines at ERROR, want 1", failed)
+	}
+	_ = held.Rollback(ctx)
+}
+
+// The fallback reads through the parent, which excludes a partition as soon as its detach is pending.
+func TestTheRetentionBoundsFallbackLeavesOutAPartitionWhoseDetachIsPending(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, fill := openRetentionFill(t)
+	for _, version := range []int{9, 10, 11} {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+			t.Fatalf("make the partition of version %d: %v", version, err)
+		}
+		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree)
+			select sha256(convert_to('%d/' || n, 'UTF8')), 0, %d, '\x7b7d'::bytea from generate_series(1, 2) n`, version, version))
+	}
+	bound := func() int {
+		t.Helper()
+		var keptFrom int
+		if err := fill.QueryRow(ctx, retainBoundQuery, 11, "current", store.OwnerLockLegacyWindow.Seconds()).Scan(&keptFrom); err != nil {
+			t.Fatalf("read the retention bound: %v", err)
+		}
+		return keptFrom
+	}
+	if got := bound(); got != 10 {
+		t.Errorf("with rows at 9, 10 and 11 the bound of a build at 11 is %d, want 10", got)
+	}
+	storetest.LeaveTextTreePartitionPending(t, database, "text_trees_v11")
+	if got := bound(); got != 9 {
+		t.Errorf("with text_trees_v11 pending the bound of a build at 11 is %d, want 9", got)
+	}
+}

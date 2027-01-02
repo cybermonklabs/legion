@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
 )
 
 func TestTreeRefusesAModelPropertyAbsentFromTheManifest(t *testing.T) {

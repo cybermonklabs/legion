@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/rows"
 )
 
 func TestNoMessageIsShownBeforeItsFileIsOnTheDisk(t *testing.T) {

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const inProcessPause = 50 * time.Millisecond

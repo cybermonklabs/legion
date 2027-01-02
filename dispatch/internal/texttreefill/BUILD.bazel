@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "texttreefill",
+    srcs = ["texttreefill.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/texttreefill",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/texttrees",
+        "//dispatch/poolguard",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "texttreefill_test",
+    srcs = [
+        "pacing_test.go",
+        "retention_builds_hooks_test.go",
+        "retention_builds_test.go",
+        "texttreefill_hooks_test.go",
+        "texttreefill_test.go",
+        "window_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/texttreefill/texttreefill_test.tsv",
+    embed = [":texttreefill"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/facts",
+        "//dispatch/internal/texttrees",
+        "//internal/testkit/explaintest",
+        "//internal/testkit/logtest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

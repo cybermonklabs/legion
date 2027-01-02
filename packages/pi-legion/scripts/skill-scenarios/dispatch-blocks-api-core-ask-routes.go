@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
 )
 
 func skillScenariosAskListState(r *http.Request) (string, error) {

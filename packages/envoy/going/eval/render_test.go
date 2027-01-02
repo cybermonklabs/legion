@@ -3,7 +3,7 @@ package eval
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/going/chips"
+	"github.com/cybermonklabs/legion/packages/envoy/going/chips"
 )
 
 func TestAnAnswerIsRenderedAsTheBarDrawsItsLinks(t *testing.T) {

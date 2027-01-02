@@ -1,0 +1,68 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "embed",
+    srcs = [
+        "azure.go",
+        "azuretoken.go",
+        "bedrock.go",
+        "calls.go",
+        "clusterhost.go",
+        "dev.go",
+        "embed.go",
+        "first.go",
+        "keepwarm.go",
+        "ratelimit.go",
+        "ratelimit_testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/embed",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/awsbody",
+        "//packages/envoy/clock",
+        "//packages/envoy/httpoutage",
+        "//dispatch/internal/azurefoundry",
+        "//dispatch/internal/files",
+        "//dispatch/internal/retry",
+        "//dispatch/internal/text",
+        "//internal/nettimeout",
+        "//internal/redirects",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/retry",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_service_bedrockruntime//:bedrockruntime",
+        "@com_github_aws_smithy_go//logging",
+        "@org_golang_x_sync//singleflight",
+        "@org_golang_x_time//rate",
+    ],
+)
+
+go_test(
+    name = "embed_test",
+    srcs = [
+        "azure_test.go",
+        "azuretoken_test.go",
+        "bedrock_test.go",
+        "calls_test.go",
+        "embed_test.go",
+        "first_test.go",
+        "keepwarm_test.go",
+        "ratelimit_test.go",
+        "windows_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/embed/embed_test.tsv",
+    embed = [":embed"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//dispatch/internal/azurefoundry",
+        "//dispatch/internal/embed/embedtest",
+        "//dispatch/internal/itemblocks",
+        "//dispatch/internal/retry",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
+        "@org_golang_x_time//rate",
+    ],
+)

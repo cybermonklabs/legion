@@ -31,7 +31,7 @@ COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
-COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
+COPY dispatch/internal/pmdoc/gen/package.json dispatch/internal/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
 COPY scripts/package.json scripts/package.json
 RUN bun install --frozen-lockfile --ignore-scripts \
@@ -45,7 +45,7 @@ COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 COPY packages/design/src packages/design/src
-COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
+COPY dispatch/internal/pmdoc/schema/blocks.json dispatch/internal/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go:envoy-web
@@ -71,7 +71,7 @@ COPY bazel/go/nats_server_stamp.bzl /bazel/go/
 COPY packages/envoy ./
 COPY dispatch /dispatch/
 RUN cd infra && go work init . ..
-COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
+COPY --from=web /repo/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
@@ -90,7 +90,7 @@ ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
-    && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && build="-X github.com/cybermonklabs/legion/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
@@ -121,7 +121,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
 
 FROM build AS dispatchd-test
 ARG LEGION_COMMIT=
-RUN build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+RUN build="-X github.com/cybermonklabs/legion/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -tags testhooks -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/dispatchd-test ./cmd/dispatch \
     && mkdir -p /home/envoy/.local/share/dispatch

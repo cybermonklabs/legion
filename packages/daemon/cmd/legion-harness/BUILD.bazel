@@ -50,7 +50,7 @@ go_library(
         "heap.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-harness",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-harness",
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/access",

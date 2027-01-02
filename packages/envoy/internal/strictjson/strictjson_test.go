@@ -3,7 +3,7 @@ package strictjson_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
 )
 
 func TestUniqueRefusesARepeatedNameAtAnyDepthAndTrailingText(t *testing.T) {

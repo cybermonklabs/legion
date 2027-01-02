@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/cybermonklabs/legion/internal/procgroup"
 )
 
 func Run(cmd *exec.Cmd) error {

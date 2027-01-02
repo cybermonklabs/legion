@@ -108,9 +108,9 @@ embedded_license_dir() {
   fi
   printf '%s\n' "$dir"
 }
-ste_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
-chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
-multipart_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/api \
+ste_dir="$(embedded_license_dir github.com/cybermonklabs/legion/dispatch/internal/specform/ste 'the ste-lint rules')"
+chart_dir="$(embedded_license_dir github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
+multipart_dir="$(embedded_license_dir github.com/cybermonklabs/legion/dispatch/internal/api \
   'the discarded-upload multipart reader' artifact_upload_multipart_LICENSE)"
 
 {

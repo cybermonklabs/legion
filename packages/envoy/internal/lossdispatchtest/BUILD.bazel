@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "lossdispatchtest",
     srcs = ["lossdispatchtest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lossdispatchtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lossdispatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/cmdtest",
+        "//internal/testkit/testwait",
     ],
 )
 
@@ -15,7 +15,7 @@ go_test(
     name = "lossdispatchtest_test",
     size = "small",
     srcs = ["lossdispatchtest_test.go"],
-    data = ["//packages/envoy/cmd/dispatch-loss-test"],  # keep
+    data = ["//dispatch/cmd/dispatch-loss-test"],  # keep
     embed = [":lossdispatchtest"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
@@ -25,7 +25,7 @@ go_test(
                     "-tags",
                     "testhooks",
                 ],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
+                "path": "$(rlocationpath //dispatch/cmd/dispatch-loss-test)",
             }],
         }),
     },  # keep
@@ -34,7 +34,7 @@ go_test(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/cipher/projectaccess",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/cmdtest",
+        "//internal/testkit/testwait",
     ],
 )

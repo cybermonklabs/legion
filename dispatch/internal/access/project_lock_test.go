@@ -1,0 +1,119 @@
+//go:build testhooks
+
+package access
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/events"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+)
+
+func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
+	by := model.Actor{Kind: "user", ID: olga}
+	writeProjectRow := func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '3s'`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update projects set name = name where key = $1`, key)
+		return err
+	}
+	for _, write := range []struct {
+		name    string
+		project string
+		run     func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error
+		held    func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error
+	}{
+		{"SetOwner", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, _, err := SetOwner(ctx, tx, ev, "PUB", carol, by)
+			return err
+		}, writeProjectRow},
+		{"SetVisibility", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, _, err := SetVisibility(ctx, tx, ev, "PUB", model.ProjectPrivate, by)
+			return err
+		}, writeProjectRow},
+		{"RestorePrivate", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, err := RestorePrivate(ctx, tx, ev, LostPrivacy{Project: "PUB", Revision: 1, State: "committed"}, nil)
+			return err
+		}, writeProjectRow},
+		{"SetMemberKind", "PUB", func(ctx context.Context, tx pgx.Tx, _ *events.Broker) error {
+			_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted)
+			return err
+		}, writeProjectRow},
+		{"SetSlackChannels", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, _, err := SetSlackChannels(ctx, tx, ev, "PUB", []string{"C012345678"}, by, nil)
+			return err
+		}, writeProjectRow},
+		{"AddPrincipal", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, _, err := AddPrincipal(ctx, tx, ev, "PUB", PrincipalPerson, carol, by)
+			return err
+		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
+			_, _, err := AddPrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
+			return err
+		}},
+		{"RemovePrincipal", "PRIV", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, _, err := RemovePrincipal(ctx, tx, ev, "PRIV", PrincipalPerson, carol, by)
+			return err
+		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
+			_, _, err := RemovePrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
+			return err
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := seedAccess(t)
+			broker := events.NewBroker()
+
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the lock's holder: %v", err)
+			}
+			defer holder.Rollback(ctx)
+			if err := store.LockOwner(ctx, holder, store.ProjectOwner(write.project)); err != nil {
+				t.Fatalf("take %s's owner lock: %v", write.project, err)
+			}
+
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", write.name, err)
+			}
+			writePID := store.ConnForTest(tx).PgConn().PID()
+			done := make(chan error, 1)
+			go func() {
+				done <- func() error {
+					defer tx.Rollback(context.Background())
+					if err := write.run(context.Background(), tx, broker); err != nil {
+						return err
+					}
+					return tx.Commit(context.Background())
+				}()
+			}()
+			if early, answered := storetest.WaitForQueuedBehind(t, holder, writePID, done); answered {
+				t.Fatalf("%s finished (%v) while another transaction held %s's owner lock; want it to wait for the lock", write.name, early, write.project)
+			}
+			holdingXid, err := storetest.HoldsTransactionID(ctx, database, writePID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdingXid {
+				t.Fatalf("%s waits on %s's owner lock holding a transaction id: it wrote before it took the lock", write.name, write.project)
+			}
+
+			if err := write.held(ctx, holder, broker, write.project); err != nil {
+				t.Fatalf("the owner lock's holder could not write %s while %s waited: %v", write.project, write.name, err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("commit the lock's holder: %v", err)
+			}
+			if err := testwait.Receive(t, write.name+" to finish after the lock's holder committed", done); err != nil {
+				t.Fatalf("%s after the lock's holder committed: %v", write.name, err)
+			}
+		})
+	}
+}

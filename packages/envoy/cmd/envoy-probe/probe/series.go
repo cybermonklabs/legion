@@ -3,8 +3,8 @@ package probe
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result

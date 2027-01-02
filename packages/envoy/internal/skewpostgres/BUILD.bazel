@@ -11,10 +11,10 @@ go_library(
         "skewpostgres.go",
         "start.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/skewpostgres",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/skewpostgres",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/testbridge",
+        "//internal/testkit/testbridge",
         "@com_github_containerd_errdefs//:errdefs",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_moby_moby_api//types/container",

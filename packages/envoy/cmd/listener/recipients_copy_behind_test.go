@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 type staleRoleKV struct {

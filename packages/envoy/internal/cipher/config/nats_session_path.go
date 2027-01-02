@@ -6,9 +6,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // The settings of the sessions' mail paths (NATSSessionPaths), and of those on which sessions get in at today's

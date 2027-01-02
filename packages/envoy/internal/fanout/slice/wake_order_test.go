@@ -3,8 +3,8 @@ package slice
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/fanout/notice"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/notice"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func wakingCore(t *testing.T) (c *core, told func()) {

@@ -8,7 +8,7 @@ go_library(
         "recovery.go",
         "reqctx.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/reqctx",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/reqctx",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",

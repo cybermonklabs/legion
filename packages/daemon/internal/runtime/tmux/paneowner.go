@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/procchildren"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/envoy/procchildren"
 )
 
 var _ runtime.PaneUserHelloChecker = (*Runtime)(nil)

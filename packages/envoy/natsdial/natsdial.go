@@ -45,8 +45,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 // Resolver looks a server's host up, as *net.Resolver does. It must end its lookup once ctx ends.

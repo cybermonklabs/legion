@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 )
 
 const (

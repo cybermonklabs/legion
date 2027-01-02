@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 )
 
 func capture(t *testing.T, name string) string {

@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "merge-groups_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/cmd/merge-groups",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/merge-groups",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/commitid",
-        "//packages/envoy/internal/dispatch/mergebot/cleangroups",
+        "//dispatch/internal/mergebot/cleangroups",
     ],
 )
 
@@ -23,5 +23,5 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":merge-groups_lib"],
     tools = ["git"],
-    deps = ["//packages/envoy/internal/dispatch/mergebot/cleangroups"],
+    deps = ["//dispatch/internal/mergebot/cleangroups"],
 )

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
 )
 
 func TestQueryRefusalsReturnClosableErrorRows(t *testing.T) {

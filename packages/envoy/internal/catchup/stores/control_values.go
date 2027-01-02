@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // ReplacedName retains move history beside a replaced session's name. Led is as in mailrules.Name.

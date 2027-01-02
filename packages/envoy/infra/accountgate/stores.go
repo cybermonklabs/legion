@@ -9,7 +9,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
 )
 
 const (

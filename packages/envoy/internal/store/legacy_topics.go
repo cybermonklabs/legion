@@ -3,7 +3,7 @@ package store
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func (r *Registry) LegacyTopicWarnings(sessionID string, topics []string) []string {

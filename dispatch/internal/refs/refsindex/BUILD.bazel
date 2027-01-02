@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "refsindex",
+    srcs = ["refsindex.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/refs/refsindex",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/text",
+        "//dispatch/internal/versions",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

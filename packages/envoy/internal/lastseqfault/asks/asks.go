@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // An Ask is the record of the person's answer to a question on a patched server for harm Envoy's

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 const (

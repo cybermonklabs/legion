@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/modelreplay"
-	"github.com/sjawhar/envoy/rolelease"
-	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/sessiontiming"
 )
 
 const (

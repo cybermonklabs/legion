@@ -27,7 +27,7 @@ go_library(
         "verify.go",
         "wire_fields.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/apimove",
+    importpath = "github.com/cybermonklabs/legion/tools/apimove",
     visibility = ["//visibility:private"],
     deps = ["@org_golang_x_tools//go/packages"],
 )

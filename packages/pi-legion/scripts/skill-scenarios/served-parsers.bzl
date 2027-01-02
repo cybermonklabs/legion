@@ -112,7 +112,7 @@ def _repository_parsers_impl(ctx):
     docs_sources = [
         file
         for file in ctx.files.go_srcs
-        if file.dirname == "packages/envoy/internal/dispatch/docs" and file.extension == "go" and not file.basename.endswith("_test.go")
+        if file.dirname == "dispatch/internal/docs" and file.extension == "go" and not file.basename.endswith("_test.go")
     ]
     return _parsers_actions(
         ctx,

@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
-	"github.com/sjawhar/envoy/internal/testimage"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/intaketest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue/queuetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testimage"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func TestIntakeImageHelpDoesNotNeedServiceSettings(t *testing.T) {

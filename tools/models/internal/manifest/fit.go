@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
 )
 
 // Runner is a machine a deep leg runs on: its CPUs, its memory and its job's time limit.

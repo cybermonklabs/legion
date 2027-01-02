@@ -2,6 +2,6 @@
 
 package backends
 
-import "github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 
 var _ = register(memory.Backend{})

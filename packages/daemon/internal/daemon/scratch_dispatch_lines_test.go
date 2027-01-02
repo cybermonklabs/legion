@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 )
 
 func readScratchDispatchLines(t *testing.T, fixture string) (output, listening, request string) {

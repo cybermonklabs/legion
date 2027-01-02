@@ -11,9 +11,9 @@ go_library(
         "airlock.go",
         "scope.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/fold"],
+    deps = ["//internal/fold"],
 )
 
 _AIRLOCK_CORPUS = glob(["testdata/fuzz/FuzzAirlock/**"])
@@ -44,7 +44,7 @@ go_test(
     shared_inner = True,
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
-        "//packages/envoy/internal/fold",
+        "//internal/fold",
     ],
 )
 
@@ -73,7 +73,7 @@ with_tools_test(
     ],
     env = _GO_COMPARISON.env | {"MODELS_GO_TEST_BINARY": json.encode({
         "binary": "$(rlocationpath :proxyrules_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+        "import_path": "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules",
         "model": "airlock",
         "module": "packages/envoy",
         "package": "./internal/cipher/proxyrules",

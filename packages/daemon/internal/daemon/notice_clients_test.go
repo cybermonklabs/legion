@@ -3,7 +3,7 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 func postNoticeForTest(ctx context.Context, post func(context.Context, string, string, string) error, key, rawBody, idempotencyKey string, refusal *dispatchbody.ArtifactRefusal) error {

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
 )
 
 const deadlineGrace = 5 * time.Minute

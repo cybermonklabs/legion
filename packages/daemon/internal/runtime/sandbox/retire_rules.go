@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 )
 
 const (

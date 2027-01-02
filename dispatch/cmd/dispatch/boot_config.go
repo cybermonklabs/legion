@@ -1,0 +1,143 @@
+package main
+
+import (
+	"log/slog"
+	"net/netip"
+	"time"
+
+	dispatchenvoy "github.com/cybermonklabs/legion/dispatch/internal/envoy"
+	dispatchroles "github.com/cybermonklabs/legion/dispatch/internal/roles"
+	"github.com/cybermonklabs/legion/dispatch/internal/routes"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/subjectnames"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
+)
+
+type bootConfig struct {
+	RoleDelivery string
+	RoleCaller   dispatchenvoy.RoleCaller
+	bootTestSettings
+	DatabaseURL              string
+	Roles                    dispatchroles.Set
+	PoolSizes                store.PoolSizes
+	ConnectionBudget         connectionBudget
+	MigrateStep              bool
+	EnvoyURL                 string
+	NATSDisabled             bool
+	NATSCredential           natscred.Credential
+	NATSSeedRead             bool
+	NATSReplicas             int
+	NativeNATSURLs           []string
+	MachineID                string
+	SettleDelay              time.Duration
+	SettlementResumePeriod   time.Duration
+	StreamKeepPeriod         time.Duration
+	MarkWait                 time.Duration
+	UnrecordedMarkTTL        time.Duration
+	RoomQueryDeadline        clock.Deadline
+	StoreDeliveryLimit       time.Duration
+	RouteRosterTTL           time.Duration
+	CredentialCheck          time.Duration
+	ListenerTakeoverWindow   time.Duration
+	DefineBound              time.Duration
+	HorizonStallAfter        time.Duration
+	HorizonWarnEvery         time.Duration
+	EditNoticeQuiet          time.Duration
+	DBSampleInterval         time.Duration
+	DBSizeInterval           time.Duration
+	DBSizeRetry              time.Duration
+	LeaseInterval            time.Duration
+	MaintenanceSweepInterval time.Duration
+	SuggestionOutcomePeriod  time.Duration
+	HNSWFreezeThreshold      int64
+	HNSWFreezeInterval       time.Duration
+	HNSWFreezeLockTimeout    time.Duration
+	ProcessHeartbeat         time.Duration
+	SearchFillReadTimeout    time.Duration
+	SearchFillLockTimeout    time.Duration
+	BootRepairRetry          time.Duration
+	SearchFillStandbyRetry   time.Duration
+	SearchIndexRetry         time.Duration
+	IndexBuildRetry          time.Duration
+	IndexBuildOverdue        time.Duration
+	IndexBuildOverdueEvery   time.Duration
+	HTTPDrain                time.Duration
+	HTTPWholeAnswerBound     time.Duration
+	ShutdownProbe            time.Duration
+	BootProbe                time.Duration
+	StopGrace                time.Duration
+	SearchFillReleaseTimeout time.Duration
+	RateReadingBeforeReset   time.Duration
+	GitHubRatePublishPeriod  time.Duration
+	OIDCDiscoveryRetry       time.Duration
+	ServedOrigins            []string
+	FormerOrigins            []string
+	ConversationFrameOrigins []string
+	TrustedProxyRanges       []netip.Prefix
+	FileStoreBucket          string
+	LargeFileStorage         string
+	ListenAddr               string
+	ListenSocket             *listenfd.Socket
+	PprofAddr                string
+	WebDist                  string
+	RUM                      *routes.RUMConfig
+	EnvoyToken               string
+	EnvoyAccountTokenFile    string
+	EnvoyGoogleAudience      string
+	EnvoyCallDeadline        clock.Deadline
+	RoleHolderWindows        roleresolution.Windows
+	identityBootConfig
+	projectsBootConfig
+	issuesBootConfig
+	deploysBootConfig
+	documentsBootConfig
+	versionsBootConfig
+	tableCopiesBootConfig
+	githubBootConfig
+	checksBootConfig
+	redeliverBootConfig
+	deliveryBootConfig
+	docsBootConfig
+	outboxBootConfig
+	apiBootConfig
+	textversionsBootConfig
+	embedqueueBootConfig
+	searchBootConfig
+	legionBootConfig
+	goingBootConfig
+	telemetryBootConfig
+	agentsBootConfig
+	invocationsBootConfig
+	pushBootConfig
+	ConversationTreeOff bool
+	SessionCopyForm     subjectnames.SessionCopyForm
+	RecipientsByLookup  bool
+}
+
+func resolveBootConfig(env settingValues) (bootConfig, error) {
+	if err := refuseRemovedSettings(env); err != nil {
+		return bootConfig{}, err
+	}
+	warnRetiredSettings(env)
+	problems := settingProblems{logger: slog.Default(), firstOnly: true}
+	boot := collectBootConfig(env, &problems)
+	if err := problems.first(); err != nil {
+		return bootConfig{}, err
+	}
+	return boot, nil
+}
+
+func collectBootConfig(env settingValues, problems *settingProblems) bootConfig {
+	boot := collectBootCore(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot = collectBootTestSettings(env, boot, problems)
+	if problems.stop() {
+		return boot
+	}
+	return collectBootFeatures(env, boot, problems)
+}

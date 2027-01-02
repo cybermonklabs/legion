@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/app/legiontest"
 )
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.

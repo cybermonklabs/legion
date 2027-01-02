@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 func classify(t *testing.T, repo string, paths []string) map[string]string {

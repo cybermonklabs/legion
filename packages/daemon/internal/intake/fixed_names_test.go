@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {

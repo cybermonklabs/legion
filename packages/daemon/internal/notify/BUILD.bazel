@@ -7,7 +7,7 @@ go_library(
         "role_answer.go",
         "role_service.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/notify",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/notify",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/core",

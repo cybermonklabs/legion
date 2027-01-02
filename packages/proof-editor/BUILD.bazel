@@ -68,7 +68,7 @@ _EDITOR_TEST_DATA = glob(
 ) + [
     "//packages/contracts:srcs",
     "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+    "//dispatch/internal/pmdoc:reads_proof_editor",
     "//packages/test-fixtures:srcs",
 ]
 
@@ -106,7 +106,7 @@ bun_test_parts(
         ":sdk_tarballs",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
-        "//packages/envoy/cmd/dispatch:reads_proof_editor",
+        "//dispatch/cmd/dispatch:reads_proof_editor",
         "//packages/envoy/going:reads_proof_editor",
     ],
     parts = [
@@ -351,7 +351,7 @@ filegroup(
         "tests/paste.ts",
         "//packages/test-fixtures:srcs",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+    visibility = ["//dispatch/internal/pmdoc/gen:__pkg__"],
 )
 
 filegroup(

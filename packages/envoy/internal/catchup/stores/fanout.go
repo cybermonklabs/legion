@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func readFanoutValue[T any](ctx context.Context, s *Store, key string, keyErr error, decode func([]byte) (T, error)) (BucketReading, T, error) {

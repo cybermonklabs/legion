@@ -8,8 +8,8 @@ package look
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Verdict is what a store shows of a number that fan-out knows. Its zero value says nothing.

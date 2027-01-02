@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 func (s *Store) List() []State {

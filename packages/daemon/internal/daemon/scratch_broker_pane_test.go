@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cipherclient"
 
-	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
 )
 
 func TestTheScratchBrokerServesATmuxPanesRegistrationAndItsTrade(t *testing.T) {

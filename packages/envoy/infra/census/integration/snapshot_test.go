@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	iamcredentials "google.golang.org/api/iamcredentials/v1"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsholdwire"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 )
 
 func TestCensusRequiresProductionSnapshotAcknowledgmentBeforeAndAfterTheJob(t *testing.T) {

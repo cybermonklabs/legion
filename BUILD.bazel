@@ -699,7 +699,7 @@ harness_test(
 filegroup(
     name = "workflows",
     srcs = glob([".github/workflows/*.y*ml"]),
-    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
+    visibility = ["//dispatch/internal/mergebot:__pkg__"],
 )
 
 # keep
@@ -832,9 +832,9 @@ _RELEASE_PROGRAMS = {
     "legion_envoy": [
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/dispatch-grant",
+        "//dispatch/cmd/dispatch-grant",
         "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/merge-bot-check",
+        "//dispatch/cmd/merge-bot-check",
     ],
 }
 
@@ -1194,7 +1194,7 @@ filegroup(
         "//packages/dispatch:package.json",
         "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
+        "//dispatch/internal/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",

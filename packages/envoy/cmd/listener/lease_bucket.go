@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const listenerStateRequestWait = 2 * time.Second

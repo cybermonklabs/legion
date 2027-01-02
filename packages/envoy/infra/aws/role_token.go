@@ -4,7 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // awsRoleTokenSidecar renders the container that keeps a role-token file current beside a one-off

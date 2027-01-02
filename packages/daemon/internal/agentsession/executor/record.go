@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
 )
 
 var callID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)

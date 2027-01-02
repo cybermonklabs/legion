@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
 )
 
 func TestACheckoutOfASHA256RepositoryWritesItsResults(t *testing.T) {

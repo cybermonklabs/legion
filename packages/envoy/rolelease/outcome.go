@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Outcome is what became of a send. Its key is the copy's id, which holds the caller, the message id and the

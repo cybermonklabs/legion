@@ -3,7 +3,7 @@ package lists
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
 )
 
 // Compare settles a session for the holder of the duty, who may ask for a last entry where no number is known.

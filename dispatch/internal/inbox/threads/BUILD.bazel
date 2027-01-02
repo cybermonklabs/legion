@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "threads",
+    srcs = [
+        "parties.go",
+        "threads.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/inbox/threads",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/accessrule",
+        "//dispatch/internal/text",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "threads_test",
+    size = "small",
+    srcs = ["direct_login_test.go"],
+    embed = [":threads"],
+    deps = ["//dispatch/internal/model"],
+)

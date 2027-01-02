@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "rights",
     srcs = ["member.go"],
-    importpath = "github.com/sjawhar/envoy/internal/login/people/rights",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/login/people/rights",
     visibility = ["//packages/envoy:__subpackages__"],
 )

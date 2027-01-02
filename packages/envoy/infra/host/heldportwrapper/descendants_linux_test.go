@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/procchildren"
+	"github.com/cybermonklabs/legion/packages/envoy/procchildren"
 )
 
 const prSetChildSubreaper = 36

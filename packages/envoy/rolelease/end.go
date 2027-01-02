@@ -1,6 +1,6 @@
 package rolelease
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 
 // How a message ends: its holder confirmed it, 72 hours passed without a receipt, or its holder can
 // never take it. Only the last two are told to its sender.

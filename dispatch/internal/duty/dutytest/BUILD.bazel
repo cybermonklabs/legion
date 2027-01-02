@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "dutytest",
+    srcs = [
+        "dutytest.go",
+        "woken_testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/duty/dutytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/duty",
+        "//dispatch/internal/store/advisorystore",
+        "//internal/testkit/testwait",
+    ],
+)

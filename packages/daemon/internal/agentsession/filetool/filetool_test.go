@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/filetool"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/tools"
 )
 
 func TestWritesRespectWorkspaceModes(t *testing.T) {

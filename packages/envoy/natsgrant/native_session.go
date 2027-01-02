@@ -3,7 +3,7 @@ package natsgrant
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var sessionCallVerbs = []string{

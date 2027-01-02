@@ -19,7 +19,7 @@ _LANE_LABELS = [
     "//packages/contracts:srcs",
     "//packages/design:srcs",
     "//packages/envoy-client:test_support",
-    "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    "//dispatch/internal/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
     "//scripts:third-party-notices.ts",
@@ -129,10 +129,10 @@ filegroup(
         "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/going:reads_dispatch",
-        "//packages/envoy/internal/dispatch/api:reads_dispatch",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
-        "//packages/envoy/internal/dispatch/refs:reads_dispatch",
-        "//packages/envoy/internal/dispatch/text:reads_dispatch",
+        "//dispatch/internal/api:reads_dispatch",
+        "//dispatch/internal/pmdoc:reads_dispatch",
+        "//dispatch/internal/refs:reads_dispatch",
+        "//dispatch/internal/text:reads_dispatch",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -436,7 +436,7 @@ bun_test(
     bun_args = ["e2e/stub/recordings-contract.test.ts"],
     data = _LANE_DATA + [
         "//packages/contracts:reads_dispatch_harness",
-        "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
+        "//dispatch/internal/githubapi:reads_dispatch",
     ],
     overlay = API_GENERATED,
     script = "test:harness",
@@ -598,7 +598,7 @@ bun_test(
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
     bun_args = ["e2e/heavy-bodies-digests.test.ts"],
-    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
+    data = _LANE_DATA + ["//dispatch/internal/pmdoc/heavybodies:reads_dispatch"],
     script = "test:harness",
 )
 
@@ -634,7 +634,7 @@ bun_test(
     size = "small",
     srcs = ["e2e/__tests__/block-state.test.ts"],
     bun_args = ["e2e/__tests__/block-state.test.ts"],
-    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    data = _LANE_DATA + ["//dispatch/internal/store:files_migrations_any"],
     overlay = API_GENERATED,
     script = "test:harness",
     services = ["postgres_bun"],
@@ -735,7 +735,7 @@ bun_test(
     size = "small",
     srcs = _PREVIEW_LINKS_SEED_TESTS,
     bun_args = _PREVIEW_LINKS_SEED_TESTS,
-    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
+    data = _LANE_DATA + ["//dispatch/internal/refs:reads_dispatch"],
     script = "test:harness",
     tools = ["tar"],
 )
@@ -745,7 +745,7 @@ bun_test(
     size = "small",
     srcs = ["e2e/referenced-by-reading.test.ts"],
     bun_args = ["e2e/referenced-by-reading.test.ts"],
-    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
+    data = _LANE_DATA + ["//dispatch/internal/refs:reads_dispatch"],
     script = "test:harness",
     tools = ["tar"],
 )
@@ -1077,7 +1077,7 @@ _LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e
 _BUILD_LABELS = [
     "//packages/contracts:srcs",
     "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//dispatch/internal/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
     "//packages/proof-editor:srcs",
     "//scripts:third-party-notices.ts",
@@ -1148,7 +1148,7 @@ bun_build(
     script = "build:web",
     visibility = [
         "//docs/site:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//dispatch/cmd/dispatch:__pkg__",
     ],
 )
 
@@ -1343,7 +1343,7 @@ filegroup(
         ] + _GENERATED,
     ) + [
         _REVIEW_GENERATED,
-        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//dispatch/internal/pmdoc:reads_dispatch",
     ],
 )
 
@@ -1370,7 +1370,7 @@ filegroup(
         "//packages/contracts:srcs",
         "//packages/design:srcs",
         "//packages/envoy-client:srcs",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//dispatch/internal/pmdoc:reads_dispatch",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -1384,7 +1384,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",
-        "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//dispatch/internal/api:reads_dispatch",
     ],
 )
 
@@ -1410,9 +1410,9 @@ filegroup(
         "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
-        "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
+        "//dispatch/internal/store:files_migrations_any",
+        "//dispatch/internal/store/kepttriggers:drop.sql",
+        "//dispatch/internal/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
@@ -1621,15 +1621,15 @@ _REAL_SERVER_DATA = [
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
     "e2e/run-server.sh",
-    "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
+    "//dispatch/internal/store:files_migrations_any",
+    "//dispatch/internal/store/kepttriggers:drop.sql",
     "//scripts/e2e/lib:held-port.py",
 ]
 
 _REAL_BROWSER_DATA = _REAL_SERVER_DATA + [
     "e2e/dispatch-browser-ports.py",
     "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
-    "//packages/envoy/internal/tests3:one-collection.sh",
+    "//dispatch/internal/tests3:one-collection.sh",
 ]
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
@@ -1689,13 +1689,13 @@ bun_test(
         ":layout_postgres_template",
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//dispatch/cmd/dispatch",
+        "//dispatch/internal/store:files_migrations_any",
         "//scripts/e2e/lib:reads_dispatch",
     ],
     deadline = 59,
     env = _UTF8_LOCALE | _PG_TEMPLATE_RUNFILE | _BROWSER_BUILT_RUNFILES | {
-        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //dispatch/cmd/dispatch)",
     },
     overlay = API_GENERATED,
     script = "test:harness",
@@ -2661,7 +2661,7 @@ genrule(
     srcs = [
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
+        "//dispatch/internal/store/kepttriggers:drop.sql",
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
@@ -2669,7 +2669,7 @@ genrule(
         '"$(location //bazel/postgres:bin_postgres)"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
-        '"$(location //packages/envoy/internal/dispatch/store/kepttriggers:drop.sql)"',
+        '"$(location //dispatch/internal/store/kepttriggers:drop.sql)"',
         '"$@"',
     ]),
     tools = [
@@ -2688,8 +2688,8 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//packages/contracts:dist",
     "//packages/contracts:srcs",
     "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",
+    "//dispatch/internal/pmdoc:schema/blocks.json",
+    "//dispatch/internal/pmdoc:testdata/fixtures.json",
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
 ]
@@ -2964,7 +2964,7 @@ exports_files(
         "web/src/features/refs/__fixtures__/display-trees.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//dispatch/internal/pmdoc:__pkg__",
         "//packages/proof-editor:__pkg__",
     ],
 )
@@ -2975,7 +2975,7 @@ exports_files(
         "e2e/fixtures/acme-1098-premortem.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = ["//dispatch/internal/api:__subpackages__"],
 )
 
 # keep

@@ -9,10 +9,10 @@ go_library(
         "kv.go",
         "memory.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dedupe",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dedupe",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -28,9 +28,9 @@ go_test(
     ],
     embed = [":dedupe"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//packages/envoy/bus",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

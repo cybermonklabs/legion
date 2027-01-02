@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/go-jose/go-jose/v4"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
 func secretDetail() []AuthorizationDetail {

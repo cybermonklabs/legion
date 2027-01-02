@@ -1,0 +1,253 @@
+package delivery
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/cievents"
+	"github.com/cybermonklabs/legion/dispatch/internal/cievents/cieventstest"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergewindow"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+)
+
+type windowLaneRun struct {
+	repo, sha, name    string
+	id, app            int64
+	suite              int64
+	status, conclusion string
+}
+
+var windowLaneRepoIDs = map[string]int64{"octo-org/octo-repo": 1, "other-org/other-repo": 2, "acme/widgets": 3}
+
+func windowCheckRun(run windowLaneRun) map[string]any {
+	checkRun := map[string]any{"id": run.id, "head_sha": run.sha, "name": run.name, "status": run.status, "conclusion": nil,
+		"started_at": "2026-12-19T05:00:00Z", "completed_at": nil, "html_url": fmt.Sprintf("https://github.com/%s/runs/%d", run.repo, run.id),
+		"app":         map[string]any{"id": run.app, "slug": fmt.Sprintf("app-%d", run.app)},
+		"check_suite": map[string]any{"id": cmp.Or(run.suite, run.id+100000), "created_at": "2026-12-19T05:00:00Z"},
+		"output":      map[string]any{"title": "", "summary": ""}}
+	if run.conclusion != "" {
+		checkRun["conclusion"], checkRun["completed_at"] = run.conclusion, "2026-12-19T05:01:00Z"
+	}
+	return checkRun
+}
+
+func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contracts.Envelope {
+	t.Helper()
+	owner, name, _ := strings.Cut(run.repo, "/")
+	action := "completed"
+	if run.status != "completed" {
+		action = "created"
+	}
+	decoded := map[string]any{"action": action, "check_run": windowCheckRun(run), "repository": map[string]any{"id": windowLaneRepoIDs[run.repo], "full_name": run.repo}}
+	body, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: delivery, Body: decoded}, body)
+	envelope.Topic = contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject(owner, name, contracts.GithubCheckRun, action))
+	return envelope
+}
+
+func startWindowIntake(r *ciRig, window CIWindow) {
+	r.t.Helper()
+	client := r.connectIntake()
+	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, r.metrics)
+	intake.window = window
+	r.run(intake, client)
+	repairs, repairsClient := r.openLane(cievidence.NotificationsDurable)
+	repairs.window = window
+	r.run(repairs, repairsClient)
+	r.awaitRepairDurable()
+}
+
+func seedWindowLanePull(t *testing.T, ctx context.Context, pool *store.Pool, window []string, repo string, number int, head string, required ...string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', $2, now())
+		on conflict (repo) do update set required_checks = excluded.required_checks`, repo, required); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: strings.ToLower(repo), Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("feature-%d", number),
+		BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{"kind": "pr", "action": "synchronize", "repo": strings.ToLower(repo), "number": fmt.Sprint(number),
+		"head_sha": head, "base_ref": "main", "draft": "false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, pool, window, string(payload)); err != nil {
+		t.Fatalf("record #%d's event: %v", number, err)
+	}
+}
+
+func windowViewRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha string) (cievents.WindowChecks, bool) {
+	t.Helper()
+	var raw []byte
+	err := pool.QueryRow(ctx, `select settlement from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+		repo, number, sha).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cievents.WindowChecks{}, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view cievents.WindowChecks
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode the view of %s#%d at %s: %v", repo, number, sha, err)
+	}
+	return view, true
+}
+
+// The CI intake records the window's view of each open window head a committed batch changed, from
+// the committed record, under the window's own spelling of the repository: a failed run of a
+// required check reads failed, the view's source is the lane and its generation the record's, and
+// the journal holds the run at its completed_at. A head of a repository outside the window, and a
+// head no open pull request has, write nothing. Mutants: apply that never calls recordWindow (no
+// row; fails); recordWindow matching the repository with case (no row; fails); RecordHead writing
+// for a head no open pull request has (the closed head's row; fails).
+func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx := context.Background()
+	window := []string{"Octo-Org/Octo-Repo"}
+	headA, headB, headC := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	seedWindowLanePull(t, ctx, r.pool, window, "Octo-Org/Octo-Repo", 7, headA, "build")
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: "other-org/other-repo", Number: 8, HeadSHA: headB, HeadRef: "feature-8",
+		BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "other-org/other-repo", sha: headB, name: "build", id: 801, app: 15368,
+		status: "completed", conclusion: "failure"}, "delivery-801"))
+	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: headC, name: "build", id: 802, app: 15368,
+		status: "completed", conclusion: "failure"}, "delivery-802"))
+	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: headA, name: "build", id: 803, app: 15368,
+		status: "completed", conclusion: "failure"}, "delivery-803"))
+	r.publish(ciEnvelope(contracts.GithubCheckSuite, "delivery-suite-100803", fmt.Sprintf(`{"action":"completed","check_suite":{"id":100803,`+
+		`"head_sha":%q,"head_branch":"feature-7","status":"completed","conclusion":"failure","latest_check_runs_count":1,`+
+		`"created_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T05:02:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":7}]},`+
+		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, headA)))
+	last := r.publish(ciEnvelope(contracts.GithubWorkflowRun, "delivery-run-90803", fmt.Sprintf(`{"action":"completed","workflow_run":{"id":90803,`+
+		`"run_attempt":1,"check_suite_id":100803,"head_sha":%q,"path":".github/workflows/ci.yaml","event":"pull_request",`+
+		`"head_branch":"feature-7","status":"completed","conclusion":"failure","run_started_at":"2026-12-19T05:00:00Z",`+
+		`"updated_at":"2026-12-19T05:02:00Z"},"repository":{"id":1,"full_name":"octo-org/octo-repo","default_branch":"main"}}`, headA)))
+	cieventstest.ActivateLongAgo(t, r.pool)
+	startWindowIntake(r, CIWindow{Repos: window})
+	view := testwait.Until(t, "the window's view of #7 at its head", func() (cievents.WindowChecks, bool) {
+		return windowViewRow(t, ctx, r.pool, "Octo-Org/Octo-Repo", 7, headA)
+	})
+	if view.Source != cievents.WindowSourceLane || view.Failed["build"] != "failure" || view.Generation != last {
+		t.Errorf("the view of #7 at its head = %+v; want source %q, build failed, generation %d", view, cievents.WindowSourceLane, last)
+	}
+	journal := testwait.Until(t, "run 803's journal row", func() (int, bool) {
+		var n int
+		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_events
+			where kind = 'check_run' and source_id = '803' and number = 7 and head = $1 and event_at = '2026-12-19T05:01:00Z'`, headA).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n, n > 0
+	})
+	var rows int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_event_window_checks`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || journal != 1 {
+		t.Errorf("the intake wrote %d checks rows and %d journal rows of run 803; want #7's one row, and run 803 journalled at its completed_at", rows, journal)
+	}
+	if failures := r.metricValue("envoy_dispatch_ci_intake_window_failures_total"); failures != "" && failures != "0" {
+		t.Errorf("the intake counted %s window failures, want none", failures)
+	}
+}
+
+// GitHub sends the suite of a workflow run only once the run has ended. A pull request whose own ci runs
+// waits for it until then, a check that has ended in the meantime counts for nothing, and ci ends with
+// the repair's answer where its own event was lost.
+func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx, head := t.Context(), strings.Repeat("a", 40)
+	const suite, lost = 77, 903
+	seedWindowRepository(t, ctx, r.pool)
+	seedApprovedSeven(t, ctx, r.pool, head)
+	cieventstest.ServeForTest(t, r.pool)
+	startWindowIntake(r, CIWindow{Repos: []string{"acme/widgets"}})
+	repository := `"repository":{"id":3,"full_name":"acme/widgets","default_branch":"main"}`
+	check := func(name string, id int64, status, conclusion string) uint64 {
+		t.Helper()
+		return r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "acme/widgets", sha: head, name: name, id: id, app: 15368, suite: suite,
+			status: status, conclusion: conclusion}, fmt.Sprintf("check-%d-%s", id, status)))
+	}
+	attempt := func(number int, status, conclusion string) uint64 {
+		t.Helper()
+		return r.publish(ciEnvelope(contracts.GithubWorkflowRun, fmt.Sprintf("attempt-%d-%s", number, status), fmt.Sprintf(`{"action":%q,"workflow_run":{"id":90,`+
+			`"run_attempt":%d,"check_suite_id":%d,"head_sha":%q,"path":".github/workflows/ci.yaml","event":"pull_request","head_branch":"feature",`+
+			`"status":%q,"conclusion":%s,"run_started_at":"2026-12-19T0%d:00:00Z","updated_at":"2026-12-19T0%d:02:00Z"},%s}`,
+			status, number, suite, head, status, conclusion, 4+number, 4+number, repository)))
+	}
+	ended := func(number, runs int) uint64 {
+		t.Helper()
+		return r.publish(ciEnvelope(contracts.GithubCheckSuite, fmt.Sprintf("suite-%d", number), fmt.Sprintf(`{"action":"completed","check_suite":{"id":%d,`+
+			`"head_sha":%q,"head_branch":"feature","status":"completed","conclusion":"success","latest_check_runs_count":%d,`+
+			`"created_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T0%d:02:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[]},%s}`,
+			suite, head, runs, 4+number, repository)))
+	}
+	at := func(seq uint64) func(cievents.WindowChecks) bool {
+		return func(view cievents.WindowChecks) bool { return view.Generation == seq }
+	}
+	reads := func(when string, written func(cievents.WindowChecks) bool, waits bool, passed ...string) {
+		t.Helper()
+		testwait.Until(t, "the window's view of #7 where "+when, func() (cievents.WindowChecks, bool) {
+			view, held := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, head)
+			return view, held && written(view)
+		})
+		snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == 7 && pr.ChecksHead == head })
+		if i < 0 {
+			t.Fatalf("%s: the window holds no checks of #7: %+v", when, snapshot.PullRequests)
+		}
+		seven := snapshot.PullRequests[i]
+		if got := mergewindow.WaitingOwnCI(seven).Name == contracts.CIJob; got != waits || !slices.Equal(seven.PassedChecks, passed) || len(seven.FailedChecks) != 0 {
+			t.Errorf("%s: #7 waits for its own ci: %t, passed %v, failed %v, unread %v; want %t, %v and none failed",
+				when, got, seven.PassedChecks, seven.FailedChecks, seven.NotPassedChecks, waits, passed)
+		}
+	}
+
+	attempt(1, "in_progress", "null")
+	check("lint", 901, "completed", "success")
+	reads("a check passed, one failed and ci has not started", at(check("unit", 902, "completed", "failure")), false)
+	reads("ci runs", at(check(contracts.CIJob, lost, "in_progress", "")), true)
+	check("unit", 904, "completed", "success")
+	attempt(1, "completed", `"success"`)
+	epoch, boundary := r.streamEpoch(), ended(1, 4)
+	reads("the suite ended and the end of ci was lost", at(boundary), true, "lint", "unit")
+
+	answer, err := json.Marshal(windowCheckRun(windowLaneRun{repo: "acme/widgets", sha: head, name: contracts.CIJob, id: lost, app: 15368, suite: suite,
+		status: "completed", conclusion: "success"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: "acme/widgets", ObjectID: lost, Need: "1", HeadSHA: head, Reason: contracts.RepairOverdue,
+		Boundary: boundary, BoundaryEpoch: epoch, ReadAt: time.Now(), Phase: contracts.RepairPhaseObject, Status: 200, Body: answer,
+	}))
+	reads("the repair read the end of ci", func(view cievents.WindowChecks) bool { return view.Passed[contracts.CIJob] != "" }, false, contracts.CIJob, "lint", "unit")
+
+	reads("the workflow starts again", at(attempt(2, "in_progress", "null")), false)
+	reads("ci runs again", at(check(contracts.CIJob, 905, "queued", "")), true)
+}

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Role names a role in its project: {"ACME", "reviewer"}, never "ACME.reviewer".

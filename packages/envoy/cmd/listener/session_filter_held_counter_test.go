@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func heldMetrics(t *testing.T, rig *sessionConsumerRig) (counted func(writer, cause string) int64, held func() int64) {

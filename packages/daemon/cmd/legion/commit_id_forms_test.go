@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 // cifReviewLaunchEnv is a review launch's environment: an absolute workspace, a compiled Git

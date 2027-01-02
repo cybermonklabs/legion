@@ -14,10 +14,10 @@ import (
 	"unicode"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/acphub"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/acphub"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/rows"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 	"golang.org/x/sys/unix"
 )
 

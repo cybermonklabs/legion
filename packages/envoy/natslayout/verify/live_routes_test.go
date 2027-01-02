@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 func dropLiveCrossing(t *testing.T, l *natslayout.Layout, holder, live string) {

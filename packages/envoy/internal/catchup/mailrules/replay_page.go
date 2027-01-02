@@ -3,7 +3,7 @@ package mailrules
 import (
 	"errors"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // ReplayPageCopy has already passed the current visibility and replay-kind checks.

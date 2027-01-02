@@ -22,10 +22,10 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 )
 
 const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"

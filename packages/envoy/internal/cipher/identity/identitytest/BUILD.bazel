@@ -3,12 +3,12 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "identitytest",
     srcs = ["contract.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/identitytest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/identitytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testwait",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testwait",
     ],
 )

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 // HeldNoPublish is the one subject a held grant left with no publish entry publishes: nothing uses

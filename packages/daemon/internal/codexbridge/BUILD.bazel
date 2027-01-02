@@ -9,7 +9,7 @@ go_library(
         "server.go",
         "thread.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/codexbridge",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/codexbridge",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/redact",

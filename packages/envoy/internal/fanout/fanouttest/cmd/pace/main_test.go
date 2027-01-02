@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest/pace"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest/pace"
 )
 
 func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {

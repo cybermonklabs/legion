@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "deliveryaudit",
+    srcs = ["deliveryaudit.go"],
+    embedsrcs = [
+        "comments.sql",
+        "trace.sql",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/deliveryaudit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "deliveryaudit_test",
+    srcs = [
+        "comments_dispatch_form_test.go",
+        "deliveryaudit_test.go",
+        "statement_timeout_test.go",
+        "subject_names_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/deliveryaudit/deliveryaudit_test.tsv",
+    data = glob(["testdata/**"]),
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        ":deliveryaudit",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
+        "//internal/contracts",
+        "//dispatch/internal/api",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/events",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/model",
+        "//dispatch/internal/outbox",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/peoplestore",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/facts",
+        "//dispatch/internal/subjectnames/subjectnamestest",
+        "//dispatch/internal/text",
+        "//internal/testkit/testwait",
+        "//packages/envoy/roleresolution",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

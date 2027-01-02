@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {

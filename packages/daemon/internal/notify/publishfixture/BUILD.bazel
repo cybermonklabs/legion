@@ -6,6 +6,6 @@ go_library(
         "publishfixture.go",
         "replay.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/notify/publishfixture",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/notify/publishfixture",
     visibility = ["//packages/daemon:__subpackages__"],
 )

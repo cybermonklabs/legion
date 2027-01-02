@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
 )
 

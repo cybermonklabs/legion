@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 type gitTrailer struct{ key, value string }

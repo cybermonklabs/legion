@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 // JSZ is one server's answer about its JetStream. Server is the name of the server that was asked.

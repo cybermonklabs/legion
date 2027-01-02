@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	intakestores "github.com/sjawhar/envoy/internal/intake/stores"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	intakestores "github.com/cybermonklabs/legion/packages/envoy/internal/intake/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func catchupStorageInputs(publish []string) (Inputs, error) {

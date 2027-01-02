@@ -7,7 +7,7 @@ go_library(
         "main.go",
         "scenario.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/e2e/mockmodel",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentloop/requestcheck",

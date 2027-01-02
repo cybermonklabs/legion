@@ -6,7 +6,7 @@ go_library(
         "closer.go",
         "look.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/closer",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/closer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
@@ -31,9 +31,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslevel",
         "@com_github_nats_io_jwt_v2//:jwt",

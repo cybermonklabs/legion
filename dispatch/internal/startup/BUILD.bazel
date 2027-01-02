@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "startup",
+    srcs = ["started.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/startup",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//internal/contracts",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "startup_test",
+    srcs = [
+        "session_registry_test.go",
+        "started_loop_test.go",
+        "started_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/startup/startup_test.tsv",
+    data = [
+        "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",  # keep
+    ],
+    embed = [":startup"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//internal/contracts",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/duty/dutytest",
+        "//dispatch/internal/model",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/hubtest",
+        "//internal/metrics",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

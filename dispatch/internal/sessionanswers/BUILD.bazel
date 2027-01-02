@@ -1,0 +1,85 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+
+# keep
+MEASUREMENTS = ["TestStatementTimings"]
+
+go_library(
+    name = "sessionanswers",
+    srcs = [
+        "answer_attempts.go",
+        "answer_items.go",
+        "answer_queries.go",
+        "answer_sources.go",
+        "changes.go",
+        "commands.go",
+        "session_sight.go",
+        "sessionanswers.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/sessionanswers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
+
+go_test(
+    name = "sessionanswers_test",
+    srcs = [
+        "answers_by_destination_test.go",
+        "answers_fixture_test.go",
+        "answers_from_forms_test.go",
+        "answers_from_recipients_test.go",
+        "changes_test.go",
+        "direct_messages_test.go",
+        "limited_member_test.go",
+        "main_query_test.go",
+        "position_test.go",
+        "sessionanswers_test.go",
+        "statement_timing_test.go",
+        "subject_names_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(MEASUREMENTS),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/sessionanswers/sessionanswers_test.tsv",
+    data = [
+        "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
+    ],
+    embed = [":sessionanswers"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    deps = [
+        "//internal/contracts",
+        "//dispatch/internal/access",
+        "//dispatch/internal/answerswindow",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/benchtime",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/subjectnames",
+        "//internal/testkit/explaintest",
+        "//internal/testkit/testpg/testdb",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_by_hand(
+    name = "sessionanswers_measurements",
+    of = "sessionanswers_test",
+    tests = MEASUREMENTS,
+)

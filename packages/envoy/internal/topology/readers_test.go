@@ -8,10 +8,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func TestApplyReadersLeavesTheStreamsConfigurationUntouched(t *testing.T) {

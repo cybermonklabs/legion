@@ -6,7 +6,7 @@
 // and changed.
 package relaywire
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/bus"
 
 // DeliverSubject is the subject the listener relays session sessionID's messages on.
 func DeliverSubject(sessionID string) string {

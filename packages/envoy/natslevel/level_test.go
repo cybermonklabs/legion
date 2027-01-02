@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
 )
 
 func TestLevelNames(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
 )
 
 type relayLiveSocketState struct {

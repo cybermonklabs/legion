@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // gitHubReadProfile is the configured profile whose calls can be repeats: only a REST GET handled

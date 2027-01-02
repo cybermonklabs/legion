@@ -9,9 +9,9 @@ _UNITTEST_INPUTS = glob(
     "//packages/envoy/scripts:reads_scripts_search_measure",
     # dispatch_read_test reads the server's own codes, so that a 5xx code the server adds
     # cannot quietly become a refusal the client never tries again.
-    "//packages/envoy/internal/dispatch/api/apicode:sources",
+    "//dispatch/internal/api/apicode:sources",
     # and the contracts package, since a declaration can name its code by a constant of it
-    "//packages/envoy/internal/contracts:generated.go",
+    "//internal/contracts:generated.go",
 ]
 
 test_suite(
@@ -64,7 +64,7 @@ tool_harness_test(
     args = ["measure"],
     data = _UNITTEST_INPUTS + [
         "//packages/contracts:api_documents",
-        "//packages/envoy/internal/dispatch/store:reads_scripts_search_measure",
+        "//dispatch/internal/store:reads_scripts_search_measure",
     ],
     services = ["postgres"],
     tools = ["postgresql"],

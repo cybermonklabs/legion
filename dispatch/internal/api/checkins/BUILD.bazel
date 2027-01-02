@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "checkins",
+    srcs = [
+        "bridge_issues_testhooks.go",
+        "check_in_clock_testhooks.go",
+        "check_ins.go",
+        "route_api_v1_check-ins_~test_clock+post.go",
+        "route_api_v2_agents_{session_id}_check-ins+get.go",
+        "route_api_v2_issues_{key}_check-in_reminders+post.go",
+        "server_embedding.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/api/checkins",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/api/access",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/api/core/documentkit",
+        "//dispatch/internal/checkins",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/routing",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/net/idna"
 
-	"github.com/sjawhar/envoy/internal/login/people/rights"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/login/people/rights"
 )
 
 // ClassifyMember is a person's kind by Dispatch's answer for their address (Client.MemberKind). Dispatch

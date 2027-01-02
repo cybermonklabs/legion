@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 var RereadBudget = ratelimit.Limit{Every: time.Second, Burst: 10}

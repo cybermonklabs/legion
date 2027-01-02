@@ -16,8 +16,8 @@ package apivalidation
 
 import (
 	"context"
-	"github.com/sjawhar/legion/atefake/internal/fork/preview"
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/preview"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"k8s.io/apimachinery/pkg/api/operation"

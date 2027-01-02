@@ -5,8 +5,8 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
 )
 
 // HeldRig is an empty bucket of leases with the copy that follows it. Lose makes the bucket again, empty.

@@ -3,10 +3,10 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "topicmatch",
     srcs = ["topicmatch.go"],
-    importpath = "github.com/sjawhar/envoy/topicmatch",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/topicmatch",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/routing",
     ],
 )

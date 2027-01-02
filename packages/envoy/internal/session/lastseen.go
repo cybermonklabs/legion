@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // SetLastSeenBucket gives the registry the last-seen bucket (bus.LastSeenBucket) from here on,

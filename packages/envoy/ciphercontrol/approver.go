@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 )
 
 // LossesTimeout is TellLosses's own limit, in place of the client's. The broker can wait for a lock

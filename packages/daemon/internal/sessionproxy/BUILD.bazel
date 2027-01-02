@@ -8,7 +8,7 @@ go_library(
         "rds.go",
         "sessionproxy.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/sessionproxy",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/sessionproxy",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ompsessions",

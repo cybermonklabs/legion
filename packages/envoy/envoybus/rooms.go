@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 const RoomSubjectPrefix string = bus.RoomSubjectPrefix

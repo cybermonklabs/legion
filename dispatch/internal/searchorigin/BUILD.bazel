@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "searchorigin",
+    srcs = ["origin.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/searchorigin",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/accesslog",
+        "//dispatch/internal/text",
+    ],
+)
+
+go_test(
+    name = "searchorigin_test",
+    srcs = ["origin_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/searchorigin/searchorigin_test.tsv",
+    deps = [
+        ":searchorigin",
+        "//internal/credentialform",
+        "//internal/credentialform/credentialformtest",
+        "//dispatch/internal/accesslog",
+    ],
+)

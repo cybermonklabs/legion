@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/rolemailbox"
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // Call names one call of a store, such as {"Mail.Read", <subject>}. Key is empty for a call without one.

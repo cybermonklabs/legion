@@ -3,8 +3,8 @@ package taskway
 import (
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // AgentState is what a pod's launcher says about the agent of one run: the connection it says it on,

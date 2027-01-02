@@ -26,7 +26,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop/requestcheck"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop/requestcheck"
 )
 
 func main() {

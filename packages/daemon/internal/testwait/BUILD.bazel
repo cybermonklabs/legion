@@ -13,7 +13,7 @@ go_library(
         "teardown.go",
         "testwait.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testwait",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testwait",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/envoy/testwait"],
 )

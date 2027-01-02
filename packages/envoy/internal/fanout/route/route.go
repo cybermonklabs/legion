@@ -26,8 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Message is one stored message of the log, as the log reader delivers it: the log's identity and

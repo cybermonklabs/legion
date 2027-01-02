@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 var subagentTitle = regexp.MustCompile(`\(@[^)]+ subagent\)$`)

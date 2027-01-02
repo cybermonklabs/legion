@@ -3,9 +3,9 @@ package main
 import (
 	"io"
 
-	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
 )
 
 func ghTLSTimeouts(stderr io.Writer) *tlstimeout.Recorder {

@@ -3,7 +3,7 @@ package ciphertest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest/brokercontract"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest/brokercontract"
 )
 
 type (

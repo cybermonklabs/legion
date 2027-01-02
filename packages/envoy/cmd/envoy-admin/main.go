@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/sessionmail"
-	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/internal/id"
+	"github.com/cybermonklabs/legion/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmail"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 type openHub func(sessionmail.Hub) (*sessionmail.Client, error)

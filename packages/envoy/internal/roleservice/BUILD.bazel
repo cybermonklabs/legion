@@ -30,14 +30,14 @@ go_library(
         "suspend.go",
         "tidy.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/roleservice",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/roleservice",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/frameprojects",
-        "//packages/envoy/internal/id",
-        "//packages/envoy/internal/metrics",
+        "//internal/id",
+        "//internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/listenerwire",
@@ -78,10 +78,10 @@ go_test(
     shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/bus",
+        "//internal/contracts",
         "//packages/envoy/internal/frameprojects",
-        "//packages/envoy/internal/metrics",
+        "//internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/listenerwire",

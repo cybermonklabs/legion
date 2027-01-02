@@ -12,7 +12,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 // Answer is yes, no or unknown. The zero value is Unknown, so a value that nobody filled in decides

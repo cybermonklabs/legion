@@ -30,11 +30,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Authority is what a read's pass proves.

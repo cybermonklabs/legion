@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/pgplan"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
 func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {

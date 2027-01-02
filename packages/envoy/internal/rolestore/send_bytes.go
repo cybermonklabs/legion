@@ -1,9 +1,9 @@
 package rolestore
 
 import (
-	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox/jsstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // SendBytes is what the role service needs of its server's limit for one message to take ask: it stores the copy as

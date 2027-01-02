@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "requestproof",
     srcs = ["requestproof.go"],
-    importpath = "github.com/sjawhar/envoy/requestproof",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/requestproof",
     visibility = ["//visibility:public"],
     deps = ["@com_github_go_jose_go_jose_v4//:go-jose"],
 )

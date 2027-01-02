@@ -1,0 +1,128 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+# keep
+ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
+
+go_library(
+    name = "architecture",
+    srcs = [
+        "ci_checks_map.go",
+        "components.go",
+        "doc.go",
+        "flight.go",
+        "importer.go",
+        "nohooks.go",
+        "owed.go",
+        "push.go",
+        "start.go",
+        "testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/architecture",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/accesslog",
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/architecture/notes",
+        "//dispatch/internal/cichecks",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/events",
+        "//dispatch/internal/githubapp",
+        "//dispatch/internal/githubreads",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/text",
+        "//dispatch/internal/texttrees",
+        "//dispatch/poolguard",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "architecture_test",
+    srcs = [
+        "ci_checks_map_test.go",
+        "importer_content_failure_test.go",
+        "importer_fence_test.go",
+        "importer_hooks_test.go",
+        "importer_line_endings_test.go",
+        "importer_owner_lock_test.go",
+        "importer_record_test.go",
+        "importer_refusers_test.go",
+        "importer_supersede_test.go",
+        "importer_test.go",
+        "owed_test.go",
+        "push_test.go",
+        "read_parts_test.go",
+        "revisit_test.go",
+        "start_test.go",
+        "write_recipients_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/architecture/architecture_test.tsv",
+    data = glob(["testdata/**"]) + [
+        "//dispatch/internal/model:event_payload_recordings",  # keep
+        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+    ],
+    embed = [":architecture"],
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/bus",
+        "//internal/contracts",
+        "//dispatch/internal/architecture/notes",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/cichecks",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/duty",
+        "//dispatch/internal/events",
+        "//dispatch/internal/githubapp",
+        "//dispatch/internal/githubapp/ratelimit",
+        "//dispatch/internal/githubapp/ratelimit/ratelimittest",
+        "//dispatch/internal/githubreads",
+        "//dispatch/internal/legion",
+        "//dispatch/internal/model",
+        "//dispatch/internal/model/payloadcases",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/sqlstate/sqlstatetest",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/texttrees",
+        "//internal/testkit/githubtest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
+        "//packages/envoy/testnatsstream",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "architecture_alone_test",
+    of = "architecture_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/architecture/architecture_alone_test.tsv",
+    deadline = 600,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)

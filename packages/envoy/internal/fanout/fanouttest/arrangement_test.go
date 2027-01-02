@@ -13,7 +13,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func TestSetSubjectNamesTheSetInTheTokenThatTellsWhoseMailItIs(t *testing.T) {

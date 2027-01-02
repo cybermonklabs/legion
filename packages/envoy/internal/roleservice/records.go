@@ -3,7 +3,7 @@ package roleservice
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 func (e *Engine) lease(ctx context.Context, role rolelease.Role) (rolelease.Lease, uint64, error) {

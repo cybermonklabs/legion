@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "lockstep",
+    srcs = ["lockstep.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/storetest/lockstep",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -2,13 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 exports_files(
     ["merge-group-cancels.cases.json"],
-    visibility = ["//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__"],
+    visibility = ["//dispatch/internal/mergewindow/cancel:__pkg__"],
 )
 
 go_library(
     name = "mergegroupcancel",
     srcs = ["decide.go"],
-    importpath = "github.com/sjawhar/envoy/mergegroupcancel",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/mergegroupcancel",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/commitid"],
 )

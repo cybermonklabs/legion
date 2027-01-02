@@ -6,8 +6,8 @@ import (
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi-go-provider/infer"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
 )
 
 // AccountGateJob is where and as whom the comparison runs.

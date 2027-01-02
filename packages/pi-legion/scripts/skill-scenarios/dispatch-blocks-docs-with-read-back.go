@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+import "github.com/cybermonklabs/legion/dispatch/internal/pmdoc"
 
 func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.ValidDocument) (EditOutcome, error) {
 	read, err := batch.readBack(written)

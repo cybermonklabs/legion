@@ -10,7 +10,7 @@ go_library(
         "probe_boot.go",
         "terminal.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/app/admincmd",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/app/admincmd",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",

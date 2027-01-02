@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func mergedBeforeItsRunSnapshot(r *doneByChecksRig, merge record.Merge) error {

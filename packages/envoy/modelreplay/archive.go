@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/modelreplay/quintrun"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay/quintrun"
 )
 
 const TraceArchivesEnv = "LEGION_TEST_MODEL_TRACE_ARCHIVES"

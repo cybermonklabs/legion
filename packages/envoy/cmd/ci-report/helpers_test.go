@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const job = "go-checks"

@@ -11,10 +11,10 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 func wantAdmission(t *testing.T, got, want agentrun.Admission) {

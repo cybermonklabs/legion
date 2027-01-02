@@ -3,11 +3,11 @@ package main
 import (
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(t *testing.T) {

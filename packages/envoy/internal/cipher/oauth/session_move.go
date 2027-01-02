@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func movePriorRegistration(annotation, legacyAccount string) *oauthwire.PriorRegistration {

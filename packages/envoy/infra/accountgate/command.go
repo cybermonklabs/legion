@@ -12,7 +12,7 @@ import (
 
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/envoy/infra/internal/flagerr"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/flagerr"
 )
 
 const (

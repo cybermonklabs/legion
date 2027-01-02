@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "auth",
+    srcs = [
+        "agent_token.go",
+        "app.go",
+        "callback.go",
+        "caller_log.go",
+        "doc.go",
+        "people.go",
+        "principal.go",
+        "session.go",
+        "token.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/auth",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//internal/credentialform",
+        "//dispatch/internal/text/logform",
+        "//internal/githubappjwt",
+        "//internal/oidc",
+        "//internal/redact",
+    ],
+)
+
+go_test(
+    name = "auth_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "agent_token_test.go",
+        "caller_log_test.go",
+        "forwarded_address_context_test.go",
+        "principal_test.go",
+        "session_test.go",
+        "token_test.go",
+        "trusted_proxy_test.go",
+    ],
+    embed = [":auth"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//internal/credentialform/credentialformtest",
+        "//dispatch/internal/accesslog",
+        "//internal/testkit/logtest",
+    ],
+)

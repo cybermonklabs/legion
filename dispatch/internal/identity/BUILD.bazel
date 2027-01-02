@@ -1,0 +1,65 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "identity",
+    srcs = [
+        "cache.go",
+        "cache_testhooks.go",
+        "domain_rule.go",
+        "group_rule.go",
+        "iap.go",
+        "identity.go",
+        "membership.go",
+        "person.go",
+        "principal.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/identity",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/platform/refusalform",
+        "//internal/fold",
+        "//internal/oidc",
+        "//internal/redact",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "identity_test",
+    srcs = [
+        "bootlog_test.go",
+        "cache_hooks_test.go",
+        "cache_test.go",
+        "group_rule_fold_test.go",
+        "iap_test.go",
+        "identity_test.go",
+        "marked_log_helpers_test.go",
+        "membership_database_test.go",
+        "membership_test.go",
+        "person_test.go",
+        "principal_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/identity/identity_test.tsv",
+    embed = [":identity"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/platform/refusalform",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/peoplestore",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/logtest",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

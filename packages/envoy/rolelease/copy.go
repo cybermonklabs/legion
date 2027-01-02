@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // ErrNoReader refuses a message whose sender could not be told how it ends.

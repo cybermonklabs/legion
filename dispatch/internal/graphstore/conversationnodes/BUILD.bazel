@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "conversationnodes",
+    srcs = [
+        "move_post.go",
+        "operation_addresses.go",
+        "operation_fields.go",
+        "operation_links.go",
+        "operation_places.go",
+        "operation_refusals.go",
+        "operations.go",
+        "supersession.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/graphstore/conversationnodes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchbody/lineending",
+        "//dispatch/internal/access",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+    ],
+)

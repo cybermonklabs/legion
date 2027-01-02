@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+import "github.com/cybermonklabs/legion/dispatch/internal/pmdoc"
 
 func skillScenariosReplaceAskCheck(node *pmdoc.Node) error {
 	return pmdoc.AskContentError(node)

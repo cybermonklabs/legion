@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/cleangroups"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergebot/cleangroups"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 func main() {

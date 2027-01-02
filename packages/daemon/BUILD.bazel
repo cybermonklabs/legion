@@ -288,7 +288,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/launcher:__pkg__",
-        "//packages/envoy/internal/dispatch/testlimits:__pkg__",
+        "//dispatch/internal/testlimits:__pkg__",
     ],
 )
 
@@ -354,7 +354,7 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//packages/envoy/internal/testnats:__pkg__",
+        "//internal/testkit/testnats:__pkg__",
         "//scripts:__pkg__",
     ],
 )

@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/serverentry"
+	"github.com/cybermonklabs/legion/packages/envoy/serverentry"
 )
 
 func TestParsingEndMarker(t *testing.T) {

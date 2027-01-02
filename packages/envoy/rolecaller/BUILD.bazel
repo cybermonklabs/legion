@@ -6,10 +6,10 @@ go_library(
         "question_generated.go",
         "rolecaller.go",
     ],
-    importpath = "github.com/sjawhar/envoy/rolecaller",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/rolecaller",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/listenerwire/native",
     ],
 )

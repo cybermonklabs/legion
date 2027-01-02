@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
 )
 
 // Signal is one that this process got, and when. As the cause of a run's end it is a stop by hand: a

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	internal "github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	internal "github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 type (

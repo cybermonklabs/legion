@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
 	"github.com/google/uuid"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 func TestHeldFileToolsKeepSessionReadAcrossProcesses(t *testing.T) {

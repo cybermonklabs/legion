@@ -3,12 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "dispatchread",
     srcs = ["dispatchread.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/dispatchread",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/redirects",
+        "//internal/redirects",
     ],
 )
 

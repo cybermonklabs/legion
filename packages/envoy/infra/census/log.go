@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
 )
 
 type machineRecord struct {

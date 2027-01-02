@@ -1,0 +1,184 @@
+package refs
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+)
+
+const KeptCountsChannel = "dispatch_backlink_marks"
+
+var keptCountedRelations = []string{
+	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
+	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+}
+
+var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
+
+var keptCountEvents = []string{"insert", "update", "delete", "truncate"}
+
+var keptCountGuards = []store.StorageTrigger{
+	{Table: "backlink_marks", Name: "backlink_marks_guard"},
+	{Table: "backlink_pending", Name: "backlink_pending_guard"},
+	{Table: "backlink_counts", Name: "backlink_counts_guard"},
+	{Table: "backlink_count_epochs", Name: "backlink_count_epochs_guard"},
+	{Table: "backlink_count_epochs", Name: "backlink_count_epochs_rise"},
+}
+
+var keptCountFunctions = []string{
+	"backlink_ask_of_part(text)", "backlink_mark_links(text[], text[])", "backlink_mark_pending(text, text[])",
+}
+
+var keptCountCalled = []string{"block_pointer_targets(text, text)", "block_ref_listed(text[], text)", "user_threads_login(text)"}
+
+var keptCountStorage = func() string {
+	relations := make([]string, len(keptCountedRelations))
+	for i, relation := range keptCountedRelations {
+		relations[i] = `to_regclass('` + relation + `')`
+	}
+	counted := `array[` + strings.Join(relations, ", ") + `]`
+	return store.StorageIdentity{
+		Tables:      append(slices.Clone(keptCountedRelations), keptCountTables...),
+		Triggers:    keptCountTriggers(),
+		Functions:   keptCountFunctions,
+		Definitions: keptCountCalled,
+		Parts: []string{
+			`select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs`,
+			`select concat_ws(' ', 'columns', string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.xmin), ',' order by a.attrelid, a.attnum))
+			from pg_attribute a where a.attrelid = any(` + counted + `) and a.attnum > 0`,
+			`select 'no child tables' where not exists (select 1 from pg_inherits i where i.inhparent = any(` + counted + `))`,
+		},
+	}.SQL()
+}()
+
+const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+
+var keptCountManifestSQL = func() string {
+	var triggers []string
+	for _, trigger := range keptCountTriggers() {
+		triggers = append(triggers, trigger.Name)
+	}
+	var functions []string
+	for _, signature := range append(slices.Clone(keptCountFunctions), keptCountCalled...) {
+		functions = append(functions, `to_regprocedure('`+signature+`')`)
+	}
+	named := `t.tgname = any(array[` + store.QuoteLiterals(triggers) + `])`
+	return `select coalesce(md5(string_agg(definition, E'\n' order by definition)), '') from (
+		select pg_get_triggerdef(t.oid) as definition from pg_trigger t where ` + named + `
+		union all
+		select pg_get_functiondef(p.oid) from pg_proc p
+		where p.oid in (select t.tgfoid from pg_trigger t where ` + named + `) or p.oid = any(array[` + strings.Join(functions, ", ") + `])
+	) manifest`
+}()
+
+func keptCountTriggers() []store.StorageTrigger {
+	triggers := slices.Clone(keptCountGuards)
+	for _, relation := range keptCountedRelations {
+		for _, event := range keptCountEvents {
+			triggers = append(triggers, store.StorageTrigger{Table: relation, Name: "backlink_mark_" + relation + "_" + event})
+		}
+	}
+	return triggers
+}
+
+var keptAskCountDefinition = sync.OnceValue(func() string {
+	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
+	sum := sha256.New()
+	for _, part := range []string{
+		statement, strings.Join(AskBacklinkExclusions, ","), strings.Join(nodeKinds, ","),
+		strings.Join(credentialComparedKinds, ","), keptCountKeysSQL,
+	} {
+		sum.Write([]byte(part))
+		sum.Write([]byte{0})
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+})
+
+func keptReaderCount(row string) string {
+	part := func(key string) string {
+		return `coalesce(` + row + `.deltas[array_position(` + row + `.keys, ` + key + `)], 0)`
+	}
+	return row + `.count + ` +
+		part(`'a' || (`+graphstore.BoundAuthorKeySQL(backlinkSeen)+`)::text`) + ` + ` +
+		part(`'c' || (`+graphstore.BoundCredentialKeySQL(backlinkSeen)+`)::text`)
+}
+
+const keptPendingReadLimit = keptCountFillList
+
+var keptPendingRead = `pending_rows as materialized (
+		select p.kind, p.key from backlink_pending p limit ` + strconv.Itoa(keptPendingReadLimit+1) + `
+	), ` + keptPendingReach(`select p.kind, p.key from pending_rows p
+			where (select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit))
+
+const keptMarkCheck = `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`
+
+var keptStorageCheck = `c.storage = ` + keptCountStorage
+
+var keptPendingCheck = `(select count(*) from pending_rows) <= ` + strconv.Itoa(keptPendingReadLimit) + `
+			and not exists (select 1 from pending_rows p where p.kind = 'everything')
+			and not exists (select 1 from pending_reached r where r.ask = c.target_id)`
+
+func keptDefinitionCheck() string { return `c.definition = '` + keptAskCountDefinition() + `'` }
+
+func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
+	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
+	if err != nil {
+		return "", nil, err
+	}
+	return keptAskCountSQL(live, len(ids) == 1), args, nil
+}
+
+// AskBacklinkCountRead is the statement QueueAskBacklinkCounts sends for two or more asks, with
+// what it binds at $2 and $4: $1 is the asks' ids (text[]) and $3 the acting credential
+// (VisibilityArg). The Inbox's one read (package inbox) splices it in over the asks of its page,
+// which may be one ask or none, so it takes the array form whatever the count.
+func AskBacklinkCountRead() (statement string, kinds, excluded []string) {
+	live, _ := backlinkCountSQL("ask", AskBacklinkExclusions, false)
+	return keptAskCountSQL(live, false), nodeKinds, AskBacklinkExclusions
+}
+
+func keptAskCountSQL(live string, one bool) string {
+	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
+	if !one {
+		keyed = `c.target_id = any($1)`
+		missing = `, missing as materialized (
+		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
+		where not exists (select 1 from stored s where s.id = asked.id)
+	)`
+		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
+		gate = `not exists (select 1 from stored s where s.id = live.to_id)
+			and cardinality((select missing.ids from missing)) > 0`
+	}
+	checks := []string{`c.target_kind = 'ask'`, keyed, keptDefinitionCheck(), keptStorageCheck, keptMarkCheck, keptPendingCheck}
+	return `with ` + keptPendingRead + `, stored as materialized (
+		select c.target_id as id, ` + keptReaderCount("c") + ` as count
+		from backlink_counts c
+		where ` + strings.Join(checks, "\n\t\t\tand ") + `
+	)` + missing + `
+	select s.id, s.count::int from stored s where s.count <> 0
+	union all
+	select live.to_id, live.count from (` + live + `) live (to_id, count)
+	where ` + gate
+}
+
+func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, counts map[string]int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	statement, args, err := keptAskCountStatement(ctx, who, ids)
+	if err != nil {
+		return err
+	}
+	queueCountStatement(b, "ask", statement, args, counts)
+	return nil
+}

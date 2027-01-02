@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/internal/runnerlog"
+	"github.com/cybermonklabs/legion/dispatch/internal/architecture/notes"
+	"github.com/cybermonklabs/legion/dispatch/internal/runnerlog"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
 )
 
 const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <file>]

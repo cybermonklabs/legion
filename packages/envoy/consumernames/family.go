@@ -1,6 +1,6 @@
 package consumernames
 
-import "github.com/sjawhar/envoy/listenerwire"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 
 type Naming struct {
 	Prefix   func(logical string) string

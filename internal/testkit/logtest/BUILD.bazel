@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "logtest",
+    srcs = [
+        "buffer.go",
+        "logtest.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/internal/testkit/logtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//internal/testkit/testwait"],
+)

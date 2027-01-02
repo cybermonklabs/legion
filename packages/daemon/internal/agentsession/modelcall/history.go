@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 )
 
 // ReplayScope identifies the route that received a reply. OpenAI Responses binds encrypted

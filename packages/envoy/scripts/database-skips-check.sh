@@ -48,7 +48,7 @@ if [[ -n ${GO_TEST_SHARD_TESTS:-} ]]; then
   selection+=(--shard "$GO_TEST_SHARD_TESTS" "${GO_TEST_DECLARED_TESTS:?wrapper.sh --shard exports GO_TEST_DECLARED_TESTS beside GO_TEST_SHARD_TESTS}")
 fi
 
-import="github.com/sjawhar/envoy/$package"
+import="github.com/cybermonklabs/legion/packages/envoy/$package"
 test2json="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/_main/bazel/go/test2json"
 [[ -x $test2json ]] || {
   say "no test2json at $test2json: the check's target holds //bazel/go:test2json in its data"

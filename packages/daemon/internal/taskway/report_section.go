@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 // ReportCommand is the command that sends the report of an agent's task. It adds the task's launch

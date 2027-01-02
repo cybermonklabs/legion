@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/webhook"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/webhook"
-	"github.com/sjawhar/envoy/topology"
 )
 
 func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int, logger *slog.Logger) *webhook.RepeatGuard {

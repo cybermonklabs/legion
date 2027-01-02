@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 type Entry = listenerwire.LegionAgentEntry

@@ -10,7 +10,7 @@ go_library(
         "contract.go",
         "sign.go",
     ],
-    importpath = "github.com/sjawhar/envoy/ciphertest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/ciphertest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cipherfake/accountsession",

@@ -3,7 +3,7 @@ package answer
 import (
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/omprpc"
 )
 
 type earlier struct {

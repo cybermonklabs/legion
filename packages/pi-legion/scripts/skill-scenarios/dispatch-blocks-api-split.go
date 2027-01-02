@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
 )
 
 const SkillScenariosGlue = "WriteHandlerError(w, r, err)"

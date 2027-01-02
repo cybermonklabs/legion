@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/internal/principal"
+import "github.com/cybermonklabs/legion/internal/principal"
 
 const (
 	// DispatchStartupBudgetSeconds is the time for a server that runs migrations before opening HTTP.

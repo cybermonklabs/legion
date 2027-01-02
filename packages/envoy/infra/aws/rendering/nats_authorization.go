@@ -1,8 +1,8 @@
 package rendering
 
 import (
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // NatsAuthorization is aws:NatsService's authorization input as plain data, keyed as the schema's

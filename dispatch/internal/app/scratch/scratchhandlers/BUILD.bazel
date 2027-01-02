@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "scratchhandlers",
+    srcs = [
+        "answers.go",
+        "past.go",
+        "requests.go",
+        "scratchhandlers.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/app/scratch/scratchhandlers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/app/scratch/scratchops",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

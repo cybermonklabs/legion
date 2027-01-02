@@ -23,6 +23,6 @@ go_library(
         "topics_per_session.sql",
         "webhooks.sql",
     ],
-    importpath = "github.com/sjawhar/envoy/docs/queries",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/docs/queries",
     visibility = ["//visibility:public"],
 )

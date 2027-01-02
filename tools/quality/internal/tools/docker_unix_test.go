@@ -20,8 +20,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 func TestDockerCommandHelper(t *testing.T) {

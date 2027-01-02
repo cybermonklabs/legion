@@ -13,13 +13,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
-	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
+	composed "github.com/cybermonklabs/legion/packages/daemon/internal/core/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/corerun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/corerun/workflowcore"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func TestEndingAnObligationClearsOnlyItsOwnStartFailure(t *testing.T) {

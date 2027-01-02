@@ -1,6 +1,6 @@
 # consumernames
 
-In the fresh mode, `github.com/sjawhar/envoy/consumernames` gives each session consumer a physical name of its own at each creation, behind the session id its readers know, so no consumer name is ever created twice.
+In the fresh mode, `github.com/cybermonklabs/legion/packages/envoy/consumernames` gives each session consumer a physical name of its own at each creation, behind the session id its readers know, so no consumer name is ever created twice.
 The listener's own durable, Dispatch's durables and a daemon's durables each keep one fixed name in both modes and have no selection record.
 
 ## Names

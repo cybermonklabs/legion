@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "startgate",
     srcs = ["startgate.go"],
-    importpath = "github.com/sjawhar/envoy/startgate",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/startgate",
     visibility = ["//visibility:public"],
 )
 
@@ -19,8 +19,8 @@ go_test(
     embed = [":startgate"],
     shards = 1,  # keep
     deps = [
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
     ],
 )
 

@@ -32,15 +32,15 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/infra/accountgate"
-	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
-	"github.com/sjawhar/envoy/infra/internal/natschart"
-	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/accountgate"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/accountgatetest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
 )
 
 const (

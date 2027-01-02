@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/internal/githubappjwt"
 )
 
 var (

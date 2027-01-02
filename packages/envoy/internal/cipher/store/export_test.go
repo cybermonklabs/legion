@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade"
 )
 
 // SettleOrdinaryGradeObservationWithProducer settles r with successor and a producer the test

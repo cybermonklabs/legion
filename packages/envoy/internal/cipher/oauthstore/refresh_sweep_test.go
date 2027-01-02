@@ -9,7 +9,7 @@ import (
 	"authelia.com/provider/oauth2"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 )
 
 const refreshDeleteByTheRule = `delete from oauth_refresh_tokens t where signature = any($1)

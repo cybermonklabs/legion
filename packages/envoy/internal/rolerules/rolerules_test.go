@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/rolerules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolerules"
 )
 
 func TestTheReleasedEnvoyImageStatesTheRoleRules(t *testing.T) {

@@ -3,13 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "config",
     srcs = ["config.go"],
-    importpath = "github.com/sjawhar/envoy/internal/config",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/config",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/consumernames",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/fold",
+        "//internal/fold",
         "//packages/envoy/listenfd",
     ],
 )
@@ -25,6 +25,6 @@ go_test(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/fixtureenv",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
     ],
 )

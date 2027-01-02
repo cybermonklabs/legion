@@ -12,13 +12,13 @@ go_test(
     deadline = 60,  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/bus",
+        "//packages/envoy/bus/bustest",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/mcpbridge",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/webhook",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

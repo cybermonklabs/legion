@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answerswindow",
+    srcs = ["answerswindow.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/answerswindow",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "//dispatch/internal/subjectnames",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "answerswindow_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["answerswindow_test.go"],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":answerswindow",
+        "//internal/contracts",
+        "//dispatch/internal/store/storetest",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

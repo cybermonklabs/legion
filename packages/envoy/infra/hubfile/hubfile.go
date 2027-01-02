@@ -24,8 +24,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // OwnVolume is the volume that gives a server both files where auth.conf has a ConfigMap of its own. The

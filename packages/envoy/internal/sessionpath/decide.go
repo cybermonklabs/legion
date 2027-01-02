@@ -3,7 +3,7 @@
 package sessionpath
 
 import (
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Side is the answer to which side serves a session.

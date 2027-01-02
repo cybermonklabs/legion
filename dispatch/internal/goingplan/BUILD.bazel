@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingplan",
+    srcs = [
+        "arguments.go",
+        "execution_store.go",
+        "kept_words.go",
+        "observation_values.go",
+        "observe.go",
+        "plan.go",
+        "review.go",
+        "rules.go",
+        "status_options.go",
+        "store.go",
+        "translate.go",
+        "undo.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/goingplan",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/going/agentwire",
+        "//internal/contracts",
+        "//dispatch/internal/goingrun",
+        "//dispatch/internal/goingtools",
+        "//dispatch/internal/text",
+        "//dispatch/internal/toolspec",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "goingplan_test",
+    srcs = [
+        "argument_edges_test.go",
+        "argument_pins_test.go",
+        "observe_test.go",
+        "plan_test.go",
+        "review_test.go",
+        "translate_test.go",
+    ],
+    embed = [":goingplan"],
+    deps = [
+        "//packages/envoy/going/agentwire",
+        "//dispatch/internal/goingrun",
+        "//dispatch/internal/goingtools",
+        "//dispatch/internal/model",
+    ],
+)

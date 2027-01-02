@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "horizontest",
+    srcs = ["horizontest.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/horizontest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/dispatchlog",
+        "//dispatch/internal/events",
+        "//dispatch/internal/store",
+        "//internal/testkit/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "horizontest_test",
+    size = "small",  # keep
+    srcs = ["horizontest_test.go"],
+    embed = [":horizontest"],
+    deps = [
+        "//dispatch/internal/events",
+        "//internal/logging",
+    ],
+)

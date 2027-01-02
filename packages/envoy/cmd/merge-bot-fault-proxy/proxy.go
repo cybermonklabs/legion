@@ -24,9 +24,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/hopheader"
-	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/hopheader"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/tunnelconn"
 )
 
 const githubAPIHost = "api.github.com"

@@ -1,0 +1,145 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/netip"
+	"testing"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/docs"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
+)
+
+func pprofListeningAddress(lines []dispatchlog.Line) (string, bool) {
+	loopback := netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	for _, line := range lines {
+		if line.Message != "dispatch: pprof listening" {
+			continue
+		}
+		addr, ok := line.Field("addr")
+		if !ok {
+			continue
+		}
+		if parsed, err := netip.ParseAddrPort(addr); err == nil && parsed.Addr() == loopback {
+			return addr, true
+		}
+	}
+	return "", false
+}
+
+func (p *dispatchProcess) profiled(t *testing.T, path string) []byte {
+	t.Helper()
+	address := testwait.Until(t, "Dispatch's line naming its profiler's address", func() (string, bool) {
+		return pprofListeningAddress(p.serverLines())
+	})
+	request, err := http.NewRequestWithContext(testwait.ReadingContext(t), http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s on Dispatch's profiler: %v", path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s on Dispatch's profiler: %d, %v: %.200q", path, response.StatusCode, err, body)
+	}
+	return body
+}
+
+func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
+	t.Helper()
+	body := p.profiled(t, "/debug/vars")
+	var vars struct {
+		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
+	}
+	if err := json.Unmarshal(body, &vars); err != nil || vars.Rooms == nil {
+		t.Fatalf("read the rooms Dispatch holds: %v: %.200q", err, body)
+	}
+	return *vars.Rooms
+}
+
+func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_PPROF_PORT": "0"},
+	})
+	process.waitHealthy(t)
+	address, listening := pprofListeningAddress(process.serverLines())
+	if !listening {
+		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
+	}
+	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"ROOM","name":"Rooms"}`, http.StatusCreated)
+	for _, spec := range []string{"first", "second"} {
+		var issue struct {
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		created := process.call(t, http.MethodPost, "/api/v1/issues", `{"project":"ROOM","title":"Room `+spec+`","spec":"`+spec+`"}`, http.StatusCreated)
+		if err := json.Unmarshal(created, &issue); err != nil || issue.PrimaryArtifactID == "" {
+			t.Fatalf("create issue: %v: %s", err, created)
+		}
+		process.openEditor(t, issue.PrimaryArtifactID, spec+"\n")
+	}
+
+	response, err := http.Get("http://" + address + "/debug/vars")
+	if err != nil {
+		t.Fatalf("GET /debug/vars on the profiler: %v", err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	var vars map[string]json.RawMessage
+	if response.StatusCode != http.StatusOK || json.Unmarshal(body, &vars) != nil {
+		t.Fatalf("GET /debug/vars on the profiler = %d %.200q, want the process's expvar variables", response.StatusCode, body)
+	}
+	exported, ok := vars["dispatch_rooms"]
+	if !ok {
+		t.Fatalf("/debug/vars serves no dispatch_rooms variable")
+	}
+	var rooms struct {
+		ResidentRooms *int `json:"resident_rooms"`
+		Connections   *int `json:"connections"`
+	}
+	if err := json.Unmarshal(exported, &rooms); err != nil {
+		t.Fatalf("decode dispatch_rooms %s: %v", exported, err)
+	}
+	if rooms.ResidentRooms == nil || *rooms.ResidentRooms != 2 || rooms.Connections == nil || *rooms.Connections != 2 {
+		t.Fatalf("dispatch_rooms = %s, want resident_rooms 2 and connections 2 with two editors in two documents", exported)
+	}
+}
+
+func TestPprofListeningAddressRequiresLoopback(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, line, want string
+	}{
+		{"rejects_text", `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: pprof listening" addr=127.0.0.1:6060` + "\n", ""},
+		{"rejects_slog_json", `{"time":"2026-12-18T17:50:20.860Z","level":"INFO","msg":"dispatch: pprof listening","addr":"127.0.0.1:6061"}` + "\n", ""},
+		{"accepts_cloud_json", `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"127.0.0.1:6062"}` + "\n", "127.0.0.1:6062"},
+		{"accepts_skips_non_loopback_then_reads_loopback",
+			`{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"0.0.0.0:6060"}` + "\n" +
+				`{"time":"2026-12-18T17:50:20.861Z","severity":"INFO","message":"dispatch: pprof listening","addr":"127.0.0.1:6063"}` + "\n",
+			"127.0.0.1:6063"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := pprofListeningAddress(dispatchlog.ServerLines(row.line))
+			if got != row.want || ok != (row.want != "") {
+				t.Fatalf("pprofListeningAddress(%q) = %q, %t; want %q", row.line, got, ok, row.want)
+			}
+		})
+	}
+	for _, addr := range []string{"0.0.0.0:6060", "10.0.0.1:6060", "127.0.0.2:6060", "[::1]:6060", "example.com:6060", "127.0.0.1:http", "127.0.0.1:6060x", "127.0.0.1:", "127.0.0.1:70000"} {
+		line := `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"` + addr + `"}` + "\n"
+		t.Run("rejects_"+addr, func(t *testing.T) {
+			t.Parallel()
+			if got, ok := pprofListeningAddress(dispatchlog.ServerLines(line)); ok {
+				t.Fatalf("pprofListeningAddress(%q) = %q, true; want rejected", line, got)
+			}
+		})
+	}
+}

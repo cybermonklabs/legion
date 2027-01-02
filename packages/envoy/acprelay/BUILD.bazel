@@ -6,10 +6,10 @@ go_library(
         "acprelay.go",
         "dialer.go",
     ],
-    importpath = "github.com/sjawhar/envoy/acprelay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/acprelay",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/id",
+        "//internal/id",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -24,7 +24,7 @@ go_test(
     embed = [":acprelay"],
     race = "on",  # keep: each viewer has goroutines of its own on one NATS connection
     deps = [
-        "//packages/envoy/internal/testnats",
+        "//internal/testkit/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],

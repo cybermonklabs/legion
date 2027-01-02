@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // OldCachedShare is the most of a stream's old bytes on one server that its machine's file cache can hold

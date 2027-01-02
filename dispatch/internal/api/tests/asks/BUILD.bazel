@@ -1,0 +1,111 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//dispatch/internal/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "asks_test",
+    size = "medium",  # keep
+    # keep
+    srcs = [],
+    args = skipped_tests(),  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/api/tests/asks/asks_test.tsv",  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(
+        ["testdata/**"],
+        allow_empty = True,
+    ) + API_DATA,  # keep
+    deadline = 300,  # keep
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shards = 2,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/report",
+        "//internal/testkit/cmdtest",
+        "//internal/contracts",
+        "//dispatch/internal/access",
+        "//dispatch/internal/accesslog/accesslogtest",
+        "//dispatch/internal/agreements",
+        "//dispatch/internal/api",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/api/apitest",
+        "//dispatch/internal/api/apitest/locksteps",
+        "//dispatch/internal/api/apitest/testserver",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/api/core/conversationkit",
+        "//dispatch/internal/api/core/documentkit",
+        "//dispatch/internal/api/core/legionkit",
+        "//dispatch/internal/api/core/requestkit",
+        "//dispatch/internal/api/delivery",
+        "//dispatch/internal/api/documents",
+        "//dispatch/internal/api/going",
+        "//dispatch/internal/api/graph",
+        "//dispatch/internal/api/graph/graphkit",
+        "//dispatch/internal/api/inbox",
+        "//dispatch/internal/api/issues",
+        "//dispatch/internal/api/issues/issuekit",
+        "//dispatch/internal/api/legion",
+        "//dispatch/internal/api/search/searchkit",
+        "//dispatch/internal/apptest",
+        "//dispatch/internal/asks",
+        "//dispatch/internal/asks/askstest",
+        "//dispatch/internal/asks/routes",
+        "//dispatch/internal/asks/rows",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/decisionread",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/docs/docstest",
+        "//dispatch/internal/events",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/graphstore/graphseedtest",
+        "//dispatch/internal/graphstore/graphstoretest",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/mergewindow/mergewindowtest",
+        "//dispatch/internal/model",
+        "//dispatch/internal/model/answercases",
+        "//dispatch/internal/model/payloadcases",
+        "//dispatch/internal/modelpace",
+        "//dispatch/internal/modeltest",
+        "//dispatch/internal/outbox",
+        "//dispatch/internal/platform/apiform",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/pmdoc/pmdoctest",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/reviewer",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/dbcompare",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/facts",
+        "//dispatch/internal/text",
+        "//dispatch/internal/texttrees",
+        "//dispatch/internal/workflowstore",
+        "//internal/testkit/explaintest",
+        "//internal/metrics",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
+    ],
+)
+
+test_parts()

@@ -14,8 +14,8 @@ import (
 
 	"github.com/nats-io/nkeys"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 type Store interface {

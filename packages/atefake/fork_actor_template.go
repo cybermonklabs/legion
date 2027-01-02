@@ -14,6 +14,6 @@
 
 package atefake
 
-import "github.com/sjawhar/legion/atefake/internal/fork/apierror"
+import "github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
 
 var errActorTemplateNotFound = apierror.FailedPrecondition("actor template not found")

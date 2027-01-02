@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 go_library(
     name = "quinttrace_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/modelreplay/quintrun/quinttrace",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/modelreplay/quintrun/quinttrace",
     visibility = ["//visibility:private"],
     deps = ["//packages/envoy/modelreplay/quintrun"],
 )

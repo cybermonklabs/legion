@@ -6,7 +6,7 @@ go_library(
         "resourceref.go",
         "validate.go",
     ],
-    importpath = "github.com/sjawhar/legion/atefake/internal/fork/resources",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources",
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "//packages/atefake/internal/fork/apierror",

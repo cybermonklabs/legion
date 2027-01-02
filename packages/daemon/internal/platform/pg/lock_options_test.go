@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type forgedLockQuery struct{}

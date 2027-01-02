@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func thisTestIn(t *testing.T, dir, name string) string {

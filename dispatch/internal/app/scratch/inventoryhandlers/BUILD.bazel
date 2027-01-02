@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "inventoryhandlers",
+    srcs = ["inventoryhandlers.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/app/scratch/inventoryhandlers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/app/scratch/inventoryops",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/routing",
+    ],
+)

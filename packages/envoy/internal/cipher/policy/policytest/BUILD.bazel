@@ -7,7 +7,7 @@ go_library(
         "revisions.go",
         "stores.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/policy/policytest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
@@ -16,7 +16,7 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
+        "//internal/testkit/logtest",
+        "//internal/metrics",
     ],
 )

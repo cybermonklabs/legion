@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert/tlsalerttest"
 )
 
 func TestInReadsATLSAlertAnywhereInTheTree(t *testing.T) {

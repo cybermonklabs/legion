@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
-	"github.com/sjawhar/envoy/cipherfake"
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/cipherwire"
-	internalciphertest "github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphercontrol"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherfake"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
+	internalciphertest "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 func serve(t *testing.T) (*cipherfake.Broker, server) {

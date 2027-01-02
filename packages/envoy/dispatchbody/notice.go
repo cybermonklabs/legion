@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/dispatch/internal/text"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody/lineending"
 )
 
 const noticeBaseBytes = 1 << 20

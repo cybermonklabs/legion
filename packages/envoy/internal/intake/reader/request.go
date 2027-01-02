@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/verify"
 )
 
 func (r *Reader) dispatch(ctx context.Context, lane delivery.Lane, stored delivery.Stored, id string) (status int, skipAccounting bool) {

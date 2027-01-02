@@ -22,9 +22,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // SetStaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three

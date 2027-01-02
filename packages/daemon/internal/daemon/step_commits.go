@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 const stepCommitsDroppedLine = "outbox step record's commits refused by Dispatch and dropped; Dispatch holds the record without them"

@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
 )
 
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {

@@ -6,11 +6,11 @@ go_library(
         "eventstore.go",
         "stream.go",
     ],
-    importpath = "github.com/sjawhar/envoy/testnatsstream",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testnatsstream",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

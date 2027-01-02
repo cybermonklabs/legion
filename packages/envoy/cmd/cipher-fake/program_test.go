@@ -26,9 +26,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphercontrol"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 )
 
 const (

@@ -3,7 +3,7 @@ package testnatsinprocess
 import (
 	"testing"
 
-	internal "github.com/sjawhar/envoy/internal/testnats"
+	internal "github.com/cybermonklabs/legion/internal/testkit/testnats"
 )
 
 type Cluster = internal.Cluster

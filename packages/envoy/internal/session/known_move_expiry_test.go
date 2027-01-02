@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk/kvchunktest"
 )
 
 // A move admitted again after its pending entry is written finishes over a write that changed

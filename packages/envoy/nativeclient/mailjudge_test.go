@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const judgeBody = `{"event_id":"e","source":"agent","source_event_id":"s","topic":"notifications.agent.ses_a","dedupe_key":"d","issued_at":1,"payload_summary":"text","trace_id":"t"}`

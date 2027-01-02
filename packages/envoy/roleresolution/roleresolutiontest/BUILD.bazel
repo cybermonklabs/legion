@@ -4,7 +4,7 @@ go_library(
     name = "roleresolutiontest",
     testonly = True,
     srcs = ["roleresolutiontest.go"],
-    importpath = "github.com/sjawhar/envoy/roleresolution/roleresolutiontest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/roleresolution/roleresolutiontest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/listenertest",

@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const body = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{"scope":"public","member":"full"},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"sign_in":true,"taken_off":{},"left_out":0,"came_by":7,"future":{"keep":true}}`

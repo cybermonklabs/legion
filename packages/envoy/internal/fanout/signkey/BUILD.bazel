@@ -6,7 +6,7 @@ go_library(
         "signkey.go",
         "sum.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/signkey",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/signkey",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/catchup/listentry",

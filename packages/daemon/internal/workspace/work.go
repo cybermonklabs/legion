@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 const WorkRevset = workRevsetPrefix + workRevsetRoots + workRevsetFilter

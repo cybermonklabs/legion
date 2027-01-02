@@ -1,8 +1,8 @@
 package intake
 
 import (
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 // unsubscribe is no site: a subscription's Unsubscribe deletes a consumer only for one whose

@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/runtime"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 
 // 20261226215213 locator-task-repository: every claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` (`api.ClaimView.Locator`), and the claim the operator's claim

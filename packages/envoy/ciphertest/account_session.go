@@ -3,7 +3,7 @@ package ciphertest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/cipherfake/accountsession"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherfake/accountsession"
 )
 
 type (

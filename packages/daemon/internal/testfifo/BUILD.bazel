@@ -8,7 +8,7 @@ go_library(
         "watch_linux.go",
         "watch_other.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testfifo",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testfifo",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/app/legiontest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 )
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.

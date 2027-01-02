@@ -1,8 +1,8 @@
 package docs
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/versions"
 )
 
 // SkillScenariosVersionBlocks is what the version route reads of stored, a version's markdown of

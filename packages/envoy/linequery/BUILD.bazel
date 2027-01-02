@@ -18,12 +18,12 @@ go_library(
     name = "linequery",
     srcs = ["linequery.go"],
     embedsrcs = ["testdata/copied-entry.json"],
-    importpath = "github.com/sjawhar/envoy/linequery",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/linequery",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/docs/queries",
-        "//packages/envoy/internal/testtmp",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testtmp",
+        "//internal/testkit/testwait",
     ],
 )
 
@@ -50,7 +50,7 @@ go_test(
     shards = 1,  # keep
     deps = [
         ":linequery",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
     ],
 )
 

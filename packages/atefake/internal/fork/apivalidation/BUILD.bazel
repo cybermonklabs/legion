@@ -9,7 +9,7 @@ go_library(
         "worker.go",
         "zz_generated.validation.go",
     ],
-    importpath = "github.com/sjawhar/legion/atefake/internal/fork/apivalidation",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/internal/fork/apivalidation",
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "//packages/atefake/internal/fork/egresspolicy",

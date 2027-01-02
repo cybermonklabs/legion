@@ -1,6 +1,6 @@
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-_OUTBOX = "//packages/envoy/internal/dispatch/outbox:"
+_OUTBOX = "//dispatch/internal/outbox:"
 _LISTENER = "//packages/envoy/cmd/listener:"
 _ROOTS = [_OUTBOX + "publish_order_ci_checks", _LISTENER + "listener_publish_order_delivery_model_test"]
 _PUBLIC = "^//packages/envoy/(cmd/listener:listener_publish_order_delivery_model_test|internal/dispatch/outbox:(formal_model_publish_order[^:]*|outbox_publish_order[^:]*))$"

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "alertline",
     srcs = ["alertline.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/alertline",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/alertline",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/envoy/awsbody",

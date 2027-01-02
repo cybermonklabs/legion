@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/sjawhar/envoy/dispatchwire/posts"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/posts"
 )
 
 type Comment struct {

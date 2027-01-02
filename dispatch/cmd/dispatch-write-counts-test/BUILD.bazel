@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-write-counts-test_lib",
+    srcs = [
+        "cases.go",
+        "cases_install.go",
+        "main.go",
+        "mutants.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/cmd/dispatch-write-counts-test",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/dispatchlog",
+        "//dispatch/internal/routes",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/sqlstate/sqlstatetest",
+        "//internal/pgmigrate",
+        "//internal/testkit/testpg/testdb",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "dispatch-write-counts-test",
+    embed = [":dispatch-write-counts-test_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-write-counts-test_test",
+    size = "small",
+    srcs = [
+        "mutants_test.go",
+        "supervise_test.go",
+    ],
+    data = [
+        "//dispatch/internal/store:files_migrations_any",  # keep
+        "//dispatch/internal/store:reads_cmd_dispatch_write_counts_test",  # keep
+    ],
+    embed = [":dispatch-write-counts-test_lib"],
+    deps = [
+        "//internal/pgmigrate",
+        "//internal/testkit/testwait",
+    ],
+)

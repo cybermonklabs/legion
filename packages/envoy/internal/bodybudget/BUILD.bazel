@@ -6,10 +6,10 @@ go_library(
         "budget.go",
         "partition.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/bodybudget",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/metrics",
+        "//internal/metrics",
         "//packages/envoy/listenerwire",
     ],
 )

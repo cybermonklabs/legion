@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 )
 
 func TestALaunchsGateRefusalCarriesABoundedPartOfWhatThePanesHelperWrote(t *testing.T) {

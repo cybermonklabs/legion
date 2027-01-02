@@ -3,8 +3,8 @@ package session
 import (
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	envoyclock "github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 // SetupNATS is setupNATS for the package's external tests.

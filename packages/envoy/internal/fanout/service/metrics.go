@@ -5,12 +5,12 @@ import (
 	"strconv"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/fanout/owner"
-	"github.com/sjawhar/envoy/internal/fanout/quietlimit"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/owner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/quietlimit"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 const (

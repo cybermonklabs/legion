@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/roleholder"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/roleholder"
 )
 
 const refusalExceptionBound = 64 << 10

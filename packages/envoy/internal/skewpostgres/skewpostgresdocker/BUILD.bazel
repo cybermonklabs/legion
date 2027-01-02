@@ -20,7 +20,7 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/skewpostgres",
-        "//packages/envoy/internal/testbridge",
+        "//internal/testkit/testbridge",
         "@com_github_containerd_errdefs//:errdefs",
         "@com_github_moby_moby_api//types/container",
         "@com_github_moby_moby_client//:client",

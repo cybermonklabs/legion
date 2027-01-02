@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func TestGuardKeepsTheRunsDeadlineAndClearsTheOtherGuardedVariables(t *testing.T) {

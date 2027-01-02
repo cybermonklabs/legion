@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "tests3",
+    srcs = ["seaweedfs.go"],
+    embedsrcs = ["one-collection.sh"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/tests3",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/files/filestest",
+        "//internal/testkit/testport",
+        "//internal/testkit/testtmp",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testservicetiming",
+    ],
+)
+
+# keep
+exports_files(
+    ["one-collection.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["seaweedfs.go"],
+    visibility = [
+    ],
+)

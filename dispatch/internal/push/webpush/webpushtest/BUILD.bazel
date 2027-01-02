@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "webpushtest",
+    srcs = [
+        "doc.go",
+        "service.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/push/webpush/webpushtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

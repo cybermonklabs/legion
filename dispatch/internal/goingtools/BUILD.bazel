@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "goingtools",
+    srcs = [
+        "arguments.go",
+        "reads.go",
+        "reads_testhooks.go",
+        "tools.go",
+        "writes_fields.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/goingtools",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//dispatch/internal/toolspec"],
+)
+
+go_test(
+    name = "goingtools_test",
+    size = "small",
+    srcs = ["arguments_test.go"],
+    embed = [":goingtools"],
+)

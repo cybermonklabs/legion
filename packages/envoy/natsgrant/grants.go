@@ -3,8 +3,8 @@ package natsgrant
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Grants is every grant this package builds, keyed by the call that builds it. storeWords are the

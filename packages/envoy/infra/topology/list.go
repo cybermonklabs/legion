@@ -7,8 +7,8 @@ import (
 	"io"
 	"slices"
 
-	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 type listing struct {

@@ -12,10 +12,10 @@ go_library(
         "reader.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/logread",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/logread",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/unanswered",
@@ -45,11 +45,11 @@ go_test(
     embed = [":logread"],
     shards = 1,  # keep
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/unanswered",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

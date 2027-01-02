@@ -9,10 +9,10 @@ go_library(
         "subject.go",
         "visible.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/visible",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/visible",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",
@@ -34,7 +34,7 @@ go_test(
     ],
     embed = [":visible"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",

@@ -3,8 +3,8 @@ package slice
 import (
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/fanout/followers"
-	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/followers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
 )
 
 type answering struct {

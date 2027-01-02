@@ -9,7 +9,7 @@ go_library(
         "hubrule_testbuild.go",
         "natsversion.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsversion",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsversion",
     visibility = ["//visibility:public"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )
@@ -26,13 +26,13 @@ go_test(
         "natsversion_connected_test.go",
         "natsversion_test.go",
     ],
-    data = ["//packages/envoy/internal/testnats:all_files"],  # keep
+    data = ["//internal/testkit/testnats:all_files"],  # keep
     embed = [":natsversion"],
     shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/lastseqfault/cuts",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "units16cases",
+    srcs = ["cases.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/text/units16cases",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

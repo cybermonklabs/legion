@@ -16,17 +16,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/documents"
-	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/dispatchwire/legion"
-	"github.com/sjawhar/envoy/dispatchwire/posts"
-	"github.com/sjawhar/envoy/dispatchwire/projects"
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/tlsalert"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+	githubwire "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/github"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/posts"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/projects"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const requestTimeout = 10 * time.Second

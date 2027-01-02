@@ -13,7 +13,7 @@ go_library(
         "container.go",
         "guest_output.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/credentialtest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/credentialtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "@com_github_moby_moby_api//types/container",

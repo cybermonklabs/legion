@@ -3,9 +3,9 @@ package graphkinds
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/pmdoc"
+	"github.com/cybermonklabs/legion/dispatch/internal/refs"
 )
 
 func TestEachFieldOfTheBlockSchemaThatMakesLinksIsADeclaredLink(t *testing.T) {

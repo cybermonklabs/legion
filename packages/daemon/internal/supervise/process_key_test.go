@@ -3,7 +3,7 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 )
 
 // The daemon takes a request by the key of the agent's process, so a key names nobody once that process

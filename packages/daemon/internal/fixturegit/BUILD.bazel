@@ -29,7 +29,7 @@ go_library(
     ],
     data = [":jj_rows"],  # keep
     embedsrcs = ["gitcache.gitconfig"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fixtureenv",

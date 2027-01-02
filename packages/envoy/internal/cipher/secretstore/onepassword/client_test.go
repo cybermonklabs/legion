@@ -14,8 +14,8 @@ import (
 
 	sdk "github.com/1password/onepassword-sdk-go"
 
-	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/internal/buildversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 const testVault = "vault0000000000000000000aa"

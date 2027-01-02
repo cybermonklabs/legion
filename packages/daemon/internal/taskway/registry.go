@@ -3,7 +3,7 @@ package taskway
 import (
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // Registry holds each claim's newest run that the daemon ordered with an agent program. The daemon

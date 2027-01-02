@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 //nolint:paralleltest // The test observes the process-wide fork lock.

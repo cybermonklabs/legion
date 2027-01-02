@@ -9,7 +9,7 @@ import (
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/monitoring"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 func webhookIntakeBacklogAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, lanes map[string]webhookIntakeLane, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {

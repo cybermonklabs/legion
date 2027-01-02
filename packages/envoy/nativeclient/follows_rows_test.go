@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func TestFollows_FO32_ATopicThatWentAndCameBesideASaveIsToldOnceEachWay(t *testing.T) {

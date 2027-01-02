@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/emptydisk"
-	"github.com/sjawhar/envoy/hubcompare/hubcomparetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/emptydisk"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare/hubcomparetest"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func TestCommandOnRealThreeReplicaStoreAndWatch(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy"
 )
 
 // A saved schedule reads back as the start state and the events it was written from, for every

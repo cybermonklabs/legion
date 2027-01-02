@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // List is the complete stored list body. Scope retains the authority's complete JSON form.

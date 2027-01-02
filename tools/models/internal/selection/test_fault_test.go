@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 // Exactly one leg runs a fault with tests: the one that runs the test stage, wherever its property is decided.

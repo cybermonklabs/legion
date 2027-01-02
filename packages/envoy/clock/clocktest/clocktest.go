@@ -10,8 +10,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type Fake struct {

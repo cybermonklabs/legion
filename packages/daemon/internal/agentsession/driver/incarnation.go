@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	core "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
 )
 
 func (s *session) checkIncarnations() error {

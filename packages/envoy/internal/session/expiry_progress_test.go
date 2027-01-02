@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 var expiryProgressNow = time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)

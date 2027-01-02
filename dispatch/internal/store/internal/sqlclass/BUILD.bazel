@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "sqlclass",
+    srcs = [
+        "class.go",
+        "cursor.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/internal/sqlclass",
+    visibility = ["//dispatch/internal/store:__subpackages__"],
+    deps = ["//internal/pgmigrate"],
+)

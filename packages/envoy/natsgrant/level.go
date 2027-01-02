@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
 )
 
 // LevelExample is the inventory whose project and machine id complete the consumer names that a record

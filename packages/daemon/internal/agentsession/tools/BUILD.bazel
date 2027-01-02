@@ -7,7 +7,7 @@ go_library(
         "tools.go",
         "workspace.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/tools",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/tools",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",

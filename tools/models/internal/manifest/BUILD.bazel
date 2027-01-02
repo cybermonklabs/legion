@@ -16,7 +16,7 @@ go_library(
         "validate.go",
         "workspace.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/manifest",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/manifest",
     visibility = ["//tools/models:__subpackages__"],
     deps = ["//tools/models/internal/checker"],
 )
@@ -34,7 +34,7 @@ go_test(
         "test_fault_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
+        "//dispatch/internal/outbox:publish_order_model",
         "//tests/models:manifest.json",
     ],  # keep
     deadline = 30,  # keep

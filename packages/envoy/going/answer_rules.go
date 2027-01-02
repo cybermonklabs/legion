@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 var answerRules = fmt.Sprintf(`You answer one question from the items you are given, which is what Dispatch holds on it.

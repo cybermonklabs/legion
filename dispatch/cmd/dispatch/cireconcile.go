@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/auth"
+	"github.com/cybermonklabs/legion/dispatch/internal/cireconcile"
+	"github.com/cybermonklabs/legion/dispatch/internal/githubapp"
+	"github.com/cybermonklabs/legion/dispatch/internal/githubapp/ratelimit"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergewindow"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/internal/logging"
+)
+
+type registeredInstance struct{ id atomic.Pointer[string] }
+
+func (r *registeredInstance) set(id string) { r.id.Store(&id) }
+
+func (r *registeredInstance) get() string {
+	if id := r.id.Load(); id != nil {
+		return *id
+	}
+	return ""
+}
+
+func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
+	requests *cistore.VerifyWatch, recordClock clock.Clock) (*cireconcile.Reconciler, error) {
+	if natsClient == nil {
+		return nil, nil
+	}
+	limits := ratelimit.New(database.Pool)
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional))
+	if err != nil || github == nil {
+		return nil, err
+	}
+	logger := ciReconcileLogger()
+	windowApp := ""
+	if app.ID > 0 {
+		windowApp = strconv.FormatInt(app.ID, 10)
+	}
+	opts := []cistore.WriterOption{
+		cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10)),
+		cistore.WithWriterClock(recordClock),
+	}
+	open := func() (cireconcile.Writer, error) {
+		if !natsClient.Connected() {
+			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
+		}
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, opts...)
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
+	}
+	return &cireconcile.Reconciler{
+		Pool:         database.Pool,
+		GitHub:       github,
+		Limits:       limits,
+		Open:         open,
+		VerdictAppID: verdict,
+		Logger:       slog.Default(),
+		Pace:         cireconcile.RequestPace,
+		VerifyPace:   cireconcile.VerifyRequestPace,
+		PassTimeout:  interval,
+		Instance:     instance.get,
+	}, nil
+}
+
+func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (window, settler *cistore.ClientReader) {
+	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
+}
+
+func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {
+	revisions := cistore.NewRecordRevisions(client, clock.Real())
+	go revisions.Run(ctx)
+	return revisions
+}
+
+type ciRecordStamps struct{ records *cistore.ClientReader }
+
+func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (core.CIStamp, bool, error) {
+	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
+	if err != nil || !found {
+		return core.CIStamp{}, false, err
+	}
+	return core.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
+}
+
+const ciVerifyWatchEnd = 5 * time.Second
+
+func newCIVerifyWatch() *cistore.VerifyWatch {
+	return cistore.NewVerifyWatch(ciReconcileLogger())
+}
+
+func ciReconcileLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
+}
+
+func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {
+	now := clk.Now()
+	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
+		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
+		return
+	}
+	deadline := now.Add(ciVerifyWatchEnd)
+	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
+		deadline = exitDeadline
+	}
+	ctx, cancel := clk.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
+		end(ctx)
+		return struct{}{}, nil
+	})
+	if !answered {
+		slog.Warn("dispatch: CI verify watch end timed out at exit", "error", err)
+	}
+}

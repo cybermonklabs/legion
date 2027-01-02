@@ -8,7 +8,7 @@ go_library(
         "project.go",
         "verdict.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/lean/leancores",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/lean/leancores",
     visibility = ["//visibility:private"],
 )
 

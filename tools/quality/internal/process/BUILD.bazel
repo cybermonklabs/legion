@@ -10,7 +10,7 @@ go_library(
         "session_unix.go",
         "stat.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/process",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/process",
     visibility = ["//tools/quality:__subpackages__"],
 )
 

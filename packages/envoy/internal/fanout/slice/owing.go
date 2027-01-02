@@ -3,8 +3,8 @@ package slice
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Owing is what a slice has read and still owes, each message by its number under LogID and by its stored

@@ -3,7 +3,7 @@ package shapetest
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func Topics(role string) []string {

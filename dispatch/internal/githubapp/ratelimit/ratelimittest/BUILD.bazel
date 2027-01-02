@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "ratelimittest",
+    srcs = ["rate_limits.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/githubapp/ratelimit/ratelimittest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

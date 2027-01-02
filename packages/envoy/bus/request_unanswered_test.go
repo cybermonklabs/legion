@@ -1,0 +1,198 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+)
+
+func TestOnlyAWaitThatEndedWithoutAWordOfTheHubIsUnanswered(t *testing.T) {
+	t.Parallel()
+	left, leave := context.WithCancel(context.Background())
+	leave()
+	outOfTime, end := context.WithTimeout(context.Background(), 0)
+	defer end()
+	waits := map[string]context.Context{"whose time goes on": context.Background(), "whose time is over": outOfTime}
+	for name, ended := range map[string]error{
+		"the time ran out":                                   context.DeadlineExceeded,
+		"the client's time ran out":                          nats.ErrTimeout,
+		"the time ran out before the question went out":      windowEndedBeforePublish{context.DeadlineExceeded},
+		"the time ran out before the question was flushed":   maybeSent{errWindowElapsed("a.subject")},
+		"nobody saw whether the question went out":           maybeSent{fmt.Errorf("bus: %w", ErrPublishUnconfirmed)},
+		"the connection is being made again":                 Reconnecting(nats.ErrConnectionReconnecting),
+		"the question went down with the connection":         &connectionLost{},
+		"the connection is closed":                           nats.ErrConnectionClosed,
+		"the server went away":                               nats.ErrDisconnected,
+		"the bus ended the wait and did not say why":         maybeSent{context.Canceled},
+		"the wait ended in a way that nobody has thought of": errors.New("the moon is in the way"),
+	} {
+		for who, ctx := range waits {
+			got := unlessHeard(ctx, ended)
+			if !errors.Is(got, ErrUnanswered) || !errors.Is(got, ended) || got.Error() != ended.Error() {
+				t.Errorf("%s, for an asker %s: %v is unanswered: %t, want it, with its own cause and words", name, who, got, errors.Is(got, ErrUnanswered))
+			}
+		}
+		if got := unlessHeard(left, ended); errors.Is(got, ErrUnanswered) {
+			t.Errorf("%s, for an asker who left: it is unanswered, and he did not wait for an answer", name)
+		}
+	}
+	for name, heard := range map[string]error{
+		"no responders":                nats.ErrNoResponders,
+		"a refusal":                    deniedPublishError("a.subject", nats.ErrPermissionViolation),
+		"a refusal, and then the time": fmt.Errorf("%w: %w", context.DeadlineExceeded, ErrPublishDenied),
+		"a reply":                      nil,
+	} {
+		for who, ctx := range waits {
+			if got := unlessHeard(ctx, heard); errors.Is(got, ErrUnanswered) || !errors.Is(got, heard) {
+				t.Errorf("%s, for an asker %s: %v is unanswered: %t, want the hub's word as it came", name, who, got, errors.Is(got, ErrUnanswered))
+			}
+		}
+	}
+}
+
+func TestACallAfterTheEndOfTheTimeKnowsItBehindTheMark(t *testing.T) {
+	t.Parallel()
+	ctx, end := context.WithTimeout(context.Background(), 0)
+	defer end()
+	if err := unlessHeard(ctx, ctx.Err()); !endedOnly(err, ctx.Err()) {
+		t.Errorf("%v is not read as the end of the caller's time alone", err)
+	}
+	if err := unlessHeard(ctx, Reconnecting(nats.ErrConnectionReconnecting)); endedOnly(err, ctx.Err()) {
+		t.Errorf("%v is read as the end of the caller's time alone", err)
+	}
+}
+
+type endsAfterLooks struct {
+	context.Context
+	lost  atomic.Bool
+	looks atomic.Int32
+	back  func()
+}
+
+func (c *endsAfterLooks) Err() error {
+	if !c.lost.Load() || c.looks.Add(-1) >= 0 {
+		return nil
+	}
+	c.back()
+	return context.DeadlineExceeded
+}
+
+func TestARequestSaysThatNobodyAnsweredHoweverItsWaitEnded(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	const subject = "test.request.unanswered"
+	connect := func(t *testing.T) (*testnats.UnansweredRelay, *nats.Conn) {
+		t.Helper()
+		relay := testnats.StartUnansweredRelayOn(t, url, subject)
+		conn := testnats.Connect(t, relay.URL(), nats.MaxReconnects(-1), nats.ReconnectWait(5*time.Millisecond), func(o *nats.Options) error {
+			o.AllowReconnect = true
+			return nil
+		})
+		relay.Arm(1 << 30)
+		return relay, conn
+	}
+	within := func(t *testing.T, wait time.Duration) context.Context {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), wait)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	asks := func(ctx context.Context, conn *nats.Conn) error {
+		_, err := RequestConfirmedOnConn(ctx, conn, subject, nil)
+		return err
+	}
+	whileItWaits := func(t *testing.T, ctx context.Context, does func(*testnats.UnansweredRelay, *nats.Conn)) error {
+		t.Helper()
+		relay, conn := connect(t)
+		answered := make(chan error, 1)
+		go func() { answered <- asks(ctx, conn) }()
+		testwait.Until(t, "the question to reach the relay, which keeps it", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+		does(relay, conn)
+		return testwait.Receive(t, "the end of the wait", answered)
+	}
+	cuts := func(relay *testnats.UnansweredRelay, _ *nats.Conn) { relay.Cut() }
+
+	for name, row := range map[string]func(t *testing.T) error{
+		"the time runs out while it waits": func(t *testing.T) error {
+			_, conn := connect(t)
+			return asks(within(t, 50*time.Millisecond), conn)
+		},
+		"the time is over before it asks": func(t *testing.T) error {
+			_, conn := connect(t)
+			return asks(within(t, 0), conn)
+		},
+		"the connection is cut while it waits": func(t *testing.T) error { return whileItWaits(t, testwait.Context(t), cuts) },
+		"the connection is closed while it waits": func(t *testing.T) error {
+			return whileItWaits(t, testwait.Context(t), func(_ *testnats.UnansweredRelay, conn *nats.Conn) { conn.Close() })
+		},
+		"the connection is away all the time": func(t *testing.T) error {
+			relay, conn := connect(t)
+			relay.Cut()
+			testwait.Eventually(t, "the connection to be away", func() bool { return !conn.IsConnected() })
+			return asks(within(t, 50*time.Millisecond), conn)
+		},
+		"the connection was closed before it asks": func(t *testing.T) error {
+			_, conn := connect(t)
+			conn.Close()
+			return asks(within(t, 50*time.Millisecond), conn)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := row(t); !errors.Is(err, ErrUnanswered) {
+				t.Errorf("the request says %v, want that nobody answered it", err)
+			}
+		})
+	}
+	for looks := range int32(8) {
+		for when, isBack := range map[string]bool{"and it stays away": false, "and it is back by then": true} {
+			t.Run(fmt.Sprintf("the time ends at look %d after the connection is lost, %s", looks+1, when), func(t *testing.T) {
+				t.Parallel()
+				ctx := &endsAfterLooks{Context: within(t, time.Minute)}
+				ctx.looks.Store(looks)
+				err := whileItWaits(t, ctx, func(relay *testnats.UnansweredRelay, conn *nats.Conn) {
+					reconnects := conn.Stats().Reconnects
+					ctx.back = func() {
+						for isBack && conn.Stats().Reconnects == reconnects && ctx.Context.Err() == nil {
+							testwait.Pause(time.Millisecond)
+						}
+					}
+					ctx.lost.Store(true)
+					if isBack {
+						relay.Drop()
+					} else {
+						relay.Cut()
+					}
+				})
+				if !errors.Is(err, ErrUnanswered) {
+					t.Errorf("the request says %v, want that nobody answered it", err)
+				}
+				t.Logf("the request says: %v", err)
+			})
+		}
+	}
+
+	t.Run("the asker leaves", func(t *testing.T) {
+		t.Parallel()
+		ctx, leave := context.WithCancel(testwait.Context(t))
+		defer leave()
+		if err := whileItWaits(t, ctx, func(*testnats.UnansweredRelay, *nats.Conn) { leave() }); errors.Is(err, ErrUnanswered) || !errors.Is(err, context.Canceled) {
+			t.Errorf("the request of an asker who left says %v, want his own cancel alone", err)
+		}
+	})
+	t.Run("nobody serves the subject", func(t *testing.T) {
+		t.Parallel()
+		_, conn := connect(t)
+		if _, err := RequestConfirmedOnConn(testwait.Context(t), conn, "test.request.nobody", nil); errors.Is(err, ErrUnanswered) || !errors.Is(err, nats.ErrNoResponders) {
+			t.Errorf("the request says %v, want the server's word that nobody serves the subject", err)
+		}
+	})
+}

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics/metricstest"
+	"github.com/cybermonklabs/legion/internal/metrics/metricstest"
 )
 
 var update = flag.Bool("update", false, "write testdata/served-series.txt from what the program serves now")

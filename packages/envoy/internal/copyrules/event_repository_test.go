@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 func TestAnEventNamesItsRepositoryInItsOwnBody(t *testing.T) {

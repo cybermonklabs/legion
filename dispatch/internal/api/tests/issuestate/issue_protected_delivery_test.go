@@ -1,0 +1,675 @@
+//go:build testhooks
+
+package issuestate_test
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/api"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apitest"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apitest/issuestest"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+	"github.com/cybermonklabs/legion/dispatch/internal/asof"
+	"github.com/cybermonklabs/legion/dispatch/internal/delivery"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+)
+
+func writeMergeWindowRepository(t *testing.T, database *store.Store, defaultBranch string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the merge window's read of "+apitest.ProtectedDeliveryRepo, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, $2, $3, '{}', now())`, apitest.ProtectedDeliveryRepo, defaultBranch, strings.Repeat("0", 40))
+}
+
+func setDeliveryHeadState(t *testing.T, database *store.Store, number int, baseRef, state string) {
+	t.Helper()
+	merge := ""
+	if state == "merged" {
+		merge = fmt.Sprintf("%040d", 900000+number)
+	}
+	apitest.SeedExec(t, database, fmt.Sprintf("move %s#%d to %s", apitest.ProtectedDeliveryRepo, number, state), `
+		update pull_request_heads set base_ref = $3, state = $4, merge_commit_sha = $5
+		where repo = $1 and number = $2`, apitest.ProtectedDeliveryRepo, number, baseRef, state, merge)
+}
+
+func newDeliveryRig(t *testing.T) (testserver.TaskWorkflowRig, testserver.TourCaller) {
+	t.Helper()
+	rig := testserver.NewTaskWorkflowRig(t)
+	apitest.EnablePlannedBlockerDelivery(t, rig.Database)
+	rig.ServeRepositoryRead(apitest.ProtectedDeliveryRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
+	writeMergeWindowRepository(t, rig.Database, "main")
+	return rig, rig.Worker(t, "session-delivery")
+}
+
+func reportTaskPull(t *testing.T, rig testserver.TaskWorkflowRig, task, team string, worker testserver.TourCaller, number int) string {
+	t.Helper()
+	rig.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, number)
+	// Dispatch confirms a reported pull request from its recorded observation.
+	storeDeliveryHead(t, rig, rig.Issue.Key, number, "main", "open")
+	attempt := rig.Take(t, task, team)
+	binding := rig.Confirm(t, attempt, team, worker)
+	apitest.WantStatus(t, "report "+task+"'s pull request", rig.Submit(t, attempt, binding, worker, report.Facts{
+		Summary: "Finished " + task, Commit: apitest.DeliveryHeadSHA(number), Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.ProtectedDeliveryRepo, Number: number},
+	}), http.StatusOK)
+	return attempt
+}
+
+func storeDeliveryHead(t *testing.T, rig testserver.TaskWorkflowRig, issue string, number int, base, state string) {
+	t.Helper()
+	now := time.Now().UTC()
+	head := delivery.PullRequestHead{
+		Repo: apitest.ProtectedDeliveryRepo, Number: number, HeadSHA: apitest.DeliveryHeadSHA(number), HeadRef: fmt.Sprintf("legion/work-%d", number),
+		BaseRef: base, State: state, IssueKey: &issue, AttributionComplete: true, AttributionSource: "title",
+		VerifiedHeadRepository: apitest.ProtectedDeliveryRepo, EventAt: &now, CheckedAt: &now,
+	}
+	if state == "merged" {
+		head.MergeCommitSHA, head.MergedAt = fmt.Sprintf("%040d", 900000+number), &now
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, api.ServerDepsForTest(rig.Served).Events, apitest.WithTestPullIDs(head)); err != nil {
+		t.Fatalf("store %s#%d %s into %s: %v", apitest.ProtectedDeliveryRepo, number, state, base, err)
+	}
+}
+
+func newDeliveryWaiter(t *testing.T, rig testserver.TaskWorkflowRig, blocker string) string {
+	t.Helper()
+	dependent := testserver.NewRule7Issue(t, rig, "Dependent of "+blocker)
+	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
+	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+	return dependent
+}
+
+func requireSlotMerges(t *testing.T, database *store.Store, issue string, want map[string]bool) {
+	t.Helper()
+	tasks := make([]string, 0, len(want))
+	for task := range want {
+		tasks = append(tasks, task)
+	}
+	got := map[string]bool{}
+	rows, err := database.Pool.Query(t.Context(), `
+		select task_id, merges from workflow_task_slots
+		where issue_key = $1 and not cancelled and task_id = any($2::text[])`, issue, tasks)
+	if err != nil {
+		t.Fatalf("read the slots of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var task string
+		var merges bool
+		if err := rows.Scan(&task, &merges); err != nil {
+			t.Fatalf("read a slot of %s: %v", issue, err)
+		}
+		got[task] = merges
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the slots of %s: %v", issue, err)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the selected plan of %s stamped its slots %v, want %v", issue, got, want)
+	}
+}
+
+func protectedDeliveryCounts(t *testing.T, database *store.Store, issue string) (integrations, qualified, owed int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `
+		select t_delivery.integrations, t_delivery.qualified, t_delivery.owed
+		from issues t`+store.IssueBlockerDecisionJoin("t", "array[$1]")+` where t.key = $1`, issue).
+		Scan(&integrations, &qualified, &owed); err != nil {
+		t.Fatalf("read the delivery counts of %s: %v", issue, err)
+	}
+	return integrations, qualified, owed
+}
+
+func requireDeliveryCounts(t *testing.T, database *store.Store, what, issue string, integrations, qualified, owed int64) {
+	t.Helper()
+	gotIntegrations, gotQualified, gotOwed := protectedDeliveryCounts(t, database, issue)
+	t.Logf("%s: %s reads integrations=%d qualified=%d owed=%d", what, issue, gotIntegrations, gotQualified, gotOwed)
+	if gotIntegrations != integrations || gotQualified != qualified || gotOwed != owed {
+		t.Errorf("%s: %s reads integrations=%d qualified=%d owed=%d, want %d, %d and %d",
+			what, issue, gotIntegrations, gotQualified, gotOwed, integrations, qualified, owed)
+	}
+}
+
+func createBlockerAndWaiter(t *testing.T, handler http.Handler) (string, string) {
+	t.Helper()
+	keys := apitest.CreateListedIssues(t, handler, "CORE", 2)
+	apitest.WantStatus(t, "make the waiter eligible before linking its blocker",
+		apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[1],
+			map[string]any{"status": "todo", "labels": []string{"legion"}}, "alice"), http.StatusOK)
+	return keys[0], keys[1]
+}
+
+// The merger and retro slots that a run generates are no task of the selected plan.
+func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer"})
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 70)
+	reportTaskPull(t, rig, "second", team, worker, 71)
+	for _, generated := range []string{
+		"generated/merger/2/" + blocker + "/spec#first@1",
+		"generated/merger/2/" + blocker + "/spec#second@1",
+		"generated/retro/2/" + blocker + "/spec#first@1",
+		"generated/retro/2/" + blocker + "/spec#second@1",
+	} {
+		apitest.SeedExec(t, rig.Database, "the generated slot "+generated, `
+			insert into workflow_task_slots (issue_key, task_key, task_id, merges) values ($1, $2, $2, false)`,
+			blocker, generated)
+	}
+	storeDeliveryHead(t, rig, blocker, 70, "main", "merged")
+	storeDeliveryHead(t, rig, blocker, 71, "main", "merged")
+	storeDeliveryHead(t, rig, blocker, 72, "integration", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+
+	dependent := testserver.NewRule7Issue(t, rig, "Dependent of the delivered blocker")
+	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
+	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+
+	requireEligibility := func(what string, eligible bool, unmet []string) {
+		t.Helper()
+		testserver.RequireListedEligibility(t, rig.Handler, what, dependent, eligible, unmet)
+	}
+	requireDeliveryCounts(t, rig.Database, "with both planned merges on main and an intermediate merge beside them", blocker, 2, 2, 0)
+	requireEligibility("with both planned merges on main and "+blocker+" still open", true, []string{})
+
+	setDeliveryHeadState(t, rig.Database, 71, "main", "open")
+	requireDeliveryCounts(t, rig.Database, "with the second integration open again", blocker, 2, 1, 1)
+	requireEligibility("with the second planned merge open again", false, []string{blocker})
+
+	setDeliveryHeadState(t, rig.Database, 71, "main", "merged")
+	requireEligibility("with the second planned merge landed again", true, []string{})
+}
+
+// Dispatch finalizes a merge into a base that is not the repository's protected one as unprotected.
+func TestAnIntermediateMergeSuppliesNoDelivery(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 80)
+	storeDeliveryHead(t, rig, blocker, 80, "integration", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	requireDeliveryCounts(t, rig.Database, "with its one planned merge on an intermediate base", blocker, 1, 0, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" merged into an intermediate base", dependent, false, []string{blocker})
+}
+
+func TestACancelledChildSuppliesNoDelivery(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 81)
+	storeDeliveryHead(t, rig, blocker, 81, "main", "open")
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the child's pull request still open", dependent, false, []string{blocker})
+
+	setDeliveryHeadState(t, rig.Database, 81, "main", "closed")
+	apitest.SeedExec(t, rig.Database, "cancel "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
+	requireDeliveryCounts(t, rig.Database, "with the cancelled child's pull request closed unmerged", blocker, 1, 0, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" cancelled and its pull request closed unmerged", dependent, false, []string{blocker})
+
+	apitest.SeedExec(t, rig.Database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" done", dependent, true, []string{})
+}
+
+// No sequence of writes reaches a delegated blocker through the API: Dispatch refuses a blocked_by link
+// that makes a parent wait on its descendant (TestIssueBlockedByRefusesDependencyCycles), and it refuses
+// the reparent in the other order too. So the test writes that state into the store.
+func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer"})
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 90)
+	reportTaskPull(t, rig, "second", team, worker, 91)
+	storeDeliveryHead(t, rig, blocker, 90, "main", "merged")
+	storeDeliveryHead(t, rig, blocker, 91, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	other := newDeliveryWaiter(t, rig, blocker)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delivered and not yet a child", dependent, true, []string{})
+
+	refusedParent := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"parent": dependent}, "alice")
+	if code, text := testserver.RefusalOf(t, refusedParent); refusedParent.Code != http.StatusConflict || code != "ISSUE_CYCLE" {
+		t.Fatalf("the reparent of %s under %s, which waits on it: status=%d code=%s error=%q, want 409 ISSUE_CYCLE",
+			blocker, dependent, refusedParent.Code, code, text)
+	}
+	apitest.SeedExec(t, rig.Database, "delegate "+blocker+" to "+dependent, `update issues set parent_key = $2 where key = $1`, blocker, dependent)
+	requireDeliveryCounts(t, rig.Database, "with both planned merges on the protected base", blocker, 2, 2, 0)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delegated to "+dependent, dependent, false, []string{blocker})
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delegated to "+dependent, other, true, []string{})
+
+	apitest.SeedExec(t, rig.Database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the delegated child done", dependent, true, []string{})
+}
+
+// Dispatch runs no Verification check for the close of an issue with no merged pull request, and it
+// records that close ordinary.
+func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.EnablePlannedBlockerDelivery(t, database)
+	blocker, dependent := createBlockerAndWaiter(t, handler)
+	setBlockerLinks(t, handler, dependent, blocker)
+	writeMergeWindowRepository(t, database, "main")
+	testserver.RequireListedEligibility(t, handler, "with "+blocker+" open and merging nothing", dependent, false, []string{blocker})
+
+	apitest.CloseIssue(t, handler, blocker)
+	integrations, qualified, owed := protectedDeliveryCounts(t, database, blocker)
+	t.Logf("with no pull request and a close that checked nothing: %s reads integrations=%d qualified=%d owed=%d",
+		blocker, integrations, qualified, owed)
+	testserver.RequireListedEligibility(t, handler, "with "+blocker+" done by a close that verified nothing", dependent, false, []string{blocker})
+}
+
+// The close that counts is the one at the issue's current close sequence.
+func TestAVerifiedCloseMeetsAWaiterUntilTheIssueReopens(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.EnablePlannedBlockerDelivery(t, database)
+	blocker, dependent := createBlockerAndWaiter(t, handler)
+	setBlockerLinks(t, handler, dependent, blocker)
+	writeMergeWindowRepository(t, database, "main")
+
+	apitest.CloseIssue(t, handler, blocker)
+	issuestest.RecordCloseDisposition(t, database, blocker, "verified")
+	testserver.RequireListedEligibility(t, handler, "with the close of "+blocker+" recorded verified", dependent, true, []string{})
+
+	reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker,
+		map[string]any{"status": "in_progress"}, "alice")
+	if reopened.Code != http.StatusOK {
+		t.Fatalf("reopen %s after its verified close: status=%d body=%s", blocker, reopened.Code, reopened.Body.String())
+	}
+	testserver.RequireListedEligibility(t, handler, "with "+blocker+" reopened after its verified close", dependent, false, []string{blocker})
+
+	apitest.CloseIssue(t, handler, blocker)
+	testserver.RequireListedEligibility(t, handler, "with the second close of "+blocker+" recorded ordinary", dependent, false, []string{blocker})
+}
+
+func TestACloseRecordedCancelledMeetsNoWaiter(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.EnablePlannedBlockerDelivery(t, database)
+	blocker, dependent := createBlockerAndWaiter(t, handler)
+	setBlockerLinks(t, handler, dependent, blocker)
+	writeMergeWindowRepository(t, database, "main")
+
+	apitest.CloseIssue(t, handler, blocker)
+	issuestest.RecordCloseDisposition(t, database, blocker, "cancelled")
+	testserver.RequireListedEligibility(t, handler, "with the close of "+blocker+" recorded cancelled", dependent, false, []string{blocker})
+}
+
+func TestAPlannedMergeWithNoPullRequestYetKeepsTheWait(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer"})
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 73)
+	rig.Take(t, "second", team)
+	storeDeliveryHead(t, rig, blocker, 73, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	requireDeliveryCounts(t, rig.Database, "with one planned merge landed and the other still to open its pull request", blocker, 2, 1, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the second planned merge still to open its pull request", dependent, false, []string{blocker})
+}
+
+// PostgreSQL sets the plan of issue_blocker_deliveries up again for each call.
+func TestAPageJudgesItsBlockersInOneCallAndNeverAtAPastTime(t *testing.T) {
+	t.Parallel()
+	rig, worker := newDeliveryRig(t)
+	delivered := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "first", "role": "implementer"})
+	reportTaskPull(t, rig, "first", uuid.NewString(), worker, 76)
+	storeDeliveryHead(t, rig, delivered, 76, "main", "merged")
+	owing := testserver.NewRule7Issue(t, rig, "A blocker that still owes its merge")
+	apitest.SeedExec(t, rig.Database, "a planned merge of "+owing, `
+		insert into workflow_task_slots (issue_key, task_key, task_id, merges) values ($1, 'default/first', 'first', true)`, owing)
+	apitest.SeedExec(t, rig.Database, "leave "+delivered+" open", `update issues set status = 'in_progress' where key = $1`, delivered)
+	released, held := newDeliveryWaiter(t, rig, delivered), newDeliveryWaiter(t, rig, owing)
+
+	trace := &testserver.SpeedTrace{}
+	page, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, Tracer: trace, Identity: apitest.HeaderIdentity(rig.Database)})
+	calls := func(what string) int {
+		t.Helper()
+		trace.Take()
+		apitest.WantStatus(t, what, apitest.CountedGet(t, page, "/api/v2/issues?limit=50"), http.StatusOK)
+		sent, _ := trace.Take()
+		sent = slices.DeleteFunc(sent, func(statement apitest.SpeedStatement) bool {
+			return !strings.Contains(statement.Sql, "issue_blocker_deliveries")
+		})
+		if len(sent) != 1 {
+			t.Fatalf("%s, the page sent %d statements that judge blockers, want 1", what, len(sent))
+		}
+		tx, err := rig.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		if _, err := tx.Exec(t.Context(), `set local track_functions = 'pl'`); err != nil {
+			t.Fatal(err)
+		}
+		counted := func() (called int) {
+			t.Helper()
+			if err := tx.QueryRow(t.Context(), `
+				select coalesce(sum(calls), 0) from pg_stat_xact_user_functions where funcname = 'issue_blocker_deliveries'`).Scan(&called); err != nil {
+				t.Fatal(err)
+			}
+			return called
+		}
+		before := counted()
+		if _, err := tx.Exec(t.Context(), sent[0].Sql, sent[0].Arguments...); err != nil {
+			t.Fatalf("%s, run the page's statement: %v", what, err)
+		}
+		return counted() - before
+	}
+	testserver.RequireListedEligibility(t, page, "with its blocker delivered", released, true, []string{})
+	testserver.RequireListedEligibility(t, page, "with its blocker's merge owed", held, false, []string{owing})
+	if called := calls("with the rule on"); called != 1 {
+		t.Errorf("a page with two blockers judged their delivery in %d calls, want 1", called)
+	}
+
+	past, err := asof.Bind(`select `+store.IssueUnmetBlockersOf("$1"), asof.CutAt(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unmet []string
+	if err := rig.Database.Pool.QueryRow(t.Context(), past, released).Scan(&unmet); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unmet, []string{delivered}) {
+		t.Errorf("at a past time %s waits on %v, want %s: no record says what a blocker had delivered then", released, unmet, delivered)
+	}
+
+	apitest.DisablePlannedBlockerDelivery(t, rig.Database)
+	if called := calls("with the rule off"); called != 0 {
+		t.Errorf("a page judged its blockers' delivery in %d calls while the rule is off, want none", called)
+	}
+}
+
+func TestAPlanThatStopsMergingATaskReleasesItsWaiterOnTheMergeItKeeps(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t,
+		map[string]any{"id": "first", "role": "implementer", "merges": true},
+		map[string]any{"id": "second", "role": "implementer", "merges": true})
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 1)
+	reportTaskPull(t, rig, "second", team, worker, 2)
+	apitest.WantStatus(t, "select the plan's generation 2", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": []map[string]any{
+			{"id": "first", "role": "implementer", "merges": true},
+			{"id": "second", "role": "implementer", "merges": false},
+		},
+	}), http.StatusOK)
+	requireSlotMerges(t, rig.Database, blocker, map[string]bool{"first": true, "second": false})
+	var attemptMerges *bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select (a.task->>'merges')::boolean from workflow_task_slots s
+		join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
+		where s.issue_key = $1 and s.task_id = 'second'`, blocker).Scan(&attemptMerges); err != nil {
+		t.Fatalf("read the task the second slot's attempt was taken under: %v", err)
+	}
+	if attemptMerges == nil || !*attemptMerges {
+		t.Fatalf("the second slot's attempt was taken under a task with merges %v, want true", attemptMerges)
+	}
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	client := testserver.RunTaskDependencyOutbox(t, rig.RouteTour)
+
+	storeDeliveryHead(t, rig, blocker, 2, "main", "open")
+	storeDeliveryHead(t, rig, blocker, 3, "integration", "merged")
+	testserver.RequireListedEligibility(t, rig.Handler, "with the plan's one planned merge not yet landed", dependent, false, []string{blocker})
+	before := apitest.EventHead(t, rig.Database)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	requireEligibilityNotice(t, rig, dependent, before)
+
+	requireDeliveryCounts(t, rig.Database, "with generation 2's one planned merge on main", blocker, 1, 1, 0)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the plan's one planned merge on main and "+blocker+" still open", dependent, true, []string{})
+	var finalized int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select id from events where issue_key = $1 and type = 'pull_request.finalized'
+		  and payload @> '{"number": 1, "protected": true}'`, blocker).Scan(&finalized); err != nil {
+		t.Fatalf("read the protected finalization of %s#1: %v", apitest.ProtectedDeliveryRepo, err)
+	}
+	testserver.AssertTaskDependencyReceipts(t, rig.RouteTour, client.JS(), finalized, map[string]string{dependent: core.LegionProjectOfForTest(dependent)})
+}
+
+func TestAMergeNoPlannedTaskOwnsDoesNotStandInForAPlannedOne(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t,
+		map[string]any{"id": "first", "role": "implementer", "merges": true},
+		map[string]any{"id": "second", "role": "implementer", "merges": true},
+		map[string]any{"id": "notes", "role": "implementer", "merges": false})
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 1)
+	rig.Take(t, "second", team)
+	reportTaskPull(t, rig, "notes", team, worker, 3)
+	requireSlotMerges(t, rig.Database, blocker, map[string]bool{"first": true, "second": true, "notes": false})
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	storeDeliveryHead(t, rig, blocker, 3, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	requireDeliveryCounts(t, rig.Database, "with the first planned merge and a merge of a task that does not merge on main", blocker, 2, 1, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the second planned merge not yet open", dependent, false, []string{blocker})
+}
+
+// A pull request that is attributed to the issue and bound to no task has unresolved ownership.
+func TestAnOpenPullRequestBoundToNoTaskHoldsADeliveredPlan(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 1)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	storeDeliveryHead(t, rig, blocker, 5, "main", "open")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	requireDeliveryCounts(t, rig.Database, "with the planned merge on main and an unbound pull request open", blocker, 1, 1, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with an unbound pull request of "+blocker+" open", dependent, false, []string{blocker})
+}
+
+func TestAMergeBoundToNoTaskFillsNoPlannedMerge(t *testing.T) {
+	rig, _ := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	rig.Take(t, "work", uuid.NewString())
+	storeDeliveryHead(t, rig, blocker, 6, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	requireDeliveryCounts(t, rig.Database, "with an unbound merge on main and the planned merge not landed", blocker, 1, 0, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with only an unbound merge of "+blocker+" on main", dependent, false, []string{blocker})
+}
+
+// A task binding that Dispatch writes moves the attribution in the same write, so the test writes the
+// binding into the store beside the stale attribution.
+func TestAPullRequestBoundToAnotherIssueDoesNotHoldADeliveredPlan(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 1)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	storeDeliveryHead(t, rig, blocker, 4, "main", "open")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s pull request #4 open and bound to no task", dependent, false, []string{blocker})
+
+	other := testserver.NewRule7Issue(t, rig, "The issue whose task owns pull request #4")
+	apitest.SeedExec(t, rig.Database, "bind #4 to "+other+"'s task", `
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ($1, 4, $2, 'default/elsewhere')`,
+		apitest.ProtectedDeliveryRepo, other)
+	requireDeliveryCounts(t, rig.Database, "with #4 bound to "+other, blocker, 1, 1, 0)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s planned merge on main and #4 proved "+other+"'s", dependent, true, []string{})
+}
+
+// A stored close from a release before the mark carries no disposition, and done alone ends its wait.
+func TestALegacyCloseWithNoMarkStillMeetsItsWaiter(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	blocker, dependent := createBlockerAndWaiter(t, handler)
+	setBlockerLinks(t, handler, dependent, blocker)
+	apitest.CloseIssue(t, handler, blocker)
+	testserver.RequireListedEligibility(t, handler, "before cutover, done is enough", dependent, true, []string{})
+	apitest.EnablePlannedBlockerDelivery(t, database)
+	testserver.RequireListedEligibility(t, handler, "with "+blocker+"'s close recorded ordinary", dependent, false, []string{blocker})
+
+	apitest.SeedExec(t, database, "the close of "+blocker+" as a release before the mark wrote it", `
+		update events set payload = payload - 'close' where issue_key = $1 and type = 'issue.closed'`, blocker)
+	testserver.RequireListedEligibility(t, handler, "with "+blocker+" done by a close that carries no mark", dependent, true, []string{})
+}
+
+func countPlanTaskSlotsUnstamped(t *testing.T, database *store.Store, issue string) (unstamped, planTasks int) {
+	t.Helper()
+	// The generated merger and retro slots and the custody slot carry their key as their task_id.
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where merges is null), count(*) from workflow_task_slots
+		where issue_key = $1 and not cancelled and task_id <> task_key`, issue).Scan(&unstamped, &planTasks); err != nil {
+		t.Fatalf("read the plan-task slots of %s: %v", issue, err)
+	}
+	return unstamped, planTasks
+}
+
+// A slot with no merges value may be a planned merge.
+func TestAnUnstampedPlanTaskHoldsItsWaiterUntilThePlanIsWrittenAgain(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	tasks := []map[string]any{
+		{"id": "first", "role": "implementer", "merges": true},
+		{"id": "notes", "role": "implementer", "merges": false},
+	}
+	rig.SetPlan(t, tasks...)
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 1)
+	rig.Take(t, "notes", team)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the planned merge on main and every slot stamped", dependent, true, []string{})
+
+	apitest.SeedExec(t, rig.Database, "unstamp the notes slot as the draft migration left it", `
+		update workflow_task_slots set merges = null where issue_key = $1 and task_id = 'notes'`, blocker)
+	requireDeliveryCounts(t, rig.Database, "with the notes slot unstamped", blocker, 1, 1, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the notes slot unstamped", dependent, false, []string{blocker})
+
+	before := apitest.EventHead(t, rig.Database)
+	apitest.WantStatus(t, "write the plan again", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": tasks,
+	}), http.StatusOK)
+	requireEligibilityNotice(t, rig, dependent, before)
+	requireSlotMerges(t, rig.Database, blocker, map[string]bool{"first": true, "notes": false})
+	requireDeliveryCounts(t, rig.Database, "with the plan written again", blocker, 1, 1, 0)
+	testserver.RequireListedEligibility(t, rig.Handler, "with the notes slot stamped by the plan write", dependent, true, []string{})
+}
+
+func requireEligibilityNotice(t *testing.T, rig testserver.TaskWorkflowRig, dependent string, after int64) {
+	t.Helper()
+	id := testserver.DependencyEventAfter(t, rig.RouteTour, dependent, model.IssueEligibilityChangedEventType, after)
+	var correct bool
+	err := rig.Database.Pool.QueryRow(t.Context(), `
+		select not notify and payload @> jsonb_build_object('key', $2::text, 'eligible', true)
+		       and payload->'unmet_blockers' = '[]'::jsonb
+		from events where id = $1`, id, dependent).Scan(&correct)
+	if err != nil || !correct {
+		t.Fatalf("eligibility notice on %s: correct=%t err=%v", dependent, correct, err)
+	}
+}
+
+// The merger and retro slots that a run generates, and the plan's custody slot, are no plan task.
+func TestAnUnstampedGeneratedSlotHoldsNothing(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 1)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	var generated int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		with unstamped as (
+			update workflow_task_slots set merges = null where issue_key = $1 and task_id = task_key returning 1
+		) select count(*) from unstamped`, blocker).Scan(&generated); err != nil {
+		t.Fatalf("unstamp the generated slots of %s: %v", blocker, err)
+	}
+	if generated == 0 {
+		t.Fatalf("%s has no generated slot to unstamp, so the case proves nothing", blocker)
+	}
+	requireDeliveryCounts(t, rig.Database, fmt.Sprintf("with %d generated slots unstamped", generated), blocker, 1, 1, 0)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s generated slots unstamped", dependent, true, []string{})
+}
+
+func TestAPlanWriteStampsEveryPlanTaskSlot(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer", "needs": []string{"first"}},
+		map[string]any{"id": "notes", "role": "implementer", "merges": false})
+	if unstamped, planTasks := countPlanTaskSlotsUnstamped(t, rig.Database, blocker); unstamped != 0 || planTasks != 3 {
+		t.Fatalf("after the first plan write %s has %d of %d plan-task slots unstamped, want 0 of 3", blocker, unstamped, planTasks)
+	}
+	apitest.WantStatus(t, "write a plan that adds a task", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": []map[string]any{
+			{"id": "first", "role": "implementer"},
+			{"id": "second", "role": "implementer", "needs": []string{"first"}},
+			{"id": "notes", "role": "implementer", "merges": false},
+			{"id": "docs", "role": "implementer"},
+		},
+	}), http.StatusOK)
+	if unstamped, planTasks := countPlanTaskSlotsUnstamped(t, rig.Database, blocker); unstamped != 0 || planTasks != 4 {
+		t.Fatalf("after the second plan write %s has %d of %d plan-task slots unstamped, want 0 of 4", blocker, unstamped, planTasks)
+	}
+}
+
+// The dependency reader takes the same rule (workflowstore's protectedTaskFinalization).
+func TestAFinalizationOwnedElsewhereDoesNotDeliverAPlannedMerge(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 1)
+	other := testserver.NewRule7Issue(t, rig, "The issue an attribution credits with pull request #1")
+	storeDeliveryHead(t, rig, other, 1, "main", "merged")
+	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	var owners []string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(issue_key order by issue_key), '{}') from events
+		where type = 'pull_request.finalized' and payload @> '{"number": 1, "protected": true}'`).Scan(&owners); err != nil {
+		t.Fatalf("read the finalizations of %s#1: %v", apitest.ProtectedDeliveryRepo, err)
+	}
+	if len(owners) != 1 || owners[0] != other {
+		t.Fatalf("the protected finalizations of %s#1 are owned by %v, want %s alone", apitest.ProtectedDeliveryRepo, owners, other)
+	}
+	requireDeliveryCounts(t, rig.Database, "with #1's protected finalization owned by "+other, blocker, 1, 0, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with #1's protected finalization owned by "+other, dependent, false, []string{blocker})
+
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	requireDeliveryCounts(t, rig.Database, "with #1 credited to "+blocker+" and finalized there", blocker, 1, 1, 0)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s own protected finalization of #1", dependent, true, []string{})
+
+	apitest.SeedExec(t, rig.Database, "move #1's merge commit off the one finalized", `
+		update pull_request_heads set merge_commit_sha = $2 where repo = $1 and number = 1`,
+		apitest.ProtectedDeliveryRepo, strings.Repeat("e", 40))
+	requireDeliveryCounts(t, rig.Database, "with #1's merge commit not the one finalized", blocker, 1, 0, 1)
+	testserver.RequireListedEligibility(t, rig.Handler, "with #1's merge commit not the one finalized", dependent, false, []string{blocker})
+}

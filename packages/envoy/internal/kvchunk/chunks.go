@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 )
 
 func (c *Chunks) Fenced() int { return c.copy.FenceLen() }

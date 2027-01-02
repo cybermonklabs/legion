@@ -4,7 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/envoy/internal/textcheck",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/textcheck",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
@@ -32,9 +32,9 @@ go_test(
 filegroup(
     name = "outside_turn_sources",
     srcs = [
-        "//packages/envoy/cmd/dispatch-seed:go_files",
+        "//dispatch/cmd/dispatch-seed:go_files",
         "//packages/envoy/going/eval:go_files",
-        "//packages/envoy/internal/dispatch/store/storetest:outside_turn.txt",
+        "//dispatch/internal/store/storetest:outside_turn.txt",
     ],
 )
 
@@ -48,7 +48,7 @@ filegroup(
             package == root or package.startswith(root + "/")
             for root in [
                 "dispatch",
-                "packages/envoy/cmd/dispatch",
+                "dispatch/cmd/dispatch",
                 "packages/envoy/going",
                 "packages/envoy/internal/codesurvival",
                 "packages/envoy/internal/dispatch",

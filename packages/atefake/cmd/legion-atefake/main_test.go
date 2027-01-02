@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/atefake"
-	"github.com/sjawhar/legion/atefake/internal/fork/preview"
+	"github.com/cybermonklabs/legion/packages/atefake"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/preview"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"

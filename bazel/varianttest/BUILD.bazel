@@ -1,6 +1,6 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//packages/envoy/cmd/dispatch:server_variants.bzl", "dispatch_planted_migration_builds")
+load("//dispatch/cmd/dispatch:server_variants.bzl", "dispatch_planted_migration_builds")
 load(":analysis.bzl", "refused_test", "stripped_archive_test", "unstripped_archive_test", "variant")
 
 stripped_archive_test(

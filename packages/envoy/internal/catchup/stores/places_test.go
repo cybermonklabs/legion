@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/stores"
 )
 
 func TestHangingMailCannotTakeReadinessOrWritePlaces(t *testing.T) {

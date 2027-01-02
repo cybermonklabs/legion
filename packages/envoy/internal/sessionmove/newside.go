@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // NewSide reads what the native path holds of a session, each call at the leader of one store, and asks the

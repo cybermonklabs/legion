@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/signals"
 )
 
 func signalsRule() SlotRule {

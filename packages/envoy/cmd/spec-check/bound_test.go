@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/dispatch/internal/architecture/notes"
 )
 
 func TestTheBoundRefusesTheTreeBeforeAnyFileIsParsed(t *testing.T) {

@@ -8,7 +8,7 @@ for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
   mkdir -p "out/$arch/agent-secrets/bin"
   for entry in agent-secrets=cipher agent-secrets-helper=cipher-helper; do
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -buildvcs=false \
-      -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.tag=$tag" \
+      -ldflags "-X github.com/cybermonklabs/legion/internal/buildversion.tag=$tag" \
       -o "out/$arch/agent-secrets/bin/${entry%%=*}" "./cmd/${entry#*=}"
   done
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" ../../scripts/go-third-party-notices.sh \
@@ -21,7 +21,7 @@ for target in $(jq -r '.["agent-secrets-client"][]' ../../.github/agent-secrets-
   dir="out/$os-$arch"
   mkdir -p "$dir/agent-secrets/bin"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -buildvcs=false \
-    -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.tag=$tag" \
+    -ldflags "-X github.com/cybermonklabs/legion/internal/buildversion.tag=$tag" \
     -o "$dir/agent-secrets/bin/agent-secrets" ./cmd/cipher
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" ../../scripts/go-third-party-notices.sh \
     "$dir/agent-secrets/THIRD_PARTY_NOTICES" ./cmd/cipher

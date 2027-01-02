@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/omprules"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // CheckLaunchRules refuses a start whose Oh My Pi would run without the launch rules that the start

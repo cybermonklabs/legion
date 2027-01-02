@@ -3,7 +3,7 @@ package record
 import (
 	"math"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 // CheckNewNotice preserves rendered-source acceptance and checks the raw canonical request.

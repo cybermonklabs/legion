@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/cybermonklabs/legion/internal/procgroup"
 )
 
 //go:embed leanreader/Reader.lean

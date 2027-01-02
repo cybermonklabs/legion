@@ -1,6 +1,6 @@
 package natsgrant
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 
 // Program is the whole grant of a program that follows topics under name (package program) and contextID, the
 // context id of the rights that it states (program.Rights): what NativeSession gives an agent for the read

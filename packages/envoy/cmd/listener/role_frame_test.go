@@ -8,11 +8,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/alonetest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/testkit/alonetest"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 func TestARoleMarkIsReadAsTheClaimKeyOfTheRoleItNames(t *testing.T) {

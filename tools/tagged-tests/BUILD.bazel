@@ -14,7 +14,7 @@ go_library(
         "main.go",
         "tagged.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/tagged-tests",
+    importpath = "github.com/cybermonklabs/legion/tools/tagged-tests",
     visibility = ["//visibility:private"],
 )
 

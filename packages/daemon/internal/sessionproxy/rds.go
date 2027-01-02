@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
 )
 
 func startRDSWithLogin(ctx context.Context, cfg Config) (*Proxy, error) {

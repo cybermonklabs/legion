@@ -9,13 +9,13 @@ go_library(
         "questions.go",
         "sample.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/merge-window-replay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/merge-window-replay",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchsettings",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/logging",
+        "//dispatch/internal/mergewindow/conflicts",
+        "//internal/logging",
     ],
 )
 
@@ -36,10 +36,10 @@ go_test(
     embed = [":merge-window-replay_lib"],
     tools = ["git"],
     deps = [
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
-        "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
+        "//dispatch/internal/mergewindow/conflicts",
+        "//dispatch/internal/mergewindow/mergewindowtest",
+        "//internal/logging",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
     ],
 )

@@ -6,10 +6,10 @@ go_library(
         "envoyjson.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/natstail",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/natstail",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -30,9 +30,9 @@ go_test(
     embed = [":natstail_lib"],
     deps = [
         "//packages/envoy/envoyjsontest",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/testnats",
+        "//packages/envoy/bus",
+        "//internal/contracts",
+        "//internal/testkit/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

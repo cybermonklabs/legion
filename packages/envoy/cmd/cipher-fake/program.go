@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/cipherfake"
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherfake"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 )
 
 // operator is the person of a trade whose subject no account lists.

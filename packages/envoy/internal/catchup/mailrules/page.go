@@ -4,7 +4,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // AnswerMaxBytes is the most bytes of one page.

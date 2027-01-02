@@ -1,6 +1,6 @@
 package runtime
 
-import "github.com/sjawhar/legion/daemon/internal/paneuser"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 
 const OMPWorkerSettingsFile = "omp-worker-settings.yml"
 

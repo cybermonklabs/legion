@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legiontest",
+    srcs = ["legiontest.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/legion/legiontest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/legion",
+        "//dispatch/internal/legion/legionseed",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "legiontest_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "keyword_fill_test.go",
+        "legiontest_test.go",
+    ],
+    embed = [":legiontest"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/events",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/textversions/filltest",
+        "//dispatch/internal/textversions/textversionstest",
+        "//dispatch/internal/versions",
+    ],
+)

@@ -7,7 +7,7 @@ go_library(
         "corerun.go",
         "doc.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/corerun",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/corerun",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/core",

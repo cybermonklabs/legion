@@ -10,9 +10,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const fanoutInfo = `{"config":{"name":"KV_envoy_fanout","metadata":{"envoy_stream_id":"fanout-a"}},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1"}}`

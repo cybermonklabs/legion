@@ -16,14 +16,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
-	"github.com/sjawhar/envoy/internal/fanout/owner"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	fanoutmetrics "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/owner"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // DrainLimit is how long a stop lasts at most, AnswerLimit of it included.

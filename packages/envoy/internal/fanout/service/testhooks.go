@@ -5,10 +5,10 @@ package service
 import (
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/owner"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/owner"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // Hooks replace what a test cannot have as it is: the listed builds, the drawn part of a life and the pace

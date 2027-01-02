@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "mergewindowtest",
+    srcs = [
+        "github_facts.go",
+        "harness.go",
+        "origin.go",
+        "stalling.go",
+        "template.go",
+        "window_testhooks.go",
+    ],
+    data = ["//dispatch/internal/mergewindow:testdata/origin.sh"],  # keep
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/mergewindow/mergewindowtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/commitid",
+        "//internal/contracts",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/cievents",
+        "//dispatch/internal/cievents/cieventstest",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/githubapp",
+        "//dispatch/internal/mergewindow",
+        "//dispatch/internal/mergewindow/conflicts",
+        "//dispatch/internal/store",
+        "//internal/testkit/githubtest",
+        "//internal/testkit/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "mergewindowtest_test",
+    timeout = "short",
+    srcs = ["origin_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/mergewindow/mergewindowtest/mergewindowtest_test.tsv",
+    tools = ["git"],
+    deps = [":mergewindowtest"],
+)

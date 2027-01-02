@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/process"
-	"github.com/sjawhar/legion/tools/quality/internal/processtest"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/processtest"
 )
 
 func TestSessionHelper(t *testing.T) {

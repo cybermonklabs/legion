@@ -2738,7 +2738,7 @@ No message is lost.
 
 A histogram registered with a maximum also serves `<name>_max`: for each label set, the largest observation of the last 2 minutes, exact over a sliding window on the caller's clock, and 0 for a window with no observation.
 The probe's `envoy_probe_send_to_receipt_seconds` has one, and the listener's histograms keep their series and serve no maximum.
-The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
+The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/cybermonklabs/legion/internal/metrics.maxWindowBuild=<d>`.
 
 ## Registration refusals
 

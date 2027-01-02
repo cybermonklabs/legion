@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 )
 
 type Swappable struct {

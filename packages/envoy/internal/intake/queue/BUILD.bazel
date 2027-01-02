@@ -8,7 +8,7 @@ go_library(
         "sqs.go",
         "sqs_attributes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/intake/queue",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/intake/queue",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/eventline",

@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/jsaudit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/jsaudit"
 )
 
 var noon = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)

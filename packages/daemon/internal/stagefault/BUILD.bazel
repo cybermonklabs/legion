@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "stagefault",
     srcs = ["stagefault.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/stagefault",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/stagefault",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

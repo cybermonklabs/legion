@@ -3,8 +3,8 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+	"github.com/cybermonklabs/legion/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/internal/pgmigrate/pgmigratetest"
 )
 
 func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {

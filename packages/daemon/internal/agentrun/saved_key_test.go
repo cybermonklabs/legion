@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 func TestASavedKeyIsTheNameOfOneFileInTheDirectoryOfTheSavedRequests(t *testing.T) {

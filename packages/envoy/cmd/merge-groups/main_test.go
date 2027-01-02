@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/cleangroups"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergebot/cleangroups"
 )
 
 func gitIn(t *testing.T, dir, stdin string, env []string, args ...string) string {

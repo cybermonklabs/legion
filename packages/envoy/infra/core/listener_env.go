@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 const DefaultListenerPort = 9020

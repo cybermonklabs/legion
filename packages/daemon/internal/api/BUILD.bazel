@@ -32,7 +32,7 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    importpath = "github.com/sjawhar/legion/daemon/internal/api",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/api",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
@@ -228,7 +228,7 @@ go_test_part(
     services = [],
     tags = ["x86_64"],
     tools = ["jj"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
 # The settings' leaving out of the TLS file paths runs in a small part, since PR ci runs no medium
@@ -308,7 +308,7 @@ go_binary(
     embed = ["//packages/daemon/cmd/legion:legion_lib"],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
     x_defs = {
-        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": _CLI_CONTRACT_STAMP,
+        "github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder": _CLI_CONTRACT_STAMP,
         "main.release": "v9.9.9",
         "main.revision": "0123456789abcdef0123456789abcdef01234567",
     },
@@ -321,6 +321,6 @@ go_binary(
     embed = ["//packages/daemon/cmd/legion:legion_lib"],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
     x_defs = {
-        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
+        "github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
     },
 )

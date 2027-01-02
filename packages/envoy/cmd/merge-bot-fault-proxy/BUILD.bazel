@@ -9,13 +9,13 @@ go_library(
         "proxy.go",
         "switches.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/merge-bot-fault-proxy",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/merge-bot-fault-proxy",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/hopheader",
         "//packages/envoy/internal/cipher/tunnelconn",
-        "//packages/envoy/internal/fold",
+        "//internal/fold",
     ],
 )
 

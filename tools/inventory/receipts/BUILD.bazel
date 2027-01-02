@@ -9,7 +9,7 @@ go_library(
         "run_evidence.go",
     ],
     embedsrcs = ["capture.py"],
-    importpath = "github.com/sjawhar/legion/tools/inventory/receipts",
+    importpath = "github.com/cybermonklabs/legion/tools/inventory/receipts",
     visibility = ["//visibility:private"],
 )
 

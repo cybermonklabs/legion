@@ -100,7 +100,7 @@ for target in "${targets[@]}"; do
   check "$target: the binary is built for $os/$arch without cgo" \
     "$(is "$(contains "$info" "GOOS=$os$")|$(contains "$info" "GOARCH=$arch$")|$(contains "$info" 'CGO_ENABLED=0$')" 'true|true|true')"
   check "$target: the binary carries the release's version, its plugin pair and the contract-order stamp" \
-    "$(contains "$info" "-X main.revision=0123456789abcdef0123456789abcdef01234567 -X main.release=v1.2.3 -X main.piLegionVersion=0.4.0 -X main.piEnvoyVersion=0.5.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp")"
+    "$(contains "$info" "-X main.revision=0123456789abcdef0123456789abcdef01234567 -X main.release=v1.2.3 -X main.piLegionVersion=0.4.0 -X main.piEnvoyVersion=0.5.0 -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=$stamp")"
   for companion in legion-harness legion-toolwrap; do
     info=$(go version -m "$root/out/$dir/$companion" 2>&1)
     check "$target: $companion is built for $os/$arch without cgo" \
@@ -116,7 +116,7 @@ for target in "${targets[@]}"; do
     daemon_info=$(go version -m "$root/out/$dir/legiond" 2>&1)
   fi
   check "$target: legiond carries its release, revision and plugin pair" \
-    "$(contains "$daemon_info" '-X github.com/sjawhar/legion/daemon/internal/app.revision=0123456789abcdef0123456789abcdef01234567 -X github.com/sjawhar/legion/daemon/internal/app.release=v1.2.3 -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=0.4.0 -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=0.5.0')"
+    "$(contains "$daemon_info" '-X github.com/cybermonklabs/legion/packages/daemon/internal/app.revision=0123456789abcdef0123456789abcdef01234567 -X github.com/cybermonklabs/legion/packages/daemon/internal/app.release=v1.2.3 -X github.com/cybermonklabs/legion/packages/daemon/internal/app.piLegionVersion=0.4.0 -X github.com/cybermonklabs/legion/packages/daemon/internal/app.piEnvoyVersion=0.5.0')"
 done
 
 # The stamp numbers the daemon's contract entries; an unstamped binary numbers them by id instead,
@@ -225,7 +225,7 @@ SH
 chmod +x "$root/bin/go"
 CGO_ENABLED=1 GOOS=plan9 GOARCH=386 PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
 link_call=$(cat "$root/bin/go.calls" 2>/dev/null || true)
-placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
+placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=v1:'
 check "exits 0" "$(is "$status" 0)"
 check "one go call, from the root: the build of ./cmd/legion in packages/daemon for linux/amd64 without cgo, with the placeholders, into /dev/null (got: $link_call)" \
   "$(is "$link_call" "dir=$(cd "$root" && pwd -P) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 args=[-C][packages/daemon][build][-buildvcs=false][-ldflags][$placeholders][-o][/dev/null][./cmd/legion]")"

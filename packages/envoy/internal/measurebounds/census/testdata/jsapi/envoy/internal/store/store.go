@@ -2,8 +2,8 @@
 package store
 
 import (
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 func Run(kv bus.KeyValue) {

@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/transportclass"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/transportclass"
 )
 
 // GitHub sends artifact, job-log and step-log downloads to one of the Actions results storage

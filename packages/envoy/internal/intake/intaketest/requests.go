@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/verify"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const (

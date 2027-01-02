@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stateevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workerevent"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 type GatedStepsPublish struct {

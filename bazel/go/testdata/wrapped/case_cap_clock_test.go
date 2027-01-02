@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testwait"
-	"github.com/sjawhar/envoy/testwait/slotwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait/slotwait"
 )
 
 var clockRun int

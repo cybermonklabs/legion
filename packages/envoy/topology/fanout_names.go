@@ -3,7 +3,7 @@ package topology
 import (
 	"hash/fnv"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // FanoutLivenessBucket holds fan-out's workers' liveness.

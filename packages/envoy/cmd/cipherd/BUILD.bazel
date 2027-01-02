@@ -38,13 +38,13 @@ go_library(
         "stored_sessions.go",
         "test_time_unit.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipherd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/fileerr",
-        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/appops",
@@ -96,13 +96,13 @@ go_library(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/fold",
-        "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/redirects",
+        "//internal/fold",
+        "//internal/logging",
+        "//internal/metrics",
+        "//internal/oidc",
+        "//internal/pgmigrate",
+        "//internal/redact",
+        "//internal/redirects",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "@com_github_aws_aws_sdk_go_v2//aws",
@@ -140,7 +140,7 @@ go_binary(
     testonly = True,
     embed = [":cipherd_lib"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster": "on",
         "main.testTimeUnitFlag": "enabled",
     },
 )
@@ -152,10 +152,10 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "7s",
-        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends.lastsElsewhereBuild": "7s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
     },
 )
 
@@ -166,10 +166,10 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "25s",
-        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends.lastsElsewhereBuild": "25s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
     },
 )
 
@@ -180,10 +180,10 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends.lastsElsewhereBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
     },
 )
 
@@ -191,7 +191,7 @@ go_binary(
 go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
-    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
 # keep
@@ -202,7 +202,7 @@ go_binary(
         "testhooks",
         "twobuild",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//dispatch/cmd/dispatch:__pkg__"],
 )
 
 _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinTenSeconds"
@@ -329,7 +329,7 @@ _TYPESCRIPT_HOST_TESTS = [
 _HUBPROCESS_BINARIES = {
     "binaries": [{
         "flags": [],
-        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/hubprocess)",
+        "path": "$(rlocationpath //internal/testkit/testnats/cmd/hubprocess)",
     }],
     "command": "hubprocess",
 }
@@ -339,10 +339,10 @@ _CIPHERD_NATIVE_BINARY = {
         "-tags",
         "cipher_test_time_unit",
         "-ldflags",
-        "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=7s",
+        "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+        " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
+        " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s" +
+        " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends.lastsElsewhereBuild=7s",
     ],
     "path": "$(rlocationpath :cipherd_test_native)",
 }
@@ -382,7 +382,7 @@ _CIPHERD_BINARIES = [
             {
                 "flags": [
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=off",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault=off",
                 ],
                 "path": "$(rlocationpath :cipherd_test_uppercase_off)",
             },
@@ -397,7 +397,7 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster=on",
                 ],
                 "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
             },
@@ -412,10 +412,10 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=5s",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends.lastsElsewhereBuild=5s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_no_reserve)",
             },
@@ -424,10 +424,10 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=25s",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends.lastsElsewhereBuild=25s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_frozen)",
             },
@@ -644,7 +644,7 @@ go_test(
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
         "//packages/envoy/infra/core:testdata/authorization-native.golden",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
-        "//packages/envoy/internal/testnats/cmd/hubprocess",  # keep
+        "//internal/testkit/testnats/cmd/hubprocess",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
@@ -722,22 +722,22 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/credentialform",
-        "//packages/envoy/internal/credentialform/credentialformtest",
+        "//internal/testkit/cmdtest",
+        "//internal/credentialform",
+        "//internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dpopproof",
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/githubtest",
+        "//internal/logging",
+        "//internal/testkit/logtest",
+        "//internal/metrics",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/ratelimit",
+        "//internal/redact",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roundtrip",
@@ -760,12 +760,12 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -783,12 +783,12 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -806,12 +806,12 @@ go_test(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -829,12 +829,12 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -852,12 +852,12 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -875,12 +875,12 @@ go_test(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -898,12 +898,12 @@ go_test(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -921,12 +921,12 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -944,12 +944,12 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -967,12 +967,12 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -990,12 +990,12 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/bus",
+            "//packages/envoy/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/contracts",
+            "//internal/contracts",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/id",
+            "//internal/id",
             "//packages/envoy/internal/listenertest",
             "//packages/envoy/internal/sessionmove",
             "//packages/envoy/internal/sessionmove/live/livetest",
@@ -1326,7 +1326,7 @@ go_test(
         "-test.parallel=8",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = list(existing_rule("cipherd_test_inner")["data"]) + ["//packages/envoy/cmd/dispatch-loss-test"],
+    data = list(existing_rule("cipherd_test_inner")["data"]) + ["//dispatch/cmd/dispatch-loss-test"],
     deadline = 60,
     embed = [":cipherd_lib"],
     embedsrcs = ["loss_notes_live_test.go"],
@@ -1338,7 +1338,7 @@ go_test(
                     "-tags",
                     "testhooks",
                 ],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
+                "path": "$(rlocationpath //dispatch/cmd/dispatch-loss-test)",
             }],
             "command": "dispatch-loss-test",
         }]),
@@ -1419,7 +1419,7 @@ go_test_part(
         ":cipherd_test_time_unit",
         ":session_path_host_bundle",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
-        "//packages/envoy/internal/testnats/cmd/hubprocess",
+        "//internal/testkit/testnats/cmd/hubprocess",
     ],
     deadline = 60,
     env = {
@@ -1442,7 +1442,7 @@ go_test_part(
 # keep
 exports_files(
     ["testdata/judge-dispatch-check-answers.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
+    visibility = ["//dispatch/internal/api/tests/writes:__pkg__"],
 )
 
 _ENVOY_ADMIN = "//packages/envoy/cmd/envoy-admin"
@@ -1466,7 +1466,7 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
             _LISTENER,
             ":cipherd_test_native",
             "//packages/envoy/internal/cipher/store:files_migrations_any",
-            "//packages/envoy/internal/testnats/cmd/hubprocess",
+            "//internal/testkit/testnats/cmd/hubprocess",
         ],
         deadline = 60,
         env = {

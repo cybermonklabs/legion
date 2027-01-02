@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/process"
-	"github.com/sjawhar/legion/tools/quality/internal/processtest"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/processtest"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 func TestCommandSessionHelper(t *testing.T) {

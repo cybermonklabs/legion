@@ -6,9 +6,9 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestLiveReaderReadsStoredLaneHeaderBlock(t *testing.T) {

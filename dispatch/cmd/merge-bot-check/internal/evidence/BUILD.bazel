@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "evidence",
+    srcs = ["value.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/cmd/merge-bot-check/internal/evidence",
+    visibility = ["//dispatch/cmd/merge-bot-check:__subpackages__"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)

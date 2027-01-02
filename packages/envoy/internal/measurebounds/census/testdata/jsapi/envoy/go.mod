@@ -1,4 +1,4 @@
-module github.com/sjawhar/envoy
+module github.com/cybermonklabs/legion/packages/envoy
 
 go 1.24
 

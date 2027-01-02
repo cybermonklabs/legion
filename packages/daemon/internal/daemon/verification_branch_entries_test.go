@@ -3,8 +3,8 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/taskbranch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/taskbranch"
 )
 
 func TestTheVerificationNoticeNamesTheBranchTheTaskRecorded(t *testing.T) {

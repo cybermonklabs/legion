@@ -10,9 +10,9 @@ import (
 
 	pubsub "cloud.google.com/go/pubsub/v2/apiv1"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
 	"github.com/googleapis/gax-go/v2"
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

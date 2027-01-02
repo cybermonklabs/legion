@@ -14,18 +14,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchapp "github.com/cybermonklabs/legion/dispatch/internal/app"
+	"github.com/cybermonklabs/legion/dispatch/internal/auth"
+	"github.com/cybermonklabs/legion/dispatch/internal/docs"
+	"github.com/cybermonklabs/legion/dispatch/internal/events"
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/identity"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/roles"
+	"github.com/cybermonklabs/legion/dispatch/internal/routes"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/peoplestore"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }

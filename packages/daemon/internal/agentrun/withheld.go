@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/legion/daemon/internal/acphub"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/acphub"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
 )
 
 func commandIn(blocks []acp.ContentBlock) string {

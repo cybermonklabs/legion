@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "githubtest",
+    srcs = [
+        "rows.go",
+        "seeds.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/github/githubtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/auth",
+        "//dispatch/internal/github",
+        "//dispatch/internal/githuboauth",
+        "//dispatch/internal/githubreads",
+        "//dispatch/internal/store",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

@@ -4,7 +4,7 @@ go_library(
     name = "ciphertokentest",
     testonly = True,  # keep
     srcs = ["ciphertokentest.go"],
-    importpath = "github.com/sjawhar/envoy/ciphertoken/ciphertokentest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/ciphertoken",

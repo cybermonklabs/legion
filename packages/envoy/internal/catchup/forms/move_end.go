@@ -1,6 +1,6 @@
 package forms
 
-import "github.com/sjawhar/envoy/internal/catchup/listentry"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry"
 
 // MoveEnd is the text of an entry that ends the list of last's session by the move with the number move. It repeats all
 // that last says, its topics too. It is a first writing and no sign-in, and it gives the mail to nobody.

@@ -6,7 +6,7 @@
 // as one it never read.
 package attributiontext
 
-import "github.com/sjawhar/envoy/internal/prtext"
+import "github.com/cybermonklabs/legion/internal/prtext"
 
 // Version names the parser's readings of keys, citations and trailers. A change to those
 // readings raises it, so inputs read by another version are not combined with this build's.

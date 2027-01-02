@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/internal/runnerlog"
+	"github.com/cybermonklabs/legion/dispatch/internal/runnerlog"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
 )
 
 func runState(args []string, stdout, stderr io.Writer) int {

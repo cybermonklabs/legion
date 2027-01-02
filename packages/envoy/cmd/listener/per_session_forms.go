@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func formSession(subject string) (session string, underForm bool) {

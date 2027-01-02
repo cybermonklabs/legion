@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "programfile",
     srcs = ["programfile.go"],
-    importpath = "github.com/sjawhar/envoy/programfile",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/programfile",
     visibility = ["//visibility:public"],
 )
 
@@ -13,6 +13,6 @@ go_test(
     srcs = ["programfile_test.go"],
     deps = [
         ":programfile",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )

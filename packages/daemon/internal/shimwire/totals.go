@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 const (

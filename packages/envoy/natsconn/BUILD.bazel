@@ -8,7 +8,7 @@ go_library(
         "own_deliveries.go",
         "redial.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsconn",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsconn",
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_nats_io_nats_go//:nats_go",
@@ -30,9 +30,9 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/testdial",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

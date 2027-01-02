@@ -14,7 +14,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
-	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 type exampleLine struct {

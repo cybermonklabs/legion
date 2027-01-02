@@ -41,7 +41,7 @@ import (
 	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 // backlogSize is how many updates and extension notifications the queue holds before the agent has to

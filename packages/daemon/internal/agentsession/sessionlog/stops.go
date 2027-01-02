@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 )
 
 // ExecutorStop is a pending stop for a call whose terminal result is already in the log.

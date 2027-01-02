@@ -11,14 +11,14 @@ go_library(
         "lastseqfault.go",
         "rig_untraced.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lastseqfault",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/lastseqfault/window",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_server_v2//server",
     ],
@@ -35,7 +35,7 @@ go_test(
     data = [
         ":nats_server_srcs",
         "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
+        "//internal/testkit/testnats:all_files",
         "//packages/envoy/scripts:lastseqfault.bzl",
     ],  # keep
     embed = [":lastseqfault"],
@@ -44,14 +44,14 @@ go_test(
     # //packages/envoy/scripts:lastseqfault_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/bus",
+        "//packages/envoy/bus/bustest",
+        "//internal/contracts",
         "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/lastseqfault/window",
         "//packages/envoy/internal/store",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",

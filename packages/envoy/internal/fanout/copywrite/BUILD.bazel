@@ -10,10 +10,10 @@ go_library(
         "mailboxes.go",
         "present.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/copywrite",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/copywrite",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/listenerwire/native",
@@ -44,12 +44,12 @@ go_test(
     shards = 10,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

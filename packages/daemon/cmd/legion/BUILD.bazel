@@ -45,7 +45,7 @@ go_library(
             "*_test.go",
         ],
     ),  # keep
-    importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/cmd/legion",
     visibility = ["//packages/daemon/internal/api:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -145,8 +145,8 @@ go_binary(
     embed = [":legion_lib"],
     x_defs = _TEST_NO_NETWORK_X_DEFS | {
         "main.ghRoleStateBase": "/nonexistent/legion-test-names-no-role-state",
-        "github.com/sjawhar/legion/daemon/internal/clicmd.TLSTimeoutCurl": "/nonexistent/legion-test-names-no-curl",
-        "github.com/sjawhar/legion/daemon/internal/clicmd.TLSTimeoutStampDir": "/nonexistent/legion-test-names-no-tls-timeout-stamps",
+        "github.com/cybermonklabs/legion/packages/daemon/internal/clicmd.TLSTimeoutCurl": "/nonexistent/legion-test-names-no-curl",
+        "github.com/cybermonklabs/legion/packages/daemon/internal/clicmd.TLSTimeoutStampDir": "/nonexistent/legion-test-names-no-tls-timeout-stamps",
         "testing.testBinary": "1",
     },
     deps = ["//packages/daemon/internal/programbound"],

@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
 )
 
 // If this test fails because it is brittle, delete it.

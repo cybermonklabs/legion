@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 func isTaskSubagentAddress(address string) bool {

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 func tscSnapshot(ctx context.Context, root string) (string, error) {

@@ -19,10 +19,10 @@ import (
 
 	"cloud.google.com/go/auth/credentials"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipherclient/repeatprobe"
-	"github.com/sjawhar/envoy/roundtrip"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient/repeatprobe"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {

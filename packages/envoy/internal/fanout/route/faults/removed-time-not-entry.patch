@@ -7,7 +7,7 @@ diff --git a/packages/envoy/internal/fanout/route/gap.go b/packages/envoy/intern
  	"slices"
 +	"strconv"
  
- 	"github.com/sjawhar/envoy/listenerwire/native"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
  )
 @@ -51,7 +52,7 @@
  		Kind:      KindProjectRemoved,

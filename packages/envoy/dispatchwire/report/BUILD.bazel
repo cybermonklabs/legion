@@ -9,11 +9,11 @@ go_library(
         "wait.go",
         "workflow_records.go",
     ],
-    importpath = "github.com/sjawhar/envoy/dispatchwire/report",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
     ],
 )
 

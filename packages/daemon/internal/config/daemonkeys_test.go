@@ -14,7 +14,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/alertline"
 )
 
 const noKeyOfItsOwnFile = `project: DEMO

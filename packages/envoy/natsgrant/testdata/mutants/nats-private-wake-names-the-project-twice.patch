@@ -1,8 +1,8 @@
 # nats-private-wake-names-the-project-twice: the private wake lane names the older form, which no private project's daemon reads, so the deny covers no wake.
 # package: ./natsgrant/
 # must fail: TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes
---- a/packages/envoy/internal/bus/stream.go
-+++ b/packages/envoy/internal/bus/stream.go
+--- a/packages/envoy/bus/stream.go
++++ b/packages/envoy/bus/stream.go
 @@ -382,7 +382,7 @@
  // of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
  // and fan-out publish there, each from its own account of the account layout (natslayout).

@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/requestproof"
+	"github.com/cybermonklabs/legion/packages/envoy/requestproof"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 const (

@@ -15,13 +15,13 @@ E2E_READS = {
     "e2e/csp.e2e.ts": ["e2e/fixtures/file-kinds/clip.webm"],
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
     "e2e/document-issue-queries.e2e.ts": [
-        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//dispatch/internal/pmdoc:reads_dispatch",
     ],
     "e2e/dispatch-cli.ts": ["//packages/dispatch-client:dispatch_cli"],
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/file-kinds.ts": ["e2e/fixtures/file-kinds/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
-    "e2e/hand-written-rows.ts": ["//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql"],
+    "e2e/hand-written-rows.ts": ["//dispatch/internal/store/storetest/facts:hand_written_rows.sql"],
     "e2e/harness-reaper.ts": ["e2e/reaper.ts"],
     "e2e/issue-page-dashboard.e2e.ts": [
         "web/src/features/issue-page/FocusedNodeFacts.tsx",

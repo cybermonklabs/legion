@@ -14,7 +14,7 @@ go_library(
         "settings_prod.go",
         "settings_testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/serverentry",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/serverentry",
     visibility = ["//visibility:public"],
 )
 

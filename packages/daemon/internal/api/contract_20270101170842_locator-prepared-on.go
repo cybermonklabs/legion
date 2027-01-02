@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/runtime"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 
 // 20270101170842 locator-prepared-on: the locator of a prepared task start can carry
 // `preparedOn` in state, issue-record and operator claim responses. It identifies the

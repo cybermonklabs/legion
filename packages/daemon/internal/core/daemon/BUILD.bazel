@@ -6,7 +6,7 @@ go_library(
         "table.go",
         "workflow.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/daemon",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/core/daemon",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/core",

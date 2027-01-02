@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/internal/testkit/testpg/testdb"
 )
 
 func testServerURL(t testing.TB) string {

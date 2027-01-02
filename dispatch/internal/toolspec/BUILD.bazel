@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = glob(["dispatch_tool*_generated.go"]),
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+go_library(
+    name = "toolspec",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/toolspec",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+    ],
+)

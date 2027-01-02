@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/envoy/internal/skewpostgres"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/skewpostgres"
 )
 
 func main() {

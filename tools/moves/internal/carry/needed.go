@@ -3,8 +3,8 @@ package carry
 import (
 	"context"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
 )
 
 func neededMoves(ctx context.Context, r *gitx.Repo, base, head string, moves []manifest.Loaded) (needed []manifest.Loaded, leftOut []string, err error) {

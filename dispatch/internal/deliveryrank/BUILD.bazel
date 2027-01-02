@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "deliveryrank",
+    srcs = [
+        "answer.go",
+        "explain.go",
+        "load.go",
+        "rank.go",
+        "stack_lending.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/deliveryrank",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire/issues",
+        "//dispatch/internal/access",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "deliveryrank_test",
+    srcs = [
+        "client_left_test.go",
+        "explain_test.go",
+        "load_test.go",
+        "order_plan_test.go",
+        "rank_test.go",
+        "stack_lending_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/deliveryrank/deliveryrank_test.tsv",
+    embed = [":deliveryrank"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/dispatchwire/issues",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/aborttest",
+        "//internal/testkit/explaintest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

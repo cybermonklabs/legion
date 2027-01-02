@@ -6,7 +6,7 @@ go_library(
         "journal.go",
         "save.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/journal",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/rolefile",

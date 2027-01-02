@@ -1,6 +1,6 @@
 package subjectforms
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/internal/contracts"
 
 const (
 	IssueTopicPrefix = contracts.DispatchIssueTopicPrefix

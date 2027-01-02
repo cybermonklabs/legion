@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "humaconfig",
+    srcs = ["humaconfig.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/app/humaconfig",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
+    ],
+)
+
+go_test(
+    name = "humaconfig_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["humaconfig_test.go"],
+    embed = [":humaconfig"],
+    deps = [
+        "//dispatch/internal/platform/refusalform",
+        "//dispatch/internal/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

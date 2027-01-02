@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherfake"
 )
 
 const (

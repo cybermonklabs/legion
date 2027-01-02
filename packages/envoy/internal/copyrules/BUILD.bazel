@@ -16,10 +16,10 @@ go_library(
         "stored_frame.go",
         "topic.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/copyrules",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/copyrules",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire/native",
@@ -48,7 +48,7 @@ go_test(
     ],
     embed = [":copyrules"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire/native",

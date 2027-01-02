@@ -14,8 +14,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/modelreplay"
-	"github.com/sjawhar/envoy/modelreplay/waya"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay/waya"
 )
 
 func wayATraces(t *testing.T, module string, traces, steps int) []waya.Trace {

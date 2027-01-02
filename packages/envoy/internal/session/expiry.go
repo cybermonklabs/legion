@@ -5,7 +5,7 @@ import (
 	"container/heap"
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/clock"
+	envoyclock "github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type expiryKind uint8

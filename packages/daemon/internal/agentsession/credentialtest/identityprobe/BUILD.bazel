@@ -4,7 +4,7 @@ go_library(
     name = "identityprobe",
     testonly = True,
     srcs = ["probe.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/credentialtest/identityprobe",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/credentialtest/identityprobe",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

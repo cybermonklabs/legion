@@ -41,7 +41,7 @@ go_library(
         "topics.go",
         "unseen.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/catchup/mailrules",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/listenerwire/native"],
 )
@@ -117,7 +117,7 @@ go_test(
     ],
     shards = 1,  # keep
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/listenerwire/native",
     ],
 )

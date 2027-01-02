@@ -16,7 +16,7 @@ exports_files(
 go_library(
     name = "registryinputs_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/registryinputs",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/registryinputs",
     visibility = ["//visibility:private"],
 )
 

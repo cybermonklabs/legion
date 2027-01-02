@@ -3,8 +3,8 @@ package roleservice
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/cybermonklabs/legion/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
 )
 
 const (

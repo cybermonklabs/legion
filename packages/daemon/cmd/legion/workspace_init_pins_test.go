@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/repocache"
 )
 
 type gitConfigCall struct {

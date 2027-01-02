@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestAProofNamesItsTargetURIWithNoUserInfo(t *testing.T) {

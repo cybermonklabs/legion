@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 func explicitBacklog(r *gcRig) intake.IssueHint {

@@ -2,7 +2,7 @@ diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/interna
 --- a/packages/envoy/internal/fanout/route/id.go
 +++ b/packages/envoy/internal/fanout/route/id.go
 @@ -5,7 +5,7 @@
- 	"github.com/sjawhar/envoy/listenerwire/native"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
  )
  
 -const markerIDTag = "envoy-marker-id-v1"

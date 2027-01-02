@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // TestTheCauseOfAClaimsLastEndIsReadBackAfterARestart writes the causes of a claim's ends through one store and reads

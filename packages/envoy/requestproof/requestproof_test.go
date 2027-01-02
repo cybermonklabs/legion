@@ -15,8 +15,8 @@ import (
 	oauthjose "authelia.com/provider/oauth2/token/jose"
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/requestproof"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/requestproof"
 )
 
 const target = "http://daemon.example:8080/legion/v1/plans/register"

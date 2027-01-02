@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "blockref",
     srcs = ["blockref.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/dispatch/blockref",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/blockref",
     visibility = ["//packages/daemon:__subpackages__"],
 )

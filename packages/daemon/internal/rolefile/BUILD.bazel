@@ -9,7 +9,7 @@ go_library(
         "rename_other.go",
         "rolefile.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/rolefile",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/rolefile",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["@org_golang_x_sys//unix"],
 )

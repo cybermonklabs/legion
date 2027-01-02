@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 
-	runs "github.com/sjawhar/envoy/internal/sessionmailruns"
+	runs "github.com/cybermonklabs/legion/packages/envoy/internal/sessionmailruns"
 )
 
 const (

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/jws"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/jws"
 )
 
 var (

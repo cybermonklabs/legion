@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "checkins",
+    srcs = [
+        "checkins.go",
+        "clock.go",
+        "clock_testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/checkins",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/model",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "checkins_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "checkins_test.go",
+        "message_test.go",
+    ],
+    deps = [
+        ":checkins",
+        "//dispatch/internal/model",
+    ],
+)

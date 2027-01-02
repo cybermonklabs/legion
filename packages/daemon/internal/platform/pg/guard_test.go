@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestThePoolRefusesANestedAcquire(t *testing.T) {

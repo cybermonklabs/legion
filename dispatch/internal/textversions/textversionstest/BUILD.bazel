@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "textversionstest",
+    srcs = [
+        "fill.go",
+        "fleet.go",
+        "rows.go",
+        "shape.go",
+        "textversionstest.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/textversions/textversionstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/events",
+        "//dispatch/internal/model",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/processes",
+        "//dispatch/internal/store",
+        "//dispatch/internal/versions",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

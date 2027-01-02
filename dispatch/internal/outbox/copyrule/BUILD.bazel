@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "copyrule",
+    srcs = ["copyrule.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/outbox/copyrule",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/model",
+        "//dispatch/internal/subjectnames",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

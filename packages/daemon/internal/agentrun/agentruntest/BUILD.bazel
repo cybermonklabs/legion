@@ -9,7 +9,7 @@ go_library(
         "main.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/envoy/acpclient",

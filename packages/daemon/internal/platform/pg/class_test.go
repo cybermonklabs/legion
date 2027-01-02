@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/commitfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func classPool(t *testing.T, max int32) *Pool {

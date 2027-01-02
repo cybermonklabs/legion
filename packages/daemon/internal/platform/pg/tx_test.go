@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func setting(ctx context.Context, t *testing.T, tx Tx, name string) string {

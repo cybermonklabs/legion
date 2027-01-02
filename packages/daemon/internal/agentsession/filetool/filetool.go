@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolargs"
 )
 
 const (

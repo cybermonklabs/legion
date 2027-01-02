@@ -11,9 +11,9 @@ import (
 
 	"golang.org/x/mod/module"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
-	"github.com/sjawhar/envoy/internal/lastseqfault/cuts"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/cuts"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // A Rule is one rule of the head judge, as a Finding names it.

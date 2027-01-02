@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
 )
 
 type Verdict int

@@ -7,7 +7,7 @@ go_library(
         "scan.go",
         "table.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/joblogrefusals",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/joblogrefusals",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

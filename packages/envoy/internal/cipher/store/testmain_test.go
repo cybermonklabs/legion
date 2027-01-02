@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/pgmigrate/pgmigratetest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 func TestMain(m *testing.M) {

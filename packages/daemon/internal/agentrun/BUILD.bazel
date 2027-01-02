@@ -26,7 +26,7 @@ go_library(
         "work.go",
         "writers.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentrun",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/acphub",

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 func TestAmbiguousNewerCompletionKeepsAnOlderPassOnlyAsHistory(t *testing.T) {

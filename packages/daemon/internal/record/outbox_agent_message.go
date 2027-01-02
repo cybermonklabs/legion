@@ -1,6 +1,6 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/claim"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 
 type AgentMessage struct {
 	Role     claim.Role            `json:"role"`

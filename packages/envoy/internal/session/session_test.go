@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	session "github.com/sjawhar/envoy/internal/session"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	session "github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
 func TestResolve(t *testing.T) {

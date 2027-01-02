@@ -1,0 +1,174 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/docs/roombus"
+	"github.com/cybermonklabs/legion/dispatch/internal/store"
+	"github.com/cybermonklabs/legion/dispatch/internal/store/storetest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+)
+
+func roomStateOf(t *testing.T, database *store.Store, artifactID string) (generation, head int64, removed bool) {
+	t.Helper()
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select generation, head, removed from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&generation, &head, &removed); err != nil {
+		t.Fatalf("read the document's room state row: %v", err)
+	}
+	return generation, head, removed
+}
+
+// TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt: a transaction a
+// caller joined that appends to a document and rebuilds it, in either order, commits the history
+// the two leave and the room state row that records it - the generation the rebuild raised once
+// and the head that history stands at - and every head signal it sends for the document names a
+// row that history stood at, in the order it stood there. Appended then rebuilt, that is the
+// rebuild's seed alone: the appended version went with the history the rebuild replaced, so the
+// commit neither writes nor announces it (Ledger.replacedHistory). Rebuilt then appended past the
+// seed, it is the seed and then the append's version. The ledger a transaction joins with, Join,
+// which queues the transaction's writes for its commit, runs each order.
+func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(t *testing.T) {
+	t.Parallel()
+	ledgers := []struct {
+		name              string
+		join              func(*Service, context.Context, pgx.Tx) (context.Context, *Ledger)
+		loadedAfterAppend persistence.Version
+	}{
+		{name: "Join", join: (*Service).Join, loadedAfterAppend: 1},
+	}
+	orders := []struct {
+		name        string
+		appendFirst bool
+		appendAt    int64
+		seedAt      int64
+		appendKept  bool
+		head        int64
+		heads       []int64
+	}{
+		{
+			name:        "append then rebuild",
+			appendFirst: true,
+			appendAt:    2,
+			seedAt:      3,
+			appendKept:  false,
+			head:        3,
+			heads:       []int64{3},
+		},
+		{
+			name:        "rebuild then append past the seed",
+			appendFirst: false,
+			appendAt:    3,
+			seedAt:      2,
+			appendKept:  true,
+			head:        3,
+			heads:       []int64{2, 3},
+		},
+	}
+	for _, ledger := range ledgers {
+		for _, order := range orders {
+			t.Run(ledger.name+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				artifactID := createDocument(t, database, "# First")
+				service, sent := newRecordedService(t, database)
+				seedServiceText(t, service, artifactID, "Before.\n")
+				if generation, head, removed := roomStateOf(t, service.store, artifactID); generation != 0 || head != 1 || removed {
+					t.Fatalf("the text's row is (generation %d, head %d, removed %t), want (0, 1, false)", generation, head, removed)
+				}
+				sent()
+
+				seed := rebuiltSeed(t, "Rebuilt.\n")
+				update := paragraphUpdate()
+				versioned := service.persistence.(*PgVersioned)
+				ctx := testwait.Context(t)
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the joined transaction: %v", err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				joined, joinedLedger := ledger.join(service, ctx, tx)
+				defer joinedLedger.Discard()
+				appendUpdate := func() {
+					t.Helper()
+					version, err := versioned.AppendUpdateTx(joined, tx, artifactID, update, true)
+					if err != nil {
+						t.Fatalf("append in the joined transaction: %v", err)
+					}
+					if int64(version) != order.appendAt {
+						t.Fatalf("the append stored version %d, want %d", version, order.appendAt)
+					}
+				}
+				rebuild := func(loaded persistence.Version) {
+					t.Helper()
+					report, err := versioned.RebuildTx(joined, tx, artifactID, loaded, 0, seed, judged(t, versioned, tx, artifactID))
+					if err != nil {
+						t.Fatalf("rebuild in the joined transaction: %v", err)
+					}
+					if report.Head != order.seedAt {
+						t.Fatalf("the rebuild seeded version %d, want %d", report.Head, order.seedAt)
+					}
+				}
+				if order.appendFirst {
+					appendUpdate()
+					rebuild(ledger.loadedAfterAppend)
+				} else {
+					rebuild(1)
+					appendUpdate()
+				}
+				if err := joinedLedger.Commit(ctx); err != nil {
+					t.Fatalf("commit the joined transaction: %v", err)
+				}
+
+				wantHistory := []historyRow{{version: order.seedAt, update: seed, contentChanged: true}}
+				if order.appendKept {
+					wantHistory = append(wantHistory, historyRow{version: order.appendAt, update: update, contentChanged: true})
+				}
+				if history := storedHistory(t, service.store, artifactID); !slices.EqualFunc(history, wantHistory, historyRow.equal) {
+					t.Errorf("the stored history is %s, want %s", historyText(history, seed, update), historyText(wantHistory, seed, update))
+				}
+				if generation, head, removed := roomStateOf(t, service.store, artifactID); generation != 1 || head != order.head || removed {
+					t.Errorf("the room state row is (generation %d, head %d, removed %t), want (1, %d, false)", generation, head, removed, order.head)
+				}
+				if roomHead, err := ReadRoomHead(ctx, service.store.Pool, artifactID); err != nil {
+					t.Errorf("ReadRoomHead: %v", err)
+				} else if want := (RoomHead{Generation: 1, Head: order.head, Recorded: true}); roomHead != want {
+					t.Errorf("ReadRoomHead = %+v, want %+v", roomHead, want)
+				}
+				var want []roombus.Signal
+				for _, head := range order.heads {
+					want = append(want, sentHead(service, artifactID, 1, head))
+				}
+				if got := sent(); !slices.Equal(got, want) {
+					t.Errorf("the transaction announced %+v for the document, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func historyText(history []historyRow, seed, update []byte) string {
+	text := "["
+	for index, row := range history {
+		if index > 0 {
+			text += " "
+		}
+		stores := "other bytes"
+		switch string(row.update) {
+		case string(seed):
+			stores = "the seed"
+		case string(update):
+			stores = "the append"
+		}
+		text += fmt.Sprintf("{version %d: %s, content changed %t}", row.version, stores, row.contentChanged)
+	}
+	return text + "]"
+}

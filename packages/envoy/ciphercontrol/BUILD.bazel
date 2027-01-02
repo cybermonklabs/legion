@@ -6,7 +6,7 @@ go_library(
         "approver.go",
         "capabilities.go",
     ],
-    importpath = "github.com/sjawhar/envoy/ciphercontrol",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/ciphercontrol",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cipheroauth",

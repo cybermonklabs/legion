@@ -3,7 +3,7 @@ package copyrules
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 func TestStoredFrameDoor(t *testing.T) {

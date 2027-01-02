@@ -3,12 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "logmask",
     srcs = ["logmask.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/logmask",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logmask",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",
-        "//packages/envoy/internal/credentialform",
+        "//internal/credentialform",
     ],
 )
 
@@ -24,9 +24,9 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",
-        "//packages/envoy/internal/credentialform",
-        "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/credentialform",
+        "//internal/logging",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
     ],
 )

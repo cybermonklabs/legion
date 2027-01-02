@@ -33,7 +33,7 @@ go_library(
         "types.go",
         "wire.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/dispatch",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/dispatch",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
@@ -153,7 +153,7 @@ go_test_part(
         "//packages/envoy/dispatchwire/posts:go_files",
         "//packages/envoy/dispatchwire/projects:go_files",
         "//packages/envoy/dispatchwire/report:go_files",
-        "//packages/envoy/internal/contracts:go_files",
+        "//internal/contracts:go_files",
         "//packages/envoy/steprecord:go_files",
     ],
     deadline = 55,
@@ -164,7 +164,7 @@ go_test_part(
 # keep
 exports_files(
     ["api_calls_test.go"],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/legion:__pkg__"],
+    visibility = ["//dispatch/internal/api/tests/legion:__pkg__"],
 )
 
 # keep

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy/leancodec"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
 func requireLean(tb testing.TB) {

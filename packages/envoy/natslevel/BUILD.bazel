@@ -9,7 +9,7 @@ go_library(
         "records.go",
     ],
     embedsrcs = glob(["records/*.json"]),  # keep
-    importpath = "github.com/sjawhar/envoy/natslevel",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natslevel",
     visibility = ["//visibility:public"],
 )
 

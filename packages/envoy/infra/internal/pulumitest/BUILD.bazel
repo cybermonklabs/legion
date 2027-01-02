@@ -6,11 +6,11 @@ go_library(
         "mocks.go",
         "pulumitest.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/internal/pulumitest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "//packages/envoy/infra/provider",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration/fake",

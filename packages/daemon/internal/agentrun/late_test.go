@@ -8,10 +8,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 
-	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
 )
 
 const counted = `{"id":"r2","status":"accepted"}`

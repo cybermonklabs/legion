@@ -6,9 +6,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // commandStore opens the database that BROKER_DATABASE_URL names for the subcommand command. database names it in the

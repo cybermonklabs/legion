@@ -3,7 +3,7 @@ package quietlimit
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 func TestTheLimitForQuietCopiesGoesByTheServersBuild(t *testing.T) {

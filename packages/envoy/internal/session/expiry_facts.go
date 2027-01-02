@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
 )
 
 // ErrUnknownFact says that facts hold one that this build does not know, so that it cannot judge by them.

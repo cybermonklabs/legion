@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 func TestRunQuotesGitArgumentsAndStderr(t *testing.T) {

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testwait"
-	"github.com/sjawhar/legion/tools/quality/internal/process"
-	"github.com/sjawhar/legion/tools/quality/internal/processtest"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/processtest"
 )
 
 func TestMain(m *testing.M) {

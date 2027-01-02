@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
 )
 
 func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {

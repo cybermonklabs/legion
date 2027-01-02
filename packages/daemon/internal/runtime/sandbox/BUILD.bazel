@@ -54,7 +54,7 @@ go_library(
         "warmpool.go",
         "watch.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/sandbox",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",

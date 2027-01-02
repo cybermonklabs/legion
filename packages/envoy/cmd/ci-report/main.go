@@ -17,12 +17,12 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/internal/dispatch/specreport"
-	"github.com/sjawhar/envoy/internal/runnerlog"
+	"github.com/cybermonklabs/legion/dispatch/internal/architecture/notes"
+	"github.com/cybermonklabs/legion/dispatch/internal/runnerlog"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
+	"github.com/cybermonklabs/legion/dispatch/internal/specreport"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 const usage = `usage: ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]`

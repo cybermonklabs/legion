@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
 )
 
 const historyListCopy = `{"v":1,"records_id":"r","log_id":"l","newest":{"seq":25,"first_seq":20,"write":"11111111111111111111111111111111","first_write":"44444444444444444444444444444444","count":17,"list":{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"topics":[],"list_id":"l","rests_on":null,"first_seq":20,"first_write":"44444444444444444444444444444444","taken_off":{},"left_out":0,"sign_in":false}}`

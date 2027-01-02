@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/dispatch/poolguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 )
 
 type RetryClass int

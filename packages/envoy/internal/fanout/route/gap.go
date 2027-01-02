@@ -3,7 +3,7 @@ package route
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Gap is the copy that tells session of gap, under the rights and the change of judge, an entry that holds

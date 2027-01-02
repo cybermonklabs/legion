@@ -15,12 +15,12 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/infra/internal/heldport"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/sockettest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/cmdtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testnats"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/heldport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sockettest"
 )
 
 func TestMain(m *testing.M) {

@@ -3,7 +3,7 @@ package mailrules
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const topicListMaxBytes = native.ListedTopicsMaxBytes

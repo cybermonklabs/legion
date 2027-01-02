@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
-	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphercontrol"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 )
 
 func TestARefusalsLogFieldsHoldACodeOnlyInACodesShape(t *testing.T) {

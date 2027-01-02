@@ -4,11 +4,11 @@ go_library(
     name = "operatorcensus_lib",
     testonly = True,
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/infra/census/integration/operatorcensus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/census/integration/operatorcensus",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/infra/census",
-        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/bus/signedrecord",
     ],
 )
 

@@ -7,7 +7,7 @@ go_library(
         "errors.go",
         "grpc.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime/actors/substrate",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",

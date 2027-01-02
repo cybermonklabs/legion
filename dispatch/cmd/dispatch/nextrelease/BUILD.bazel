@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "nextrelease_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/cmd/dispatch/nextrelease",
+    visibility = ["//visibility:private"],
+    deps = ["//internal/pgmigrate"],
+)
+
+go_binary(
+    name = "nextrelease",
+    embed = [":nextrelease_lib"],
+    gc_linkopts = select({
+        "@rules_go//go/platform:linux_arm64": [
+            "-extldflags",
+            "-fuse-ld=bfd",
+        ],
+        "//conditions:default": [],
+    }),  # keep: ld.gold can stop with an internal error in try_fix_erratum_843419_optimized when it links this on arm64
+    visibility = ["//dispatch/cmd/dispatch:__pkg__"],
+)
+
+go_test(
+    name = "nextrelease_test",
+    srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/cmd/dispatch/nextrelease/nextrelease_test.tsv",
+    embed = [":nextrelease_lib"],
+    deps = ["//internal/pgmigrate"],
+)

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/jjrevset"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 // WorkingCopyStart names the initial revision of a branch or the merge a next change starts from.

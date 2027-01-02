@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/cybermonklabs/legion/internal/buildversion"
 )
 
 // Build names the commit that this driver is built from, or says that it carries none.

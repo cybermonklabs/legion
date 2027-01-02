@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//dispatch/internal/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "issuestate_test",
+    size = "medium",  # keep
+    # keep
+    srcs = [],
+    args = skipped_tests(),  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/api/tests/issuestate/issuestate_test.tsv",  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(
+        ["testdata/**"],
+        allow_empty = True,
+    ) + API_DATA,  # keep
+    deadline = 300,  # keep
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shards = 2,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
+        "//internal/testkit/cmdtest",
+        "//internal/contracts",
+        "//dispatch/internal/access",
+        "//dispatch/internal/api",
+        "//dispatch/internal/api/access",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/api/apitest",
+        "//dispatch/internal/api/apitest/issuestatetest",
+        "//dispatch/internal/api/apitest/issuestest",
+        "//dispatch/internal/api/apitest/testserver",
+        "//dispatch/internal/api/conversations",
+        "//dispatch/internal/api/core",
+        "//dispatch/internal/api/core/conversationkit",
+        "//dispatch/internal/api/core/legionkit",
+        "//dispatch/internal/api/core/requestkit",
+        "//dispatch/internal/api/graph",
+        "//dispatch/internal/api/graph/graphkit",
+        "//dispatch/internal/api/issues",
+        "//dispatch/internal/api/issues/issuekit",
+        "//dispatch/internal/api/platform",
+        "//dispatch/internal/api/usecases",
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/apptest",
+        "//dispatch/internal/asks/routes",
+        "//dispatch/internal/asof",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/delivery",
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/docs",
+        "//dispatch/internal/envoy",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/itemblocks",
+        "//dispatch/internal/legion",
+        "//dispatch/internal/model",
+        "//dispatch/internal/modeltest",
+        "//dispatch/internal/pmdoc",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/reviewer",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/peoplestore",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/facts",
+        "//dispatch/internal/text",
+        "//dispatch/internal/texttrees",
+        "//dispatch/internal/workflowstore",
+        "//internal/legionclaim",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testcleanup",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+test_parts(
+    long_parts = ["dispatch_cli_test"],
+)

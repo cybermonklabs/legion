@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/cybermonklabs/legion/internal/testkit/testtmp"
 )
 
 const variable = "TEST_LISTEN_FD"

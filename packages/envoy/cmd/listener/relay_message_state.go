@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 )
 
 type relayPhase uint8

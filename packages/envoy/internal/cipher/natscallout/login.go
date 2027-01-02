@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
 )
 
 type levelHub interface {

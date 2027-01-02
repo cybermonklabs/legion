@@ -1,6 +1,6 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/platform/pg"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 
 const (
 	markProcessed   = `insert into processed_events (source, event_id) values ($1, $2) on conflict (source, event_id) do nothing`

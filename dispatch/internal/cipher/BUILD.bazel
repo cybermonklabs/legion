@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cipher",
+    srcs = ["client.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/cipher",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/cipherwire",
+        "//dispatch/internal/api/apicode",
+        "//dispatch/internal/apirefusal",
+        "//internal/redirects",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "cipher_test",
+    srcs = [
+        "client_test.go",
+        "refusal_log_fields_test.go",
+        "relayed_bound_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/cipher/cipher_test.tsv",
+    embed = [":cipher"],
+    deps = [
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/cipherwire",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testport",
+        "//internal/testkit/testwait",
+        "//packages/envoy/roundtrip",
+    ],
+)

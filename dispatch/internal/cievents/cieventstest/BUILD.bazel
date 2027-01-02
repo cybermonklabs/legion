@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cieventstest",
+    srcs = ["cieventstest.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/cievents/cieventstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/contracts",
+        "//dispatch/internal/cievents",
+        "//dispatch/internal/store",
+    ],
+)
+
+go_test(
+    name = "cieventstest_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "cieventstest_test.go",
+        "main_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":cieventstest",
+        "//packages/envoy/cievidence",
+        "//dispatch/internal/cievents",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+    ],
+)

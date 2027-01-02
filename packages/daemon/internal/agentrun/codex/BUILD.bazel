@@ -7,7 +7,7 @@ go_library(
         "conversation.go",
         "jobs.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/codex",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/codex",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentrun",

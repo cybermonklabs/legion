@@ -19,8 +19,8 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
-    "//packages/envoy/internal/dispatch/outbox:publish_order_model",
-    "//packages/envoy/internal/fold:go_files",
+    "//dispatch/internal/outbox:publish_order_model",
+    "//internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
     "//tools/models/internal/runner:manifest_source_paths",
@@ -29,7 +29,7 @@ _CATALOG_READS = [
 _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     ":dispatch_fence_manifest_paths",
     "//:go_work",
-    "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
@@ -45,7 +45,7 @@ _ROLE_SERVICE_LEGS = [
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//bazel/go:nats_server_stamp.bzl",
-    "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/mergestate:all_files",
     ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
@@ -61,7 +61,7 @@ filegroup(
     srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
-        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/mergestate:__pkg__",
     ],
 )
 
@@ -70,7 +70,7 @@ filegroup(
     name = "dispatch_fence_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + ["matrix-leg.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+    visibility = ["//dispatch/internal/legion/fencemodel:__pkg__"],
 )
 
 # keep
@@ -99,7 +99,7 @@ filegroup(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//dispatch/internal/outbox:__pkg__",
     ],
 )
 
@@ -419,7 +419,7 @@ filegroup(
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",
     ],
-    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+    visibility = ["//packages/envoy/mergestate:__pkg__"],
 )
 
 exports_files(
@@ -427,8 +427,8 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/ciphertoken:__pkg__",
-        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
-        "//packages/envoy/internal/mergestate:__pkg__",
+        "//dispatch/internal/legion/fencemodel:__pkg__",
+        "//packages/envoy/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
@@ -439,8 +439,8 @@ all_files()
 filegroup(
     name = "dispatch_fence_manifest_paths",
     srcs = [
-        "//packages/envoy/internal/dispatch/legion:fence.go",
-        "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
+        "//dispatch/internal/legion:fence.go",
+        "//dispatch/internal/legion/fencemodel:all_files",
     ],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",

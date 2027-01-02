@@ -71,7 +71,7 @@ dead_code_report(
         ":program_srcs",
         "//:go_work",
     ],
-    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
+    flags = ["-filter=^github.com/cybermonklabs/legion/packages/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
             ["./" + program for program in _PROGRAMS],
     memory = 7000,
     pending = _PENDING,
@@ -90,8 +90,8 @@ go_srcs(
     name = "testonly_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
-        "//packages/envoy/internal/dispatch/api/apitest",
+        "//dispatch/internal/agentstream/agentstreamtest",
+        "//dispatch/internal/api/apitest",
     ],
 )
 
@@ -105,8 +105,8 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
-        "//packages/envoy/internal/dispatch/api/apitest",
+        "//dispatch/internal/agentstream/agentstreamtest",
+        "//dispatch/internal/api/apitest",
     ] + ["//packages/envoy/" + program for program in _PROGRAMS],
 )
 
@@ -119,7 +119,7 @@ dead_code_report(
         ":testonly_srcs",
         "//:go_work",
         "//dispatch/internal:go_tree",
-        "//packages/envoy/cmd/dispatch:go_tree",
+        "//dispatch/cmd/dispatch:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
     flags = [

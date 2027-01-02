@@ -3,9 +3,9 @@ package topology
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/legiontasks"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/legiontasks"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // ServerSet is one of the two sets of NATS servers between which a deployment can divide Envoy's streams.

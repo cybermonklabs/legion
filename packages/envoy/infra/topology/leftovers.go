@@ -8,7 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	reconcile "github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
 )
 
 func clearLeftover(ctx context.Context, conn reconcile.Requester, remove bool, program string, stdout, stderr io.Writer) {

@@ -3,7 +3,7 @@ package going
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 // AnswerText is the text of an answer read from its frames: the pieces after the last replacement,

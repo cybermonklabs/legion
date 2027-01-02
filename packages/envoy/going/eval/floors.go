@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/envoy"
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
 )
 
 const (

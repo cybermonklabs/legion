@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roomowner",
+    srcs = ["owners.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/docs/roomowner",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//dispatch/internal/docs/roombus",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "roomowner_test",
+    size = "small",  # keep
+    srcs = ["owners_test.go"],
+    services = ["postgres_dispatch"],  # keep
+    deps = [
+        ":roomowner",
+        "//dispatch/internal/docs/roombus",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//internal/testkit/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

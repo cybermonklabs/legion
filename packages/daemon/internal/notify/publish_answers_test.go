@@ -17,8 +17,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify/publishfixture"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 const capturedAnswersDir = "testdata/publish"

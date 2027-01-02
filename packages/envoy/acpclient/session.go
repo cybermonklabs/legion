@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 // ReopenRequest is what Load needs beside the session's ID.

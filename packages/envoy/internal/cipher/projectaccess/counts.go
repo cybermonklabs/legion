@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
 )
 
 // uncounted stands for a count that could not be read. No loss ever makes a count this one.

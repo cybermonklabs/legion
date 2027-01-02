@@ -7,7 +7,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {

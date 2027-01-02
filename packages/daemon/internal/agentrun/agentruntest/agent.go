@@ -16,8 +16,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/legionacp"
 )
 
 // Model is the name of the model that each turn reports.

@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingrun",
+    srcs = [
+        "frames.go",
+        "interaction.go",
+        "lease.go",
+        "plan_transition.go",
+        "run.go",
+        "sources.go",
+        "terminal.go",
+        "turns.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/goingrun",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/access",
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/modelrun",
+        "//dispatch/internal/searchorigin",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/advisorystore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "goingrun_test",
+    srcs = [
+        "goingrun_test.go",
+        "grant_owner_rule_test.go",
+        "limits_owner_rule_test.go",
+        "lock_waits_test.go",
+        "node_first_test.go",
+        "shape_sources_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/goingrun/goingrun_test.tsv",
+    embed = [":goingrun"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/model",
+        "//dispatch/internal/platform/ownerrule",
+        "//dispatch/internal/refs",
+        "//dispatch/internal/store",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/store/storetest/facts",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

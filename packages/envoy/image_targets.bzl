@@ -20,14 +20,14 @@ _ASSEMBLE = "//scripts:assemble-third-party-notices.sh"
 _COLLECT = "//scripts:go-third-party-notices.sh"
 _WORK = ["//:go_work", "//tools:pinned_go_licenses"]
 _LISTENER = "//packages/envoy/cmd/listener"
-_DISPATCH = "//packages/envoy/cmd/dispatch"
+_DISPATCH = "//dispatch/cmd/dispatch"
 _INFRA = "//packages/envoy/infra/cmd/envoy-infra"
 _RDS = "docker/rds-global-bundle.pem"
 _TELEMETRY = "//packages/envoy/eventstoreaccess:redpanda-connect.yaml"
-_STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
+_STE = "//dispatch/internal/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
-_PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
-_MULTIPART = "//packages/envoy/internal/dispatch/api:artifact_upload_multipart_LICENSE"
+_PLAIN_WORDS = "//dispatch/internal/writingcheck/plainwords:skill/LICENSE"
+_MULTIPART = "//dispatch/internal/api:artifact_upload_multipart_LICENSE"
 
 def _deb_repos(name):
     return {arch: "envoy_%s_debs_%s" % (name, arch) for arch in ["amd64", "arm64"]}

@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/internal/gitblob"
+	"github.com/cybermonklabs/legion/dispatch/internal/architecture/notes"
+	"github.com/cybermonklabs/legion/dispatch/internal/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/gitblob"
 )
 
 func filesAt(dir, commit string) (notes.Set, error) {

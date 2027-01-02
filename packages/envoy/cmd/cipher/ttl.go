@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 const ttlFlag = "how long the grant lasts, a whole number of seconds such as 2m or 90s; unset, it lasts 15 minutes when any secret is human tier and 12 hours otherwise, or until this session ends when every secret is tagged default-grant=session"

@@ -4,10 +4,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
+	"github.com/cybermonklabs/legion/dispatch/internal/itemblocks"
+	"github.com/cybermonklabs/legion/dispatch/internal/text"
+	"github.com/cybermonklabs/legion/dispatch/internal/text/nuljson"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 func NulInJSON(data []byte) (place, value string, found bool) {

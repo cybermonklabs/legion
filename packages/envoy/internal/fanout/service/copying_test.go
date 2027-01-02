@@ -5,11 +5,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/fanout/oldlog"
-	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/internal/fanout/slice"
-	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/oldlog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/slice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
 )
 
 type handed struct {

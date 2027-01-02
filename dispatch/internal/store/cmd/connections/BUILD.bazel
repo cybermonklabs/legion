@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "connections_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/cmd/connections",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//dispatch/internal/store",
+        "//dispatch/internal/testlimits",
+    ],
+)
+
+go_binary(
+    name = "connections",
+    embed = [":connections_lib"],
+    visibility = [
+        "//packages/envoy:__subpackages__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)

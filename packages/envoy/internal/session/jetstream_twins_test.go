@@ -6,7 +6,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/bus/bustest"
 )
 
 type watchingKV interface {

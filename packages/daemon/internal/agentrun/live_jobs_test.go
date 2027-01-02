@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
 )
 
 // TestBackgroundJobsOnClaudeCode shows what turn admission says of Claude Code's background jobs, with the Claude Code

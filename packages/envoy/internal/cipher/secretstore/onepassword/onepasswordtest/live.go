@@ -12,7 +12,7 @@ import (
 
 	sdk "github.com/1password/onepassword-sdk-go"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword"
 )
 
 func VaultTitle(token string) func(ctx context.Context, id string) (string, error) {

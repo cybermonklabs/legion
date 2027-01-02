@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 )
 
 func (p *Provider) LauncherSubject(trade identity.Trade, claims exchange.Claims, thumbprint string) (subject, host string) {

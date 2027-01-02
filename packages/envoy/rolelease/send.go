@@ -3,7 +3,7 @@ package rolelease
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // The modes of a send. A connected_only one needs a running agent and leaves nothing behind.

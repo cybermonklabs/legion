@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "kvwatchtest",
+    srcs = [
+        "closed_block.go",
+        "closed_leader_reads.go",
+        "damaged_bucket.go",
+        "early_watches.go",
+        "ended_watches.go",
+        "following.go",
+        "held_read.go",
+        "held_stream_read.go",
+        "held_waits.go",
+        "kvwatchtest.go",
+        "read_wait.go",
+        "unread_keys.go",
+        "window.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/kvwatch/kvwatchtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/bus",
+        "//packages/envoy/kvwatch",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

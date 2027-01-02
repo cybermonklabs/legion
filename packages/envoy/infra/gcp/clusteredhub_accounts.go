@@ -9,7 +9,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 
-	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
 )
 
 var podVolumes = property.PathFromSegments(property.NewSegment("spec"), property.NewSegment("template"), property.NewSegment("spec"), property.NewSegment("volumes"))

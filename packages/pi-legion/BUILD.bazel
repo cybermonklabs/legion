@@ -132,7 +132,7 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
-    "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+    "//dispatch/internal/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
     "//scripts/sessions:archive_reader",
 ]
@@ -168,9 +168,9 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
-    "//packages/envoy/internal/testnats:go_files",
+    "//dispatch/internal/pmdoc:schema/blocks.json",
+    "//dispatch/internal/store/storetest/facts:hand_written_rows.sql",
+    "//internal/testkit/testnats:go_files",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/pi-envoy:tree",
     "//packages/pi-shared:test_support",
@@ -204,10 +204,10 @@ plugin_pack(name = "rig_plugins")
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//dispatch/cmd/dispatch:dispatch_test_plain",
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//internal/testkit/testnats/cmd/fixturebuckets:fixturebuckets",
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//dispatch/internal/store/cmd/connections:connections",
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//internal/testkit/testnats/cmd/loopbackhost:loopbackhost",
     "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
@@ -223,7 +223,7 @@ _RIG_ENV = dict(
 )
 
 _ROW_PROGRAMS = {
-    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "LEGION_TEST_DISPATCH_SERVER": "//dispatch/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
     "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",
@@ -468,7 +468,7 @@ bun_test(
     data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
         "tsconfig.json",
         "//packages/envoy-client:srcs",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//dispatch/internal/pmdoc:schema/blocks.json",
         "//packages/test-fixtures:srcs",
     ],
     deadline = 60,
@@ -487,7 +487,7 @@ bun_test(
         "scripts/skill-scenarios/rig.sh",
         "//:.omp-pin",
         "//packages/daemon:docker/worker.Dockerfile",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+        "//dispatch/internal/pmdoc:reads_pi_legion",
         "//scripts/e2e/lib:all_files",
     ]] + [
         ":repository_parser_docs_sources",

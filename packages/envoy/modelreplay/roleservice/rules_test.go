@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/modelreplay"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 var compared = []string{

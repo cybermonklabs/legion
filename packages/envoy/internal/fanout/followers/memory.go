@@ -1,6 +1,6 @@
 package followers
 
-import "github.com/sjawhar/envoy/internal/visible"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/visible"
 
 // Memory is what this process holds of its slices, which the answering connection's goroutine reads.
 //

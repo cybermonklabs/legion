@@ -5,14 +5,14 @@ diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages
  	"strings"
  
  	"github.com/google/uuid"
-+	"github.com/sjawhar/envoy/agentloop"
++	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
  
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
- 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+ 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+ 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
++	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/modelcall"
+ 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+ 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/tools"
+ 	core "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
 @@ -26,8 +28,9 @@ func (r *refusal) Error() string { return r.err.Error() }
  // commits the child, its pinned agent definition reference and its first wake input together.
  func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {

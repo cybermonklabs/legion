@@ -1,0 +1,551 @@
+package changeplan
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+)
+
+type scripted struct {
+	issues  map[string]Issue
+	yes     map[string]bool
+	choices map[string]string
+	titles  string
+	listed  []Issue
+	labels  []string
+	scores  map[string]float64
+	notes   *[]string
+	total   int
+	calls   *int
+	unsure  map[string]bool
+	leans   map[string]bool
+	text    string
+	wrote   *string
+	under   map[string][]Issue
+	people  []Person
+	shares  map[string]float64
+}
+
+func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
+	issue, found := s.issues[key]
+	return issue, found, nil
+}
+
+func (s scripted) Issues(_ context.Context, filter Filter) ([]Issue, int, error) {
+	if filter.Parent != "" && s.under != nil {
+		return slices.Clone(s.under[filter.Parent]), len(s.under[filter.Parent]), nil
+	}
+	return slices.Clone(s.listed), max(s.total, len(s.listed)), nil
+}
+func (s scripted) Labels(context.Context, string) ([]string, error)          { return s.labels, nil }
+func (s scripted) Closest(context.Context, string, string) ([]string, error) { return nil, nil }
+func (s scripted) Text(context.Context, string) (string, error)              { return s.text, nil }
+func (s scripted) People(context.Context) ([]Person, error)                  { return s.people, nil }
+func (s scripted) Projects(context.Context) ([]string, error)                { return []string{"DEMO", "OPS"}, nil }
+func (s scripted) Write(_ context.Context, _, input string) (string, error) {
+	if s.wrote != nil {
+		*s.wrote = input
+	}
+	return s.titles, nil
+}
+func (s scripted) Note(_ context.Context, label string) error {
+	if s.notes != nil {
+		*s.notes = append(*s.notes, label)
+	}
+	return nil
+}
+func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	found := map[string]agentloop.Decision{}
+	if s.calls != nil {
+		*s.calls++
+	}
+	for id, question := range questions {
+		decision := agentloop.Decision{Choice: s.choices[id], Confidence: 1}
+		var offered map[string]string
+		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
+			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
+			for _, silent := range []string{unchanged, none, nobody, anyone, "open"} {
+				if _, held := offered[silent]; held {
+					decision.Choice = silent
+					break
+				}
+			}
+		}
+		if s.unsure[id] {
+			decision.Confidence = 0.4
+		} else if s.leans[id] {
+			decision.Confidence = 0.8
+		}
+		if share, set := s.shares[id]; set {
+			decision.Confidence = share
+		}
+		if s.yes[id] {
+			decision.Noul = 1
+		}
+		if score, scored := s.scores[id]; scored {
+			decision.Noul = score
+		}
+		found[id] = decision
+	}
+	return found, nil
+}
+
+func TestAFollowUpThatWaitsForItsIssueIsNotItsChild(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues:  map[string]Issue{"DEMO-16": {Key: "DEMO-16", Project: "DEMO", Title: "CSV export: times out"}},
+		titles:  `{"issues":[{"title":"Document the CSV limits"}]}`,
+		yes:     map[string]bool{"op:create": true, "op:block": true, "this": true, "wait:$0:DEMO-16": true},
+		choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-16", "priority:$0": none, "assignee:$0": nobody},
+	}
+	request := Request{Words: "file a follow-up to this for the docs, blocked by this one", Issue: "DEMO-16", Project: "DEMO"}
+	for name, tc := range map[string]struct {
+		waits bool
+		want  string
+	}{
+		"waits for it": {true, `{"blocked_by":["DEMO-16"],"project":"DEMO","title":"Document the CSV limits"}`},
+		"only follows": {false, `{"parent":"DEMO-16","project":"DEMO","title":"Document the CSV limits"}`},
+	} {
+		source.yes["wait:$0:DEMO-16"] = tc.waits
+		outcome, err := Plan(t.Context(), source, request)
+		if err != nil || outcome.Proposal == nil || len(outcome.Proposal.Changes) != 1 {
+			t.Fatalf("%s: outcome = %+v, %v; want one change", name, outcome, err)
+		}
+		if got := string(outcome.Proposal.Changes[0].Arguments); got != tc.want {
+			t.Errorf("%s: change = %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func planned(t *testing.T, source Source, request Request) []string {
+	t.Helper()
+	outcome, err := Plan(t.Context(), source, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal == nil {
+		return []string{outcome.Question}
+	}
+	var changes []string
+	for _, change := range outcome.Proposal.Changes {
+		changes = append(changes, string(change.Arguments))
+	}
+	return changes
+}
+
+func TestADescribedGroupIsPlannedBesideTheIssuesTheRequestNames(t *testing.T) {
+	t.Parallel()
+	issues := map[string]Issue{"DEMO-12": {Key: "DEMO-12", Project: "DEMO", Title: "Login"}}
+	login := []Issue{{Key: "DEMO-32", Project: "DEMO", Title: "Login: session expires", Labels: []string{"bug"}}}
+	for name, tc := range map[string]struct {
+		words   string
+		yes     map[string]bool
+		choices map[string]string
+		want    []string
+	}{
+		"a named place is not changed": {
+			words:   "put the login bugs under DEMO-12",
+			yes:     map[string]bool{"op:parent": true, "children": true, "described": true, "others": true, "DEMO-32": true},
+			choices: map[string]string{"parent:" + group: "DEMO-12"},
+			want:    []string{`{"issue":"DEMO-32","parent":"DEMO-12"}`},
+		},
+		"a group that waits for an issue is not put under it": {
+			words:   "the login bugs wait for DEMO-12",
+			yes:     map[string]bool{"op:parent": true, "op:block": true, "described": true, "others": true, "DEMO-32": true, "wait:DEMO-32:DEMO-12": true},
+			choices: map[string]string{"parent:" + group: "DEMO-12"},
+			want:    []string{`{"blocked_by":["DEMO-12"],"issue":"DEMO-32"}`},
+		},
+		"a named issue and a group": {
+			words:   "close DEMO-12 and the login bugs",
+			yes:     map[string]bool{"op:status": true, "described": true, "others": true, "DEMO-12": true, "DEMO-32": true},
+			choices: map[string]string{"status:DEMO-12": "done", "status:DEMO-32": "done"},
+			want:    []string{`{"issue":"DEMO-12","status":"done"}`, `{"issue":"DEMO-32","status":"done"}`},
+		},
+		"only the named issue": {
+			words:   "close DEMO-12",
+			yes:     map[string]bool{"op:status": true, "described": true, "DEMO-32": true},
+			choices: map[string]string{"status:DEMO-12": "done"},
+			want:    []string{`{"issue":"DEMO-12","status":"done"}`},
+		},
+	} {
+		source := scripted{issues: issues, listed: login, yes: tc.yes, choices: tc.choices}
+		if got := planned(t, source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestALabelAskedForEveryNewIssueReachesEachOfThem(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		titles:  `{"issues":[{"title":"Search is slow"},{"title":"Logo disappears"}]}`,
+		labels:  []string{"bug"},
+		yes:     map[string]bool{"op:create": true, "label:all:bug": true},
+		choices: map[string]string{"project:$0": "DEMO", "project:$1": "DEMO", "parent:$0": none, "parent:$1": none, "priority:$0": none, "priority:$1": none, "assignee:$0": nobody, "assignee:$1": nobody},
+	}
+	want := []string{`{"labels":["bug"],"project":"DEMO","title":"Search is slow"}`, `{"labels":["bug"],"project":"DEMO","title":"Logo disappears"}`}
+	if got := planned(t, source, Request{Words: "file bugs for: slow search; lost logo", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestAPlanSaysWhatItLeavesOut(t *testing.T) {
+	t.Parallel()
+	notes := []string{}
+	source := scripted{
+		issues:  map[string]Issue{"DEMO-12": {Key: "DEMO-12", Project: "DEMO"}},
+		yes:     map[string]bool{"op:status": true, "beyond": true},
+		choices: map[string]string{"status:DEMO-12": "done"}, notes: &notes,
+	}
+	planned(t, source, Request{Words: "close DEMO-12 and comment that it shipped"})
+	if !slices.ContainsFunc(notes, func(note string) bool { return strings.HasPrefix(note, "Left out: ") }) {
+		t.Fatalf("steps = %q, want one that says what is left out", notes)
+	}
+}
+
+func TestARequestOutsideAProjectIsAskedForItsIssue(t *testing.T) {
+	t.Parallel()
+	source := scripted{yes: map[string]bool{"op:priority": true, "this": true}}
+	outcome, err := Plan(t.Context(), source, Request{Words: "set this to p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Which issue do you mean? Give its key, or the project to look in."; outcome.Question != want {
+		t.Fatalf("question = %q, want %q", outcome.Question, want)
+	}
+}
+
+func TestAWordShapedLikeAKeyIsNotAlwaysAnIssue(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		titles: `{"issues":[{"title":"UTF-8 names break the export"}]}`,
+		yes:    map[string]bool{"op:create": true},
+	}
+	request := Request{Words: "file a bug: UTF-8 names break the export", Project: "DEMO"}
+	if got, want := planned(t, source, request), []string{`{"project":"DEMO","title":"UTF-8 names break the export"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	source.yes = map[string]bool{"op:status": true, "key:DEMO-99": true}
+	for _, words := range []string{"close DEMO-99", "close demo-0099"} {
+		if got, want := planned(t, source, Request{Words: words, Project: "DEMO"}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
+			t.Fatalf("answer to %q = %q, want %q", words, got, want)
+		}
+	}
+}
+
+func TestSubIssuesCloseBeforeTheirParent(t *testing.T) {
+	t.Parallel()
+	parent := "DEMO-1"
+	issues := map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO", Parent: &parent}}
+	for status, want := range map[string][]string{
+		"done": {`{"issue":"DEMO-2","status":"done"}`, `{"issue":"DEMO-1","status":"done"}`},
+		"todo": {`{"issue":"DEMO-1","status":"todo"}`, `{"issue":"DEMO-2","status":"todo"}`},
+	} {
+		source := scripted{issues: issues, yes: map[string]bool{"op:status": true},
+			choices: map[string]string{"status:DEMO-1": status, "status:DEMO-2": status}}
+		if got := planned(t, source, Request{Words: "move DEMO-1 and DEMO-2"}); !slices.Equal(got, want) {
+			t.Errorf("%s: plan = %s, want %s", status, got, want)
+		}
+	}
+}
+
+func TestAnAnswerOutsideItsChoicesPlansNothing(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	source := scripted{issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}},
+		yes: map[string]bool{"op:priority": true}, choices: map[string]string{"priority:DEMO-1": "P2"}, calls: &calls}
+	_, err := Plan(t.Context(), source, Request{Words: "set DEMO-1 to P2"})
+	var fault ModelFault
+	if !errors.As(err, &fault) || fault.Fault != agentloop.FaultMalformed || calls != 1+decisionTries {
+		t.Fatalf("Plan = %v after %d decisions, want a malformed answer after %d", err, calls, 1+decisionTries)
+	}
+}
+
+func TestALargeGroupIsSearchedNearestFirstAndSaysSo(t *testing.T) {
+	t.Parallel()
+	var listed []Issue
+	for at := range 300 {
+		listed = append(listed, Issue{Key: fmt.Sprintf("DEMO-%d", at+1), Project: "DEMO", Title: "Export page"})
+	}
+	listed = append(listed, Issue{Key: "DEMO-900", Project: "DEMO", Title: "Login: remember me is ignored"})
+	var notes []string
+	source := scripted{listed: listed, total: 4000, notes: &notes,
+		yes: map[string]bool{"op:priority": true, "described": true, "DEMO-900": true}, choices: map[string]string{"priority:" + group: "1"}}
+	request := Request{Words: "set the login issues to P1", Project: "DEMO"}
+	if got, want := planned(t, source, request), []string{`{"issue":"DEMO-900","priority":1}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	if want := "Checked only the 240 of 4000 issues in DEMO closest to your words, so others may fit too"; !slices.Contains(notes, want) {
+		t.Fatalf("steps = %q, want %q", notes, want)
+	}
+	source.yes = map[string]bool{"op:priority": true, "described": true}
+	if got := planned(t, source, request)[0]; !strings.HasPrefix(got, "I looked at the 240 issues closest to your words, out of 4000 in DEMO") {
+		t.Fatalf("answer = %q, want one that says how many issues it looked at", got)
+	}
+}
+
+func TestTwoIssuesNeverBlockEachOther(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
+		yes:    map[string]bool{"op:block": true, "wait:DEMO-1:DEMO-2": true, "wait:DEMO-2:DEMO-1": true},
+	}
+	got := planned(t, source, Request{Words: "make DEMO-1 block DEMO-2"})
+	if want := []string{`{"blocked_by":["DEMO-1"],"issue":"DEMO-2"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	source.titles = `{"issues":[{"title":"Document it"}]}`
+	source.yes = map[string]bool{"op:create": true, "op:block": true, "wait:$0:DEMO-1": true}
+	source.scores = map[string]float64{"wait:DEMO-1:$0": 0.8}
+	got = planned(t, source, Request{Words: "file a docs task that waits for DEMO-1"})
+	if want := []string{`{"blocked_by":["DEMO-1"],"project":"DEMO","title":"Document it"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestABlockIsPlannedForAnIssueThatIsNotATarget(t *testing.T) {
+	t.Parallel()
+	issue := func(key string, blockers ...string) Issue {
+		return Issue{Key: key, Project: "DEMO", Title: "Title of " + key, BlockedBy: blockers}
+	}
+	for name, tc := range map[string]struct {
+		words, page string
+		issues      []Issue
+		scores      map[string]float64
+		want        []string
+	}{
+		"the page's issue waits": {
+			words: "DEMO-2 blocks this", page: "DEMO-1", issues: []Issue{issue("DEMO-1"), issue("DEMO-2")},
+			scores: map[string]float64{"op:block": 1, "this": 0.4, "wait:DEMO-1:DEMO-2": 0.6, "wait:DEMO-2:DEMO-1": 0.1},
+			want:   []string{`{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`},
+		},
+		"the stronger direction holds": {
+			words: "make this block DEMO-2", page: "DEMO-1", issues: []Issue{issue("DEMO-1"), issue("DEMO-2")},
+			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.8, "wait:DEMO-2:DEMO-1": 0.9},
+			want:   []string{`{"blocked_by":["DEMO-1"],"issue":"DEMO-2"}`},
+		},
+		"the page's issue no longer waits": {
+			words: "DEMO-2 does not block this any more", page: "DEMO-1", issues: []Issue{issue("DEMO-1", "DEMO-2"), issue("DEMO-2")},
+			scores: map[string]float64{"op:unblock": 1, "this": 0.4, "unblock:DEMO-1:DEMO-2": 0.9},
+			want:   []string{`{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`},
+		},
+		"of several pairs, the likeliest holds when none is clear": {
+			words: "DEMO-1 waits for DEMO-2, close DEMO-3", issues: []Issue{issue("DEMO-1"), issue("DEMO-2"), issue("DEMO-3")},
+			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.69, "wait:DEMO-3:DEMO-2": 0.6},
+			want:   []string{`{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`},
+		},
+		"of several pairs, one that is not clear is left out": {
+			words: "DEMO-1 waits for DEMO-2, close DEMO-3", issues: []Issue{issue("DEMO-1"), issue("DEMO-2"), issue("DEMO-3")},
+			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.9, "wait:DEMO-3:DEMO-2": 0.6},
+			want:   []string{`{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			held := map[string]Issue{}
+			for _, one := range tc.issues {
+				held[one.Key] = one
+			}
+			if got := planned(t, scripted{issues: held, scores: tc.scores}, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+				t.Fatalf("plan = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnIssueNamedForItsRoleKeepsItsOwnValues(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
+		yes:     map[string]bool{"op:block": true, "op:priority": true, "this": true, "wait:DEMO-2:DEMO-1": true, "itself:DEMO-1": true},
+		leans:   map[string]bool{"priority:DEMO-2": true},
+		choices: map[string]string{"priority:DEMO-1": "0", "priority:DEMO-2": "0"},
+	}
+	request := Request{Words: "P0 for this, and it blocks DEMO-2", Issue: "DEMO-1", Project: "DEMO"}
+	want := []string{`{"issue":"DEMO-1","priority":0}`, `{"blocked_by":["DEMO-1"],"issue":"DEMO-2"}`}
+	if got := planned(t, source, request); !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	delete(source.yes, "itself:DEMO-1")
+	if got := planned(t, source, request); !slices.Equal(got, want) {
+		t.Fatalf("with a doubtful role and a sure value, plan = %s, want %s", got, want)
+	}
+}
+
+func TestAWeakMoveBesideABlockIsNotPlanned(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
+		choices: map[string]string{"parent:DEMO-2": "DEMO-1"},
+	}
+	request := Request{Words: "block this on DEMO-2", Issue: "DEMO-1", Project: "DEMO"}
+	block, move := `{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`, `{"issue":"DEMO-2","parent":"DEMO-1"}`
+	for weight, want := range map[float64][]string{0.55: {block}, 0.8: {move, block}} {
+		source.scores = map[string]float64{"op:block": 0.9, "op:parent": weight, "wait:DEMO-1:DEMO-2": 0.9}
+		if got := planned(t, source, request); !slices.Equal(got, want) {
+			t.Errorf("a move of weight %g plans %s, want %s", weight, got, want)
+		}
+	}
+}
+
+func TestAValueTheModelIsNotSureOfIsNotPlanned(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", BlockedBy: []string{"DEMO-2"}}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
+		yes:     map[string]bool{"op:unblock": true, "op:status": true, "op:parent": true, "this": true, "itself:DEMO-1": true, "unblock:DEMO-1:DEMO-2": true},
+		choices: map[string]string{"status:DEMO-1": "in_progress", "parent:DEMO-1": "DEMO-2"},
+	}
+	request := Request{Words: "take DEMO-2 off this", Issue: "DEMO-1", Project: "DEMO"}
+	sure := []string{`{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`, `{"issue":"DEMO-1","status":"in_progress"}`, `{"issue":"DEMO-1","parent":"DEMO-2"}`}
+	if got := planned(t, source, request); !slices.Equal(got, sure) {
+		t.Fatalf("plan = %s, want %s", got, sure)
+	}
+	source.unsure = map[string]bool{"status:DEMO-1": true, "parent:DEMO-1": true}
+	if got := planned(t, source, request); !slices.Equal(got, sure[:1]) {
+		t.Fatalf("plan = %s, want %s", got, sure[:1])
+	}
+}
+
+func TestATieToANewIssueMustBeFirm(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
+		titles: `{"issues":[{"title":"Write the parser"}]}`,
+	}
+	request := Request{Words: "split a parser off this, and it blocks DEMO-2", Issue: "DEMO-1", Project: "DEMO"}
+	for tie, want := range map[float64]string{0.8: `{"blocked_by":["DEMO-1"],"issue":"DEMO-2"}`, 0.95: `{"blocked_by":["$0","DEMO-1"],"issue":"DEMO-2"}`} {
+		source.scores = map[string]float64{"op:create": 1, "op:block": 1, "wait:DEMO-2:DEMO-1": 0.95, "wait:DEMO-2:$0": tie}
+		if got := planned(t, source, request); len(got) != 2 || got[1] != want {
+			t.Errorf("a tie of %g plans %s, want %s last", tie, got, want)
+		}
+	}
+}
+
+func TestABlockThatIsLeftOutIsSaid(t *testing.T) {
+	t.Parallel()
+	const unclear = "Left out: I could not tell which issue blocks which"
+	for name, tc := range map[string]struct {
+		words string
+		yes   map[string]bool
+		want  []string
+		says  string
+	}{
+		"no pair is likely":         {"this waits for legal, close DEMO-2", map[string]bool{"op:block": true, "op:status": true, "itself:DEMO-2": true}, []string{`{"issue":"DEMO-2","status":"done"}`}, unclear},
+		"an unblock is not a block": {"close DEMO-2, it no longer blocks this", map[string]bool{"op:block": true, "op:unblock": true, "op:status": true, "itself:DEMO-2": true}, []string{`{"issue":"DEMO-2","status":"done"}`}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var notes []string
+			source := scripted{
+				issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
+				yes:    tc.yes, notes: &notes, choices: map[string]string{"status:DEMO-2": "done"},
+			}
+			if got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-1", Project: "DEMO"}); !slices.Equal(got, tc.want) {
+				t.Fatalf("plan = %s, want %s", got, tc.want)
+			}
+			if slices.Contains(notes, unclear) != (tc.says != "") {
+				t.Fatalf("notes = %q, want %q", notes, tc.says)
+			}
+		})
+	}
+}
+
+func TestANewIssuesStatusDoesNotHideItsBlock(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}},
+		titles: `{"issues":[{"title":"Change the schema"}]}`,
+		yes:    map[string]bool{"op:create": true, "op:block": true, "op:status": true, "described": true, "others": true, "wait:DEMO-1:$0": true},
+	}
+	got := planned(t, source, Request{Words: "file a schema change that blocks DEMO-1, and close the login bugs", Project: "DEMO"})
+	if want := []string{`{"project":"DEMO","title":"Change the schema"}`, `{"blocked_by":["$0"],"issue":"DEMO-1"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestANewIssueCannotWaitForALaterOne(t *testing.T) {
+	t.Parallel()
+	var notes []string
+	source := scripted{
+		titles: `{"issues":[{"title":"Ship it"},{"title":"Test it"}]}`, notes: &notes,
+		yes: map[string]bool{"op:create": true, "op:block": true, "wait:$0:$1": true},
+	}
+	got := planned(t, source, Request{Words: "file ship it and test it, ship waits for test", Project: "DEMO"})
+	if want := []string{`{"project":"DEMO","title":"Ship it"}`, `{"project":"DEMO","title":"Test it"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	if want := "Left out: “Ship it” cannot wait for “Test it”, which this plan makes after it"; !slices.Contains(notes, want) {
+		t.Fatalf("notes = %q, want %q", notes, want)
+	}
+}
+
+func TestAPageWhoseIssueThePersonMayNotReadNamesNoIssue(t *testing.T) {
+	t.Parallel()
+	source := scripted{yes: map[string]bool{"op:status": true, "children": true, "this": true}}
+	got := planned(t, source, Request{Words: "close the sub-issues of this", Issue: "DEMO-7", Project: "DEMO"})
+	if want := "Which issue do you mean? Give its key, or ask from its page."; len(got) != 1 || got[0] != want {
+		t.Fatalf("answer = %q, want %q", got, want)
+	}
+}
+
+func TestThisOnAProjectsPageAsksWhichIssue(t *testing.T) {
+	t.Parallel()
+	source := scripted{listed: []Issue{{Key: "DEMO-1", Project: "DEMO", Title: "Export page"}},
+		yes: map[string]bool{"op:status": true, "this": true, "DEMO-1": true}, choices: map[string]string{"status:DEMO-1": "done", "status:" + group: "done"}}
+	which := "Which issue do you mean? Give its key, or ask from its page."
+	if got := planned(t, source, Request{Words: "close this", Project: "DEMO"})[0]; got != which {
+		t.Fatalf("answer = %q, want %q", got, which)
+	}
+	source.yes = map[string]bool{"op:status": true, "DEMO-1": true}
+	for _, tc := range []struct {
+		this, described float64
+		want            string
+	}{{0.8, 0.55, which}, {0.55, 0.8, `{"issue":"DEMO-1","status":"done"}`}} {
+		source.scores = map[string]float64{"this": tc.this, "described": tc.described}
+		if got := planned(t, source, Request{Words: "close this export page", Project: "DEMO"})[0]; got != tc.want {
+			t.Errorf("this %v and described %v plan %q, want %q", tc.this, tc.described, got, tc.want)
+		}
+	}
+}
+
+func TestTypingUnblockTakesAWeakYes(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Export page", BlockedBy: []string{"DEMO-2"}}},
+		scores: map[string]float64{"op:unblock": 0.45, "unblock:DEMO-1:DEMO-2": 0.9},
+	}
+	remove := `{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`
+	if got := planned(t, source, Request{Words: "unblock DEMO-1"})[0]; got != remove {
+		t.Errorf("unblock plans %q, want %q", got, remove)
+	}
+	if got := planned(t, source, Request{Words: "look at DEMO-1"})[0]; got == remove {
+		t.Errorf("a request without the word plans %q on a weak yes", got)
+	}
+}
+
+func TestAWordIsALabelOnlyWhenTheProjectOrTheRequestSaysSo(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Emoji reactions"}, "DEMO-99": {Key: "DEMO-99", Project: "DEMO", Title: "Sound"}},
+		labels:  []string{"bug", "sev-0"},
+		yes:     map[string]bool{"op:label_add": true, "add:DEMO-1:P1": true, "add:DEMO-1:bug": true, "add:DEMO-99:sev-0": true},
+		choices: map[string]string{},
+	}
+	for words, want := range map[string][]string{
+		"make DEMO-1 P1":         {"I found nothing to change on DEMO-1. What should be different?"},
+		"DEMO-1 is a P1 bug":     {`{"issue":"DEMO-1","labels_add":["bug"]}`},
+		"label DEMO-1 with P1":   {`{"issue":"DEMO-1","labels_add":["P1"]}`},
+		"add sev-0 to demo-0099": {`{"issue":"DEMO-99","labels_add":["sev-0"]}`},
+	} {
+		if got := planned(t, source, Request{Words: words}); !slices.Equal(got, want) {
+			t.Errorf("%q plans %s, want %s", words, got, want)
+		}
+	}
+}

@@ -6,7 +6,7 @@ go_library(
         "actortoken.go",
         "keyset.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/actortoken",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/actortoken",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

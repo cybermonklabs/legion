@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/mergegroupcancel"
+	"github.com/cybermonklabs/legion/packages/envoy/mergegroupcancel"
 )
 
 type Case struct {

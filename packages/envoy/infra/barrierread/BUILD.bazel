@@ -11,7 +11,7 @@ go_library(
         "release.go",
         "source.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/barrierread",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/barrierread",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/census",
@@ -47,7 +47,7 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/censusfixturetest",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",

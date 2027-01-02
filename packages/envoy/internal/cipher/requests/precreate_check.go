@@ -3,8 +3,8 @@ package requests
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // checkBeforeCreate is every check Create makes on the names a request asks for before it writes

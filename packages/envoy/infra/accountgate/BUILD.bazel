@@ -12,7 +12,7 @@ go_library(
         "roll.go",
         "stores.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/accountgate",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/accountgate",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
@@ -55,7 +55,7 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/accountgatetest",
         "//packages/envoy/infra/topology",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/natslevel",
         "//packages/envoy/natsproof",
         "//packages/envoy/topology",

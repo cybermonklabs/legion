@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "filestest",
+    srcs = [
+        "gcs.go",
+        "memory.go",
+        "s3.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/files/filestest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/files",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
+        "@org_golang_google_api//option",
+    ],
+)

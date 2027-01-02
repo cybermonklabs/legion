@@ -1,0 +1,37 @@
+package core
+
+import (
+	"context"
+	"slices"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apicode"
+	"github.com/cybermonklabs/legion/dispatch/internal/graphstore"
+	"github.com/cybermonklabs/legion/dispatch/internal/inbox/threads"
+)
+
+func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {
+	viewer, restricted := RestrictedPersonViewer(ctx)
+	if !restricted || len(people) == 0 {
+		return people, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	project, _, err := graphstore.ScopeOf(ctx, q, write.IssueKey, write.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := ProjectNamedPeople(ctx, q, viewer, project, people)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(visible)
+	isVisible := func(login string) bool {
+		_, ok := slices.BinarySearch(visible, login)
+		return ok
+	}
+	for _, login := range explicit {
+		if !isVisible(login) {
+			return nil, Errorf(apicode.MentionInput, "person %q is not available to mention on this project", login)
+		}
+	}
+	return slices.DeleteFunc(people, func(login string) bool { return !isVisible(login) }), nil
+}

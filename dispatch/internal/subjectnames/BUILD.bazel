@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "subjectnames",
+    srcs = [
+        "session_copy.go",
+        "subjectnames.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/subjectnames",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//internal/contracts",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "subjectnames_test",
+    size = "small",
+    srcs = [
+        "session_copy_test.go",
+        "subjectnames_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":subjectnames",
+        "//internal/contracts",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store/storetest",
+        "//dispatch/internal/subjectnames/subjectnamestest",
+    ],
+)

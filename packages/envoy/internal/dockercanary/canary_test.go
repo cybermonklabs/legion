@@ -19,7 +19,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/testbridge"
+	"github.com/cybermonklabs/legion/internal/testkit/testbridge"
 )
 
 const (

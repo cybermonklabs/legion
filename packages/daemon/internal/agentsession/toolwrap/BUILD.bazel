@@ -18,7 +18,7 @@ go_library(
         "record.go",
         "toolwrap.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",

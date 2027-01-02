@@ -1,8 +1,8 @@
 # nats-session-path-live-new-link-ends-the-sessions-connections: a new link ends the session's connections.
 # package: ./cmd/cipherd/
 # must fail: TestAConnectionFromBeforeANewLinkIsListedUnderItsSessionUntilFromPathEnds
---- a/packages/envoy/internal/testnats/nats.go
-+++ b/packages/envoy/internal/testnats/nats.go
+--- a/internal/testkit/testnats/nats.go
++++ b/internal/testkit/testnats/nats.go
 @@ -197,6 +197,8 @@
  	t.Helper()
  	s.stop(t)

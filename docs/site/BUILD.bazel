@@ -79,15 +79,15 @@ bun_script_test(
         "//packages/dispatch:web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:docs_reference_inputs",
-        "//packages/envoy/cmd/dispatch:go_files",
-        "//packages/envoy/internal/dispatch/api:go_files",
-        "//packages/envoy/internal/dispatch/api/apicode:go_files",
-        "//packages/envoy/internal/dispatch/api/platform:go_files",
-        "//packages/envoy/internal/dispatch/delivery:go_files",
-        "//packages/envoy/internal/dispatch/processes:go_files",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store:go_files",
-        "//packages/envoy/internal/pgmigrate:go_files",
+        "//dispatch/cmd/dispatch:go_files",
+        "//dispatch/internal/api:go_files",
+        "//dispatch/internal/api/apicode:go_files",
+        "//dispatch/internal/api/platform:go_files",
+        "//dispatch/internal/delivery:go_files",
+        "//dispatch/internal/processes:go_files",
+        "//dispatch/internal/store:files_migrations_any",
+        "//dispatch/internal/store:go_files",
+        "//internal/pgmigrate:go_files",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/test-fixtures:srcs",
         "//scripts:third-party-notices.ts",
@@ -128,7 +128,7 @@ static_binaries(
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
-        "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+        "//dispatch/cmd/dispatch": "envoy-dispatch",
     },
 )
 
@@ -184,7 +184,7 @@ exports_files(
         "src/content/docs/dispatch/server/access-log.md",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/accesslog:__pkg__",
+        "//dispatch/internal/accesslog:__pkg__",
     ],
 )
 
@@ -193,7 +193,7 @@ exports_files(
         "src/content/docs/dispatch/server/ask-comparison.md",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/asks/compare:__pkg__",
+        "//dispatch/internal/asks/compare:__pkg__",
     ],
 )
 
@@ -202,7 +202,7 @@ exports_files(
         "src/content/docs/dispatch/server/ci-repair.md",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/duty:__pkg__",
+        "//dispatch/internal/duty:__pkg__",
     ],
 )
 

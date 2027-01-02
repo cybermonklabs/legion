@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerconn"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerconn"
 )
 
 type pipeListener struct {

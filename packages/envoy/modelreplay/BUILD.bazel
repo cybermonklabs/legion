@@ -3,8 +3,8 @@ load("//bazel/go:defs.bzl", "go_library")
 exports_files(
     ["model-traces.sh"],
     visibility = [
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
-        "//packages/envoy/internal/mergestate:__pkg__",
+        "//dispatch/internal/outbox:__pkg__",
+        "//packages/envoy/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
@@ -17,10 +17,10 @@ go_library(
         "itf.go",
         "quint.go",
     ],
-    importpath = "github.com/sjawhar/envoy/modelreplay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/modelreplay",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "//packages/envoy/modelreplay/quintrun",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],

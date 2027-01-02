@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "relaytest",
+    testonly = True,  # keep
+    srcs = ["clock.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/events/relaytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//internal/testkit/testwait",
+    ],
+)

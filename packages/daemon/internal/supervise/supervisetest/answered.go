@@ -4,8 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // AnsweredMarks keeps, for a fake supervise.Store, the mark that a delivery's answered failures were told.

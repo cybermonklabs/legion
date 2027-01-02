@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "graphseedtest",
+    srcs = [
+        "declared.go",
+        "graphseedtest.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/graphstore/graphseedtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/graphstore",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

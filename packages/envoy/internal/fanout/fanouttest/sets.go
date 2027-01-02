@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // Sets are the servers of a run: those of the log, and those of the mailboxes and fan-out's bucket. Both are

@@ -6,10 +6,10 @@ go_library(
         "store.go",
         "suite.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox/rolemailboxtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/rolemailbox",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )

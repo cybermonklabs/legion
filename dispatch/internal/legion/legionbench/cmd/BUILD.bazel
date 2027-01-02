@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "cmd_lib",
+    srcs = [
+        "compare.go",
+        "drive.go",
+        "main.go",
+        "report.go",
+        "wait.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/legion/legionbench/cmd",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/dispatchlog",
+        "//dispatch/internal/legion",
+        "//dispatch/internal/legion/legionbench",
+        "//dispatch/internal/model",
+        "//dispatch/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_binary(
+    name = "cmd",
+    embed = [":cmd_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "cmd_test",
+    size = "small",
+    srcs = ["drive_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":cmd_lib"],
+)

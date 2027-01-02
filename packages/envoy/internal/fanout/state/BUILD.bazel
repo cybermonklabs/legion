@@ -16,10 +16,10 @@ go_library(
         "rows.go",
         "state.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/state",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/state",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -50,11 +50,11 @@ go_test(
     shards = 4,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -73,9 +73,9 @@ go_test(
     gotags = ["natslive"],  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//packages/envoy/bus",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -94,8 +94,8 @@ go_test(
     gotags = ["natslive"],  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/testnats",
+        "//packages/envoy/bus",
+        "//internal/testkit/testnats",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",

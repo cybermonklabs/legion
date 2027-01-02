@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 const carryRefusedRemedy = "the secrets broker refused the question, so nothing was freed. A broker from before this release has no POST /v1/enrollments/carried and answers it 404 or 405: while the broker rolls, a run again may reach a replica that has it; otherwise a run again answers the same until that refusal is fixed"

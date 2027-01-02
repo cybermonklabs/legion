@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
 )
 
 type projectedRun struct {

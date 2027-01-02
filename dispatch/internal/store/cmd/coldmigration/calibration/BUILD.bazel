@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "calibration",
+    srcs = ["calibration.go"],
+    embedsrcs = ["calibration.json"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/store/cmd/coldmigration/calibration",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//internal/pgmigrate"],
+)
+
+go_test(
+    name = "calibration_test",
+    size = "small",
+    srcs = [
+        "calibration_test.go",
+        "in_force_test.go",
+    ],
+    embed = [":calibration"],
+    deps = [
+        "//dispatch/internal/store",
+        "//internal/pgmigrate",
+    ],
+)

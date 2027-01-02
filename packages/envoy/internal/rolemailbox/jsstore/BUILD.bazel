@@ -5,11 +5,11 @@ _FAULTS = "^TestStoreContract$$/^(a_copy_that_cannot_be_read_is_never_gone|no_le
 go_library(
     name = "jsstore",
     srcs = ["jsstore.go"],
-    importpath = "github.com/sjawhar/envoy/internal/rolemailbox/jsstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox/jsstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/eventline",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/rolemailbox",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -35,11 +35,11 @@ go_test(
         ":jsstore",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/bus",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

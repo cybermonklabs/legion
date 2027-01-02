@@ -17,7 +17,7 @@ go_library(
         "settle_inputs.go",
         "workflowcore.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/corerun/workflowcore",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/corerun/workflowcore",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

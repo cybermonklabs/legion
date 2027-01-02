@@ -2,6 +2,6 @@
 
 package session
 
-import "github.com/sjawhar/envoy/internal/kvwatch"
+import "github.com/cybermonklabs/legion/packages/envoy/kvwatch"
 
 func aroundMoveHeard(apply func(kvwatch.Entry)) func(kvwatch.Entry) { return apply }

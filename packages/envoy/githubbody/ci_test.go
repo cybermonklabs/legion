@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/githubbody"
+	"github.com/cybermonklabs/legion/packages/envoy/githubbody"
 )
 
 // A CI copy holds the members its event's shape names, each as the body sent it, in the body's

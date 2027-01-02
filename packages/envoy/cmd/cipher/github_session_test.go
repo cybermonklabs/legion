@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/cybermonklabs/legion/internal/testkit/testtmp"
 )
 
 // TestGitHubSessionRenewalTriesAgainThirtySecondsAfterAFailure drives the session's renewal with

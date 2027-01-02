@@ -20,9 +20,9 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/testbridge"
-	"github.com/sjawhar/envoy/internal/testimage"
+	"github.com/cybermonklabs/legion/internal/testkit/testbridge"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/fanouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testimage"
 )
 
 const (

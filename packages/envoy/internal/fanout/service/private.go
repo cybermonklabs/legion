@@ -3,7 +3,7 @@ package service
 import (
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/privatelist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/privatelist"
 )
 
 // privateList follows the list of private projects on conn until life ends. It waits at most answerWait for

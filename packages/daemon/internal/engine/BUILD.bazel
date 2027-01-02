@@ -14,7 +14,7 @@ go_library(
         "series.go",
         "task.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/engine",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/engine",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/platform/pg",

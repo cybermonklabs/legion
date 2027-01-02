@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/cybermonklabs/legion/internal/credentialform"
 )
 
 const (

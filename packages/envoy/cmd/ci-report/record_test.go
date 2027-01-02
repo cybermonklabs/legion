@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specreport"
+	"github.com/cybermonklabs/legion/dispatch/internal/specreport"
 )
 
 func TestACallThatDoesNotEndWithinItsBoundIsEnded(t *testing.T) {

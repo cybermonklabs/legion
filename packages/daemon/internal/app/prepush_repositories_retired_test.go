@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/app/legiontest"
 )
 
 //nolint:paralleltest // it sets environment variables of the whole process (legiontest.LegionState).

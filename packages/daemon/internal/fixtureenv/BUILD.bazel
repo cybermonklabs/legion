@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fixtureenv",
     srcs = ["fixtureenv.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/fixtureenv",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/lookpath",

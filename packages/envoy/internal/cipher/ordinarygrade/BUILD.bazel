@@ -14,7 +14,7 @@ go_library(
         "install_evidence.go",
         "ordinary_grade_pending.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/ordinarygrade",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ordinarygrade",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/cipher/transportclass"],
 )

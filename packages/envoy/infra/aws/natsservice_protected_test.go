@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
 func TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration(t *testing.T) {

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/credentialform"
-	"github.com/sjawhar/envoy/internal/redact/credentials"
+	"github.com/cybermonklabs/legion/internal/credentialform"
+	"github.com/cybermonklabs/legion/internal/redact/credentials"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // minRedactedBytes is the shortest handed-out value, and the shortest string of a stored JSON

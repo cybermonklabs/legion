@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 )
 
 func TestTheCommitSettleFitsTheStopsLastFifth(t *testing.T) {

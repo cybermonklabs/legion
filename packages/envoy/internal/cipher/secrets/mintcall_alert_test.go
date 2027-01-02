@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
+	"github.com/cybermonklabs/legion/internal/testkit/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert/tlsalerttest"
 )
 
 func TestATLSAlertReadsAsTheUpstreamAnswering(t *testing.T) {

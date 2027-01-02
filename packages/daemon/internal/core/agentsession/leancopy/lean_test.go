@@ -5,7 +5,7 @@ package leancopy_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
 var proofs = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs",

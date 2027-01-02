@@ -1,8 +1,8 @@
 package cipheroauth
 
 import (
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix

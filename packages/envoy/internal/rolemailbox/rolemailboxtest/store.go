@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
 )
 
 // Store is a rolemailbox.Store in memory. It answers as the one on NATS does.

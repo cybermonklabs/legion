@@ -10,16 +10,16 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	_ "github.com/cybermonklabs/legion/packages/envoy/agentloop/protocols"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/agentloop"
-	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
 )
 
 // Request is what one model call sends to one route: History is the previous request's messages in

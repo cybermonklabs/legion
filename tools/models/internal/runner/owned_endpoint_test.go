@@ -17,7 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
 )
 
 type fixtureProc struct {

@@ -1,7 +1,7 @@
 package mcpbridge
 
 import (
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
 	"log"
 	"sync"
 	"time"

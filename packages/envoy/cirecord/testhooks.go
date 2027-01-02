@@ -3,8 +3,8 @@
 package cirecord
 
 import (
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
 )
 
 func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) cistore.WriterOption {

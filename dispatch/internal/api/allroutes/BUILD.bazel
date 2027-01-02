@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "allroutes",
+    srcs = ["imports.go"],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/api/allroutes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//dispatch/internal/api/access",
+        "//dispatch/internal/api/asks",
+        "//dispatch/internal/api/checkins",
+        "//dispatch/internal/api/checks",
+        "//dispatch/internal/api/conversations",
+        "//dispatch/internal/api/delivery",
+        "//dispatch/internal/api/documents",
+        "//dispatch/internal/api/github",
+        "//dispatch/internal/api/going",
+        "//dispatch/internal/api/graph",
+        "//dispatch/internal/api/inbox",
+        "//dispatch/internal/api/issues",
+        "//dispatch/internal/api/issues/lists",
+        "//dispatch/internal/api/issues/results",
+        "//dispatch/internal/api/legion",
+        "//dispatch/internal/api/platform",
+        "//dispatch/internal/api/search",
+        "//dispatch/internal/api/usecases",
+    ],
+)

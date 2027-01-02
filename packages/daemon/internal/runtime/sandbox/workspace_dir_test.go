@@ -3,7 +3,7 @@ package sandbox
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 )
 
 func TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory(t *testing.T) {

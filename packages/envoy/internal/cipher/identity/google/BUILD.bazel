@@ -15,7 +15,7 @@ go_library(
         "subject.go",
         "verify.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/google",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
@@ -25,8 +25,8 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/settingsfields",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/redact",
+        "//internal/oidc",
+        "//internal/redact",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
 )
@@ -46,8 +46,8 @@ go_test(
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testwait",
+        "//internal/oidc",
+        "//internal/oidc/oidctest",
+        "//internal/testkit/testwait",
     ],
 )

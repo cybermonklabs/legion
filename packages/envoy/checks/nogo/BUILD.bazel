@@ -8,7 +8,7 @@ all_files()
 nogo_findings(
     name = "planted_findings",
     srcs = glob(["testdata/planted/*.go"]),
-    importpath = "github.com/sjawhar/envoy/checks/nogo/planted",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/checks/nogo/planted",
 )
 
 # keep

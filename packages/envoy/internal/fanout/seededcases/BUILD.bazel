@@ -4,6 +4,6 @@ go_library(
     name = "seededcases",
     testonly = True,
     srcs = ["seededcases.go"],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/seededcases",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/seededcases",
     visibility = ["//packages/envoy:__subpackages__"],
 )

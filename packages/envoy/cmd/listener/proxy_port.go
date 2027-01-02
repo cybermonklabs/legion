@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/logging"
 	"github.com/pires/go-proxyproto"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 func listenProxyHTTP(primary *net.TCPListener, port string, logger *logging.Logger) (net.Listener, error) {

@@ -1,0 +1,51 @@
+package access
+
+import (
+	"net/http"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/api/apicode"
+	"github.com/cybermonklabs/legion/dispatch/internal/api/core"
+
+	"github.com/cybermonklabs/legion/dispatch/internal/model"
+	"github.com/cybermonklabs/legion/dispatch/internal/platform/routing"
+	"github.com/cybermonklabs/legion/dispatch/internal/refs"
+	"slices"
+)
+
+type projectRepositories struct {
+	Project      string   `json:"project" description:"The project's key, as the path names it."`
+	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one, but a pull request of a fork's parent that Dispatch read through the fork, which adds the parent by no attribution. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
+}
+
+var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
+
+func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	tx, err := pool.Snapshot(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	key := r.PathValue("key")
+	if _, err := s.LoadProject(ctx, tx, key); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	repositories, err := refs.ProjectRepositories(ctx, tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+}
+
+func ListsServiceAccount(caller model.Actor, subjects []core.ServiceSubject) bool {
+	subject, proved := core.ServiceSubjectOf(caller)
+	return proved && slices.Contains(subjects, subject)
+}

@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/modelreplay/quintrun"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay/quintrun"
 	"gopkg.in/yaml.v3"
 )
 

@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/api/option"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/alertline"
 )
 
 func alertRouteFromEnvironment(ctx context.Context, log *slog.Logger, project string, opts ...option.ClientOption) (*alertline.Route, error) {

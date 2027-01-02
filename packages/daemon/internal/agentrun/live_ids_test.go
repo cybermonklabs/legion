@@ -19,8 +19,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 // TestMessageIDsOnCodex and TestMessageIDsOnClaudeCode show what the launcher counts on when it asks whether the agent

@@ -3,7 +3,7 @@ package slice
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func TestFrontiersWaitForCopyAndRow(t *testing.T) {

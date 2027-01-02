@@ -18,7 +18,7 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/api/pubsub/v1"
 
-	"github.com/sjawhar/envoy/awsbody"
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
 )
 
 const Message = "legion alert"

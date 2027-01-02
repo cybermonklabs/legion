@@ -12,11 +12,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/tlsalert"
+	"github.com/cybermonklabs/legion/internal/nettimeout"
+	"github.com/cybermonklabs/legion/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 )
 
 var errNothingSent = errors.New("nothing was sent")

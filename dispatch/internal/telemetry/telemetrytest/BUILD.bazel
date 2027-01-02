@@ -1,0 +1,64 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "telemetrytest",
+    srcs = [
+        "barrier.go",
+        "cases.go",
+        "database.go",
+        "fixture.go",
+        "github_rate.go",
+        "github_use.go",
+        "nohooks.go",
+        "reader.go",
+        "statementproxy.go",
+        "store.go",
+        "storeservice.go",
+        "testhooks.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/telemetry/telemetrytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/eventstoreaccess",
+        "//internal/contracts",
+        "//dispatch/internal/model",
+        "//dispatch/internal/outbox",
+        "//dispatch/internal/telemetry",
+        "//internal/pgmigrate",
+        "//internal/procgroup",
+        "//internal/testkit/testnats",
+        "//internal/testkit/testpg/testdb",
+        "//internal/testkit/testwait",
+        "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+exports_files(
+    [
+        "clickhouse/keeper.xml",
+        "clickhouse/legion.xml",
+        "clickhouse/replica.xml",
+        "clickhouse/users.xml",
+    ],
+    visibility = ["//bazel/clickhouse:__pkg__"],
+)
+
+go_test(
+    name = "telemetrytest_test",
+    srcs = [
+        "barrier_test.go",
+        "cases_test.go",
+        "store_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/telemetry/telemetrytest/telemetrytest_test.tsv",
+    embed = [":telemetrytest"],
+    deps = [
+        "//packages/envoy/eventstoreaccess",
+        "//internal/contracts",
+        "//dispatch/internal/telemetry",
+    ],
+)

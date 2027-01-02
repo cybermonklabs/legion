@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "genviews_lib",
+    srcs = [
+        "genviews.go",
+        "main.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/dispatch/internal/pmdoc/genviews",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "genviews",
+    embed = [":genviews_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "genviews_test",
+    srcs = ["genviews_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/pmdoc/genviews/genviews_test.tsv",
+    data = [
+        "//dispatch/internal/pmdoc:block_views_generated.go",  # keep
+        "//dispatch/internal/pmdoc:schema/blocks.json",  # keep
+    ],
+    embed = [":genviews_lib"],
+)

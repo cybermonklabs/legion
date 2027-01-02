@@ -7,7 +7,7 @@ go_library(
         "deadline.go",
         "ticker.go",
     ],
-    importpath = "github.com/sjawhar/envoy/clock",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/clock",
     visibility = ["//visibility:public"],
 )
 
@@ -21,6 +21,6 @@ go_test(
     deps = [
         ":clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )

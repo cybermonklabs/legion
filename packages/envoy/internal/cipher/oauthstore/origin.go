@@ -10,7 +10,7 @@ import (
 	"authelia.com/provider/oauth2"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/serviceends"
 )
 
 // Origin is the authority that a token of the broker comes from, as the token's row stores it. It is exactly

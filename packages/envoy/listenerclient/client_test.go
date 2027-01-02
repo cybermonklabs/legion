@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerclient"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerclient"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)

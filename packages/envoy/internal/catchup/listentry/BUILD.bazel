@@ -7,11 +7,11 @@ go_library(
         "list.go",
         "nested.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/catchup/listentry",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/listentry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/catchup/jsonobject",
-        "//packages/envoy/internal/contracts",
+        "//internal/contracts",
         "//packages/envoy/listenerwire/native",
     ],
 )

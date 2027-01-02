@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/roundtrip"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {

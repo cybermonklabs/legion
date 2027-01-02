@@ -3,7 +3,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 exports_files(
     ["golangci.go"],
-    visibility = ["//packages/envoy/loadtest:__pkg__"],
+    visibility = ["//dispatch/loadtest:__pkg__"],
 )
 
 go_library(
@@ -23,7 +23,7 @@ go_library(
         "tsc.go",
         "tsc_identity.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/tools",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/tools",
     visibility = ["//tools/quality:__subpackages__"],
     deps = [
         "//tools/quality/internal/census",

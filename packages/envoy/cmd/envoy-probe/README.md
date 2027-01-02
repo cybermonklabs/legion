@@ -254,4 +254,4 @@ Set a unit test's initial epoch before its first observation or read, then use `
 A running observation process uses its existing epoch or a later one: move `/test/clock` only forward.
 A rewind neither resets the maximum nor recovers discarded history; use a fresh gauge or process for another scenario.
 
-A test build can set two linker variables: `github.com/sjawhar/envoy/internal/metrics.maxWindowBuild`, the maximum gauge's window, and `github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild`, the registrations' interval.
+A test build can set two linker variables: `github.com/cybermonklabs/legion/internal/metrics.maxWindowBuild`, the maximum gauge's window, and `github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe.heartbeatBuild`, the registrations' interval.

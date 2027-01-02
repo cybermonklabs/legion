@@ -6,7 +6,7 @@ go_library(
         "rig.go",
         "signed.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cipherfake/accountsession",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cipherfake/accountsession",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cipherfake",

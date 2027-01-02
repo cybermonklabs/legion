@@ -18,11 +18,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/cipherwire"
-	internalciphertest "github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphercontrol"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
+	internalciphertest "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 // TestTheFakeAnswersAsTheBrokerDoes makes each exchange of the table with the fake and with the

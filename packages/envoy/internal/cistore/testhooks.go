@@ -2,7 +2,7 @@
 
 package cistore
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/bus"
 
 type storeTestHooks struct {
 	casHook         func(key string)
