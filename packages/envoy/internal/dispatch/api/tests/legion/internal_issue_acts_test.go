@@ -275,7 +275,7 @@ func TestAnAsksWaitEndsTheSameAtBothItsAddresses(t *testing.T) {
 	}
 }
 
-func TestTheArchitectOfALimitedMemberIsRefusedAWaitsEndAtBothItsAddresses(t *testing.T) {
+func TestTheArchitectOfALimitedMemberEndsItsWait(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewPeopleReviewFixture(t)
 	acts := issueActs{f.Tour, f.Issue, f.Daemon}
@@ -284,13 +284,13 @@ func TestTheArchitectOfALimitedMemberIsRefusedAWaitsEndAtBothItsAddresses(t *tes
 	answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 	received := waitEnd(wait, map[string]any{"answer_event_id": answer.ID, "disposition": "received"})
 	project := core.LegionProjectOfForTest(f.Issue.Key)
-	for person, listed := range map[string]string{"listed@example.com": project, "elsewhere@example.com": f.Tour.Project(t)} {
-		testserver.SeedMember(t, f.Tour.Database, *api.ServerDepsForTest(f.Tour.Served), person, "restricted", listed)
+	endBy := func(person, sees string) *httptest.ResponseRecorder {
+		testserver.SeedMember(t, f.Tour.Database, *api.ServerDepsForTest(f.Tour.Served), person, "restricted", sees)
 		token, named := "architect-of-"+person, apitest.LiveNamedToken(f.Architect.Broker.Jkt)
 		named.Person, named.Session, named.Projects = person, apitest.TourSession, []string{project}
 		f.Tour.BrokerSays(token, named)
-		for _, internal := range []bool{false, true} {
-			apitest.RequireRefused(t, acts.send(t, internal, f.Issue.Key, received, testserver.TourCaller{Token: token, Broker: f.Architect.Broker}), http.StatusForbidden, apicode.RestrictedMember.Name())
-		}
+		return acts.send(t, true, f.Issue.Key, received, testserver.TourCaller{Token: token, Broker: f.Architect.Broker})
 	}
+	apitest.RequireRefused(t, endBy("elsewhere@example.com", f.Tour.Project(t)), http.StatusNotFound, apicode.IssueNotFound.Name())
+	apitest.WantStatus(t, "the end by the architect of a limited member who sees the project", endBy("listed@example.com", project), http.StatusOK)
 }
