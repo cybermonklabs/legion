@@ -704,6 +704,7 @@ func (r *deliveryRoll) requireMentionsStoredOnce(t *testing.T) {
 	r.counted(t, "mentions", mentions)
 	r.wantAtLeast(t, "mention_sends_repeated_after_the_kill", repeated, 1)
 	r.wantNone(t, "mentions_not_stored_once", "the listener stores each mention once", wrong)
+	testerMentionRows(t, r)
 }
 
 func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStreamContext, head uint64, events []rollEvent) {
@@ -949,4 +950,37 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended-deadlocks)
 	}
 	roll.ended(t, "checks")
+}
+
+func testerMentionRows(t *testing.T, r *deliveryRoll) {
+	t.Helper()
+	kinds := map[string]int{}
+	var bad []string
+	for _, post := range r.load.posts {
+		if post.target == "" {
+			continue
+		}
+		var attempts int
+		var states, intents, sessions string
+		if err := r.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*), coalesce(string_agg(d.state, ','), 'no attempt'), coalesce(string_agg(coalesce(d.session_id, '-'), ','), 'no attempt'),
+				coalesce(string_agg(coalesce(i.state, 'no intent'), ','), 'no intent')
+			from comment_deliveries d left join delivery_intents i on i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+			where d.comment_id = $1 and d.target = $2`, post.id, post.target).Scan(&attempts, &states, &sessions, &intents); err != nil {
+			t.Fatalf("read the attempt of a mention: %v", err)
+		}
+		kind, _, _ := strings.Cut(post.target, ":")
+		names := "names its session"
+		if sessions != post.recipient {
+			names = "names another: " + sessions + " for " + post.recipient
+			bad = append(bad, post.build+" "+post.target+" "+names)
+		}
+		kinds[fmt.Sprintf("%s build, %s, %d attempt %s, intent %s, %s", post.build, kind, attempts, states, intents, names)]++
+	}
+	for kind, n := range kinds {
+		t.Logf("MENTION ROWS %d: %s", n, kind)
+	}
+	if len(bad) != 0 {
+		t.Errorf("%d mentions whose attempt does not name the session that got them, the first: %s", len(bad), bad[0])
+	}
 }
