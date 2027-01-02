@@ -142,16 +142,19 @@ func TestASessionWithoutTheMarkIsNeverDialed(t *testing.T) {
 	if err := all.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	for name, r := range map[string]registration{
-		"a terminal":                       {words: []string{"aside", "btw", "steer"}},
-		"a session that is gone":           {err: envoy.ErrNotFound},
-		"a listener that does not answer":  {err: envoy.ErrUnavailable},
-		"a mark beside a failed directory": {words: []string{"acp"}, err: envoy.ErrUnavailable},
+	for name, row := range map[string]struct {
+		registration
+		want error
+	}{
+		"a terminal":                       {registration{words: []string{"aside", "btw", "steer"}}, agentstream.ErrNoResponder},
+		"a session that is gone":           {registration{err: envoy.ErrNotFound}, agentstream.ErrNoResponder},
+		"a listener that does not answer":  {registration{err: envoy.ErrUnavailable}, envoy.ErrUnavailable},
+		"a mark beside a failed directory": {registration{words: []string{"acp"}, err: envoy.ErrUnavailable}, envoy.ErrUnavailable},
 	} {
-		source := overNATS(t, dispatch, r)
+		source := overNATS(t, dispatch, row.registration)
 		watch(t, source)
-		if _, err := source.Replay(t.Context(), dispatchSession); !errors.Is(err, agentstream.ErrNoResponder) {
-			t.Errorf("%s: the replay answered %v, want %v", name, err, agentstream.ErrNoResponder)
+		if _, err := source.Replay(t.Context(), dispatchSession); !errors.Is(err, row.want) {
+			t.Errorf("%s: the replay answered %v, want %v", name, err, row.want)
 		}
 	}
 	if err := dispatch.Flush(); err != nil {
