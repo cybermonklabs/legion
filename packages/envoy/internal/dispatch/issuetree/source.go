@@ -32,6 +32,7 @@ type StoreSource struct {
 	artifactOrders map[string]string
 	placed         map[branchOwner]bool
 	held           []string
+	kept           []string
 }
 
 type branchOwner struct{ kind, id string }
@@ -154,8 +155,8 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		union all select 'block' from document_blocks d where d.node_id=$1
 		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1
 		  and n.kind not in ('artifact','ask','block','comment','message','issue')
-	) k where `+visiblePlacement("k.kind", "$1", "$2", "$3", "$4", "$5::text[]")+`
-	order by k.kind limit 1`, id, s.issue, s.actor, s.viewer, s.heldArgument())
+	) k where `+visiblePlacement("k.kind", "$1", "$2", "$3", "$4", "$5::text[]", "$6::text[]")+`
+	order by k.kind limit 1`, id, s.issue, s.actor, s.viewer, s.heldArgument(), s.keptArgument())
 	var kind string
 	if err := row.Scan(&kind); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -169,27 +170,38 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 
 var placedIssue = `select exists(select from issues i where i.key=$1 and ` + VisibleIssue("i", "$2", "$3") + `)`
 
-var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5", "$6::text[]")
+var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5", "$6::text[]", "$7::text[]")
 
-var readHeldComments = `with recursive thread(root,id) as (
-	select c.id::text,c.id from comments c
+var readHeldComments = `with recursive thread(root,kind,id,live) as (
+	select c.id::text,'comment'::text,c.id,false from comments c
 	where c.issue_key=$1 and c.deleted_at is not null and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `
+	union all
+	select a.id::text,'ask',a.id,false from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Resolution) + ` a
+	where a.issue_key=$1 and ` + conversationRetracted("a.resolution") + ` and ` + refs.VisibleKind("ask", "a.id::text", "$2") + `
 	union
-	select th.root,below.id from thread th
+	select th.root,'comment',below.id,below.deleted_at is null from thread th
 	cross join lateral (
-		select r.id from comments r where r.answers=th.id
+		select r.id,r.deleted_at from comments r where th.kind='comment' and r.answers=th.id
 		union all
-		select r.id from comments r where r.answers is null and r.reply_to=th.id
+		select r.id,r.deleted_at from comments r where th.kind='comment' and r.answers is null and r.reply_to=th.id
+		union all
+		select r.id,r.deleted_at from comments r where th.kind='ask' and r.answers is null and r.reply_to is null and r.ask_id=th.id
 	) below
 	where ` + refs.VisibleKind("comment", "below.id::text", "$2") + `
+), alive as (
+	select coalesce(array_agg(distinct th.root),'{}'::text[]) as roots from thread th where th.live
+), holding as (
+	select th.root,min(th.kind) filter (where th.id::text=th.root) as kind,bool_or(th.live) as live,bool_or(hit.found) as spec
+	from thread th
+	cross join lateral (select exists (
+		select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
+	`t.to_kind=any(`+graphstore.PostKindsSQL("th.kind")+`) and t.to_id=th.id::text and t.kind='part_of' and t.to_kind<>'value' and t.from_kind in `+treeSpecKinds) + `) edge
+		join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
+		where edge.asserted and ` + treeNodeShown("n", "$2", "$3", "(select alive.roots from alive)::text[]") + ` and ` + refs.VisibleNode("n.kind", "n.id", "$2") + `
+		and ` + access.ProjectClause("n.project_key", "$3") + `) as found) hit
+	group by th.root
 )
-select distinct th.root from thread th
-where exists (
-	select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-	`t.to_kind in ('`+graphstore.KindComment+`','`+graphstore.KindMessage+`') and t.to_id=th.id::text and t.kind='part_of' and t.to_kind<>'value' and t.from_kind in `+treeSpecKinds) + `) edge
-	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
-	where edge.asserted and ` + treeNodeShown("n", "$2", "$3") + ` and ` + refs.VisibleNode("n.kind", "n.id", "$2") + `
-	and ` + access.ProjectClause("n.project_key", "$3") + `)`
+select root,kind='comment' and spec,live or spec from holding where live or spec`
 
 func (s *StoreSource) loadHeld(ctx context.Context) error {
 	if s.held != nil {
@@ -197,13 +209,22 @@ func (s *StoreSource) loadHeld(ctx context.Context) error {
 	}
 	rows, err := s.q.Query(ctx, readHeldComments, s.issue, s.actor, s.viewer)
 	if err != nil {
-		return fmt.Errorf("read the deleted comments that hold a requirement or a check: %w", err)
+		return fmt.Errorf("read the deleted posts that hold a node the reader sees: %w", err)
 	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read the deleted comments that hold a requirement or a check: %w", err)
+	s.held, s.kept = []string{}, []string{}
+	var id string
+	var held, kept bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &held, &kept}, func() error {
+		if held {
+			s.held = append(s.held, id)
+		}
+		if kept {
+			s.kept = append(s.kept, id)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the deleted posts that hold a node the reader sees: %w", err)
 	}
-	s.held = append([]string{}, held...)
 	return nil
 }
 
@@ -212,6 +233,13 @@ func (s *StoreSource) heldArgument() []string {
 		return []string{}
 	}
 	return s.held
+}
+
+func (s *StoreSource) keptArgument() []string {
+	if s.kept == nil {
+		return []string{}
+	}
+	return s.kept
 }
 
 // place decides, once for the source's snapshot, whether each position stands in the reader's
@@ -243,7 +271,7 @@ func (s *StoreSource) place(ctx context.Context, positions []Position) error {
 	if len(kinds) == 0 {
 		return nil
 	}
-	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer, s.heldArgument())
+	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer, s.heldArgument(), s.keptArgument())
 	if err != nil {
 		return fmt.Errorf("read the visible branches of a tree: %w", err)
 	}
@@ -341,7 +369,7 @@ func VisibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
 }
 
-func visibleTreePosition(position, issue, actor, viewer, deleted string) string {
+func visibleTreePosition(position, issue, actor, viewer, deleted, kept string) string {
 	kind, id := position+".kind", position+".id"
 	return `(case ` + kind + `
 		when 'issue' then exists (
@@ -365,7 +393,7 @@ func visibleTreePosition(position, issue, actor, viewer, deleted string) string 
 			and ` + refs.VisibleKind("ask", "placement_ask.id::text", actor) + `)
 		else exists (
 			select from graph_nodes placement_node where placement_node.kind=` + kind + ` and placement_node.id=` + id + `
-			and ` + treeNodeShown("placement_node", actor, viewer) + ` and ` + refs.VisibleNode("placement_node.kind", "placement_node.id", actor) + `
+			and ` + treeNodeShown("placement_node", actor, viewer, kept) + ` and ` + refs.VisibleNode("placement_node.kind", "placement_node.id", actor) + `
 			and ` + access.ProjectClause("placement_node.project_key", viewer) + `)
 		end)`
 }
@@ -388,34 +416,34 @@ func treeNodeBelow(parent, alias, actor, viewer, test string) string {
 		and ` + access.ProjectClause(alias+".project_key", viewer) + ` and ` + test + `)`
 }
 
-func treePostBelow(parent, actor string) string {
+func treePostBelow(parent, actor, kept string) string {
 	post := parent + `_post`
 	return `exists (
 		select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
 		`t.to_kind=`+parent+`.kind and t.to_id=`+parent+`.id and t.kind='part_of' and t.to_kind<>'value' and t.from_kind in ('ask','comment','message')`) + `) ` + post + `
 		where ` + post + `.asserted and case when ` + post + `.from_kind='ask' then exists (
 			select from ` + askrows.Judged(askrows.ID, askrows.Resolution) + ` ` + post + `_ask where ` + post + `_ask.id=` + store.CanonicalUUID(post+".from_id") + `
-			and ` + refs.VisibleKind("ask", post+"_ask.id::text", actor) + ` and not ` + conversationRetracted(post+"_ask.resolution") + `)
+			and ` + refs.VisibleKind("ask", post+"_ask.id::text", actor) + ` and (not ` + conversationRetracted(post+"_ask.resolution") + ` or ` + post + `_ask.id::text=any(` + kept + `)))
 		else exists (
 			select from comments ` + post + `_comment where ` + post + `_comment.id=` + store.CanonicalUUID(post+".from_id") + `
-			and ` + post + `_comment.deleted_at is null and ` + post + `_comment.answers is null and ` + post + `_comment.reply_to is null and ` + post + `_comment.ask_id is null
+			and (` + post + `_comment.deleted_at is null or ` + post + `_comment.id::text=any(` + kept + `)) and ` + post + `_comment.answers is null and ` + post + `_comment.reply_to is null and ` + post + `_comment.ask_id is null
 			and ` + refs.VisibleKind("comment", post+"_comment.id::text", actor) + `) end)`
 }
 
-func treeNodeShown(alias, actor, viewer string) string {
+func treeNodeShown(alias, actor, viewer, kept string) string {
 	withdrawnHolding := alias + `_below.kind in ` + treeSpecKinds + ` and ` + alias + `_below.state='` + graphstore.StateGone + `' and ` +
 		conversationWithdrawn(alias+`_below`) + ` and (` + treeNodeBelow(alias+`_below`, alias+`_held`, actor, viewer, treeNodeListedAlone(alias+`_held`)) +
-		` or ` + treePostBelow(alias+`_below`, actor) + `)`
+		` or ` + treePostBelow(alias+`_below`, actor, kept) + `)`
 	return `(` + alias + `.state<>'` + graphstore.StateGone + `' or ` + alias + `.kind in ` + treeSpecKinds + ` and (not ` + conversationWithdrawn(alias) +
 		` or ` + treeNodeBelow(alias, alias+`_below`, actor, viewer, `(`+treeNodeListedAlone(alias+`_below`)+` or `+withdrawnHolding+`)`) +
-		` or ` + treePostBelow(alias, actor) + `))`
+		` or ` + treePostBelow(alias, actor, kept) + `))`
 }
 
-func visiblePlacement(kind, id, issue, actor, viewer, held string) string {
+func visiblePlacement(kind, id, issue, actor, viewer, held, kept string) string {
 	return `exists (
 		with recursive placed(kind,id) as (
 			select initial.kind,initial.id from (values ((` + kind + `)::text,(` + id + `)::text)) initial(kind,id)
-			where ` + visibleTreePosition("initial", issue, actor, viewer, `placement_comment.deleted_at is null or placement_comment.id::text=any(`+held+`)`) + `
+			where ` + visibleTreePosition("initial", issue, actor, viewer, `placement_comment.deleted_at is null or placement_comment.id::text=any(`+held+`)`, kept) + `
 			union
 			select placement_parent.kind,placement_parent.id from placed child
 			cross join lateral (
@@ -439,7 +467,7 @@ func visiblePlacement(kind, id, issue, actor, viewer, held string) string {
 				union all
 				select 'issue',a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where child.kind='ask' and a.id=` + store.CanonicalUUID("child.id") + `
 			) placement_parent
-			where ` + visibleTreePosition("placement_parent", issue, actor, viewer, "true") + `
+			where ` + visibleTreePosition("placement_parent", issue, actor, viewer, "true", kept) + `
 		)
 		select from placed where kind='issue' and id=` + issue + `)`
 }
@@ -518,7 +546,7 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	`t.to_kind=any(`+graphstore.PostKindsSQL("p.kind")+`) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
-	  and edge.asserted and ` + treeNodeShown("n", "$4", "$5") + ` and n.kind not in ` + treeGraphArmExcluded + `
+	  and edge.asserted and ` + treeNodeShown("n", "$4", "$5", "$15::text[]") + ` and n.kind not in ` + treeGraphArmExcluded + `
 	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5")
 
 const parentsInput = `unnest($1::text[],$2::text[],$3::text[]) with ordinality p(kind,id,after,position)`
@@ -534,7 +562,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(n.made_by,c.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
 	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author,c.deleted_at,c.deleted_by
 	from ` + parentsInput + `
-	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $15) k
+	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $16) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt) + ` ask on k.kind='ask' and ask.id::text=k.id
@@ -567,7 +595,7 @@ func (s *StoreSource) arguments(positions []Position) []any {
 		newestAt, newestID = s.window.Newest.MadeAt, s.window.Newest.ID
 	}
 	return []any{kinds, ids, after, s.actor, s.viewer, s.issue, s.beforeTime, before,
-		s.window != nil && s.window.Oldest == nil, oldestAt, oldestID, newestAt, newestID, s.heldArgument()}
+		s.window != nil && s.window.Oldest == nil, oldestAt, oldestID, newestAt, newestID, s.heldArgument(), s.keptArgument()}
 }
 
 func (s *StoreSource) counts(ctx context.Context, positions []Position, answers []Children) error {

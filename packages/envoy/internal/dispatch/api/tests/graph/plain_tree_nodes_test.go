@@ -602,3 +602,52 @@ func TestAHiddenRequirementKeepsNoDeletedCommentForAnotherReader(t *testing.T) {
 		t.Errorf("alice's issue read lists the deleted comment %t as %q, want it deleted", found, node.State)
 	}
 }
+
+// TestAWithdrawnCheckStaysWhileADeletedPostUnderItHoldsSomething: a withdrawn check stays in the
+// plain tree read, as in the conversation read, while a deleted comment under it holds a reply or a
+// requirement its reader sees; one whose deleted comment holds nothing is no row, and its branch read
+// is refused. Production change that fails it: a withdrawn check kept only by a live post directly
+// under it.
+func TestAWithdrawnCheckStaysWhileADeletedPostUnderItHoldsSomething(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	requirement := rig.requirement("alice", comment)
+	replied, holding, bare := rig.check("alice", requirement.Address), rig.check("alice", requirement.Address), rig.check("alice", requirement.Address)
+	id := func(node nodeOperationAnswer) string { return addressedNode(node.Address).ID }
+	repliedPost := commentUnderOnRig(t, rig, replied.Address)
+	commentUnderOnRig(t, rig, repliedPost)
+	holdingPost := commentUnderOnRig(t, rig, holding.Address)
+	held := rig.requirement("alice", holdingPost)
+	barePost := commentUnderOnRig(t, rig, bare.Address)
+	for _, post := range []string{repliedPost, holdingPost, barePost} {
+		apitest.WantStatus(t, "alice deletes a comment under a check", apitest.DispatchRequest(t, rig.handler, http.MethodDelete,
+			"/api/v1/comments/"+addressedNode(post).ID, nil, "alice"), http.StatusOK)
+	}
+	rig.write("alice withdraws her checks", "alice", nodeOp("delete", replied), nodeOp("delete", holding), nodeOp("delete", bare))
+	req := id(requirement)
+	want := []string{
+		fmt.Sprintf("requirement %s settled under comment %s", req, addressedNode(comment).ID),
+		fmt.Sprintf("check %s withdrawn under requirement %s", id(replied), req),
+		fmt.Sprintf("check %s withdrawn under requirement %s", id(holding), req),
+		fmt.Sprintf("requirement %s settled under comment %s", id(held), addressedNode(holdingPost).ID),
+	}
+	slices.Sort(want)
+	for _, login := range []string{"alice", "bob"} {
+		read, _ := plainTreeOf(t, rig.handler, rig.issue, nil, login)
+		if got := specRowsOf(read.Nodes); !slices.Equal(got, want) {
+			t.Errorf("%s's plain read lists\n  %v\nwant\n  %v", login, got, want)
+		}
+		if got, conversation := specRowsOf(read.Nodes), specRowsOf(conversationOf(t, rig.handler, rig.issue, login)); !slices.Equal(got, conversation) {
+			t.Errorf("%s's plain read lists\n  %v\nand the conversation read\n  %v", login, got, conversation)
+		}
+		for _, check := range []nodeOperationAnswer{replied, holding} {
+			if status := plainBranchStatus(t, rig, id(check), login); status != http.StatusOK {
+				t.Errorf("%s's branch read of a withdrawn check a deleted comment under it keeps answers %d, want 200", login, status)
+			}
+		}
+		if status := plainBranchStatus(t, rig, id(bare), login); status == http.StatusOK {
+			t.Errorf("%s's branch read of a withdrawn check whose deleted comment holds nothing answers 200", login)
+		}
+	}
+}

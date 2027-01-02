@@ -60,7 +60,7 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		probe []string
 	}{
 		{"the walk from each parent up to the issue", explaintest.Statement{SQL: placedOwners, Args: []any{
-			[]string{"lens", "lens"}, []string{"parent-1", "parent-2"}, source.issue, source.actor, source.viewer, []string{},
+			[]string{"lens", "lens"}, []string{"parent-1", "parent-2"}, source.issue, source.actor, source.viewer, []string{}, []string{},
 		}}, placeOfANode},
 		{"the count of each parent's children", explaintest.Statement{SQL: countTreeSource, Args: parents}, childrenOfAParent},
 		{"the read of each parent's children", explaintest.Statement{SQL: readTreeSource, Args: append(parents, MaxChildren)}, childrenOfAParent},
@@ -86,10 +86,10 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 }
 
 // TestTheTreeFindsTheRemovedPostsThatHoldSomethingFromThoseRemovedPosts reads which deleted comments
-// of an issue hold a requirement, out of twenty thousand requirements under no removed post: it
-// walks down from the two deleted comments alone, reads each table a handful of times, and finds the
-// edges under each post by an index. Production change that fails it: a read that walks up from each
-// requirement of the issue to find the posts above it.
+// of an issue hold a reply or a requirement, out of twenty thousand requirements under no removed
+// post: it walks down from the two deleted comments alone, reads each table a handful of times, and
+// finds the edges under each post by an index. Production change that fails it: a read that walks up
+// from each requirement of the issue to find the posts above it.
 func TestTheTreeFindsTheRemovedPostsThatHoldSomethingFromThoseRemovedPosts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -122,8 +122,12 @@ func TestTheTreeFindsTheRemovedPostsThatHoldSomethingFromThoseRemovedPosts(t *te
 	if err := source.loadHeld(ctx); err != nil {
 		t.Fatal(err)
 	}
+	slices.Sort(source.kept)
 	if want := []string{"00000000-0000-4000-8000-000000000003"}; !slices.Equal(source.held, want) {
 		t.Errorf("the deleted comments that hold a requirement are %v, want %v", source.held, want)
+	}
+	if want := []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000003"}; !slices.Equal(source.kept, want) {
+		t.Errorf("the deleted comments that hold something are %v, want %v", source.kept, want)
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	statement := explaintest.Statement{SQL: readHeldComments, Args: []any{source.issue, source.actor, source.viewer}}
