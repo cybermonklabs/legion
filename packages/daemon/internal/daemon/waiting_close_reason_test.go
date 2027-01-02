@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -73,7 +72,7 @@ func newWaitingClose(t *testing.T, shown, parent string, steps ...record.PlanSte
 	}
 	w.board.place(key, shown, parent, true)
 	w.board.trackStatusWrites(key, 4)
-	client := dispatch.New(w.board.url, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(w.board.url, nil)
 	w.runner = &outbox{pool: w.pool, records: w.records, dispatchProject: "LEGION", dispatch: client, requestClose: client.RequestClose,
 		closeState: client.ReadCloseState, log: quietLogger(), now: func() time.Time { return w.now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return w.now }}

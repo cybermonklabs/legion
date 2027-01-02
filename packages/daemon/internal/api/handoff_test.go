@@ -152,7 +152,7 @@ func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credenti
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
+		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
 	}
 	if adjust != nil {
@@ -505,7 +505,7 @@ func TestAnImportedReplayIsJudgedByTheRecordThatKeepsEachFact(t *testing.T) {
 func seedPositionalHandoff(t *testing.T, h *harness, worker liveClaim, role claim.Role, earlier HandoffCompleteRequest) {
 	t.Helper()
 	location := completionLocation{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	grant := credential.Grant{Issue: worker.issue, Claim: worker.token, Role: role}
+	grant := credential.Grant{Issue: worker.issue, Claim: worker.token}
 	key, place, current, err := location.positionalHandoff(t.Context(), grant, h.stored(worker.token), earlier)
 	if err != nil || !current || place == "" || key == place {
 		t.Fatalf("the earlier writer's key for %s = %q at %q, current %t (%v); want a key with returnTo or failedTasks at the claim's place",
@@ -1069,12 +1069,12 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 
 func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
 	t.Parallel()
-	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
-	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
+	keyed := credential.Grant{Issue: "LEGION-209", Claim: "legion-legion-legion-209-implementer"}
+	own := credential.Grant{Issue: "LEGION-209", Claim: "legion-legion-legion-209-tester"}
 	if completionWho(keyed) == completionWho(own) {
 		t.Fatalf("key a's agent and the tester's own claim both complete as %q, want a key each", completionWho(own))
 	}
-	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209", Role: claim.RoleTester}} {
+	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209"}} {
 		if got := completionWho(grant); got != "tester" {
 			t.Fatalf("the claim %q of the tester completes as %q, want the key it had, tester", grant.Claim, got)
 		}

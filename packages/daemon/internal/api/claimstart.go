@@ -71,7 +71,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 			case refusal != "":
 				return s.refusedAfterTheForget(w, r, m, token, forgot, refusal, func() { s.refuse(w, r, status, refusal) })
 			case waits != nil:
-				return status, s.waitNamed(r, token, waits.stays(token, c.State, forgot)), false, true
+				return status, waits.stays(token, c.State, forgot), false, true
 			}
 			return status, "", true, true
 		}
@@ -405,11 +405,6 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 	refusal string, asBefore func()) (status int, notRestarted string, started, ok bool) {
 	if forgot == "" {
 		asBefore()
-		return 0, "", false, false
-	}
-	if at, below := s.answersAsBefore(r); below {
-		asBefore()
-		s.servedAsBefore(r, at, token, servedTheRefusal)
 		return 0, "", false, false
 	}
 	state := m.View().State

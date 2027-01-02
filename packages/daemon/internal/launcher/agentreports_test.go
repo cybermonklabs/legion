@@ -437,7 +437,7 @@ func TestTheLauncherOfAPaneSendsWithTheLoginOfItsPaneBeforeTheNextRun(t *testing
 		if away {
 			return noPaneLogin()
 		}
-		return dispatch.New(board.URL, 1, dispatch.BearerTransport("pane", nil)), nil
+		return dispatch.New(board.URL, dispatch.BearerTransport("pane", nil)), nil
 	}})
 	_, command, _, _, _ := agentOrder(t)
 	command.Env = []string{"XDG_STATE_HOME=" + filepath.Join(m.cfg.StateHome, m.role)}
@@ -477,7 +477,7 @@ func TestTheNextLauncherOfAPaneSendsTheReportThatALauncherOfV49Kept(t *testing.T
 	board := newReportBoard(t)
 	board.login = func(http.ResponseWriter) { t.Error("the launcher of a pane asked for the login of a pod") }
 	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
-		return dispatch.New(board.URL, 1, dispatch.BearerTransport("pane", nil)), nil
+		return dispatch.New(board.URL, dispatch.BearerTransport("pane", nil)), nil
 	}})
 	const key = "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718"
 	saved := filepath.Join(m.cfg.StateHome, m.role, agentSavedDir)
@@ -737,7 +737,7 @@ func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T
 	t.Parallel()
 	board := newReportBoard(t)
 	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
-		return dispatch.New(board.URL, 1, dispatch.BearerTransport("pane", nil)), nil
+		return dispatch.New(board.URL, dispatch.BearerTransport("pane", nil)), nil
 	}})
 	sent := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
 	board.answersWith(func(w http.ResponseWriter, r *http.Request) {

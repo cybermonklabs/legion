@@ -21,13 +21,6 @@ type ModelCount struct {
 	Calls uint64 `json:"calls"`
 }
 
-func ModelName(provider, model string) string {
-	if provider == "" {
-		return model
-	}
-	return provider + "/" + model
-}
-
 type Totals struct {
 	Read        uint64       `json:"read"`
 	SetModel    string       `json:"setModel,omitempty"`
@@ -52,8 +45,6 @@ type ModelTotalsResult struct {
 type ModelTotalsFinal struct {
 	Totals Totals `json:"totals"`
 }
-
-const ModelTotalsExited = "the harness has exited, and its final totals follow"
 
 type LegionSetModel struct {
 	Provider string `json:"provider"`

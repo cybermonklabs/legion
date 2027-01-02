@@ -71,7 +71,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	r.openTree(numberedIssue)
 	keyAClaim := supervise.Claim{Token: keyA, Project: "legion", Tree: numberedIssue, Issue: numberedIssue,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Session: "ses-a",
-		SessionFile: "/sessions/a.jsonl", PluginContract: r.sup.deps.PluginContract, Locator: workingPane(keyA)}
+		SessionFile: "/sessions/a.jsonl", Locator: workingPane(keyA)}
 	r.admitClaims(keyAClaim)
 	r.restoreClaims()
 
@@ -171,7 +171,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	r.openTree(crossRoleIssue)
 	r.admitClaims(supervise.Claim{Token: keyA, Project: "legion", Tree: crossRoleIssue, Issue: crossRoleIssue,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Session: "ses-a",
-		SessionFile: "/sessions/a.jsonl", PluginContract: r.sup.deps.PluginContract, Locator: workingPane(keyA)})
+		SessionFile: "/sessions/a.jsonl", Locator: workingPane(keyA)})
 	r.restoreClaims()
 
 	if err := store.TransactScoped(r.ctx, r.pool, "the promotion's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -241,7 +241,7 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	r.openTree(carriedIssue)
 	r.admitClaims(supervise.Claim{Token: own, Project: "legion", Tree: carriedIssue, Issue: carriedIssue,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Session: "ses-own",
-		SessionFile: "/sessions/own.jsonl", PluginContract: r.sup.deps.PluginContract, Locator: workingPane(own)})
+		SessionFile: "/sessions/own.jsonl", Locator: workingPane(own)})
 	r.restoreClaims()
 
 	r.apply("todo", intake.DispatchIssue{Key: carriedIssue, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "carried", Rank: "C"})

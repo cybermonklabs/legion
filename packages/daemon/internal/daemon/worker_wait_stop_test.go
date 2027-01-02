@@ -174,7 +174,7 @@ func (r *stoppedWaiters) starts(worker supervise.Claim, launches int, fresh bool
 		session, file = "ses-fresh", "/sessions/fresh.jsonl"
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken,
-		SessionID: session, OmpSessionFile: file, AgentID: session, PluginContract: api.DaemonAPIVersion()}, false)
+		SessionID: session, OmpSessionFile: file, AgentID: session, PluginContract: api.DaemonAPIVersion}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("register the implementer = %d; body %s", status, body)
 	}

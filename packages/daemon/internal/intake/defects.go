@@ -43,9 +43,7 @@ const (
 )
 
 type DefectAnswer struct {
-	Defect     int64
-	State      DefectState
-	NextChange uint64
+	State DefectState
 }
 
 // DefectNotFound refuses a withdrawal of a defect the issue does not hold, and names the ID and kind

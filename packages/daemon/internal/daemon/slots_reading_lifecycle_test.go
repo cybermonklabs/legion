@@ -58,7 +58,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 		if state != supervise.StateWorking {
 			c.LastTurnEnd = r.before(90 * time.Minute)
 		}
-		c.SessionFile, c.PluginContract = "/sessions/"+string(role)+".jsonl", 24
+		c.SessionFile = "/sessions/" + string(role) + ".jsonl"
 		c.Step.TurnStartedAt = c.LastTurnStart
 		if shape != nil {
 			shape(c)
@@ -68,7 +68,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 		st: &onItsWayStore{Store: r.st}}
 	m.rt.Now = m.clock.Now
 	m.deps = supervise.Deps{Runtime: m.rt, Conns: fake.NewConns(), Store: m.st, Specs: outboxSpecs{}, Clock: m.clock,
-		Log: quietLogger(), PluginContract: 24, PluginRelaunchable: true, RefreshGate: supervise.NewRefreshGate(0),
+		Log:           quietLogger(),
 		ClaimActivity: r.st.ClaimActivity,
 		Limits:        supervise.Limits{LaunchFailures: 6, PromptFailures: 3, PromptRetires: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second,
@@ -194,33 +194,11 @@ func deathWithRefusedLaunch(state supervise.ClaimState, task bool) func(*onItsWa
 	}
 }
 
-func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
+func goneUnderReplacement(verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
 	return func(r *onItsWayRig) (string, time.Time) {
-		role, state := claim.RoleImplementer, supervise.StateWorking
-		if kind == "plugin" {
-			state = supervise.StateIdle
-		}
-		if kind == "registration" {
-			state = supervise.StateRegistered
-		}
-		h := r.machine(role, state, func(c *supervise.Claim) {
-			if kind == "plugin" {
-				c.PluginContract = 23
-			}
-		})
+		h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 		raised := h.clock.Now()
-		c := h.m.Claim()
-		switch kind {
-		case "repoint":
-			h.observe(runtime.StaleAddress, nil)
-		case "plugin":
-			h.handle(supervise.StalePlugin{Claim: c.Token, Trigger: "sweep"})
-		case "registration":
-			if err := h.m.Handle(r.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
-				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 23}); err == nil {
-				r.t.Fatal("the stale registration was not refused")
-			}
-		}
+		h.observe(runtime.StaleAddress, nil)
 		h.parked()
 		h.clock.advance(time.Minute)
 		h.observe(verdict, nil)

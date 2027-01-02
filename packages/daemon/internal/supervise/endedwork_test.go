@@ -97,42 +97,6 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 	}
 }
 
-func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		relaunch func(h *harness)
-	}{
-		{name: "the stale-plugin lane's relaunch", relaunch: func(h *harness) {
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-		}},
-		{name: "the stale registration", relaunch: func(h *harness) {
-			h.m.deps.PluginRelaunchable = true
-			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-			if err == nil {
-				h.t.Fatal("the stale registration was accepted, want it refused for the relaunch")
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateIdle)
-			h.reportActivity("subagent", "async-job")
-			h.m.deps.PluginContract = 25
-			stale, at := h.generation(), h.clock.Now()
-
-			tc.relaunch(h)
-
-			h.wantState(StateLaunching)
-			h.wantCalls("Resume", 1)
-			h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale,
-				Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
-			h.wantEndedLine(endStalePlugin)
-		})
-	}
-}
-
 func TestARelaunchRecordsADeath(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -190,22 +154,6 @@ func TestARelaunchRecordsARepoint(t *testing.T) {
 
 func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 	t.Parallel()
-	t.Run("the stale-plugin lane's refresh", func(t *testing.T) {
-		h, waiting := refreshParkedIdle(t)
-		if got := h.store.load(h.token).EndedWork; got.Cause != "" {
-			t.Fatalf("the park recorded %+v, want nothing before the turn lets the process go", got)
-		}
-		h.reportActivity("subagent")
-		parked := h.generation()
-
-		h.advance(waiting.At.Sub(h.clock.Now()))
-
-		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: waiting.At, Cause: endStalePlugin, Generation: parked,
-			Background: true, Kinds: []string{"subagent"}, Reported: true})
-		h.wantEndedLine(endStalePlugin)
-	})
-
 	t.Run("a repoint whose process began its task's turn in the wait", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateReady)
@@ -659,12 +607,11 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 		t.Fatalf("the task after the relaunch is %+v, want it sent and not yet in a turn", p)
 	}
 	h.reportActivity("async-job")
-	h.m.deps.PluginContract = 25
 	stale, at := h.generation(), h.clock.Now()
 
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	h.observe(runtime.StaleAddress)
 
-	h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale, Turn: true, TaskTurn: true,
+	h.wantEnded(EndedWork{At: at, Cause: endRepointed, Generation: stale, Turn: true, TaskTurn: true,
 		Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
 }
 
@@ -936,10 +883,6 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
 				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
 			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
-			{name: "a stale-plugin relaunch", end: func(h *harness) {
-				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
-				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			}, cause: endStalePlugin},
 			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {

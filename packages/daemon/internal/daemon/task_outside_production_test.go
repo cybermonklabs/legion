@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -128,7 +127,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 		}, ReportWriteRoute: report.DurableWriteRoute})
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
 		projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: func() time.Time { return now }}
 	if err := work.runSelectedTask(ctx, client, source, slot, first); err != nil {
@@ -162,7 +161,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 		rig.conns.Register(initial.Claim, fake.NewConn())
 		for _, ev := range []supervise.Event{
 			supervise.RequestRegister{Claim: initial.Claim, Generation: initial.ProcessGeneration, Session: session,
-				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+				SessionFile: "/sessions/" + session + ".jsonl"},
 			supervise.RequestReady{Claim: initial.Claim, Generation: initial.ProcessGeneration, Session: session},
 		} {
 			if err := m.Handle(ctx, ev); err != nil {
@@ -573,7 +572,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
 	for range 2 {
 		if err := work.applyTaskSnapshot(ctx, source, client, nil); err != nil {
@@ -1181,7 +1180,7 @@ func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T
 	t.Cleanup(server.Close)
 	newQueue := func(local *store.Store) *taskIssueQueue {
 		t.Helper()
-		client := dispatch.New(server.URL, 1, server.Client().Transport)
+		client := dispatch.New(server.URL, server.Client().Transport)
 		work := &workflowRuntime{pool: local.Pool(), bootStore: local, dispatch: client, dispatchProject: "LEGION", log: quietLogger()}
 		queue, err := newTaskIssueQueue(work, client, nil)
 		if err != nil {

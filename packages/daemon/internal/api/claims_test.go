@@ -66,61 +66,13 @@ func TestAnAgentRunRegistersItsConversationWithoutATranscript(t *testing.T) {
 	}).Handler
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1",
-		PluginContract: DaemonAPIVersion(),
+		PluginContract: DaemonAPIVersion,
 	}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("register = %d, body %s; want the conversation saved without a transcript", recorder.Code, recorder.Body)
 	}
 	if got := h.stored(token); got.Session != "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f" || got.SessionFile != "" {
 		t.Fatalf("stored session = %q, transcript = %q", got.Session, got.SessionFile)
-	}
-}
-
-func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T) {
-	t.Parallel()
-	h := newHarnessUnrelaunchable(t)
-	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
-
-	if stored := h.stored(token); stored.PluginContract != 0 {
-		t.Fatalf("an unregistered claim's pluginContract = %d, want 0", stored.PluginContract)
-	}
-
-	var registered claim.RegisterResponse
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: boot, SessionID: "ses_architect", OmpSessionFile: "/sessions/ses_architect.jsonl",
-		AgentID: "agent-ses_architect", PluginContract: 7,
-	}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("register = %d; body %s", recorder.Code, recorder.Body)
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &registered); err != nil {
-		t.Fatalf("decode the registration: %v", err)
-	}
-
-	if stored := h.stored(token); stored.PluginContract != 7 {
-		t.Fatalf("stored pluginContract = %d, want 7", stored.PluginContract)
-	}
-
-	list := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-	if list.Code != http.StatusOK {
-		t.Fatalf("list = %d; body %s", list.Code, list.Body)
-	}
-	var claims OperatorClaims
-	if err := json.Unmarshal(list.Body.Bytes(), &claims); err != nil {
-		t.Fatalf("decode the operator claims: %v", err)
-	}
-	found := false
-	for _, c := range claims.Claims {
-		if c.Token != token {
-			continue
-		}
-		found = true
-		if c.PluginContract != 7 {
-			t.Errorf("operator claim pluginContract = %d, want 7", c.PluginContract)
-		}
-	}
-	if !found {
-		t.Fatalf("the operator claim list does not carry %s", token)
 	}
 }
 

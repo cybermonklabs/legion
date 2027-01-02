@@ -129,7 +129,7 @@ func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
 	r := newAddressingRig(t)
 	r.architect(addressingRoot, supervise.StateWorking, "")
 	r.architect(addressingChild, supervise.StateWorking, "")
-	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,6 @@ func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
 			}
 			ctx := withTaskLaunch(r.ctx, taskLaunchSpec{
 				Definition: dispatch.WorkflowTask{ID: tc.task, BlockID: tc.task, Role: string(tc.role)},
-				Way:        &agentWay{program: wantProgram},
 			})
 			spec, err := s.SpawnSpec(ctx, worker)
 			if err != nil {

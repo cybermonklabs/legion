@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -44,7 +43,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": "Second issue", "labels": []string{"legion"}}, &second, asPerson)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": repo}, nil)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	db, err := pgx.Connect(ctx, board.database)
 	if err != nil {
 		t.Fatal(err)
@@ -62,11 +61,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	r.restart()
 	rt := r.rt
 	rt.Now = clock.Now
-	oldPrompts, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	commandPrompts, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +69,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 		t.Helper()
 		sup := r.w.outbox.supervisor
 		registry, runs := taskway.NewRegistry(), newTaskwayRuns()
-		pods := &launcherPods{Runtime: rt, registry: registry, image: []string{shimwire.AgentProgramClaudeCode}}
+		pods := &launcherPods{Runtime: rt, registry: registry, image: []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramOhMyPi}}
 		runs.serve(taskway.NewAgents(), registry, sup.post, st, clock.Now, quietLogger())
 		moves := func(role claim.Role) bool { return role == claim.RoleImplementer }
 		backendFor := func(role claim.Role) runtime.Backend {
@@ -83,17 +78,16 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 			}
 			return runtime.BackendOmp
 		}
-		programOf := agentPrograms(moves, backendFor)
-		r.w.agentRuns, r.w.agentProgramOf = runs, programOf
+		r.w.agentRuns = runs
 		r.w.now, r.w.limits = clock.Now, supervise.Limits{LaunchFailures: 3}
 		sup.deps.Runtime, sup.deps.Clock = pods, clock
 		sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 		sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
 		sup.deps.CheckProcessStart = r.w.checkProcessStart
-		sup.deps.AgentRun, sup.deps.TaskByCommand = runs.ordered, taskByCommand(programOf, pods, runs)
+		sup.deps.AgentRun = runs.ordered
 		sup.deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse(repo), Specs: specs{
-			stateDir: t.TempDir(), project: r.w.projectID, prompts: oldPrompts, commandPrompts: commandPrompts,
-			appOwners: noAppOwners, log: quietLogger(), agentRole: moves, agentRun: runs.ordered, runtime: pods,
+			stateDir: t.TempDir(), project: r.w.projectID, prompts: composer,
+			appOwners: noAppOwners, log: quietLogger(), runtime: pods,
 			backendFor: backendFor,
 		}}
 		return sup
@@ -185,7 +179,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 			session := "session-" + key + "-" + slot.ID
 			sup.deps.Conns.(*fake.Conns).Register(c.Token, fake.NewConn())
 			apply(m, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
-				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+				SessionFile: "/sessions/" + session + ".jsonl"})
 			apply(m, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: session})
 			byIssue[key][slot.Key] = worker{launch: launch, claim: m.Claim()}
 		}
@@ -296,7 +290,6 @@ func controllerPodRetry(t *testing.T, r *backlogReopenRig) (string, func(string,
 		}
 		req := httptest.NewRequestWithContext(r.ctx, http.MethodPost, route, bytes.NewReader(data))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(dispatch.DaemonContractHeader, strconv.Itoa(api.DaemonAPIVersion()))
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -310,7 +303,7 @@ func controllerPodRetry(t *testing.T, r *backlogReopenRig) (string, func(string,
 		}
 	}
 	var capability api.ControllerSecretResponse
-	post("/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, operator, &capability)
+	post("/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, operator, &capability)
 	var grant api.GrantResponse
 	post("/legion/v1/grants", api.GrantRequest{Secret: capability.Secret}, "", &grant)
 	return grant.GrantID, post

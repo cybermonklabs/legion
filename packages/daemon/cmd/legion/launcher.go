@@ -14,7 +14,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -71,7 +70,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
-		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
+		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's agent on the daemon's command",
 		Hidden: true,
 	}
 	clicmd.WordFirst(cmd)
@@ -107,7 +106,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
-			TestPostgresDisk: *testPostgresDisk, DispatchContract: api.DaemonAPIVersion(),
+			TestPostgresDisk: *testPostgresDisk,
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
 				WriterAudience: *sessionWriterAudience,
@@ -201,7 +200,7 @@ func paneDispatch() (*dispatch.HTTPClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
+	return dispatch.New(os.Getenv("DISPATCH_URL"), dispatch.BearerTransport(token, nil)), nil
 }
 
 func stopSignals(args []string) []os.Signal {
@@ -254,7 +253,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	preloads := flags.Bool(launcher.PreloadsFlag, false, launcher.PreloadsFlagUsage)
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
-	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
+	statusFD := flags.Int("status-fd", 0, "the descriptor to report the agent's own wait status on")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher role-init: %v\n%s\n", err, roleInitUsage)
 		return clicmd.ExitCode(launcher.RoleInitSetupFailedExit)

@@ -602,16 +602,7 @@ func TestAnExitingReplacementConnectionMarksItsOwnLaunch(t *testing.T) {
 
 func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.ModelTotalsResult, afterReply func()) (workflow.FactReads, workflow.FactPendingFinals) {
 	t.Helper()
-	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(bootToken string) (claim.Token, uint64, bool, bool, error) {
-		switch bootToken {
-		case "first-launch":
-			return totalsPlanner, 2, false, true, nil
-		case "replacement-launch":
-			return totalsPlanner, 3, false, true, nil
-		default:
-			return "", 0, false, false, nil
-		}
-	}, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,9 +698,8 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 func (walk *totalsWalk) agent(token claim.Token, state supervise.ClaimState, read func(context.Context) (runtime.LaunchTotals, error)) {
 	walk.t.Helper()
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: token, Generation: 2, State: state,
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond}}, supervise.Claim{Token: token, Generation: 2, State: state,
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	if err != nil {
 		walk.t.Fatalf("build the machine of %s: %v", token, err)

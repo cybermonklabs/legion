@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -48,16 +46,14 @@ import (
 // and registers at its own contract, and this test calls no task stop through it.
 type ownerStepsClientLive struct {
 	*tasksRig
-	reads       *dispatch.HTTPClient
-	root        string
-	bun         string
-	oldTree     string
-	oldContract int
-	home        string
-	fixture     fixturegit.Runner
-	workspaces  map[string]string
-	heads       map[string]string
-	copies      map[string]copyStorage
+	reads      *dispatch.HTTPClient
+	root       string
+	bun        string
+	home       string
+	fixture    fixturegit.Runner
+	workspaces map[string]string
+	heads      map[string]string
+	copies     map[string]copyStorage
 }
 
 type copyStorage struct {
@@ -100,12 +96,12 @@ Make the change the issue asks for.
 :::
 `
 
-// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled, hosts or
-// older (OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every
+// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled or
+// hosts (OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every
 // part. Each part boots its own daemon and Dispatch, so each fits the small test's deadline.
 const ownerStepsClientPartEnv = "OWNER_STEPS_CLIENT_PART"
 
-var ownerStepsClientParts = []string{"planned", "cancelled", "hosts", "older"}
+var ownerStepsClientParts = []string{"planned", "cancelled", "hosts"}
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
@@ -114,9 +110,9 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		t.Fatalf("%s is %q; the parts are %v", ownerStepsClientPartEnv, part, ownerStepsClientParts)
 	}
 	runs := func(name string) bool { return part == "" || part == name }
-	// Each part seeds only the issues its checks use: one each for planned, cancelled and older,
+	// Each part seeds only the issues its checks use: one each for planned and cancelled,
 	// and one for each of clientHosts.
-	counts := map[string]int{"planned": 1, "cancelled": 1, "hosts": len(clientHosts), "older": 1}
+	counts := map[string]int{"planned": 1, "cancelled": 1, "hosts": len(clientHosts)}
 	first, issues := map[string]int{}, 0
 	for _, name := range ownerStepsClientParts {
 		if runs(name) {
@@ -133,7 +129,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		keys = append(keys, issue.key)
 	}
 	l.note("Dispatch %s, project %s, issues %v for the part %q (every part when empty) of %v, hosts %v; daemon at %s (contract %d); current client of %s",
-		l.dispatch.base, l.cfg.Project, keys, part, ownerStepsClientParts, clientHosts, l.d.base, api.DaemonAPIVersion(), l.root)
+		l.dispatch.base, l.cfg.Project, keys, part, ownerStepsClientParts, clientHosts, l.d.base, api.DaemonAPIVersion, l.root)
 	if runs("planned") {
 		l.plannedChecks(key("planned", 0))
 	}
@@ -144,10 +140,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		for place, host := range clientHosts {
 			l.hostChecks(host, key("hosts", place))
 		}
-	}
-	if runs("older") {
-		l.check("older-client-tree", l.olderClient)
-		l.check("older-client-reads", func() { l.olderReads(key("older", 0)) })
 	}
 }
 
@@ -794,180 +786,6 @@ func (l *ownerStepsClientLive) reportRefusals(issue, run string) []string {
 	return kept
 }
 
-func (l *ownerStepsClientLive) olderClient() {
-	t := l.t
-	t.Helper()
-	if !api.ContractOrderStamped() {
-		t.Fatal("the older client requires the daemon's merge-order stamp")
-	}
-	const (
-		pinnedFloorEntry = 20261218082828
-		pinnedContract   = 371
-	)
-	floor, current := api.DaemonAPIFloor(), api.DaemonAPIVersion()
-	if pinnedFloor, ok := api.ContractNumber(pinnedFloorEntry); !ok || floor != pinnedFloor {
-		t.Fatalf("daemon API floor is contract %d, not the pinned floor entry %d; pin dispatch_owner_source in MODULE.bazel to the first main commit containing the new floor entry and update the fixture check", floor, pinnedFloorEntry)
-	}
-	tree := os.Getenv("LEGION_E2E_PREVIOUS_CLIENT")
-	if !filepath.IsAbs(tree) {
-		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the extracted plugin checkout")
-	}
-	printed := l.run(tree, "bash", "scripts/daemon-contract.sh")
-	contract, err := strconv.Atoi(printed)
-	if err != nil || contract != pinnedContract || contract < floor || contract >= current {
-		t.Fatalf("pinned client reported contract %q, want contract %d (the first main build at or above floor %d and below daemon contract %d); check dispatch_owner_source in MODULE.bazel", printed, pinnedContract, floor, current)
-	}
-	if _, err := os.Stat(filepath.Join(tree, "scripts/e2e/owner-steps-client.ts")); err != nil {
-		t.Fatalf("the pinned client tree %s holds no driver of its own: %v", tree, err)
-	}
-	l.oldTree, l.oldContract = tree, contract
-	l.note("pinned plugin at contract %d, daemon at %d (pod floor %d)", contract, current, floor)
-}
-
-// olderReads runs the pinned client through its own driver as the architect of an issue whose
-// claim records the pinned contract, so the daemon shapes what it serves to that contract.
-func (l *ownerStepsClientLive) olderReads(older string) {
-	t := l.t
-	t.Helper()
-	l.on(older)
-	architect := l.worker(claim.RoleArchitect)
-	l.d.stop()
-	l.exec("update claims set plugin_contract = $1 where token = $2", l.oldContract, string(architect.token))
-	rebindHeldPorts(t, &l.cfg)
-	l.boot()
-	for _, c := range l.claims {
-		c.reconnect()
-	}
-	if got := l.d.claim(architect.token).PluginContract; got != l.oldContract {
-		t.Fatalf("the older architect's claim records plugin contract %d after the restart, want %d", got, l.oldContract)
-	}
-	credential := contractEntryNumber(t, "state-read-credential")
-	bare := l.older(architect, "state", map[string]any{"issue": older, "project": l.cfg.Project, "bare": true}, nil)
-	if l.oldContract >= credential {
-		if !bare.OK {
-			t.Fatalf("the contract %d client's state read as it makes it %s, want it served: a client from contract %d on presents its claim's credential", l.oldContract, bare, credential)
-		}
-		if err := olderStateNames(bare.Answer, older, architect.session); err != nil {
-			t.Fatalf("the contract %d client's state read as it makes it: %v", l.oldContract, err)
-		}
-	} else if err := refused(bare, http.StatusForbidden, ""); err != nil {
-		t.Fatalf("the older client's state read with no credential: %v", err)
-	}
-	state := l.older(architect, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
-	if !state.OK {
-		t.Fatalf("the older client's state read of %s %s", older, state)
-	}
-	if err := olderStateNames(state.Answer, older, architect.session); err != nil {
-		t.Fatalf("the older client's state read of %s: %v", older, err)
-	}
-	// Control: the same answer with its issue taken out fails that check, so a daemon that served
-	// the read without the issue could not pass it.
-	var stripped map[string]json.RawMessage
-	if err := json.Unmarshal(state.Answer, &stripped); err != nil {
-		t.Fatalf("the older client's state answer is not an object: %v: %s", err, state.Answer)
-	}
-	delete(stripped, "issue")
-	withoutIssue, err := json.Marshal(stripped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if olderStateNames(withoutIssue, older, architect.session) == nil {
-		t.Fatalf("control: the older client's state answer with no issue %s passed the check of its issue and architect", withoutIssue)
-	}
-	planRoutes := l.oldContract >= api.OwnerPlanContract
-	for _, route := range []string{"planRegister", "taskStop"} {
-		if has := slices.Contains(state.Methods, route); has != planRoutes {
-			t.Fatalf("the contract %d client has %s: %t, want %t, since the route arrived at contract %d", l.oldContract, route, has, planRoutes, api.OwnerPlanContract)
-		}
-	}
-	// This rig names no plugin versions (runtime.kubernetes.plugins), so the daemon cannot relaunch
-	// a process onto another contract. supervise's staleRegistration then keeps the registration
-	// and logs NoPluginSourceMessage for the claim; a daemon with plugin versions answers 409
-	// "speaks daemon API contract" instead.
-	if k := l.cfg.Runtime.Kubernetes; k != nil && k.Plugins != nil {
-		t.Fatalf("the rig names plugin versions %+v; this check reads the registration of a daemon that names none", *k.Plugins)
-	}
-	before, _ := l.noPluginSourceLines(architect.token, l.oldContract)
-	registered := l.older(architect, "register", map[string]any{"bootToken": architect.bootToken, "sessionId": architect.session,
-		"ompSessionFile": "/sessions/" + architect.session + ".jsonl", "agentId": architect.session, "pluginContract": l.oldContract}, nil)
-	var answer struct {
-		Role       claim.Role `json:"role"`
-		Generation int64      `json:"generation"`
-	}
-	if !registered.OK || json.Unmarshal(registered.Answer, &answer) != nil || answer.Role != claim.RoleArchitect {
-		t.Fatalf("the contract %d client's own registration %s, want the architect's registration kept by a daemon that knows no plugin versions", l.oldContract, registered)
-	}
-	var logged, all int
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon's log of the registration on another contract", func() bool {
-		logged, all = l.noPluginSourceLines(architect.token, l.oldContract)
-		return logged > before
-	})
-	if got := l.d.claim(architect.token).PluginContract; got != l.oldContract {
-		t.Fatalf("after the contract %d registration the architect's claim records contract %d; want it kept at %d, since the daemon relaunches nothing", l.oldContract, got, l.oldContract)
-	}
-	if all != logged {
-		t.Fatalf("control: %d no-plugin-source lines in all, %d of them for %s at contract %d; want no line for another claim or contract", all, logged, architect.token, l.oldContract)
-	}
-	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s, naming issue %s and architect session %s (control: the same answer without its issue fails that check); methods %v; register() at its own contract %s, and the daemon, which names no plugin versions, logged %q for claim %s at contract %d against %d (%d lines, %d before the call; control: %d such lines in all, so none for any other claim or contract)",
-		l.oldContract, l.oldTree, bare, state, older, architect.session, state.Methods, registered, supervise.NoPluginSourceMessage, architect.token, l.oldContract, api.DaemonAPIVersion(),
-		logged, before, all)
-}
-
-// olderStateNames checks an older client's state answer, the pinned driver's {issue, held,
-// settings}: it must carry the issue it asked for, by that issue's key, with the architect's
-// session on the issue's architect claim (api.Issue.Architect, `architect` in the pinned schema;
-// the architect is not one of the issue's phase workers).
-func olderStateNames(answer json.RawMessage, issue, session string) error {
-	var read struct {
-		Issue *struct {
-			Key       string `json:"key"`
-			Architect *struct {
-				Session string `json:"session"`
-			} `json:"architect"`
-		} `json:"issue"`
-	}
-	if err := json.Unmarshal(answer, &read); err != nil {
-		return fmt.Errorf("answer %s: %w", answer, err)
-	}
-	if read.Issue == nil {
-		return fmt.Errorf("answer %s carries no issue, want %s", answer, issue)
-	}
-	if read.Issue.Key != issue {
-		return fmt.Errorf("answer names issue %q, want %s: %s", read.Issue.Key, issue, answer)
-	}
-	if read.Issue.Architect == nil || read.Issue.Architect.Session != session {
-		return fmt.Errorf("answer names architect %+v for %s, want session %s: %s", read.Issue.Architect, issue, session, answer)
-	}
-	return nil
-}
-
-// noPluginSourceLines reads one snapshot of the daemon's log and counts the lines that say the
-// daemon cannot relaunch a process onto its own contract: `mine` counts those for the claim at
-// plugin contract `contract`, and `all` counts them whatever their claim and contracts.
-func (l *ownerStepsClientLive) noPluginSourceLines(token claim.Token, contract int) (mine, all int) {
-	scanner := bufio.NewScanner(strings.NewReader(l.logs.String()))
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		var line struct {
-			Msg      string `json:"msg"`
-			Claim    string `json:"claim"`
-			Contract int    `json:"pluginContract"`
-			Daemon   int    `json:"daemonApiVersion"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &line) != nil || line.Msg != supervise.NoPluginSourceMessage {
-			continue
-		}
-		all++
-		if line.Claim == string(token) && line.Contract == contract && line.Daemon == api.DaemonAPIVersion() {
-			mine++
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		l.t.Fatalf("read the daemon's log: %v", err)
-	}
-	return mine, all
-}
-
 func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 	l.t.Helper()
 	cmd := exec.Command(name, args...)
@@ -1002,13 +820,6 @@ func (l *ownerStepsClientLive) client(c *stepClaimant, call string, args map[str
 	token, key := l.credential(session)
 	return l.drive(filepath.Join(l.root, "scripts/e2e/owner-client.ts"), l.root, c, call, args, nil,
 		"DISPATCH_STATE_DIR="+state, "DISPATCH_BROKER_TOKEN_FILE="+token, "DISPATCH_BROKER_DPOP_KEY_FILE="+key)
-}
-
-// older runs one call through the pinned client, by the driver its own tree holds.
-func (l *ownerStepsClientLive) older(c *stepClaimant, call string, args, report map[string]any) clientOutcome {
-	l.t.Helper()
-	return l.drive(filepath.Join(l.oldTree, "scripts/e2e/owner-steps-client.ts"), l.oldTree, c, call, args, report,
-		"DISPATCH_STATE_DIR="+filepath.Join(l.home, "older-dispatch-state"), "DISPATCH_TOKEN="+l.dispatch.token)
 }
 
 func (l *ownerStepsClientLive) drive(driver, tree string, c *stepClaimant, call string, args, report map[string]any, env ...string) clientOutcome {

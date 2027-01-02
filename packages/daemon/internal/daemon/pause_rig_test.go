@@ -550,7 +550,7 @@ func (r *pauseDaemonRig) running(issue string, role claim.Role, state supervise.
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
 		ServingGeneration: 1, State: state, Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl",
-		PluginContract: api.DaemonAPIVersion(), Locator: pauseRigPodLocator(token, issue),
+		Locator:       pauseRigPodLocator(token, issue),
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
@@ -558,14 +558,14 @@ func (r *pauseDaemonRig) stopped(issue string, role claim.Role) supervise.Claim 
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateQueued,
-		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
+		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl"}
 }
 
 func (r *pauseDaemonRig) unfinished(issue string, role claim.Role) supervise.Claim {
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateLaunching, Session: "ses-" + string(token),
-		SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion(),
+		SessionFile:   "/sessions/" + string(token) + ".jsonl",
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
@@ -910,7 +910,7 @@ func (r *pauseDaemonRig) controllerUpWithSecret() (*shim, string) {
 	r.awaitState(token, supervise.StateShimConnected, "the controller's shim said hello")
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("register the controller = %d; body %s", status, body)

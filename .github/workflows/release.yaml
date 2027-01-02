@@ -168,7 +168,6 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-legion.sh build "$TARGET"
 
@@ -178,7 +177,6 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
       - uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -615,12 +613,6 @@ jobs:
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\nname=%s\nlabel=%s\n' "${omp_pin##*@}" "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
           printf 'pi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" >> "$GITHUB_OUTPUT"
-      - name: Read the contract rank
-        id: contract_order
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
-          printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: &buildx_setup docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cleanup: false
@@ -643,7 +635,6 @@ jobs:
             dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
-            LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
             PI_DISPATCH_VERSION=${{ steps.image.outputs.pi_dispatch }}
@@ -732,12 +723,6 @@ jobs:
         with:
           source-directory: .release-source
           save-repository-cache: 'false'
-      - name: Read the contract rank
-        if: github.event_name == 'workflow_dispatch' && steps.dist_recipe.outputs.present == 'true'
-        id: contract_order
-        run: |
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
-          printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: *buildx_setup
         if: *has_dist_recipe
         with:
@@ -756,7 +741,6 @@ jobs:
           outputs: type=local,dest=${{ runner.temp }}/dist-input
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
-            LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
             PI_DISPATCH_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || needs.worker_image_test.outputs.pi_dispatch }}

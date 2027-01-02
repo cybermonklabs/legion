@@ -2,12 +2,15 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const nulText = "a\x00b"
@@ -93,7 +96,7 @@ func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 
 func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	t.Parallel()
-	h, _ := newStaleHarness(t)
+	h := newEveryRouteHarness(t)
 	type nulRow struct {
 		body    any
 		refusal string
@@ -228,4 +231,18 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 			t.Errorf("the row for %s names no route the server mounts", pattern)
 		}
 	}
+}
+
+func newEveryRouteHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		Log:            slog.New(slog.DiscardHandler),
+		ProjectRelease: &fakeProjectRelease{},
+	}).Handler
+	return h
 }

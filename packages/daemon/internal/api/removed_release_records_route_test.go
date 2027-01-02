@@ -25,7 +25,4 @@ func TestTheReleaseRecordsRouteAnswersRouteRemoved(t *testing.T) {
 			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/claims/release-records", tc.body, nil), http.StatusGone, "ROUTE_REMOVED", reason)
 		})
 	}
-	if _, removed := RemovedRoutes()["POST /legion/v1/claims/release-records"]; !removed {
-		t.Error("RemovedRoutes holds no POST /legion/v1/claims/release-records")
-	}
 }

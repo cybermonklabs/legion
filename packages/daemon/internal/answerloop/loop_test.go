@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
@@ -468,7 +467,7 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.Path})
 		}
 	})
-	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil))
 	r.restart()
 	personal, personalRoute := directPost("ses_tester", "ses_tester", "d-1", 501, 1, "Why plum?", nil)
 	copied, copiedRoute := directPost("ses_tester", "ses_tester", "d-2", 502, 2, "Which fruit did you test?", map[string]any{"broadcast_id": "b-1"})
@@ -1543,7 +1542,7 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = w.Write([]byte(`{"code":"BODY_TOO_LARGE","error":"the reply is over Dispatch's bound"}`))
 	})
-	r.cfg.Dispatch = dispatch.New(refusing.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+	r.cfg.Dispatch = dispatch.New(refusing.URL, dispatch.BearerTransport("dispatch-token", nil))
 	r.restart()
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
@@ -1587,7 +1586,7 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write([]byte(`{"id":"reply"}`))
 			})
-			r.cfg.Dispatch = dispatch.New(stand.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			r.cfg.Dispatch = dispatch.New(stand.URL, dispatch.BearerTransport("dispatch-token", nil))
 			r.restart()
 			r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 			r.drain()
@@ -1648,7 +1647,7 @@ func TestAnAnswerToAMessageAtAnEndedAddressIsPostedOnItsComment(t *testing.T) {
 			})
 			var logs bytes.Buffer
 			r.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-			r.cfg.Dispatch = dispatch.New(stand.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			r.cfg.Dispatch = dispatch.New(stand.URL, dispatch.BearerTransport("dispatch-token", nil))
 			r.restart()
 			r.receive(tc.asked)
 			r.drain()
@@ -1891,7 +1890,7 @@ func TestTheDirectReplyRoutesRefusalsAreReadAsTheSpecSays(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write([]byte(`{"id":"reply"}`))
 			})
-			r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil))
 			r.restart()
 			r.receive(a.handoff)
 			r.drain()

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -242,7 +241,7 @@ func (r *podUpdateRig) secondIssue(issue, pod string) claim.Token {
 	token := mustClaimToken(r.t, issue, claim.RoleImplementer)
 	c := supervise.Claim{
 		Token: token, Project: podUpdateProject, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
+		Generation: 1, State: supervise.StateReady,
 		Session: "ses_" + issue, SessionFile: "/sessions/" + issue + ".jsonl",
 		Locator: podUpdateLocator(token, issue, pod),
 	}

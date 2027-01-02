@@ -72,7 +72,7 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 	spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-tester", ResumeSessionFile: saved[0], Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(dir, "role.md")}}}
 	host := Host{StateDir: dir}
 	promptFile := writeLaunchPrompt(t, spec, host)
-	inner, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, host, promptFile)
+	inner, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp), omp).Launch(spec, host, promptFile)
 	if want := []string{"-e", runtime.SessionExclusiveVariable + "=1"}; err != nil || !slices.Equal(pairs, want) {
 		t.Fatalf("Launch = %q, %v; want the resumed pane's one pair %q", pairs, err, want)
 	}
@@ -150,7 +150,7 @@ func TestAPaneNamingItsRolesModelRunsThatModel(t *testing.T) {
 	} {
 		spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-checker", Model: tc.model,
 			Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(dir, "role.md")}}}
-		inner, _, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, host, writeLaunchPrompt(t, spec, host))
+		inner, _, err := NewOmpLauncher(nil, shellprefix.Word(omp), omp).Launch(spec, host, writeLaunchPrompt(t, spec, host))
 		if err != nil {
 			t.Fatal(err)
 		}

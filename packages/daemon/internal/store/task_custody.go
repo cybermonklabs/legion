@@ -742,23 +742,6 @@ func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
 	return err
 }
 
-func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {
-	return ReadOnly(ctx, pool, "read the task delivery’s custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var held bool
-		err := tx.QueryRow(ctx, `select exists (
-			select 1 from task_agent_launches l join task_issue_custody t on t.team_run = l.team_run
-			join claims c on c.token = l.claim_token and c.issue = t.issue
-			where l.issue = $1 and l.task_key = $2 and l.attempt::text = $3 and l.launch = $4
-			and l.claim_token = $5 and c.generation = $6 and l.process_generation = $6
-			and l.session = $7 and c.session = $7 and l.session <> ''
-			and t.team_run::text = $8 and l.binding_id::text = $9 and l.ended_at is null
-			and c.locator = l.process_locator and c.state in ('ready','idle','working')
-			and c.process_ended_generation is distinct from c.generation
-		)`, launch.Issue, launch.Task, launch.Attempt, launch.Launch, token, generation, session, proof.TeamRun, proof.BindingID).Scan(&held)
-		return held, err
-	})
-}
-
 func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null

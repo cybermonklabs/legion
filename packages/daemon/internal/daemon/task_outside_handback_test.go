@@ -283,7 +283,7 @@ func TestAnUnstartedOutsideTaskIsGivenBackWithoutAStop(t *testing.T) {
 			}
 			server := httptest.NewServer(d)
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			client := dispatch.New(server.URL, server.Client().Transport)
 			work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
 			release := handbackRelease(take)
 			for pass := range 2 {
@@ -322,7 +322,7 @@ func TestATaskItsPlanCancelsAsTheHandBackArrivesIsNeitherClosedNorAskedAgain(t *
 		race: func(d *handbackDispatch) { d.cancelled, d.race = true, nil }}
 	server := httptest.NewServer(d)
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	var logged bytes.Buffer
 	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	for pass := range 2 {
@@ -376,7 +376,7 @@ func TestARefusedHandbackClosesTheTaskAsOneStop(t *testing.T) {
 			tc.setup(d)
 			server := httptest.NewServer(d)
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			client := dispatch.New(server.URL, server.Client().Transport)
 			var logged bytes.Buffer
 			work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(&logged, nil))}
 			release := handbackRelease(take)

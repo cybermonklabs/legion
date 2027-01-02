@@ -15,7 +15,7 @@ import (
 
 func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	t.Parallel()
-	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()}
+	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester), retired)
 	rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
 	rig.answerRound(podUpdateDrift, landedRoles...)

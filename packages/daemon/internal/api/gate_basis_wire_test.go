@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
@@ -52,79 +51,6 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 			got := GatedStepViewsOf(config.DesignGateRootIssues.Steps(), map[record.DesignStep]record.DesignGate{record.DesignStepSpec: tc.gate})
 			if want := []GatedStepView{tc.want}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("gatedSteps = %+v (basis %+v), want %+v (basis %+v)", got, got[0].Basis, want, want[0].Basis)
-			}
-		})
-	}
-}
-
-func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *testing.T) {
-	t.Parallel()
-	state := carriedState(t)
-	onBasis := map[string]GatedStepStatus{"LEGION-207": GatedStepOpenOnBasis, "LEGION-214": GatedStepPendingOnBasis}
-	const operator = "192.0.2.1:41000"
-
-	for _, tc := range []struct {
-		name   string
-		remote string
-		claims []supervise.Claim
-		stated int
-	}{
-		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion()), stated: entryNumber(gateBasisContract) - 1},
-		{name: "a caller stating shapedAnswersContract", remote: operator, claims: podClaims(DaemonAPIVersion()), stated: shapedAnswersContract},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			behind := issueViews(t, stateStating(t, stateServer(t, state, tc.claims), tc.remote, tc.stated))
-			for key, view := range behind {
-				if runs, carried := view["treeRuns"]; carried {
-					t.Errorf("%s is served treeRuns = %v below %d; its plugin's reader does not name the key", key, runs, entryNumber(gateBasisContract))
-				}
-				steps, carried := view["gatedSteps"]
-				if _, basis := onBasis[key]; basis && carried {
-					t.Errorf("%s is served gatedSteps %v below %d; no word that reader knows is true of a step on a basis", key, steps, entryNumber(gateBasisContract))
-				} else if want := state.Issues[key].GatedSteps; !basis && (len(want) > 0) != carried {
-					t.Errorf("%s is served gatedSteps = %v below %d, want them as the record says: %+v", key, carried, entryNumber(gateBasisContract), want)
-				}
-			}
-			for _, key := range []string{"pullRequest", "check"} {
-				if value := behind["LEGION-207"][key]; value == nil {
-					t.Errorf("LEGION-207 is served no %s below %d, want every key of it beside the basis", key, entryNumber(gateBasisContract))
-				}
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name   string
-		remote string
-		claims []supervise.Claim
-		stated int
-	}{
-		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor), stated: entryNumber(gateBasisContract)},
-		{name: "a pod whose claims record the contract", remote: statePodAddr + ":41000", claims: podClaims(entryNumber(gateBasisContract))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			at := issueViews(t, stateStating(t, stateServer(t, state, tc.claims), tc.remote, tc.stated))
-			for key, issue := range state.Issues {
-				view := at[key]
-				runs, carried := view["treeRuns"]
-				switch {
-				case issue.TreeRuns == nil && carried:
-					t.Errorf("%s, no root, is served treeRuns = %v", key, runs)
-				case issue.TreeRuns != nil && runs != *issue.TreeRuns:
-					t.Errorf("%s is served treeRuns = %v at %d, want %v", key, runs, entryNumber(gateBasisContract), *issue.TreeRuns)
-				}
-				status, basis := onBasis[key]
-				if !basis {
-					continue
-				}
-				steps, _ := view["gatedSteps"].([]any)
-				if len(steps) != 1 {
-					t.Fatalf("%s is served gatedSteps %v at %d, want its one step", key, view["gatedSteps"], entryNumber(gateBasisContract))
-				}
-				step := steps[0].(map[string]any)
-				if step["status"] != string(status) || step["basis"] == nil {
-					t.Errorf("%s is served the step %v at %d, want %s with its basis", key, step, entryNumber(gateBasisContract), status)
-				}
 			}
 		})
 	}

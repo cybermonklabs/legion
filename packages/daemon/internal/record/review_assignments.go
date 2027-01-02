@@ -89,22 +89,3 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 	assigned.Generation, assigned.TreeGeneration, assigned.AssignedAt = uint64(generation), uint64(treeGeneration), assigned.AssignedAt.UTC()
 	return &assigned, nil
 }
-
-func ActiveReviewAssignment(ctx context.Context, records Store, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
-	own, err := records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	assigned, err := records.ReviewAssignmentOf(ctx, tx, issue)
-	if err != nil || assigned == nil {
-		return nil, err
-	}
-	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
-	}
-	if assigned.OwnPullRequest != ownNumber {
-		return nil, nil
-	}
-	return assigned, nil
-}

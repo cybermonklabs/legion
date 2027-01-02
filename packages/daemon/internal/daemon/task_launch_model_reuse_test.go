@@ -236,7 +236,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			fresh := fake.NewConn()
 			r.conns.Register(worker, fresh)
 			if err := prior.Handle(ctx, supervise.RequestRegister{Claim: worker, Generation: bound.ProcessGeneration, Session: freshSession,
-				SessionFile: "/sessions/fresh.jsonl", PluginContract: r.sup.deps.PluginContract}); err != nil {
+				SessionFile: "/sessions/fresh.jsonl"}); err != nil {
 				t.Fatalf("register the replacement: %v", err)
 			}
 			if err := prior.Handle(ctx, supervise.RequestReady{Claim: worker, Generation: bound.ProcessGeneration, Session: freshSession}); err != nil {
@@ -833,7 +833,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	generation, hash := m.Claim().Generation, sha256.Sum256([]byte(secret))
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: worker, Generation: generation, Session: session, SessionFile: "/sessions/keyed.jsonl",
-			CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()},
+			CapabilityHash: hash[:]},
 		supervise.RequestReady{Claim: worker, Generation: generation, Session: session},
 		supervise.StreamAnswered{Claim: worker, Generation: generation, Model: model},
 	} {

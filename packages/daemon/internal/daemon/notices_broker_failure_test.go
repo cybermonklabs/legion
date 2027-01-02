@@ -171,7 +171,7 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 			listener := newNoticeTap(t)
 			pod := podIdentity(t, broker.url)
 			credentials, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), workerEnvoyBearer, "",
-				contractDeclarationEvery, getenvOf(pod), quietLogger())
+				getenvOf(pod), quietLogger())
 			if err != nil {
 				t.Fatalf("settleCredentials: %v", err)
 			}

@@ -9,24 +9,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-func agentModelPlugin(t *testing.T, dir string) string {
-	t.Helper()
-	return testPlugin(t, dir, map[string]string{
-		filepath.Join("dist", "skills", "legion-worker", "SKILL.md"): "---\nname: legion-worker\ndescription: test\n---\n" +
+func agentModelFiles() map[string]string {
+	return map[string]string{
+		filepath.Join("skills", "legion-worker", "SKILL.md"): "---\nname: legion-worker\ndescription: test\n---\n" +
 			"Run `task(agent=\"oracle\")`, then `task(agent=\"reviewer\")`, then `task(agent=\"plain\")`.\n",
 		filepath.Join("agents", "oracle.md"):   "---\nname: oracle\ndescription: test\nmodel: \"@oracle\"\n---\nConsult.\n",
 		filepath.Join("agents", "reviewer.md"): "---\nname: reviewer\ndescription: test\nmodel: [\"@review\"]\n---\nReview.\n",
 		filepath.Join("agents", "plain.md"):    "---\nname: plain\ndescription: test\n---\nHelp.\n",
-	})
+	}
 }
 
 func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
@@ -39,25 +36,21 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		"    models:\n      - id: m3\n        name: M3\n" +
 		"  slowkey:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: \"!sleep 3; echo k\"\n" +
 		"    models:\n      - id: m4\n        name: M4\n"
-	const dispatched = "(dispatched by dist/skills/legion-worker/SKILL.md)"
-	packedRelease(t, "pi-legion")
-	packedRelease(t, "pi-envoy")
+	const dispatched = "(dispatched by tester/omp/skills/legion-worker/SKILL.md)"
 	for _, testCase := range []struct {
-		name         string
-		roles        string
-		config       string
-		env          map[string]string
-		pane         bool
-		skip         bool
-		shipped      bool
-		missingSkill string
-		want         []string
+		name   string
+		roles  string
+		config string
+		env    map[string]string
+		pane   bool
+		skip   bool
+		want   []string
 	}{
 		{name: "every agent's role configured", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n"},
 		{name: "a role not configured", roles: "  default: fake/m1\n  review: fake/m1\n",
 			want: []string{"task agent oracle " + dispatched, "@oracle", "role oracle is not configured"}},
 		{name: "a role not configured, in a pane", roles: "  default: fake/m1\n  review: fake/m1\n", pane: true,
-			want: []string{"in a pane of", "task agent oracle " + dispatched, "role oracle is not configured"}},
+			want: []string{"in a pane of OMP profile legion", "task agent oracle (dispatched by roles/tester.md)", "role oracle is not configured"}},
 		{name: "a key that fails while the parent's works", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: badkey/m3\n",
 			want: []string{"task agent oracle " + dispatched, "badkey/m3 has no working credentials, so Oh My Pi runs it on the parent's model fake/m1"}},
 		{name: "every role on a key that fails", roles: "  default: badkey/m3\n  review: badkey/m3\n  oracle: badkey/m3\n",
@@ -73,15 +66,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 			config: "task:\n  agentModelOverrides:\n    oracle: fake/m1\n"},
 		{name: "an agent that declares no model, with no default role", roles: "  review: fake/m1\n  oracle: fake/m1\n"},
 		{name: "a key command slower than the shutdown handler's 2 s", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: slowkey/m4\n"},
-		{name: "the shipped prompts on the packed releases, on a route that gives deep a model",
-			roles:   "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
-			shipped: true},
-		{name: "the shipped prompts, on a release that ships one community skill less",
-			roles:        "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
-			shipped:      true,
-			missingSkill: filepath.Join("node_modules", "superpowers", "skills", "brainstorming"),
-			want: []string{"could not resolve skills for the load probe", `superpowers skill "brainstorming" is not at`,
-				"the role skill table names it, and this plugin must ship it"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -95,39 +79,21 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var root, envoyRoot string
-			references, contract := promptrefs.New(), 3
-			if testCase.shipped {
-				root, envoyRoot = packedPlugin(t, "pi-legion"), packedPlugin(t, "pi-envoy")
-				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion()
-				if testCase.missingSkill != "" {
-					skill := filepath.Join(root, testCase.missingSkill)
-					if _, err := os.Stat(filepath.Join(skill, "SKILL.md")); err != nil {
-						t.Fatalf("the packed release ships no %s to take out: %v", testCase.missingSkill, err)
-					}
-					if err := os.RemoveAll(skill); err != nil {
-						t.Fatalf("take %s out of the packed release: %v", skill, err)
-					}
-				}
-			} else {
-				root, envoyRoot = agentModelPlugin(t, dir), testEnvoyPlugin(t, dir, nil)
-			}
 			env := map[string]string{"HOME": home, "TMPDIR": dir, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
 			for name, value := range testCase.env {
 				env[name] = value
 			}
 			log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 			var err error
+			references := promptrefs.New()
 			if testCase.pane {
-				var environ []string
-				for name, value := range env {
-					environ = append(environ, name+"="+value)
-				}
-				installPlugins(t, omp, environ, envoyRoot, root)
-				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
-					contract: contract, roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
+				writeTree(t, agent, agentModelFiles())
+				references.Text("roles/tester.md", []byte("Consult `task(agent=\"oracle\")`.\n"))
+				err = ompGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+					roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
 			} else {
-				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: contract, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
+				references.Text("roles/tester.md", []byte("Follow skill://legion-worker.\n"))
+				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Env: env, WorkDir: dir, RoleFiles: roleFilesAt(t, dir, "tester", agentModelFiles()),
 					SkipAgentModels: testCase.skip, RoleReferences: references, Log: log, probeTempDir: dir})
 			}
 
@@ -166,7 +132,7 @@ func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, envoyRoot := agentModelPlugin(t, dir), testEnvoyPlugin(t, dir, nil)
+	staged := roleFilesAt(t, dir, "tester", agentModelFiles())
 	references := func(prompt string) promptrefs.Names {
 		names := promptrefs.New()
 		names.Text("roles/planner.md", []byte(prompt))
@@ -176,11 +142,11 @@ func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 	daemonReferences := references("Consult `task(agent=\"oracle\")`, then `task(agent=\"daemon-only\")`.\n")
 	env := map[string]string{"HOME": home, "TMPDIR": dir, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
 	probe := func(references promptrefs.Names) error {
-		return ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
+		return ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Env: env, WorkDir: dir, RoleFiles: staged,
 			RoleReferences: references, Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), probeTempDir: dir})
 	}
 	if err := probe(imageReferences); err != nil {
-		t.Fatalf("ProbeImage on the image's own roles = %v, want a pass: they name only agents the plugin ships", err)
+		t.Fatalf("ProbeImage on the image's own roles = %v, want a pass: they name only agents the role files hold", err)
 	}
 	err := probe(daemonReferences)
 	if err == nil || !strings.Contains(err.Error(), "task agent daemon-only (dispatched by roles/planner.md)") {

@@ -179,10 +179,8 @@ type Options struct {
 	ProvidersSecrets                         []string
 	NATSUser                                 string
 	SessionStore                             ompsessions.Store
-	CaptureSessionEvidence                   bool
 	Agent                                    []string
 	Setup                                    []string
-	Plugins                                  *runtime.PluginInstall
 	TestPostgres                             bool
 	TestPostgresDisk                         *resource.Quantity
 	MemoryGuard                              *shimwire.LauncherMemoryGuard
@@ -202,7 +200,6 @@ type Options struct {
 	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	Conns                                    runtime.Conns
 	LaunchersClosed                          <-chan struct{}
 	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache

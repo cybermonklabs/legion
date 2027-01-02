@@ -27,7 +27,6 @@ const (
 	DriftGhNarrowedOwner        DriftKind = "gh_narrowed_owner"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
-	DriftMergedHeads            DriftKind = "merged_heads"
 )
 
 type DriftDeclaration struct {
@@ -38,9 +37,8 @@ type DriftDeclaration struct {
 }
 
 var driftDeclarations = []DriftDeclaration{
-	{Kind: DriftImage, Drains: true, Reason: "A pod is built whole from one image, and its launcher, shim, workspace-init, " +
-		"gh wrapper and Oh My Pi run that image's release for the pod's life. The stale-plugin lane " +
-		"moves an Oh My Pi claim onto the daemon's plugins in the same pod, and a release whose daemon " +
+	{Kind: DriftImage, Drains: true, Reason: "A pod is built whole from one image, and its launcher, workspace-init, " +
+		"gh wrapper and Oh My Pi run that image's release for the pod's life. A release whose daemon " +
 		"can no longer serve an older pod's processes raises the floor (DriftFloor) instead."},
 	{Kind: DriftResources, Drains: true, Reason: "The reservation bounds the pod's CPU and memory and nothing a role reads: " +
 		"the roles keep the bound they started under, and the memory guard holds them to it."},
@@ -73,7 +71,7 @@ var driftDeclarations = []DriftDeclaration{
 		"role is stopped for them, and a role started in the kept pod is told only the overlays the " +
 		"pod can be shown to hold, so it starts without the rest and can still push and answer."},
 	{Kind: DriftEnrollment, Reason: "The secrets broker's enrollment is the token a role's agent-secrets " +
-		"calls carry, and the shim refuses to start a role without its token file."},
+		"calls carry, and the launcher refuses to start a role without its token file."},
 	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while a role " +
 		"launched into it would hold no required credential without one. That identity is required " +
 		"for Dispatch without a transition token and for the Envoy listener without a bearer. " +
@@ -96,19 +94,14 @@ var driftDeclarations = []DriftDeclaration{
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
 	{Kind: DriftGhNarrowedOwner, Reason: "A role's GitHub App reaches an owner its slot cannot mount: " +
-		"the slot was built under narrowed credentials or with a different App. The slot's mounted files " +
+		"the slot was built with a different App. The slot's mounted files " +
 		"are fixed for the life of the pod, so the role cannot use that owner's credentials until the pod is replaced."},
-	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
+	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
-	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
-		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
-		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
-		"does not hold, a commit no role's push can land. Only a pod made on the current image reads " +
-		"the heads."},
 }
 
 func DriftDeclarations() []DriftDeclaration {

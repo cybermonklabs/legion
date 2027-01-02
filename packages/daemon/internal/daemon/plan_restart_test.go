@@ -286,7 +286,7 @@ func (r *ownerStepsRig) restartChild(title string) string {
 
 func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
 	r.t.Helper()
-	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
+	client := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil))
 	var newest int64
 	for _, event := range issueFactsOf(loggedEventsAfter(r.t, client, key, 0)) {
 		newest = max(newest, event.Seq)

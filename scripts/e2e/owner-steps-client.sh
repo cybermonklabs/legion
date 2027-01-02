@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Each part boots its own daemon and Dispatch and makes one group of TestOwnerStepsClientLive's
 # checks (OWNER_STEPS_CLIENT_PART), so each fits the small test's deadline.
-parts=(planned cancelled hosts older)
+parts=(planned cancelled hosts)
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
@@ -37,12 +37,4 @@ export LEGION_E2E_REPO_ROOT="$root"
 export OWNER_STEPS_CLIENT_PART=$part
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-if [[ -z $part || $part == older ]]; then
-  previous=$(mktemp -d "${TEST_TMPDIR:?}/previous.XXXXXXXX")
-  archive=$(runfile "${LEGION_E2E_PREVIOUS_ARCHIVE:?}")
-  install=$(runfile "${LEGION_E2E_PREVIOUS_INSTALL:?}")
-  tar -xf "$archive" -C "$previous"
-  tar -xf "$install" -C "$previous"
-  export LEGION_E2E_PREVIOUS_CLIENT=$previous
-fi
 live_daemon_proof "owner steps client${part:+ ($part)}" "owner-steps-client${part:+-$part}" TestOwnerStepsClientLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}"

@@ -76,7 +76,7 @@ func issueKeyServed(t *testing.T, body []byte, name string) map[string]json.RawM
 func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 	t.Parallel()
 	state := waitingLineState()
-	body := stateFrom(t, state, "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, state, "10.1.24.9:4100", podClaims())
 	line, served := state.Admission.Waiting, waitingLinesServed(t, body)
 
 	if blocked := state.Admission.Blocked; len(blocked) != 1 || blocked[0].Issue != "LEGION-30" ||

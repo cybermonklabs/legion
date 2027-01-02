@@ -118,7 +118,7 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, life: ctx, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode, log: quietLogger(), now: time.Now}
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, log: quietLogger(), now: time.Now}
 	passes := make(chan error, 8)
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		err := w.launchSelectedTask(ctx, snapshot, snapshot.Tasks[0])

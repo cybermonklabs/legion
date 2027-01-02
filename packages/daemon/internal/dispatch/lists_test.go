@@ -68,7 +68,7 @@ func TestAWholeListThatMovesBetweenItsPagesMissesNoRow(t *testing.T) {
 				writeJSON(t, w, dispatchtest.Page(r.URL.Query(), held))
 			}))
 			defer server.Close()
-			read, err := wholeList(context.Background(), New(server.URL, dispatchtest.Contract, nil), "/api/v2/rows", func(row string) string { return row })
+			read, err := wholeList(context.Background(), New(server.URL, nil), "/api/v2/rows", func(row string) string { return row })
 			if requests != tc.requests {
 				t.Errorf("the client sent %d requests, want %d", requests, tc.requests)
 			}
@@ -122,7 +122,7 @@ func TestIssuePullRequestsReadsOneRevisionOfTheList(t *testing.T) {
 					"revision": revision})
 			}))
 			defer server.Close()
-			read, err := New(server.URL, dispatchtest.Contract, nil).IssuePullRequests(context.Background(), "ACME-1")
+			read, err := New(server.URL, nil).IssuePullRequests(context.Background(), "ACME-1")
 			if requests != tc.requests {
 				t.Errorf("the client sent %d requests, want %d", requests, tc.requests)
 			}

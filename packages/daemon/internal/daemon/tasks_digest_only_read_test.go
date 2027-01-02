@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -131,7 +130,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			}))
 			t.Cleanup(dispatchServer.Close)
 			runtime := func() *workflowRuntime {
-				return &workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), nil), engine: new(workflow.Engine)}
+				return &workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(dispatchServer.URL, nil), engine: new(workflow.Engine)}
 			}
 			if err := runtime().prepareTaskWorkflow(ctx, ancestryImportIssue); err == nil ||
 				err.Error() != "prepare retained task d of "+ancestryImportIssue+": stale_inputs" || requests.Load() != 0 {

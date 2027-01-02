@@ -20,7 +20,6 @@ type Notice struct {
 	Kind             NoticeKind          `json:"kind"`
 	Role             claim.Role          `json:"role,omitempty"`
 	TreeGeneration   uint64              `json:"treeGeneration,omitempty"`
-	Claim            claim.Token         `json:"claim,omitempty"`
 	Phase            phase.Phase         `json:"phase,omitempty"`
 	Summary          string              `json:"summary,omitempty"`
 	Verdict          string              `json:"verdict,omitempty"`
@@ -57,7 +56,6 @@ type Notice struct {
 	Update           *UpdateStalled      `json:"update,omitempty"`
 	Volume           *VolumeNearFull     `json:"volume,omitempty"`
 	OwnerStep        *NoticeStep         `json:"ownerStep,omitempty"`
-	HeldSince        *time.Time          `json:"heldSince,omitempty"`
 	TaskFinished     *NoticeTaskFinished `json:"taskFinished,omitempty"`
 }
 
@@ -129,13 +127,7 @@ type StoredNotice struct {
 }
 
 func (n Notice) validateObligation() error {
-	if err := n.Obligation.validate(); err != nil {
-		return err
-	}
-	if n.Claim != "" && n.Kind != RefreshHeldNotice {
-		return fmt.Errorf("a %s notice names a claim; only a held refresh notice does", n.Kind)
-	}
-	return nil
+	return n.Obligation.validate()
 }
 
 type NoticeStep supervise.OwnerStepRun

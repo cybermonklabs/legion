@@ -155,7 +155,7 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		}
 		return token, 1, false, true, nil
 	}
-	listener, err := stream.Listen(ctx, "tcp://"+cfg.Bind+":0", resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
+	listener, err := stream.Listen(ctx, "tcp://"+cfg.Bind+":0", stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
 	if err != nil {
 		t.Fatalf("the worker stream: %v", err)
 	}

@@ -93,8 +93,6 @@ func (f *Feed) Read(_ context.Context, key string, id int64) (json.RawMessage, b
 	return event, ok, nil
 }
 
-const Contract = 1
-
 func VersionBlocksFixture(t testing.TB, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))

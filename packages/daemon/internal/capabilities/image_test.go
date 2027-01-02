@@ -86,7 +86,6 @@ func (s stubs) image(extra ...string) Image {
 		Launch:        shellprefix.Literal(s.omp),
 		Env:           append([]string{"PATH=" + s.bin, "HOME=" + s.home, "OMP_PROFILE=legion"}, extra...),
 		WorkDir:       s.t.TempDir(),
-		ClaudeRoot:    s.claude,
 		ClaudeCodePin: s.pin,
 	}
 }

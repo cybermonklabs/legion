@@ -755,7 +755,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 	var registration claim.RegisterResponse
 	if err := daemon("/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: setup.Boot, SessionID: setup.Session, AgentID: setup.Session, OmpSessionFile: setup.SessionFile,
-		PluginContract: api.DaemonAPIVersion(),
+		PluginContract: api.DaemonAPIVersion,
 	}, &registration, http.StatusOK); err != nil {
 		return err
 	}

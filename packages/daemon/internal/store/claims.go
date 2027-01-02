@@ -53,7 +53,7 @@ const claimColumnsTail = `, c.session,
 	c.handshake_confirmed_at, c.serving_check_look, c.serving_check_opened_at, c.serving_retro_run,
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation,
 	coalesce(c.agent_secrets_registered_incarnation, ''),
-	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
+	c.agent_resume_generation,
 	coalesce(c.review_launch_head, ''), coalesce(c.review_launch_generation, 0), c.delivered_rows,
 	c.last_turn_start, c.last_turn_end, c.message_mark_at, coalesce(c.sign_off_mark_row, 0), c.sign_off_mark_at,
 	coalesce(c.sign_off_mark_entry, 0),
@@ -80,7 +80,7 @@ const claimColumnsTail = `, c.session,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
+	c.answered_model, c.start_obligation, d.shim_record, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
 const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
@@ -478,13 +478,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	}
 	var over bool
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
-		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
+		select $1::text, $6::bigint, nullif($85::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, operator_tree,
 		session, session_file, locator, state, failure, launch_failures, deaths, prompt_failures, prompt_retires,
 		boot_token_hash, capability_hash, uncertain_streak, last_start_row,
 		serving_generation, given_entry, served_entry, agent_secrets_enrollment, agent_secrets_enrollment_incarnation,
 		agent_secrets_registered_incarnation,
-		plugin_contract, plugin_relaunch_for, agent_resume_generation, delivered_rows,
+		agent_resume_generation, delivered_rows,
 		last_turn_start, last_turn_end,
 		last_death_cause, last_start_failure, last_ready, turn_outcomes, abandoned_session,
 		update_round, update_reasons, update_opened_at, update_tasked_at, update_signalled_at,
@@ -502,11 +502,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
 		exhausted_at, architect_exit_streak, architect_exit_step, end_cause)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
-		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
-		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
-		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($87::text, ''), $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51,
+		$52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73::jsonb, $74, $75,
+		case when $11 = any($76::text[]) then now() end,
+		$77, $78, $79, $80, $81, $82, $83, $84, $88, $89::jsonb, $90::jsonb, $91::jsonb, $92, $93, $94, $95, nullif($96::text, '')::uuid, $97, $99, $100, $101, $102::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -545,17 +544,15 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
 		-- two of them, and nothing once it is ready, in a turn or stopped (this function's doc).
-		starting_since = case when excluded.state <> all($78::text[]) then null
-			when claims.state = any($78::text[]) then claims.starting_since else now() end,
+		starting_since = case when excluded.state <> all($76::text[]) then null
+			when claims.state = any($76::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,
 		agent_secrets_enrollment = excluded.agent_secrets_enrollment,
 		agent_secrets_enrollment_incarnation = excluded.agent_secrets_enrollment_incarnation,
 		agent_secrets_registered_incarnation = excluded.agent_secrets_registered_incarnation,
-		plugin_contract = excluded.plugin_contract,
-		plugin_relaunch_for = excluded.plugin_relaunch_for,
-		agent_resume_generation = excluded.agent_resume_generation,
+						agent_resume_generation = excluded.agent_resume_generation,
 		review_launch_head = excluded.review_launch_head,
 		review_launch_generation = excluded.review_launch_generation,
 		delivered_rows = (select coalesce(array_agg(distinct delivered order by delivered), '{}'::bigint[])
@@ -564,8 +561,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		message_mark_at = case when excluded.state = 'queued' and claims.state <> 'queued' then null else claims.message_mark_at end,
 		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
 		-- (markClaimSignOffTx). The time ends where the machine ended the mark of the row the store
-		-- still holds ($88): never a newer mark it has not read.
-		sign_off_mark_at = case when claims.sign_off_mark_row = nullif($88::bigint, 0) then null else claims.sign_off_mark_at end,
+		-- still holds ($86): never a newer mark it has not read.
+		sign_off_mark_at = case when claims.sign_off_mark_row = nullif($86::bigint, 0) then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -625,7 +622,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		start_owed_generation = excluded.start_owed_generation,
 		native_task_start_binding = excluded.native_task_start_binding,
 		-- The release mark stays set while pacing holds a replacement launch.
-		boot_relaunch_owed = not $100::boolean and excluded.generation = claims.generation and not claims.over
+		boot_relaunch_owed = not $98::boolean and excluded.generation = claims.generation and not claims.over
 			and excluded.state in ('queued', 'launching') and excluded.locator is null
 			and not ((claims.stopped_start_row <> 0 or excluded.stopped_start_row <> 0)
 				and excluded.last_start_row <= greatest(claims.stopped_start_row, excluded.stopped_start_row, 0))
@@ -679,7 +676,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
 		enrollmentID, enrollmentIncarnation,
-		c.PluginContract, c.PluginRelaunchFor, int64(c.AgentResumeGeneration), delivered,
+		int64(c.AgentResumeGeneration), delivered,
 		instant(c.LastTurnStart), instant(c.LastTurnEnd),
 		c.LastDeathCause, c.LastStartFailure, instant(c.LastReady), outcomes, abandoned,
 		c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt, c.UpdateSignalledAt,
@@ -756,8 +753,6 @@ func claimInt4Columns(c supervise.Claim) []int4Column {
 		{"prompt_failures", c.Budgets.PromptFailures},
 		{"prompt_retires", c.Budgets.PromptRetires},
 		{"uncertain_streak", c.UncertainStreak},
-		{"plugin_contract", c.PluginContract},
-		{"plugin_relaunch_for", c.PluginRelaunchFor},
 		{"provider_error_run", c.ProviderErrorRun},
 		{"serving_check_look", c.ServingCheckLook.Look},
 	}
@@ -1399,10 +1394,6 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
-	floor, err := pluginContractFloorColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
 	ownerStep, err := supervise.OwnerStepColumn(d)
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
@@ -1440,11 +1431,11 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason,
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, owner_step, prompt_reason,
 		answered_failures, task_launch)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45::jsonb, $46)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43, $44::jsonb, $45)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1462,7 +1453,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record, plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
+		shim_record = excluded.shim_record, owner_step = excluded.owner_step,
 		prompt_reason = excluded.prompt_reason,
 		answered_failures = case
 			when pending_task_deliveries.answered_failures->>'delivery' = excluded.delivery_id
@@ -1476,7 +1467,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, answered, taskLaunch,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, ownerStep, d.Reason, answered, taskLaunch,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1689,7 +1680,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startGeneration                                      int64
 		startPlanTask                                        string
 		startObligation                                      []byte
-		pluginContractFloor                                  []byte
 		answeredFailures                                     []byte
 		ownerStep                                            []byte
 		taskLaunch                                           *storedTaskLaunch
@@ -1717,7 +1707,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &c.PodSessionRegistered,
-		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
+		&agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
 		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &c.ProjectReleaseStopped, &sessionRun,
@@ -1737,7 +1727,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord,
 		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
 		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1874,10 +1864,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
-		floor, err := pluginContractFloorOf(pluginContractFloor, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
 		step, err := supervise.OwnerStepOf(ownerStep, *deliveryID)
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
@@ -1898,7 +1884,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PhaseAssignmentEntry:    assignmentEntry,
 			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
 			ShimRecord:              shim,
-			MinPluginContract:       floor,
 			OwnerStep:               step,
 			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
 			RetroRun:                supervise.RetroRun(orZeroInt(deliveryRetroRun)),
@@ -2011,39 +1996,6 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 		return nil, nil
 	}
 	return []byte(stored.Wait), nil
-}
-
-type storedPluginContractFloor struct {
-	Delivery string `json:"delivery"`
-	Minimum  int    `json:"minimum"`
-}
-
-func pluginContractFloorColumn(d supervise.Delivery) ([]byte, error) {
-	switch {
-	case d.MinPluginContract == 0:
-		return nil, nil
-	case d.MinPluginContract < 0:
-		return nil, fmt.Errorf("negative plugin contract floor %d", d.MinPluginContract)
-	default:
-		return json.Marshal(storedPluginContractFloor{Delivery: d.ID, Minimum: d.MinPluginContract})
-	}
-}
-
-func pluginContractFloorOf(column []byte, delivery string) (int, error) {
-	if len(column) == 0 {
-		return 0, nil
-	}
-	var stored storedPluginContractFloor
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return 0, fmt.Errorf("decode the delivery's plugin contract floor: %w", err)
-	}
-	if stored.Delivery != delivery {
-		return 0, nil
-	}
-	if stored.Minimum <= 0 {
-		return 0, fmt.Errorf("invalid floor %d for delivery %s", stored.Minimum, delivery)
-	}
-	return stored.Minimum, nil
 }
 
 type storedAnsweredFailures struct {

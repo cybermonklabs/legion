@@ -767,7 +767,6 @@ func (f *branchFixture) cuttingFetches(cuts int) (run func(args ...string) (stri
 func (f *branchFixture) moveStart(mergedHead string, clock *testClock, logged *[]string) WorkingCopyStart {
 	return WorkingCopyStart{
 		Branch: nextBranch, Base: "main", MergedHead: mergedHead,
-		AuthorizedRepository: ghrepo.MustParse("acme/widgets"), AuthorizedOrigin: f.remote,
 		Clock: clock, Log: func(line string) { *logged = append(*logged, line) }, Deadline: clock.Now().Add(time.Minute),
 	}
 }

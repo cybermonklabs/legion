@@ -80,7 +80,7 @@ func readDeliveredSnapshotOf(t *testing.T, st *store.Store, records record.Store
 		_ = json.NewEncoder(w).Encode(snapshot)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
 		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {

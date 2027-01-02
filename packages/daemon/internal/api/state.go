@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,37 +26,31 @@ import (
 const Unrecorded = stateevent.Unrecorded
 
 type State struct {
-	Daemon               DaemonInfo              `json:"daemon"`
-	Contract             *ContractView           `json:"contract,omitempty"`
-	Admission            Admission               `json:"admission"`
-	Issues               map[string]Issue        `json:"issues"`
-	PendingStatusWrites  []PendingStatusWrite    `json:"pendingStatusWrites"`
-	HeldOutboxRows       []HeldOutboxRow         `json:"heldOutboxRows"`
-	WakesWaiting         []WakeWaiting           `json:"wakesWaiting"`
-	ClaimsToRefresh      int                     `json:"claimsToRefresh"`
-	Paused               *PausedView             `json:"paused,omitempty"`
-	LastPause            *PauseView              `json:"lastPause,omitempty"`
-	ControllerLocator    *ControllerLocator      `json:"controllerLocator,omitempty"`
-	AgentSecretsLogin    *AgentSecretsLoginView  `json:"agentSecretsLogin,omitempty"`
-	DispatchCredential   *DispatchCredentialView `json:"dispatchCredential,omitempty"`
-	Capabilities         []CapabilityState       `json:"capabilities"`
-	Repositories         RepositoriesView        `json:"repositories"`
-	Settings             Settings                `json:"settings"`
-	Consumers            []ConsumerLagView       `json:"consumers"`
-	LowestPluginContract *int                    `json:"lowestPluginContract,omitempty"`
-	IntakeGiveUps        IntakeGiveUpsView       `json:"intakeGiveUps"`
-	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
-	KeptVolumes          *KeptVolumesView        `json:"keptVolumes,omitempty"`
-	intakeGiveUpsHidden  bool
+	Daemon              DaemonInfo              `json:"daemon"`
+	Admission           Admission               `json:"admission"`
+	Issues              map[string]Issue        `json:"issues"`
+	PendingStatusWrites []PendingStatusWrite    `json:"pendingStatusWrites"`
+	HeldOutboxRows      []HeldOutboxRow         `json:"heldOutboxRows"`
+	WakesWaiting        []WakeWaiting           `json:"wakesWaiting"`
+	Paused              *PausedView             `json:"paused,omitempty"`
+	LastPause           *PauseView              `json:"lastPause,omitempty"`
+	ControllerLocator   *ControllerLocator      `json:"controllerLocator,omitempty"`
+	AgentSecretsLogin   *AgentSecretsLoginView  `json:"agentSecretsLogin,omitempty"`
+	DispatchCredential  *DispatchCredentialView `json:"dispatchCredential,omitempty"`
+	Capabilities        []CapabilityState       `json:"capabilities"`
+	Repositories        RepositoriesView        `json:"repositories"`
+	Settings            Settings                `json:"settings"`
+	Consumers           []ConsumerLagView       `json:"consumers"`
+	IntakeGiveUps       IntakeGiveUpsView       `json:"intakeGiveUps"`
+	ProjectRelease      *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	KeptVolumes         *KeptVolumesView        `json:"keptVolumes,omitempty"`
 }
-
-const ClaimsToRefreshField = "claimsToRefresh"
 
 // KeptVolumesView is the project's issue Sandboxes that own a kept volume claim, read from the
 // daemon's Sandbox store, against runtime.kubernetes.sandbox.microvm.keep_volume_limit (Limit
 // absent: no limit), and how many times this daemon process refused a kept volume because the
 // count was at the limit: a new issue Sandbox made with a pod-owned disk, or a wait of a launch
-// under codex_issues.
+// that needs one.
 type KeptVolumesView struct {
 	Claims   int   `json:"claims"`
 	Limit    *int  `json:"limit,omitempty"`
@@ -131,7 +124,6 @@ type RepositoriesView struct {
 	Live              []LiveRepositoryView `json:"live"`
 	WithoutWebhookApp []WebhookAppGapView  `json:"withoutWebhookApp"`
 	Caches            []CacheView          `json:"caches"`
-	narrowed          bool
 }
 
 type LiveRepositoryView struct {
@@ -181,9 +173,6 @@ type CacheView struct {
 }
 
 func (r RepositoriesView) MarshalJSON() ([]byte, error) {
-	if r.narrowed {
-		return json.Marshal(r.at152())
-	}
 	type wire RepositoriesView
 	out := wire(r)
 	if out.Live == nil {
@@ -198,63 +187,9 @@ func (r RepositoriesView) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-type repositoriesAt152 struct {
-	Owners            []string                 `json:"owners"`
-	Mapped            []servedRepositoryAt152  `json:"mapped"`
-	Refused           []refusedRepositoryAt152 `json:"refused"`
-	WithoutWebhookApp []WebhookAppGapView      `json:"withoutWebhookApp"`
-	Caches            []CacheView              `json:"caches"`
-}
-
-type servedRepositoryAt152 struct {
-	Repo    string                `json:"repo"`
-	Default bool                  `json:"default"`
-	Apps    *AppInstallationsView `json:"apps,omitempty"`
-	Cache   *CacheView            `json:"cache,omitempty"`
-}
-
-type refusedRepositoryAt152 struct {
-	Repo   string                `json:"repo"`
-	Reason string                `json:"reason"`
-	Apps   *AppInstallationsView `json:"apps,omitempty"`
-}
-
 type WebhookAppGapView struct {
 	Repo   string `json:"repo"`
 	Reason string `json:"reason"`
-}
-
-const notAnsweredAt152 = "GitHub has not answered for it yet"
-
-func (r RepositoriesView) at152() repositoriesAt152 {
-	block := repositoriesAt152{
-		Owners: []string{}, Mapped: []servedRepositoryAt152{}, Refused: []refusedRepositoryAt152{},
-		WithoutWebhookApp: r.WithoutWebhookApp, Caches: r.Caches,
-	}
-	if block.WithoutWebhookApp == nil {
-		block.WithoutWebhookApp = []WebhookAppGapView{}
-	}
-	if block.Caches == nil {
-		block.Caches = []CacheView{}
-	}
-	for _, repo := range r.Live {
-		apps := repo.Apps
-		if repo.Apps != nil && repo.Apps.Implement && repo.Apps.Review {
-			served := repo.servedName()
-			owner, _, _ := strings.Cut(served, "/")
-			block.Owners = append(block.Owners, strings.ToLower(owner))
-			block.Mapped = append(block.Mapped, servedRepositoryAt152{Repo: served, Apps: apps, Cache: repo.Cache})
-			continue
-		}
-		reason := cmp.Or(repo.ReadError, repo.NotInstalled(), notAnsweredAt152)
-		block.Refused = append(block.Refused, refusedRepositoryAt152{Repo: repo.Repo, Reason: reason, Apps: apps})
-	}
-	slices.Sort(block.Owners)
-	block.Owners = slices.Compact(block.Owners)
-	slices.SortStableFunc(block.Mapped, func(a, b servedRepositoryAt152) int {
-		return cmp.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo))
-	})
-	return block
 }
 
 type CapabilityState struct {
@@ -322,13 +257,7 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if !s.intakeGiveUpsHidden {
-		return json.Marshal(out)
-	}
-	return json.Marshal(struct {
-		wire
-		IntakeGiveUps *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
-	}{wire: out})
+	return json.Marshal(out)
 }
 
 type DaemonInfo struct {
@@ -340,11 +269,6 @@ type DaemonInfo struct {
 	StateSeq      *int64    `json:"stateSeq,omitempty"`
 	StateID       string    `json:"stateId,omitempty"`
 	StateRun      string    `json:"stateRun,omitempty"`
-}
-
-type ContractView struct {
-	Daemon int `json:"daemon"`
-	Caller int `json:"caller"`
 }
 
 type FlowAdmission struct {
@@ -426,8 +350,6 @@ type Issue struct {
 	PriorityFrom          string                         `json:"priorityFrom,omitempty"`
 	Workers               map[claim.Role]PhaseView       `json:"workers"`
 	Claims                map[claim.Token]IssueClaimView `json:"claims,omitempty"`
-	PullRequest           *PullRequestView               `json:"pullRequest,omitempty"`
-	PullRequests          []SetPullRequestView           `json:"pullRequests,omitempty"`
 	DesignGate            *GateView                      `json:"designGate,omitempty"`
 	GatedSteps            []GatedStepView                `json:"gatedSteps,omitempty"`
 	Slot                  *SlotView                      `json:"slot,omitempty"`
@@ -436,7 +358,6 @@ type Issue struct {
 	WaitingOn             *WaitingOnView                 `json:"waitingOn,omitempty"`
 	Check                 *CheckView                     `json:"check,omitempty"`
 	ProductionChecks      []CheckView                    `json:"productionChecks,omitempty"`
-	MergeWait             *MergeWaitView                 `json:"mergeWait,omitempty"`
 	MemoryGroup           string                         `json:"memoryGroup,omitempty"`
 	MemoryDrawMode        string                         `json:"memoryDrawMode,omitempty"`
 	MemoryDrawnAt         *time.Time                     `json:"memoryDrawnAt,omitempty"`
@@ -449,26 +370,20 @@ type Issue struct {
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
 	PodHold               *PodHoldView                   `json:"podHold,omitempty"`
-	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
 	Goal                  *GoalView                      `json:"goal,omitempty"`
-	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
 	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
 	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
 	CompletionRetroReport *bool                          `json:"completionRetroReport,omitempty"`
 	Waits                 []*WaitView                    `json:"waits,omitempty"`
-	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
-	startWaitsHidden      bool
-	Tasks                 []TaskView `json:"tasks,omitempty"`
-	Plan                  *PlanView  `json:"plan,omitempty"`
+	Tasks                 []TaskView                     `json:"tasks,omitempty"`
+	Plan                  *PlanView                      `json:"plan,omitempty"`
 	// NoPlanSelected is set by the goal view alone, on an issue imported into Dispatch's task
 	// workflow for which Dispatch selects no plan: the issue has no plan and no task, and no default
 	// task runs for it (readNativeGoalPlans).
 	NoPlanSelected bool `json:"noPlanSelected,omitempty"`
 
-	branchRefusedForCaller bool
-	pullRequestsForCaller  bool
-	taskWorkflowImported   bool
+	taskWorkflowImported bool
 }
 
 // MarkTaskWorkflowImported records that the daemon imported the issue into Dispatch's task workflow,
@@ -486,29 +401,27 @@ type PlanView struct {
 }
 
 type TaskView struct {
-	ID             string           `json:"id"`
-	State          string           `json:"state"`
-	Needs          []string         `json:"needs"`
-	Kind           string           `json:"kind,omitempty"`
-	Phase          string           `json:"phase,omitempty"`
-	Branch         string           `json:"branch,omitempty"`
-	Position       int              `json:"position,omitempty"`
-	Role           string           `json:"role,omitempty"`
-	Agent          string           `json:"agent,omitempty"`
-	Claim          claim.Token      `json:"claim,omitempty"`
-	WorkerState    string           `json:"workerState,omitempty"`
-	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
-	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
-	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
-	GivenEntry     int64            `json:"givenEntry,omitempty"`
-	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
-	HoldReason     string           `json:"holdReason,omitempty"`
-	StoppedReason  string           `json:"stoppedReason,omitempty"`
-	Wait           string           `json:"wait,omitempty"`
-	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
-	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
-	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
-	Counts         TaskCountsView   `json:"counts"`
+	ID             string         `json:"id"`
+	State          string         `json:"state"`
+	Needs          []string       `json:"needs"`
+	Kind           string         `json:"kind,omitempty"`
+	Phase          string         `json:"phase,omitempty"`
+	Branch         string         `json:"branch,omitempty"`
+	Position       int            `json:"position,omitempty"`
+	Role           string         `json:"role,omitempty"`
+	Agent          string         `json:"agent,omitempty"`
+	Claim          claim.Token    `json:"claim,omitempty"`
+	WorkerState    string         `json:"workerState,omitempty"`
+	WorkerInTurn   *bool          `json:"workerInTurn,omitempty"`
+	LastMovedAt    *time.Time     `json:"lastMovedAt,omitempty"`
+	PhaseEntry     int64          `json:"phaseEntry,omitempty"`
+	GivenEntry     int64          `json:"givenEntry,omitempty"`
+	PhaseEntryRole claim.Role     `json:"phaseEntryRole,omitempty"`
+	HoldReason     string         `json:"holdReason,omitempty"`
+	StoppedReason  string         `json:"stoppedReason,omitempty"`
+	Wait           string         `json:"wait,omitempty"`
+	WaitsFor       *AgentStepView `json:"waitsFor,omitempty"`
+	Counts         TaskCountsView `json:"counts"`
 }
 
 type AgentStepView struct {
@@ -518,27 +431,7 @@ type AgentStepView struct {
 }
 
 type TaskCountsView struct {
-	Pass        int `json:"pass"`
-	roundsShown bool
-}
-
-func (c TaskCountsView) MarshalJSON() ([]byte, error) {
-	type wire TaskCountsView
-	if !c.roundsShown {
-		return json.Marshal(wire(c))
-	}
-	return json.Marshal(struct {
-		wire
-		Rounds int `json:"rounds"`
-	}{wire: wire(c), Rounds: roundsStandIn})
-}
-
-type BranchRefusedView struct {
-	Row    int64     `json:"row"`
-	Write  string    `json:"write"`
-	Kind   string    `json:"kind"`
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
+	Pass int `json:"pass"`
 }
 
 type PodHoldView struct {
@@ -565,25 +458,6 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 type GoalView struct {
 	OpenedAt    time.Time `json:"openedAt"`
 	NextCheckAt time.Time `json:"nextCheckAt"`
-}
-
-type CloseWaitView struct {
-	Since            *time.Time                 `json:"since,omitempty"`
-	Beneath          []CloseWaitIssueView       `json:"beneath,omitempty"`
-	OpenChildren     []CloseWaitIssueView       `json:"openChildren,omitempty"`
-	PullRequests     []CloseWaitPullRequestView `json:"pullRequests,omitempty"`
-	InFlight         []CloseWaitHeadView        `json:"inFlight,omitempty"`
-	Checks           []CloseWaitCheckView       `json:"checks,omitempty"`
-	Production       *CloseWaitProductionView   `json:"production,omitempty"`
-	ProductionChecks []CloseWaitProductionView  `json:"productionChecks,omitempty"`
-	Defects          []CloseWaitDefectView      `json:"defects,omitempty"`
-	NextChanges      int                        `json:"nextChanges"`
-	Unapproved       *CloseWaitUnapprovedView   `json:"unapproved,omitempty"`
-	Unread           *CloseWaitUnreadView       `json:"unread,omitempty"`
-}
-
-type closeWaitInFlight struct {
-	InFlight []CloseWaitHeadView `json:"inFlight"`
 }
 
 type CloseWaitIssueView struct {
@@ -698,39 +572,16 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	if out.Workers == nil {
 		out.Workers = map[claim.Role]PhaseView{}
 	}
-	if i.startWaitsHidden {
-		out.StartWaitsForPod = nil
-	}
-	if !i.branchRefusedForCaller {
-		out.BranchRefused = nil
-	}
-	if !i.pullRequestsForCaller {
-		out.PullRequest, out.PullRequests, out.MergeWait, out.CloseWait, out.SubmittedReviews = nil, nil, nil, nil, nil
-		if len(out.Tasks) > 0 {
-			out.Tasks = slices.Clone(out.Tasks)
-			for place := range out.Tasks {
-				out.Tasks[place].PullRequest, out.Tasks[place].MergeWait = nil, nil
-			}
-		}
-		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
-			return json.Marshal(struct {
-				wire
-				CloseWait closeWaitInFlight `json:"closeWait"`
-			}{wire: out, CloseWait: closeWaitInFlight{InFlight: i.CloseWait.InFlight}})
-		}
-	}
 	return json.Marshal(out)
 }
 
 type ClaimView struct {
-	Session              string `json:"session"`
-	State                string `json:"state"`
-	InTurn               *bool  `json:"inTurn,omitempty"`
-	stored               supervise.ClaimState
+	Session              string                 `json:"session"`
+	State                string                 `json:"state"`
+	InTurn               *bool                  `json:"inTurn,omitempty"`
 	Locator              *runtime.Locator       `json:"locator,omitempty"`
 	Capabilities         *CapabilityReportView  `json:"capabilities,omitempty"`
 	ServingGeneration    uint64                 `json:"servingGeneration,omitempty"`
-	PluginContract       int                    `json:"pluginContract"`
 	UpdateRound          string                 `json:"updateRound,omitempty"`
 	UpdateHead           string                 `json:"updateHead,omitempty"`
 	UpdateReasons        string                 `json:"updateReasons,omitempty"`
@@ -798,10 +649,8 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		Session:            c.Session,
 		State:              string(ClaimWordOf(c.State)),
 		InTurn:             new(InTurn(c.State)),
-		stored:             c.State,
 		Locator:            c.Locator,
 		ServingGeneration:  c.ServingGeneration,
-		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
 		UpdateHead:         c.UpdateHead,
 		UpdateReasons:      c.UpdateReasons,
@@ -1008,40 +857,11 @@ type PhaseView struct {
 	HandoffRecord *HandoffRecordView `json:"handoffRecord,omitempty"`
 	Pass          int                `json:"pass"`
 	BackwardMoves map[string]int     `json:"backwardMoves,omitempty"`
-	roundsShown   bool
-}
-
-func (p PhaseView) MarshalJSON() ([]byte, error) {
-	type wire PhaseView
-	var rounds *int
-	if p.roundsShown {
-		standIn := roundsStandIn
-		rounds = &standIn
-	}
-	return json.Marshal(struct {
-		wire
-		Rounds *int `json:"rounds,omitempty"`
-	}{wire: wire(p), Rounds: rounds})
 }
 
 type HandoffRecordView struct {
 	ID      string `json:"id"`
 	Version int    `json:"version"`
-}
-
-type PullRequestView struct {
-	Repo           string `json:"repo"`
-	Number         int    `json:"number"`
-	Head           string `json:"head"`
-	State          string `json:"state"`
-	MergeState     string `json:"mergeState,omitempty"`
-	ReviewDecision string `json:"reviewDecision,omitempty"`
-}
-
-type SetPullRequestView struct {
-	PullRequestView
-	Task   string `json:"task,omitempty"`
-	Linked bool   `json:"linked"`
 }
 
 type GateView struct {
@@ -1142,20 +962,6 @@ type WaitingLineView struct {
 	Priority   *PriorityView `json:"priority,omitempty"`
 	Reason     string        `json:"reason,omitempty"`
 	WaitingOn  string        `json:"waitingOn,omitempty"`
-
-	LegacyRootRank string `json:"-"`
-	showRootRank   bool
-}
-
-func (v WaitingLineView) MarshalJSON() ([]byte, error) {
-	type wire WaitingLineView
-	if !v.showRootRank {
-		return json.Marshal(wire(v))
-	}
-	return json.Marshal(struct {
-		wire
-		RootRank string `json:"rootRank,omitempty"`
-	}{wire(v), v.LegacyRootRank})
 }
 
 type WhyView struct {
@@ -1188,16 +994,6 @@ type CheckWakeView struct {
 	Kind   string    `json:"kind"`
 	Detail string    `json:"detail"`
 	At     time.Time `json:"at"`
-}
-
-type MergeWaitView struct {
-	WaitsOn       string     `json:"waitsOn"`
-	MergeState    string     `json:"mergeState,omitempty"`
-	StateReadAt   *time.Time `json:"stateReadAt,omitempty"`
-	HeadUpdatedAt *time.Time `json:"headUpdatedAt,omitempty"`
-	CheckRuns     int        `json:"checkRuns"`
-	ToldHead      string     `json:"toldHead,omitempty"`
-	ToldState     string     `json:"toldState,omitempty"`
 }
 
 type PendingStatusWrite struct {

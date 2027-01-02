@@ -9,8 +9,8 @@ import (
 
 func TestThePodUpdateChecksRecordReadsBelowTheFloorAlone(t *testing.T) {
 	t.Parallel()
-	if belowTheFloor >= api.DaemonAPIFirstFloor {
-		t.Fatalf("the checks write contract %d, want one below the first floor %d", belowTheFloor, api.DaemonAPIFirstFloor)
+	if belowTheFloor >= api.DaemonAPIFloor {
+		t.Fatalf("the checks write contract %d, want one below the floor %d", belowTheFloor, api.DaemonAPIFloor)
 	}
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))

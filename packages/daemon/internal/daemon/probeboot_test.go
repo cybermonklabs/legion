@@ -248,7 +248,7 @@ func TestBootProbeVerdictOnlyReplacesTheMatchingRecentProbe(t *testing.T) {
 	key := bootProbeIdentity{
 		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
 		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
-		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
+		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion",
 	}
 	passed := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}
 	liveFailure := errors.New("the live probe refused the worker")

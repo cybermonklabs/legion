@@ -13,7 +13,7 @@
 //  2. tells the driver's control endpoint (--control) its pid, its parent's pid, which is the
 //     shim's, its session and whether it resumed;
 //  3. registers with POST /legion/v1/claims/register on this daemon's contract
-//     (api.DaemonAPIVersion()), with the boot token LEGION_BOOT_TOKEN_FILE names, which it never
+//     (api.DaemonAPIVersion), with the boot token LEGION_BOOT_TOKEN_FILE names, which it never
 //     prints;
 //  4. tells the idle rig's own service (--rig, POST /agent/registered) the claim and the session
 //     file, which writes the file's omp_session_files row, so the pod's launcher finds the session
@@ -223,7 +223,7 @@ func (a *agent) register(s session) (claim.RegisterResponse, error) {
 		return claim.RegisterResponse{}, fmt.Errorf("read the boot token LEGION_BOOT_TOKEN_FILE names (%s): %w", path, err)
 	}
 	request := claim.RegisterRequest{BootToken: strings.TrimSpace(string(token)), SessionID: s.id, OmpSessionFile: s.file,
-		AgentID: "silent-worker-agent", PluginContract: api.DaemonAPIVersion()}
+		AgentID: "silent-worker-agent", PluginContract: api.DaemonAPIVersion}
 	var registered claim.RegisterResponse
 	for attempt := 1; ; attempt++ {
 		err := a.post(a.daemon+"/legion/v1/claims/register", request, &registered)

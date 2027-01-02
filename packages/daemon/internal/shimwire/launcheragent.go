@@ -156,7 +156,7 @@ type LauncherOverdueCall struct {
 
 // LauncherUnsaved is the `unsaved` member of a LauncherAgent.
 //
-// For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect
+// The issue's architect
 // hears when its conversation stays unsaved. When each pass of one minute left new lines of the
 // conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first
 // failure and the error of the last one. The daemon then queues one `message-refused` notice for the
@@ -439,13 +439,7 @@ func (f LauncherStart) validateAgent() error {
 	}
 	switch order := f.Agent; {
 	case order == nil:
-		return nil
-	case f.ResumeFile != "":
-		return malformed("comes with a resumeFile")
-	case f.ResumeSession != "":
-		return malformed("comes with a resumeSession")
-	case f.AgentExecutable != "":
-		return malformed("comes with an agentExecutable")
+		return malformed("is missing: the launcher starts an agent only by an order")
 	case order.Program == "":
 		return malformed("carries no program")
 	case order.Role == "":

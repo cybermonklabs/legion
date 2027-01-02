@@ -11,8 +11,7 @@ import (
 )
 
 const (
-	issuePodDeletePath          = "/legion/v1/issues/pod-delete"
-	AnswerPodDelete    AnswerID = "pod-delete"
+	issuePodDeletePath = "/legion/v1/issues/pod-delete"
 )
 
 // PodDeleteRequest names the issue whose pod the controller asks the daemon to end, and why.
@@ -33,7 +32,7 @@ type PodDeleteResponse struct {
 
 func (s *server) deleteIssuePod(w http.ResponseWriter, r *http.Request) {
 	var req PodDeleteRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
 		return
 	}
@@ -90,5 +89,5 @@ func (s *server) deleteIssuePod(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: "+callerName(supervise.AskedByController)+" deleted an issue's pod",
 		"issue", req.Issue, "pod", pod, "reason", req.Reason, "triesGoOn", answer.TriesGoOn, "paused", answer.Paused)
-	s.writeAnswer(w, r, AnswerPodDelete, http.StatusOK, answer)
+	writeAnswer(w, http.StatusOK, answer)
 }

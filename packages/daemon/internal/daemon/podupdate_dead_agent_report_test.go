@@ -327,7 +327,7 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 	firstEnds()
 	pod := testwait.Receive(t, "the pod of the issue", ready)
 
-	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil },
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0",
 		stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +339,7 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 		Roles: slices.Sorted(maps.Keys(pod.keys))}
 	if dispatchURL != "" {
 		cfg.PaneDispatch = func() (*dispatch.HTTPClient, error) {
-			return dispatch.New(dispatchURL, cfg.DispatchContract, dispatch.BearerTransport("report-test", nil)), nil
+			return dispatch.New(dispatchURL, dispatch.BearerTransport("report-test", nil)), nil
 		}
 	}
 	login, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

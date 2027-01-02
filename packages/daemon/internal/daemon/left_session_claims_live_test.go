@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,10 +29,6 @@ import (
 const leftClaimsWait = 2 * time.Minute
 
 const leftClaimsReader = "ses-left-claims-reader"
-
-const leftClaimsContractHeader = "Legion-Plugin-Contract"
-
-const leftClaimsEntrySlug = "claim-left"
 
 var leftClaimsPerson = scratchActor{Kind: "user", ID: "smoke"}
 
@@ -163,7 +158,7 @@ func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 	released := r.releasedByTheDaemon("released", root.Key, s3)
 	r.note("read back: %s's %s", root.Key, describeClaimEvent(released))
 	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
-	if left, read, answered := r.claimLeftServed(root.Key, 0); !answered || left != nil {
+	if left, read, answered := r.claimLeftServed(root.Key); !answered || left != nil {
 		r.fails("no-claim-left", "GET /legion/v1/issues/%s/record answered %s after the release took the claim, want a record naming no claimLeft", root.Key, read)
 	}
 	r.note("read back: GET /legion/v1/issues/%s/record names no claimLeft", root.Key)
@@ -192,7 +187,7 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	var left map[string]any
 	var read string
 	r.within("claim-left", "GET /legion/v1/issues/"+root.Key+"/record to name claimLeft", func() (string, bool) {
-		left, read, _ = r.claimLeftServed(root.Key, 0)
+		left, read, _ = r.claimLeftServed(root.Key)
 		return read, left != nil
 	})
 	after := time.Now()
@@ -225,21 +220,10 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	r.note("read back: for %s Dispatch still shows the claim of %s, its events hold no issue.released, and dispatch read --issue %s prints %q",
 		liveSettle, holder, root.Key, line)
 
-	entry, found := claimLeftEntry()
-	if !found {
-		r.fails("served-at-the-entry", "this build registers no contract entry %s; it registers %+v", leftClaimsEntrySlug, api.NumberedEntries())
+	if left, read, answered := r.claimLeftServed(root.Key); !answered || left == nil {
+		r.fails("claim-left-served", "GET /legion/v1/issues/%s/record answered %s, want claimLeft served", root.Key, read)
 	}
-	if left, read, answered := r.claimLeftServed(root.Key, entry.Number); !answered || left == nil {
-		r.fails("served-at-the-entry", "GET /legion/v1/issues/%s/record stating contract %d, the %s entry's own, answered %s, want claimLeft served",
-			root.Key, entry.Number, entry.Slug, read)
-	}
-	below := entry.Number - 1
-	if left, read, answered := r.claimLeftServed(root.Key, below); !answered || left != nil {
-		r.fails("none-below-the-entry", "GET /legion/v1/issues/%s/record stating contract %d, just below the %s entry's %d, answered %s, want a record naming no claimLeft",
-			root.Key, below, entry.Slug, entry.Number, read)
-	}
-	r.note("read back: stating %s %d, the number this build gives entry %d %s (api.NumberedEntries, as `legion version --contracts` prints it), the record names claimLeft; stating %d it names none",
-		leftClaimsContractHeader, entry.Number, entry.ID, entry.Slug, below)
+	r.note("read back: the record of %s names claimLeft", root.Key)
 }
 
 func leftClaimsSession(root, name string) string {
@@ -270,7 +254,7 @@ func (r *leftSessionClaimsLive) bringUp(launch runtime.SpawnSpec, session string
 	t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s as session %s = %d; body %s", launch.Claim, session, status, body)
@@ -499,7 +483,7 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 	return &read.Claim.Actor
 }
 
-func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
+func (r *leftSessionClaimsLive) claimLeftServed(key string) (map[string]any, string, bool) {
 	t := r.t
 	t.Helper()
 	replies, cancel := replyContext(t)
@@ -509,9 +493,6 @@ func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[s
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	if contract > 0 {
-		request.Header.Set(leftClaimsContractHeader, strconv.Itoa(contract))
-	}
 	response, err := r.d.client.Do(request)
 	if err != nil {
 		t.Fatalf("GET the record of %s: %v", key, err)
@@ -534,13 +515,4 @@ func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[s
 		return nil, fmt.Sprintf("200, claimLeft %s, which is no object", served), true
 	}
 	return left, fmt.Sprintf("200, claimLeft %s", served), true
-}
-
-func claimLeftEntry() (api.NumberedEntry, bool) {
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == leftClaimsEntrySlug {
-			return entry, true
-		}
-	}
-	return api.NumberedEntry{}, false
 }

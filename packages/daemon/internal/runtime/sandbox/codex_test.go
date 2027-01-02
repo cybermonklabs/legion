@@ -620,7 +620,6 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 	variants := []runtime.Variant{alphaArms()[0], {Experiment: "guidance", Name: "on"}}
 	cfg := config.Config{
 		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendOmp},
-		CodexIssues:    []string{testTree},
 	}
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(opts *Options) {

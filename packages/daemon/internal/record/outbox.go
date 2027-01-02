@@ -218,7 +218,6 @@ var validNoticeKinds = []NoticeKind{
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	RefreshHeldNotice,
 	"task-stopped", TaskFinishedNotice, "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
@@ -229,7 +228,6 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
 }
 
-const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 const ProductionVerificationEndedNotice NoticeKind = "production-verification-ended"
 

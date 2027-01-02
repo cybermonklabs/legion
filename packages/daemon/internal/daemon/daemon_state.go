@@ -117,7 +117,6 @@ type source struct {
 	gatedSteps      []record.DesignStep
 	experiments     []config.Experiment
 	settings        api.Settings
-	noPluginInstall func(c supervise.Claim) bool
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
 	childWaits      blockers.ChildWaits
@@ -150,7 +149,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
-		noPluginInstall: noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		stateRun:        stateRun,
 		standalone:      standalone,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
@@ -236,7 +234,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	state.Paused, state.LastPause = paused, lastPause
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings

@@ -72,7 +72,6 @@ done
 export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-stamp=''
 if [ -n "$plugins_ref" ]; then
   nats_version=v2.15.4
 fi
@@ -80,8 +79,7 @@ if [ -n "$server_ref$plugins_ref" ]; then
   export LATE_COMPLETION_EVIDENCE_DIR=${LATE_COMPLETION_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-two-tree-evidence.XXXXXXXX")}
   LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$server_ref" "$plugins_ref" "$backend" "$LATE_COMPLETION_EVIDENCE_DIR" "$via_support") || exit $?
   export LEGION_E2E_TWO_TREE_INPUT
-  stamp=$(jq -r '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
 fi
 live_daemon_proof 'late completion' late-completion \
   "$test_name" \
-  "${LATE_COMPLETION_EVIDENCE_DIR:-}" '' '' "$stamp"
+  "${LATE_COMPLETION_EVIDENCE_DIR:-}"

@@ -87,7 +87,6 @@ func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWor
 		}
 		return w.workspace(d.Task), d.News, nil
 	}
-	r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 	r.sup.deps.LiftStop = r.st.LiftClaimStop
 	r.runner.reportSender = w.told.send
 	r.runner.log = slog.New(slog.NewTextHandler(w.logs, nil))
@@ -703,26 +702,6 @@ func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
 	}
 }
 
-func TestAStoppedArchitectOfTypedWordsIsNotStartedByNews(t *testing.T) {
-	t.Parallel()
-	r := newCommandArchitect(t)
-	r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return false }
-	r.boardShows(answeredWait(r.root.Key))
-	r.changeTheDesign()
-	r.personStops()
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		return record.QueueDesignNews(ctx, r.records, tx, r.root.Tree, r.runner.now().UTC())
-	})
-	r.runAll(record.OutboxKindDesignChanges)
-	if starts, messages := r.rowsOf(record.OutboxKindSupervise), r.rowsOf(record.OutboxKindAgentMessage); len(starts) != 1 || len(messages) != 0 {
-		t.Fatalf("the news of an architect of typed words left the starts %v and the messages %v, want one start", starts, messages)
-	}
-	r.runAll(record.OutboxKindSupervise)
-	if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
-		t.Fatalf("after that start ran the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
-	}
-}
-
 func TestAnOpeningBetweenASendAndItsEndReachesTheArchitect(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)
@@ -909,21 +888,18 @@ func newArchitectAtRest(t *testing.T) *commandArchitect {
 	return r
 }
 
-func TestAStartByCommandWritesNoNewsItself(t *testing.T) {
+func TestAStartWritesNoNewsItself(t *testing.T) {
 	t.Parallel()
 	r := newArchitectAtRest(t)
 	start := record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect, Generation: r.root.Generation, News: true}
 	news, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, r.architect(), true, r.token)
 	if err != nil || finished || news.task != "" || news.news != nil {
-		t.Fatalf("a start of news by command has %+v, finished %t (%v); want it to go on, with no text of the news", news, finished, err)
+		t.Fatalf("a start of news has %+v, finished %t (%v); want it to go on, with no text of the news", news, finished, err)
 	}
 	start.News, start.Entry, start.Task = false, 1, "Start the tree."
-	for _, byCommand := range []bool{false, true} {
-		r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return byCommand }
-		news, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, nil, false, r.token)
-		if err != nil || finished || (news.task == start.Task) != byCommand || (news.news == nil) != byCommand {
-			t.Fatalf("the first start of an agent, by command %t, has %+v, finished %t (%v); want its news in a typed task alone", byCommand, news, finished, err)
-		}
+	news, finished, err = r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, nil, false, r.token)
+	if err != nil || finished || news.task != start.Task {
+		t.Fatalf("the first start of an agent has %+v, finished %t (%v); want its words alone", news, finished, err)
 	}
 }
 
@@ -950,57 +926,12 @@ func TestAStartOfNewsHearsAnApprovalUntilItsAgentIsReady(t *testing.T) {
 	}
 }
 
-func TestTheNewsOfARunningAgentWaitsInOneMessageAfterItsRoleLeftTheSetting(t *testing.T) {
-	t.Parallel()
-	r, first := newArchitectWithNews(t)
-	r.settingEnds.Store(1)
-	for version := 6; version <= 8; version++ {
-		r.replaceTheDesign(version)
-		r.gateMoves()
-		r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-		if waiting := r.rowsOf(record.OutboxKindAgentMessage); !slices.Equal(waiting, []int64{first}) {
-			t.Fatalf("after version %d was approved the messages %v wait for an agent that still runs by command, want %d alone", version, waiting, first)
-		}
-	}
-	r.run(first)
-	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
-	if told := r.toldVersion(); told != 8 {
-		t.Fatalf("the architect was told of version %d, want 8", told)
-	}
-}
-
-func TestAStartWhoseAgentTurnsToTypedWordsRunsAgain(t *testing.T) {
-	t.Parallel()
-	for name, start := range map[string]record.SuperviseRequest{
-		"a start of news alone":       {News: true},
-		"a start with words and news": {Entry: 1, Task: "Start the tree."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newArchitectAtRest(t)
-			id := r.architectStart(start)
-			r.settingEnds.Store(2)
-			r.run(id)
-			if _, kept, held := rowUnder(t, r.pool, id); !held || !strings.Contains(kept, "no longer gets its tasks by command") || r.architect().Claim().Pending != nil {
-				t.Fatalf("the start is held=%t (%q) and gave the task %+v, want it kept and nothing given", held, kept, r.architect().Claim().Pending)
-			}
-			r.run(id)
-			if given := r.architect().Claim().Pending; given == nil || !strings.Contains(given.Task, "Retry limits") || !strings.Contains(given.Task, start.Task) {
-				t.Fatalf("the next try gave the task %+v, want %q and the news in typed words", given, start.Task)
-			}
-		})
-	}
-}
-
-func TestAStartOfNewsByCommandEndsWhereNoClaimHoldsItsRole(t *testing.T) {
+func TestAStartOfNewsEndsWhereNoClaimHoldsItsRole(t *testing.T) {
 	t.Parallel()
 	r := newArchitectAtRest(t)
 	root := r.root
 	root.Phase = phase.Implementing
 	r.put(root)
-	if token := mustClaimToken(t, root.Key, claim.RoleImplementer); !r.runner.claimByCommand(supervise.Claim{Token: token, Role: claim.RoleImplementer}) {
-		t.Fatalf("%s gets its tasks typed, so this start would not ask for its claim", token)
-	}
 	var logs strings.Builder
 	r.runner.log = slog.New(slog.NewTextHandler(&logs, nil))
 	id := enqueueID(t, r.pool, r.records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,

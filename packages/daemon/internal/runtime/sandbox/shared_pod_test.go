@@ -108,7 +108,7 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 	}
 	for _, event := range []supervise.Event{
 		supervise.StreamHello{Claim: rootToken, Generation: 2},
-		supervise.RequestRegister{Claim: rootToken, Generation: 2, Session: "ses-tester", SessionFile: resumeSession, PluginContract: 24},
+		supervise.RequestRegister{Claim: rootToken, Generation: 2, Session: "ses-tester", SessionFile: resumeSession},
 		supervise.RequestReady{Claim: rootToken, Generation: 2, Session: "ses-tester"},
 	} {
 		if err := machine.Handle(g.ctx, event); err != nil {

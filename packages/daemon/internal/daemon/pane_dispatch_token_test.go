@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -53,7 +52,7 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settle the daemon's Dispatch credential: %v", err)
 	}
-	if _, err := dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport).ListIssues(context.Background(), cfg.Project, nil); err != nil {
+	if _, err := dispatch.New(cfg.DispatchURL, transport).ListIssues(context.Background(), cfg.Project, nil); err != nil {
 		t.Fatalf("list the project's issues: %v", err)
 	}
 	requests := dispatchServer.received()
@@ -109,7 +108,7 @@ func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testin
 			}
 			reads := tmuxReads{launches: map[runtime.Backend]launchReads{}}
 			for _, backend := range cfg.Backends() {
-				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp")}
+				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp", "omp")}
 			}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			if err := prepareTmux(cfg, quietLogger(), o, "fixture-bearer", reads, &plan{}); err != nil {

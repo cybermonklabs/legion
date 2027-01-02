@@ -188,7 +188,7 @@ func (r *sandboxCutoverUpgrade) seedClaim(issue string, role claim.Role, state s
 		values ($1, 'legion', $2, 1, $3, $4, 1, 3, $5, $6, $7, $8::jsonb, $9,
 			nextval(pg_get_serial_sequence('outbox', 'id')), $10, $11, 0, 0, 0, 0, $11, $11)`,
 		string(token), cutoverRoot, issue, string(role), state, session, file, locator,
-		api.DaemonAPIVersion(), r.turn, r.turn.Add(time.Minute))
+		api.DaemonAPIVersion, r.turn, r.turn.Add(time.Minute))
 	if _, err := r.st.HoldSessions(r.t.Context(), "legion", token, supervise.RecordedHolds(session, file)); err != nil {
 		r.t.Fatalf("seed session holds for %s: %v", token, err)
 	}
@@ -248,7 +248,7 @@ func (r *sandboxCutoverUpgrade) upgrade() {
 	}
 	stateDir := r.t.TempDir()
 	sup, _ := newOutboxSupervisor(r.t, "legion", stateDir)
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = r.rt, r.st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store = r.rt, r.st
 	sup.deps.Clock = &heldClock{at: r.turn.Add(30 * time.Minute)}
 	sup.store = r.st
 	if unfinished, err := sup.restore(ctx, claims); err != nil || len(unfinished) != 0 {

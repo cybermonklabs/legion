@@ -261,7 +261,7 @@ func TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal(t *testing.T) {
 	proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Headers: header, Prefix: prefix, After: release, Body: tail})
 	seen := filepath.Join(t.TempDir(), "prefix")
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: `{"query":"{ viewer { login } }"}`, PrefixFile: seen, PrefixSize: len(prefix)})
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "graphql")
+	_, wait := ghAgent(t, t.TempDir(), "", env, "", "api", "graphql")
 	waited := false
 	t.Cleanup(func() {
 		resume()
@@ -325,7 +325,7 @@ func TestLegionGhQuotaStreamsHTTPRefusalsWithoutReadingAhead(t *testing.T) {
 			})
 			seen := filepath.Join(t.TempDir(), "prefix")
 			ghRelaySetRequests(t, env, ghRelayRequest{URI: path, PrefixFile: seen, PrefixSize: len(prefix)})
-			_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "--include", path[1:])
+			_, wait := ghAgent(t, t.TempDir(), "", env, "", "api", "--include", path[1:])
 			waited := false
 			t.Cleanup(func() {
 				resume()
@@ -466,7 +466,7 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 			}
 			if row.replacedBundle {
 				root := t.TempDir()
-				env["LEGION_TEST_SHIM_QUOTA_OTHER_ROOT"] = root
+				env["LEGION_TEST_AGENT_QUOTA_OTHER_ROOT"] = root
 				dir = filepath.Join(root, "acme")
 				if err := os.Mkdir(dir, 0o700); err != nil {
 					t.Fatal(err)
@@ -603,12 +603,12 @@ func TestLegionGhQuotaExcludesOverview(t *testing.T) {
 	}
 }
 
-func TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe(t *testing.T) {
+func TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAnAgentPipe(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	const token = "ghs_quota_fixture_no_sink"
 	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
-	env["LEGION_TEST_SHIM_UNNAMED"] = "1"
+	env["LEGION_TEST_AGENT_UNNAMED"] = "1"
 	const path = "/repos/acme/widgets/commits/main"
 	reset := time.Now().Add(time.Hour).Unix()
 	proxy.relayReplies("api.github.com", "GET", path, ghRelayReply{Headers: quotaFixtureHeaders(82, 18, reset), Body: ghRelayBody})
@@ -618,7 +618,7 @@ func TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe(t *testing.T) {
 		t.Fatalf("expected the direct request without telemetry; got exit %d and %d requests", run.code, len(requests))
 	}
 	if run.stderr != "" || run.log.String() != "" {
-		t.Fatal("a command without an eligible shim wrote to the caller or to an unrelated shim")
+		t.Fatal("a command of no agent wrote to the caller or to another agent's log")
 	}
 }
 
@@ -632,7 +632,7 @@ func TestLegionGhQuotaReportsAFullPipe(t *testing.T) {
 	sink := ghOpenPipe("/proc/self/fd/" + strconv.FormatUint(uint64(write.Fd()), 10))
 	_ = write.Close()
 	if sink == nil {
-		t.Fatal("fixture did not open the same kind of pipe as the worker shim")
+		t.Fatal("fixture did not open the same kind of pipe as the agent's error output")
 	}
 	defer sink.Close()
 	record := newGhCall(nil, io.Discard)
@@ -692,7 +692,7 @@ func quotaFixtureHeaders(used, remaining int, reset int64) http.Header {
 	return header
 }
 
-func ghQuotaFixtureLines(t *testing.T, run ghShimRun) []map[string]any {
+func ghQuotaFixtureLines(t *testing.T, run ghAgentRun) []map[string]any {
 	t.Helper()
 	var receipts []map[string]any
 	for text := range strings.Lines(run.log.String()) {

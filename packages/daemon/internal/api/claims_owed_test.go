@@ -384,7 +384,6 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 		}
 		serving := supervise.Claim{Role: claim.RoleTester, Pending: relaunch, ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: opened}}
 		done := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Done})
-		done.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, Role: claim.RoleTester, Looks: 2, LookOpen: true}
 		if got, want := withoutWorkID(t, owedBy(serving, done, "")), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
 			t.Errorf("a tester serving a look and holding %s (confirmed %v) owes %+v, want %+v", relaunch.ID, !confirmed.IsZero(), got, want)
 		}
@@ -416,7 +415,6 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	check := func(closedAt *time.Time) completionPosition {
 		position := positionOf(issueReadAt("LEGION-208", phase.Testing, 2))
 		position.entries = entries
-		position.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}
 		return position
 	}
 	phaseOwed, kind := owedOf(tester, check(&closed), "")

@@ -11,7 +11,7 @@ import (
 func TestATmuxClaudeAgentOnItsSecondRoleKeepsItsDirectory(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	host := Host{StateDir: stateDir, Legion: "/opt/legion"}
+	host := Host{StateDir: stateDir}
 	spec := testSpec()
 	spec.Claim, spec.Role = "legion-omp-legion-43-implementer", claim.RoleTester
 	launcher := NewClaudeLauncher(testClaude)

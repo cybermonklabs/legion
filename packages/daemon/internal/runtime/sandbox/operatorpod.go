@@ -77,9 +77,6 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(claudeRuntimeVariable, claude, false)
-	for _, name := range runtime.CodexRuntimeVariables {
-		add(name, "Legion's runtime sets for a role it launches on Codex (worker_backends)", false)
-	}
 	add(runtime.SessionExclusiveVariable, "Legion sets when assigning an ID to a fresh Oh My Pi session or resuming a recorded one", false)
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, composed[name], true)
@@ -215,13 +212,13 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", shown, s.who)
 		}
 		if s, set := variables[name+"_FILE"]; set {
-			return fmt.Errorf("provider_keys names %s, whose pointer %s %s: the shim skips a key whose pointer the pod sets", shown, pointer, s.who)
+			return fmt.Errorf("provider_keys names %s, whose pointer %s %s: the launcher skips a key whose pointer the pod sets", shown, pointer, s.who)
 		}
 		if key := providerKeys[name]; slices.Contains(providersSecrets, key) {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", shown, key, key, shown)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the launcher would export that secret into Oh My Pi's environment as %s", shown, key, key, shown)
 		}
 		if key := providerKeys[name]; key == sessionDSNKey {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", shown, key, shown)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the launcher would export that URL into Oh My Pi's environment as %s", shown, key, shown)
 		}
 	}
 	return nil

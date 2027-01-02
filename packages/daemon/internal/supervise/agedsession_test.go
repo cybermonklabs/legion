@@ -30,7 +30,7 @@ func (h *harness) upAgainOn(id string) {
 	h.wantState(StateLaunching)
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: id, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+		CapabilityHash: []byte("capability")})
 	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: id})
 	h.wantState(StateReady)
 }
@@ -97,7 +97,7 @@ func TestTheAgeOfASessionWhoseIDTellsNoTimeCountsFromItsFirstRegistration(t *tes
 				h.must(StreamClosed{Claim: h.token})
 				h.connect()
 				h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: id, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+					CapabilityHash: []byte("capability")})
 				if kept := h.claim().SessionRun.Began; !kept.Equal(began) {
 					t.Fatalf("after a new connection of the same process the session began at %s, want %s", kept, began)
 				}

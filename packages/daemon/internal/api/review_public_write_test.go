@@ -125,7 +125,7 @@ func (rig *reviewWriteRig) request(body string, comments []ReviewComment) Review
 func (rig *reviewWriteRig) submit(req ReviewSubmitRequest) *httptest.ResponseRecorder {
 	rig.h.t.Helper()
 	return rig.h.requestUnsettled(http.MethodPost, "/legion/v1/reviews/submit", req, http.Header{
-		"Content-Type": {"application/json"}, pluginContractHeader: {"426"},
+		"Content-Type": {"application/json"},
 	})
 }
 
@@ -338,7 +338,7 @@ func TestReviewPublicWriteResolvedSettings(t *testing.T) {
 					t.Fatal(err)
 				}
 				rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
-					opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: manifest}
+					_ = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: manifest}
 				})
 				req := rig.request(body, comments)
 				if retry {
@@ -366,7 +366,7 @@ func TestReviewPublicWriteResolvedSettingsUnavailable(t *testing.T) {
 					t.Setenv(leakguard.CheckVar, check)
 				}
 				rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
-					opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: strings.Repeat("1", 64)}
+					_ = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: strings.Repeat("1", 64)}
 				})
 				req := rig.request("Reviewed the requested head.", nil)
 				if retry {
@@ -429,7 +429,7 @@ func TestReviewPublicWriteCheckerHasNoDaemonCredentials(t *testing.T) {
 	check, manifest := reviewSharedChecker(t, "configured-review-fixture")
 	t.Setenv(leakguard.CheckVar, check)
 	rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
-		opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: manifest}
+		_ = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: manifest}
 	})
 	rig.refuses(t, rig.request("configured-review-fixture", nil), http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", "body", "configured review fixture")
 	captured, err := os.ReadFile(filepath.Join(filepath.Dir(check), "checker-environment"))

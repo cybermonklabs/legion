@@ -118,14 +118,5 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 			}
 		}
 	}
-	check(api.DaemonAPIVersion(), true)
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == "experiment-owner-plan-selection" {
-			check(entry.Number-1, false)
-			return
-		}
-	}
-	if !t.Failed() {
-		t.Fatal("the new assignment field has no daemon API contract entry")
-	}
+	check(api.DaemonAPIVersion, true)
 }

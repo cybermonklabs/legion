@@ -46,10 +46,10 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 				proxy.relayReplies("api.github.com", "GET", row.uri, ghRelayReply{Body: ghRelayForkBody})
 				env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 			}
-			var run ghShimRun
+			var run ghAgentRun
 			switch row.kind {
 			case "credential":
-				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
+				_, wait := ghAgent(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
 			default:
 				run = ghRelayRun(t, env, args...)

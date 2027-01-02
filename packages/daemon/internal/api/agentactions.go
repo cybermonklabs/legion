@@ -11,7 +11,6 @@ import (
 type AgentActionResponse struct {
 	State             string `json:"state"`
 	Claim             string `json:"claim,omitempty"`
-	stored            supervise.ClaimState
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 }
 
@@ -91,14 +90,9 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 	}
 	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
 		"state", answer.State, "status", status, "phaseNotRestarted", notRestarted)
-	s.writeAnswer(w, r, AnswerAgentAction, status, answer)
+	writeAnswer(w, status, answer)
 }
 
 func agentActionAnswer(c supervise.Claim, notRestarted string) AgentActionResponse {
-	return AgentActionResponse{State: string(ClaimWordOf(c.State)), stored: c.State, PhaseNotRestarted: notRestarted}
-}
-
-func (s *server) removedSuspensionRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
-		"This route is removed: stop an agent with stop, start it again in its session with retry, or start it in a new session with fresh_session.")
+	return AgentActionResponse{State: string(ClaimWordOf(c.State)), PhaseNotRestarted: notRestarted}
 }

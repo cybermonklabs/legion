@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -858,17 +857,6 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
 			}
 		})
-	}
-}
-
-func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
-	t.Parallel()
-	contracts := sandboxContracts()
-	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
-		t.Fatalf("resume threshold %d, want %d", contracts.ResumeInCWD, want)
-	}
-	if contracts.ResumeInCWD >= contracts.Floor {
-		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
 	}
 }
 

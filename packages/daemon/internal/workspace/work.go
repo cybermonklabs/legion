@@ -226,11 +226,6 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 	return head, changed, work, nil
 }
 
-func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string) (changed bool, count int, err error) {
-	_, changed, _, work, err := readOrdinaryWork(jjRead{run: run, jj: jj, dir: dir}, attribution, mergedHeads)
-	return changed, len(work), err
-}
-
 func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (string, bool, string, []string, error) {
 	return readWork(r, func(heads []string) (string, error) {
 		sideHeads, err := ownSideHeads(r, heads)

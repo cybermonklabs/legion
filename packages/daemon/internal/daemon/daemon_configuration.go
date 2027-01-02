@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
@@ -98,7 +97,6 @@ type overrides struct {
 	quotaListen             func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
 	beforeServingLatched    func(ctx context.Context)
-	pluginRelaunchable      *bool
 	checkLaunch             func(context.Context, supervise.Claim) error
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
@@ -117,13 +115,11 @@ type overrides struct {
 	bootSupervisor          func(*supervisor)
 	bootAgentRuns           func(*taskwayRuns)
 	keepOverMachines        bool
-	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
 	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
-	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
@@ -146,7 +142,6 @@ type plan struct {
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	controllerRepository    func(ctx context.Context) (api.ControllerRepository, error)
-	controllerSkills        func() []api.RepositorySkillFile
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	repositories            *repositories
 	installed               *appauth.Installed
@@ -162,7 +157,6 @@ type plan struct {
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	agentProgramOf          func(claim.Role) string
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
@@ -209,7 +203,6 @@ type plan struct {
 	planGuidance            string
 	hookPrompts             map[string]string
 	prompts                 *prompts.Composer
-	commandPrompts          *prompts.Composer
 	roleReferences          promptrefs.Names
 	stream                  string
 	newRuntime              runtimeFactory
@@ -234,16 +227,12 @@ type plan struct {
 	stopBegan               func()
 	secretsEnroller         supervise.Enroller
 	secretsRegistrar        supervise.Registrar
-	pluginRelaunchable      bool
-	plugins                 *runtime.PluginInstall
-	pluginsSource           string
 	secretsLogin            *cipher.Client
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	checkProcessStart       func(context.Context, supervise.Claim) error
 	podTriesStopped         func(context.Context, supervise.Claim) error
 	orderProcessStart       runtime.OrderProcessStart
-	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
@@ -256,12 +245,10 @@ type plan struct {
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
-	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
 	streamListen            func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
 	totalsClock             supervise.Clock
-	beforeKeepFinal         func(stream.FinalTotals)
 	paneModes               paneuser.Modes
 	paneActs                paneActs
 	projectHold             *projectHold
@@ -286,16 +273,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
 		return nil, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
-	composer, err := prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg)})
+	composer, err := prompts.NewFor(cfg.StateDir, promptReview(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("construct role prompts: %w", err)
-	}
-	var commandComposer *prompts.Composer
-	if len(cfg.ACPRoles) > 0 {
-		commandComposer, err = prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg), TaskByCommand: true})
-		if err != nil {
-			return nil, fmt.Errorf("construct role prompts for tasks by command: %w", err)
-		}
 	}
 
 	copies, instructions, planGuidance, err := writeInstructionsCopies(cfg, reads, log)
@@ -332,34 +312,28 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		stop = stopBudget
 	}
 	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
-	plugins, pluginsSource := ResolvedPlugins(cfg)
-	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
-	if o.pluginRelaunchable != nil {
-		pluginRelaunchable = *o.pluginRelaunchable
-	}
 	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		launchReads: appauth.NewLaunchReads(clock.Now, log),
 		project:     reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		commandPrompts: commandComposer,
-		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		release:    &projectRelease{},
-		taskEnds:   &taskEnds{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
+		checkLaunch:          o.checkLaunch,
+		release:              &projectRelease{},
+		taskEnds:             &taskEnds{},
+		holdOutbox:           o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,
 		beforeProcessStart:      o.beforeProcessStart,
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
-		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
-		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
+		totalsClock: totalsClock, paneModes: paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}

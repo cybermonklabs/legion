@@ -147,12 +147,6 @@ type Timer struct {
 	DeliveryID string
 }
 
-type StalePlugin struct {
-	Claim   claim.Token
-	Trigger string
-	Credit  *RefreshCredit
-}
-
 type RecordedDeath struct {
 	Claim      claim.Token
 	Generation uint64
@@ -222,7 +216,6 @@ type RequestRegister struct {
 	Session        string
 	SessionFile    string
 	CapabilityHash []byte
-	PluginContract int
 	Launcher       bool
 	Accepted       func(context.Context, Claim)
 }
@@ -338,7 +331,6 @@ type RequestDeliver struct {
 	TaskLaunch           *claim.TaskLaunch
 	TaskLaunchProof      claim.TaskLaunchProof
 	Reason               string
-	MinPluginContract    int
 	OwnerStep            *OwnerStepRun
 	ID                   string
 	Branch               string
@@ -405,7 +397,6 @@ func (StreamLateRefusal) isEvent()     {}
 func (PromptAcked) isEvent()           {}
 func (PromptRefused) isEvent()         {}
 func (Timer) isEvent()                 {}
-func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
 func (ReportSettled) isEvent()         {}
 func (PodUpdateOpen) isEvent()         {}
@@ -484,7 +475,6 @@ const (
 
 	onCompactEnded eventKind = "compact_ended"
 
-	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
 	onReportSettled eventKind = "report_settled"
 
@@ -533,8 +523,6 @@ func kindOf(ev Event) eventKind {
 		return onRefused
 	case Timer:
 		return timerPrefix + eventKind(ev.Kind)
-	case StalePlugin:
-		return onStalePlugin
 	case RecordedDeath:
 		return onRecordedDeath
 	case ReportSettled:
@@ -824,11 +812,6 @@ func fillTable(t *builder) {
 	t.ignore(onRestoredResultTimer, "the bound is armed only over a ready or idle claim, and nothing takes such a claim to one of these states without letting its process go, which disarms every timer (letGo)",
 		unready...)
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
-
-	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
-	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
-		StateQueued, StateLaunching, StateShimConnected, StateFailed)
 
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
@@ -1568,14 +1551,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func (m *Machine) afterTurn(ctx context.Context) error {
-	if held := m.staleRelaunch; held != nil {
-		m.staleRelaunch = nil
-		if PluginWorkOwed(m.claim) {
-			if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
-				return err
-			}
-		}
-	}
 	if held := m.turnRepoint; held != nil {
 		m.turnRepoint = nil
 		if loc := m.claim.Locator; loc != nil && loc.Incarnation == held.Locator.Incarnation && m.claim.State != StateWorking && HoldsCapability(m.claim.State) {
@@ -2046,17 +2021,13 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.registeredPods.add(locatorPod(m.claim.Locator))
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
-	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	m.claim.State = StateRegistered
 	m.disarm(TimerBoot)
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	if err := m.finishRegistration(ctx, r.PluginContract, activate); err != nil {
+	if err := m.finishRegistration(ctx, activate); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -2070,14 +2041,10 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.claim.SessionFile = r.SessionFile
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
-	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.finishRegistration(ctx, r.PluginContract, activate)
+	return m.finishRegistration(ctx, activate)
 }
 
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
@@ -2106,16 +2073,11 @@ func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (f
 	return activate, nil
 }
 
-func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate func(context.Context) error) error {
-	if activate == nil {
-		m.registered(ctx)
-		return m.staleRegistration(ctx, plugin)
-	}
-	if err := m.staleRegistration(ctx, plugin); err != nil {
-		return err
-	}
-	if err := activate(ctx); err != nil {
-		return err
+func (m *Machine) finishRegistration(ctx context.Context, activate func(context.Context) error) error {
+	if activate != nil {
+		if err := activate(ctx); err != nil {
+			return err
+		}
 	}
 	m.registered(ctx)
 	return nil
@@ -2654,15 +2616,6 @@ func (m *Machine) wakeHeldTaskLaunch() {
 		return
 	}
 	m.report(c, StateIdle)
-}
-
-func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
-	if !m.claim.InPluginRound() {
-		return nil
-	}
-	m.log.Info("supervise: the registration speaks this daemon's plugin contract; its plugin round is over",
-		"round", m.claim.UpdateRound, "pluginContract", m.claim.PluginContract)
-	return m.leaveRound(ctx)
 }
 
 func (m *Machine) clearUpdate() {

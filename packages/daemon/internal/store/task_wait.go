@@ -5,13 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
-
-func TaskWaitLaunches(ctx context.Context, pool *Pool, token claim.Token, generation uint64, session string) ([]SavedTaskLaunch, error) {
-	return taskLaunchList(ctx, pool, `where l.claim_token = $1 and l.process_generation = $2 and l.session = $3
-		and l.ended_at is null`, token, generation, session)
-}
 
 func TaskWaitLaunch(ctx context.Context, pool *Pool, issue, task, attempt string, number uint64) (SavedTaskLaunch, bool, error) {
 	launches, err := taskLaunchList(ctx, pool, `where l.issue = $1 and l.task_key = $2 and l.attempt::text = $3

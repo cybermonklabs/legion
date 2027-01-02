@@ -32,7 +32,7 @@ const keptCreateSettles = time.Minute
 // KeptVolumes is a project's count of issue Sandboxes that own a kept claim, read from the
 // daemon's Sandbox store, beside the configured limit (nil: no limit) and the number of times
 // this process refused a kept claim because the count was at the limit: a new issue Sandbox
-// made with a pod-owned disk, or a wait of a launch under codex_issues.
+// made with a pod-owned disk, or a wait of a launch that needs one.
 type KeptVolumes struct {
 	Claims   int
 	Limit    *int
@@ -218,7 +218,7 @@ func refusedForGood(err error) bool {
 }
 
 func (r *Runtime) keptVolumesFull(issue string, refusal keptRefusal) error {
-	err := fmt.Errorf("project %s: issue %s, under codex_issues, needs a kept volume for its Codex workspace, and %d issue Sandboxes own one, at the limit of %d: %w",
+	err := fmt.Errorf("project %s: issue %s needs a kept volume, and %d issue Sandboxes own one, at the limit of %d: %w",
 		r.dispatchProject, issue, refusal.count, refusal.limit, supervise.ErrLaunchWaits)
 	r.mu.Lock()
 	told := r.keptWaits[issue]

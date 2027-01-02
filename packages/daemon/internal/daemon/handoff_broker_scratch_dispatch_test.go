@@ -113,7 +113,7 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 		}
 	}))
 	t.Cleanup(front.Close)
-	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: dispatch.New(front.URL, 1, front.Client().Transport),
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: dispatch.New(front.URL, front.Client().Transport),
 		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
 
 	checkRefused := func(want string, wantBinds int32) {

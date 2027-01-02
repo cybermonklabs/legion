@@ -65,7 +65,6 @@ type Options struct {
 	ExperimentVariants      []runtime.Variant
 	TakeOver                string
 	CommandTimeout          time.Duration
-	Conns                   runtime.Conns
 	AgentRuns               launcherconn.AgentRuns
 	PaneUser                *paneuser.Deployment
 	LaunchGate              func(ctx context.Context) error
@@ -96,13 +95,10 @@ type Runtime struct {
 	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	claimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
 	launchers               map[runtime.Backend]Launcher
-	markers                 []string
-	agents                  string
 	stopGrace               time.Duration
 	probeInterval           time.Duration
 	commandTimeout          time.Duration
 	pipeDrainDelay          time.Duration
-	conns                   runtime.Conns
 	paneEnv                 map[string]string
 	environ                 []string
 	pane                    *paneuser.Deployment
@@ -167,8 +163,6 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: no launcher")
 	case opts.StopGrace <= 0 || opts.ProbeInterval <= 0:
 		return nil, errors.New("tmux runtime: the stop grace and probe interval must be positive")
-	case opts.Conns == nil:
-		return nil, errors.New("tmux runtime: no connection directory")
 	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == "") && !brokerOnly:
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
@@ -239,7 +233,6 @@ func New(opts Options) (*Runtime, error) {
 			return nil, fmt.Errorf("tmux runtime: a launcher for %q, which the tmux runtime does not launch", backend)
 		}
 	}
-	markers, agents := agentMarkers(opts.Launchers)
 	r := &Runtime{
 		socket:                  "legion-" + opts.Project,
 		stateDir:                opts.StateDir,
@@ -256,12 +249,9 @@ func New(opts Options) (*Runtime, error) {
 		claimRepository:         opts.ClaimRepository,
 		claimRole:               opts.ClaimRole,
 		launchers:               opts.Launchers,
-		markers:                 markers,
-		agents:                  agents,
 		stopGrace:               opts.StopGrace,
 		probeInterval:           opts.ProbeInterval,
 		commandTimeout:          opts.CommandTimeout,
-		conns:                   opts.Conns,
 		paneEnv:                 paneEnv,
 		pane:                    opts.PaneUser,
 		launchGate:              opts.LaunchGate,
@@ -414,9 +404,8 @@ func exited(res result) string {
 // incarnation is the process of a pane. A launcher's process outlives its pane while it ends what
 // runs below it.
 type incarnation struct {
-	pid      int
-	ticks    uint64
-	launcher bool
+	pid   int
+	ticks uint64
 }
 
 func (i incarnation) String() string {
@@ -448,7 +437,6 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 	if err != nil {
 		return "", incarnation{}, fmt.Errorf("locator %s: %w", loc.Claim, err)
 	}
-	inc.launcher = loc.Tmux.Generation != 0
 	return loc.Tmux.Pane, inc, nil
 }
 
@@ -465,78 +453,15 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	if loc.LauncherID() != "" {
-		if _, connected := r.AgentConnection(loc.Claim, loc.LauncherID(), generation); !connected {
-			return fmt.Errorf("task scope of %s has no connected launcher", loc.Claim)
-		}
-		return nil
-	}
-	_, _, err := r.taskScopeConn(ctx, loc, generation)
-	return err
-}
-
-func (r *Runtime) taskScopeConn(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Conn, runtime.TaskScopeConn, error) {
-	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return nil, nil, fmt.Errorf("task scope of %s has no worker connection", loc.Claim)
-	}
-	peer, ok := conn.(runtime.TaskScopeConn)
-	if !ok {
-		return nil, nil, fmt.Errorf("task scope of %s has no process witness", loc.Claim)
-	}
-	pid, gen, err := peer.TaskScopePeer()
-	if err != nil {
-		return nil, nil, err
-	}
-	if gen != generation {
-		return nil, nil, fmt.Errorf("task scope of %s: the worker connection is from another generation", loc.Claim)
-	}
-	if err := r.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
-		return nil, nil, err
-	}
-	return conn, peer, nil
-}
-
-func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, pid int) error {
-	pane, inc, err := r.paneOf(loc)
-	if err != nil {
-		return err
-	}
-	verified, err := r.verifyPane(ctx, pane, inc)
-	if err != nil {
-		return err
-	}
-	if !verified.verified() {
-		return fmt.Errorf("task scope of %s: %s", loc.Claim, describeVerdict(pane, inc, verified))
-	}
-	shimPID, _, err := r.paneShim(inc)
-	if err != nil {
-		return err
-	}
-	if pid != shimPID {
-		return fmt.Errorf("task scope of %s: the worker connection is from another process", loc.Claim)
+func (r *Runtime) TrackTaskScope(_ context.Context, loc runtime.Locator, generation uint64) error {
+	if _, connected := r.AgentConnection(loc.Claim, loc.LauncherID(), generation); !connected {
+		return fmt.Errorf("task scope of %s has no connected launcher", loc.Claim)
 	}
 	return nil
 }
 
-func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	if loc.LauncherID() != "" {
-		return r.stop(ctx, loc) // The end of the launcher is the proof (stopLauncherPane).
-	}
-	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
-	if err != nil {
-		return err
-	}
-	if err := conn.Shutdown(ctx); err != nil {
-		return err
-	}
-	stopping, cancel := context.WithTimeout(ctx, r.stopGrace)
-	defer cancel()
-	if !peer.TaskScopeEnded(stopping) {
-		return fmt.Errorf("stop task %s generation %d: the shim did not prove its process scope ended", loc.Claim, generation)
-	}
-	return nil
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, _ uint64) error {
+	return r.stop(ctx, loc) // The end of the launcher is the proof (stopLauncherPane).
 }
 
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
@@ -572,29 +497,10 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if err != nil {
 		return fmt.Errorf("stop %s: %w", loc.Claim, err)
 	}
-	if inc.launcher && (v.verified() || v.launcherRuns) {
+	if v.verified() || v.launcherRuns {
 		return r.stopLauncherPane(ctx, loc, pane, inc, v)
 	}
-	if !v.verified() {
-		return r.settleUnverified(loc, pane, inc, v)
-	}
-	if conn, ok := r.conns.Conn(loc.Claim); ok {
-		if err := conn.Shutdown(ctx); err != nil {
-			r.log.Warn("tmux runtime: shutdown frame not sent; killing the pane", "claim", loc.Claim, "pane", pane, "err", err)
-		} else {
-			if v, err = r.awaitNotRunning(ctx, pane, inc, r.stopGrace); err != nil {
-				return fmt.Errorf("stop %s: %w", loc.Claim, err)
-			}
-			if !v.verified() {
-				return r.settleUnverified(loc, pane, inc, v)
-			}
-		}
-	}
-	if err := r.killPane(ctx, loc, pane); err != nil {
-		return err
-	}
-	r.untrack(loc)
-	return nil
+	return r.settleUnverified(loc, pane, inc, v)
 }
 
 func (r *Runtime) killPane(ctx context.Context, loc runtime.Locator, pane string) error {

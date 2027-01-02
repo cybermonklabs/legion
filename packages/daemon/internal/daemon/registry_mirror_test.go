@@ -130,7 +130,7 @@ func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.
 	_ = dialShim(t, record.address, launch.BootToken)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d; body %s", status, body)
@@ -162,7 +162,7 @@ func TestTheDaemonWritesTheOperatorsControllerRegistrationToTheAgentRegistry(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the operator's controller capability = %d; body %s", status, body)
 	}
@@ -172,7 +172,7 @@ func TestTheDaemonWritesTheOperatorsControllerRegistrationToTheAgentRegistry(t *
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability.Secret, SessionID: "ses_operator_controller", OmpSessionFile: "/sessions/ses_operator_controller.jsonl",
-		AgentID: "ses_operator_controller", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_operator_controller", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the operator's controller = %d; body %s", status, body)
@@ -208,7 +208,7 @@ func TestTheDaemonWritesItsControllersRecordedSessionToTheAgentRegistryAtBoot(t 
 	if err != nil {
 		t.Fatalf("mint the controller's capability: %v", err)
 	}
-	if registered, err := st.RegisterController(ctx, project, generation, "ses_recorded_controller", []byte("secret"), time.Now().UTC(), api.DaemonAPIVersion()); err != nil || !registered {
+	if registered, err := st.RegisterController(ctx, project, generation, "ses_recorded_controller", []byte("secret"), time.Now().UTC(), api.DaemonAPIVersion); err != nil || !registered {
 		t.Fatalf("record the controller's session: registered %t, %v", registered, err)
 	}
 	st.Close()

@@ -56,7 +56,6 @@ bun_test(
         ":target_go",
         "//packages/test-fixtures:srcs",
         "//scripts:daemon-contract.sh",
-        "//scripts:daemon-contract-order.sh",
         "//scripts:e2e/approved-version-news.sh",
         "//scripts:e2e/broker-boot-recovery.sh",
         "//scripts:e2e/composed-workflows.sh",

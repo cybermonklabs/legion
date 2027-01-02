@@ -28,7 +28,7 @@ func TestOnlyAnOperatorReplacesAnOhMyPiConversationThatTheLauncherDoesNotFind(t 
 	t.Parallel()
 	const conversation, launches = "01a2c97f-6971-7421-a771-a933065b12fb", 4
 	ctx := t.Context()
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,8 +45,7 @@ func TestOnlyAnOperatorReplacesAnOhMyPiConversationThatTheLauncherDoesNotFind(t 
 			t.Fatal(err)
 		}
 		sup.deps.Runtime, sup.deps.Limits.LaunchFailures = pods, launches
-		sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, commandPrompts: composer, appOwners: noAppOwners,
-			agentRole:  func(role claim.Role) bool { return role == claim.RoleImplementer },
+		sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
 			backendFor: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
 			repository: func(context.Context, string) (launchRepository, error) {
 				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil

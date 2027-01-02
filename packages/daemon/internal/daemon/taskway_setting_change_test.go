@@ -51,7 +51,7 @@ func TestALiveProcessOfTodaysWayStillReceivesItsTaskAfterTheSettingChanges(t *te
 			runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 			client := &commandTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
-				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: agentPrograms(func(claim.Role) bool { return acp }, onClaudeCode)}
+				outbox: &outbox{supervisor: r.sup}, agentRuns: runs}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: c.WorkingRepository.StringOrEmpty()}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}

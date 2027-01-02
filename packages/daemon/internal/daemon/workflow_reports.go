@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -57,7 +56,7 @@ func reportLaunch(c supervise.Claim, run record.Run) record.ReportLaunch {
 }
 
 func reportCapable(c supervise.Claim) bool {
-	return c.PluginContract >= api.DaemonAPIDispatchRunReports() && c.Session != "" && c.Issue != "" && c.Generation > 0
+	return c.Session != "" && c.Issue != "" && c.Generation > 0
 }
 
 func (w *workflowRuntime) prepareReport(c supervise.Claim) {

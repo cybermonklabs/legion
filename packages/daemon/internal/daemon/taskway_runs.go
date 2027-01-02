@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -98,7 +97,7 @@ func (o agentOpening) of(ev supervise.Event) supervise.Event {
 	case supervise.RequestRegister:
 		request.CapabilityHash = make([]byte, sha256.Size)
 		_, _ = rand.Read(request.CapabilityHash)
-		request.PluginContract, request.Accepted = api.DaemonAPIVersion(), o.registered
+		request.Accepted = o.registered
 		return request
 	case supervise.RequestReady:
 		request.Publish, request.Accepted = o.publish, o.ready
@@ -804,42 +803,6 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 		ends.boundWaiting(c)
 }
 
-type agentWay struct{ program, oldPod string }
-
-func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
-	return func(role claim.Role) string {
-		if moves == nil || !moves(role) {
-			return ""
-		}
-		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
-	}
-}
-
-func hasOldWay(program string) bool { return program != shimwire.AgentProgramCodex }
-
-func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
-	if programOf == nil {
-		return agentWay{}
-	}
-	program := programOf(role)
-	if program == "" {
-		return agentWay{}
-	}
-	if pods, ok := rt.(runtime.IssuePodPrograms); ok && hasOldWay(program) {
-		if pod, lacks := pods.PodLacksProgram(token, program); lacks {
-			return agentWay{oldPod: pod}
-		}
-	}
-	return agentWay{program: program}
-}
-
-func taskByCommand(programOf func(claim.Role) string, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
-	return func(c supervise.Claim) bool {
-		way := nextAgentWay(programOf, rt, c.Token, c.ServedRole())
-		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
-	}
-}
-
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
 	return w.agentRuns.ordered(token, generation)
 }
@@ -855,7 +818,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
-	w.agentRuns, w.agentProgramOf = p.agentRuns, p.agentProgramOf
+	w.agentRuns = p.agentRuns
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.tellLate = lateNoticeKeeper(st)

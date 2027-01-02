@@ -7,6 +7,7 @@ PLUGIN_SOURCES = [
     "//:package.json",
     "//packages/cipher-client:tree",
     "//packages/contracts:all_files",
+    "//packages/daemon/internal/api:version.go",
     "//packages/envoy-client:tree",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",

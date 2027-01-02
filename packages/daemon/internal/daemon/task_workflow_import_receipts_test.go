@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
@@ -88,7 +87,7 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			client := dispatch.New(server.URL, nil)
 			workflow := &workflowRuntime{dispatch: client, pool: pool}
 			acked, err := workflow.acknowledgeImportedReport(ctx, client, launch, receipt)
 			if acked != row.wantApply || (err != nil) != (row.wantWait || row.otherProject) ||
@@ -155,7 +154,7 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 	}))
 	t.Cleanup(server.Close)
 	workflow := &workflowRuntime{
-		dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil),
+		dispatch: dispatch.New(server.URL, nil),
 		pool:     pool, records: records, issueLocks: &issuelock.Locks{}, log: quietLogger(),
 		completeReport: func(context.Context, record.ReportLaunch, report.Receipt) (string, string, error) {
 			return "", "", errors.New("the accepted report entered positional completion")

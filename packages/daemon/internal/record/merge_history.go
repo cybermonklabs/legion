@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -91,13 +90,6 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 		return false, err
 	}
 	return issue.Status != DoneStatus, nil
-}
-
-func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
-	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
-		return false, nil
-	}
-	return RequestRunsToday(ctx, store, tx, issue)
 }
 
 func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]MergeHistoryRow, error) {

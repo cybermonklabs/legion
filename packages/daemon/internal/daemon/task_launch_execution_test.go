@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -189,7 +188,7 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 	clockNow := time.Now().UTC().Add(time.Hour)
 	newOutbox := func(transport http.RoundTripper) *outbox {
 		return &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", project: "legion",
-			log: quietLogger(), now: func() time.Time { return clockNow }, dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), transport)}
+			log: quietLogger(), now: func() time.Time { return clockNow }, dispatch: dispatch.New(server.URL, transport)}
 	}
 	firstSender := newOutbox(&lostTakeResponse{RoundTripper: server.Client().Transport})
 	drained, _ := firstSender.drain(ctx, custodyTestIssue, []record.OutboxKind{taskExecutionKind})
@@ -250,7 +249,7 @@ func readyExecutionWorker(t *testing.T, r *issueRig, epoch uint64, name string) 
 	generation, session := m.Claim().Generation, "ses-"+name
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: worker, Generation: generation, Session: session,
-			SessionFile: "/sessions/" + name + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + name + ".jsonl"},
 		supervise.RequestReady{Claim: worker, Generation: generation, Session: session},
 	} {
 		if err := m.Handle(ctx, ev); err != nil {

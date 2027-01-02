@@ -596,15 +596,6 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 	}
 }
 
-type sendMemory struct {
-	staleHeldDelivery string
-	floorHeld         string
-}
-
-func sendMemoryOf(m *Machine) sendMemory {
-	return sendMemory{staleHeldDelivery: m.staleHeldDelivery, floorHeld: m.floorHeld}
-}
-
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	t.Parallel()
 	failed := queuedClaim()
@@ -621,7 +612,6 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		refuse   func(method string, c Claim) bool
 		decide   func(h *harness) error
 		relaunch bool
-		memory   func(m *Machine)
 	}{
 		{
 			name: "queued: a spawn's launching write", claim: queuedClaim(),
@@ -651,7 +641,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error {
 				return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+					CapabilityHash: []byte("capability")})
 			},
 		},
 		{
@@ -693,11 +683,8 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
 		},
 		{
-			name: "idle: an operator's suspension, over the plugin gates' marks of a task the row does not hold", claim: queuedClaim(),
+			name: "idle: an operator's suspension, with a task the row does not hold", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
-			memory: func(m *Machine) {
-				m.staleHeldDelivery, m.floorHeld = "outbox:41", "outbox:41"
-			},
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error { return h.handle(RequestStop{Claim: h.token, By: AskedByOperator}) },
 		},
@@ -737,29 +724,11 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			suspends := len(h.rt.CallsOf("Stop"))
 			process := h.claim().Locator
 			mark := s.mark()
-			refuse := tc.refuse
-			var set, atRefusal sendMemory
-			if tc.memory != nil {
-				h.m.mu.Lock()
-				tc.memory(h.m)
-				set = sendMemoryOf(h.m)
-				h.m.mu.Unlock()
-				refuse = func(method string, c Claim) bool {
-					if !tc.refuse(method, c) {
-						return false
-					}
-					atRefusal = sendMemoryOf(h.m)
-					return true
-				}
-			}
-			s.refuseWhere(refuse)
+			s.refuseWhere(tc.refuse)
 			if err := tc.decide(h); !errors.Is(err, s.err) {
 				t.Fatalf("the decision returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "")
-			if tc.memory != nil && atRefusal != set {
-				t.Fatalf("control: memory held %+v of the task's sends at the refused write, want %+v as the row set it", atRefusal, set)
-			}
 			h.wantBuiltAsAtStart(tc.relaunch)
 			h.wantMemoryIsTheRow()
 			if tc.relaunch {
@@ -919,15 +888,14 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 	t.Parallel()
-	t.Run("a refresh credit and a paced wake", func(t *testing.T) {
-		h, gate := gatedHarness(t, wakeRate)
+	t.Run("a paced wake", func(t *testing.T) {
+		h := pacedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
 		h.deps.Store = s
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
-		h.m.deps.PluginContract = refreshContract
-		h.mustRefreshPass(gate, "sweep")
-		waiting := h.wantWaitingWake(WakePluginRefresh)
+		h.observe(runtime.StaleAddress)
+		waiting := h.wantWaitingWake(WakeLaunch)
 
 		s.refuseCalls("PutClaim")
 		err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 429})
@@ -935,14 +903,13 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 			t.Fatalf("the turn's outcome returned %v, want the store's refusal", err)
 		}
 
-		gate.wantAsks(t, "the refused decision", refreshAsks{asked: 1, granted: 1, released: 1})
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
 		probe := h.deps.WakePace.Pacer.Join(wakepace.Second)
 		defer probe.Leave()
 		if next := probe.Estimate(); !next.Equal(waiting.At) {
-			t.Fatalf("the next place in the pacing is due at %s, want the refresh wake's, %s: its place was not given up", next, waiting.At)
+			t.Fatalf("the next place in the pacing is due at %s, want the launch wake's, %s: its place was not given up", next, waiting.At)
 		}
 	})
 
@@ -1391,7 +1358,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
-		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = podUpdateContract })
+		h, s := refusingHarness(t, queuedClaim())
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		return h, s

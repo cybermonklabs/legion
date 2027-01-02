@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -76,7 +75,7 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			client := dispatch.New(server.URL, nil)
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, engine: engine,

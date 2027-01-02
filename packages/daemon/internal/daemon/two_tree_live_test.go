@@ -181,7 +181,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 			t.Fatalf("tree-identities: decode %s: %v", build.SourceEvidence, err)
 		}
 		if source.Commit != build.Commit || source.Tree != build.Tree || source.Stamp != build.Stamp ||
-			source.Contract != build.SourceContract || source.MainBasis == "" {
+			source.Contract != build.SourceContract || (source.MainBasis == "") != (build.Stamp == "") {
 			t.Fatalf("tree-identities: %s source evidence %+v differs from build %+v", build.Ref, source, build)
 		}
 		version := twoTreeCommandOutput(t, build.Legion, "version")
@@ -189,17 +189,22 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 		if len(first) != 4 || first[0] != "legion" || first[2] != "commit" || first[3] != build.Commit || version != build.Version {
 			t.Fatalf("tree-identities: %s executable version %q, declared %q at source %s", build.Ref, version, build.Version, build.Commit)
 		}
-		entries := twoTreeCommandOutput(t, build.Legion, "version", "--contracts")
-		header := strings.Fields(strings.SplitN(entries, "\n", 2)[0])
-		observedContract := 0
-		if len(header) == 2 && header[0] == "contract" {
-			observedContract, err = strconv.Atoi(header[1])
-			if err != nil {
+		// A build without an order says no number: its number is the one its source declares.
+		entries, observedContract := "", build.SourceContract
+		if build.Stamp != "" {
+			entries = twoTreeCommandOutput(t, build.Legion, "version", "--contracts")
+			header := strings.Fields(strings.SplitN(entries, "\n", 2)[0])
+			if len(header) != 2 || header[0] != "contract" {
+				t.Fatalf("tree-identities: %s executable contract header %q", build.Ref, header)
+			}
+			if observedContract, err = strconv.Atoi(header[1]); err != nil {
 				t.Fatalf("tree-identities: %s executable contract header %q: %v", build.Ref, header, err)
 			}
+			if !strings.HasPrefix(entries, fmt.Sprintf("contract %d\norder stamped\n", observedContract)) {
+				t.Fatalf("tree-identities: %s executable contract map has no order:\n%s", build.Ref, entries)
+			}
 		}
-		if entries != build.Entries || entries != source.Entries || observedContract != build.Contract ||
-			observedContract != build.SourceContract || !strings.HasPrefix(entries, fmt.Sprintf("contract %d\norder stamped\n", observedContract)) {
+		if entries != build.Entries || entries != source.Entries || observedContract != build.Contract || observedContract != build.SourceContract {
 			t.Fatalf("tree-identities: %s executable contract map differs from its declared/source map\nactual:\n%s\ndeclared:\n%s\nsource:\n%s",
 				build.Ref, entries, build.Entries, source.Entries)
 		}
@@ -490,10 +495,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		if resp.StatusCode != http.StatusOK {
 			return false
 		}
-		contract, err := strconv.Atoi(resp.Header.Get("Legion-Daemon-Contract"))
-		if err != nil || contract != server.Contract {
-			h.t.Fatalf("tree-identities: running daemon /healthz states contract %q, executable reports %d: %v",
-				resp.Header.Get("Legion-Daemon-Contract"), server.Contract, err)
+		contract := server.Contract
+		if stated := resp.Header.Get("Legion-Daemon-Contract"); server.Stamp == "" && stated != "" || server.Stamp != "" && stated != strconv.Itoa(server.Contract) {
+			h.t.Fatalf("tree-identities: running daemon /healthz states contract %q, executable reports %d", stated, server.Contract)
 		}
 		var health api.Health
 		if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
@@ -629,9 +633,9 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	if pane.BridgePID != 0 && pane.BridgeDigest != want {
 		h.t.Fatalf("pane-identities: %s bridge digest %s, want %s", token, pane.BridgeDigest, want)
 	}
-	fmt.Printf("   pane claim=%s session=%s panePID=%d shimPID=%d shim-sha256=%s bridgePID=%d bridge-sha256=%s hostPID=%d host-start=%s launch-plugin-commit=%s launch-package-paths=%v launch-package-sha256=%v registered-contract=%d loaded-bundle-sha256=unavailable\n",
+	fmt.Printf("   pane claim=%s session=%s panePID=%d shimPID=%d shim-sha256=%s bridgePID=%d bridge-sha256=%s hostPID=%d host-start=%s launch-plugin-commit=%s launch-package-paths=%v launch-package-sha256=%v loaded-bundle-sha256=unavailable\n",
 		token, pane.Session, pane.PanePID, pane.ShimPID, pane.ShimDigest, pane.BridgePID, pane.BridgeDigest,
-		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
+		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests)
 	h.observe("pane", twoTreePaneEvidence(pane))
 	seen := h.seenPanes[token]
 	if seen.pane.ShimPID != pane.ShimPID || seen.pane.HostPID != pane.HostPID || seen.pane.HostStart != pane.HostStart {
@@ -722,7 +726,7 @@ func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
 func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
 	return map[string]any{"token": c.Token, "tree": c.Tree, "issue": c.Issue, "role": c.Role,
 		"generation": c.Generation, "state": c.State, "inTurn": c.InTurn, "session": c.Session, "sessionFile": c.SessionFile,
-		"pluginContract": c.PluginContract, "locator": c.Locator, "updateRound": c.UpdateRound,
+		"locator": c.Locator, "updateRound": c.UpdateRound,
 		"processGone": c.ProcessGone}
 }
 
@@ -899,7 +903,6 @@ func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 	r.await("the implementer to register on the current helpers", 2*time.Minute, func() bool {
 		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
 			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
-				c.PluginContract == h.helper.Contract &&
 				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 		})
 	})
@@ -932,12 +935,12 @@ func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 	}
 	installed := pane.Packages[pkg]
 	if read.Plugin != installed.Name || read.Version != installed.Version ||
-		read.PluginContract != pane.Claim.PluginContract || installed.ManifestContract == nil ||
-		read.PluginContract != *installed.ManifestContract || read.DaemonContract == nil || *read.DaemonContract != h.currentServer.Contract {
-		r.t.Fatalf("runtime-build-identity: actual read_build %+v, launch-selected manifest %+v, registered contract %d, server contract %d",
-			read, installed, pane.Claim.PluginContract, h.currentServer.Contract)
+		installed.ManifestContract == nil ||
+		read.PluginContract != *installed.ManifestContract || read.DaemonContract != nil && *read.DaemonContract != h.currentServer.Contract {
+		r.t.Fatalf("runtime-build-identity: actual read_build %+v, launch-selected manifest %+v, server contract %d",
+			read, installed, h.currentServer.Contract)
 	}
 	h.observe("runtime-build-identity", map[string]any{"claim": twoTreeClaimEvidence(pane.Claim),
 		"plugin": read.Plugin, "version": read.Version, "pluginContract": read.PluginContract,
-		"daemonContract": *read.DaemonContract, "launchSelectedPackage": installed, "loadedBundleSha256": nil})
+		"daemonContract": read.DaemonContract, "launchSelectedPackage": installed, "loadedBundleSha256": nil})
 }

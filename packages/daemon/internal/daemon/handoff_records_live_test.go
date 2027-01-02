@@ -982,7 +982,6 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 				Token: run.Claim, Project: r.project, Tree: key, Issue: key, Role: run.Role,
 				Generation: 1, State: supervise.StateQueued, Session: session, SessionFile: handoffSessionFile(session),
 				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
-				PluginContract: api.DaemonAPIVersion(),
 			}
 			claims[role] = c
 			r.note("%s's retained %s claim %s owns task %s, %s place %d run %d, entry %d",
@@ -1757,7 +1756,7 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: handoffSessionFile(session),
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", token, status, body)

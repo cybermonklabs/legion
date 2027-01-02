@@ -298,7 +298,6 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	}
 	plain := testSpec()
 	withPlugins := testSpec()
-	withPlugins.Plugins = &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	if got, want := panePairs(withPlugins, in, secretFiles("/state", withPlugins)), panePairs(plain, in, secretFiles("/state", plain)); !reflect.DeepEqual(got, want) {
 		t.Errorf("panePairs with Plugins set =\n%q\nwant the same as without it:\n%q", got, want)
 	}
@@ -410,7 +409,7 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 			_, err := New(Options{
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-				Conns: fake.NewConns(), Environ: []string{"HOME=/home/legion", "PATH=/usr/bin:/bin"},
+				Environ:    []string{"HOME=/home/legion", "PATH=/usr/bin:/bin"},
 				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
 				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 			})
@@ -443,7 +442,7 @@ func TestNewRefusesAProviderDispatchTokenOnlyWhenDispatchIsConfigured(t *testing
 			opts := Options{
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-				Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(stateDir, "tmux"),
+				Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(stateDir, "tmux"),
 				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
 				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 			}

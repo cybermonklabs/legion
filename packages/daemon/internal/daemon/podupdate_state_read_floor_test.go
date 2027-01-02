@@ -13,24 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func contractEntryNumber(t *testing.T, slug string) int {
-	t.Helper()
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == slug {
-			return entry.Number
-		}
-	}
-	t.Fatalf("this build registers no contract entry %s", slug)
-	return 0
-}
-
 func olderPodRig(t *testing.T, state supervise.ClaimState, made int, contracts sandbox.Contracts) *podUpdateRig {
 	t.Helper()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: state, session: true, inPod: true, contract: made})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: state, session: true, inPod: true})
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
-	if !noPluginInstall(rig.s.cfg)(rig.claimOf(claim.RoleImplementer)) {
-		t.Fatal("noPluginInstall of the Claude Code implementer = false, want true: no relaunch reaches its pod's plugin")
-	}
 	reasons := []runtime.DriftReason{{Kind: runtime.DriftImage, Text: podUpdateTwoReasons}}
 	if floor, below := contracts.Below(sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(made), Present: true}); below {
 		reasons = append(reasons, floor)
@@ -39,16 +25,12 @@ func olderPodRig(t *testing.T, state supervise.ClaimState, made int, contracts s
 	return rig
 }
 
-func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t *testing.T) {
+func TestAClaudeCodePodMadeBelowTheFloorIsReplacedByAFloorRound(t *testing.T) {
 	t.Parallel()
-	entry := contractEntryNumber(t, "state-read-credential")
-	made := entry - 1
 	shipped := sandboxContracts()
-	if shipped.Floor < entry {
-		t.Errorf("this release's floor is %d, want it at or above the state-read-credential entry %d", shipped.Floor, entry)
-	}
-	if _, below := shipped.Below(sandbox.PodContract{Recorded: strconv.Itoa(api.DaemonAPIVersion()), Present: true}); below {
-		t.Fatalf("a pod this daemon makes, recorded at %d, reads below this release's floor %d", api.DaemonAPIVersion(), shipped.Floor)
+	made := shipped.Floor - 1
+	if _, below := shipped.Below(sandbox.PodContract{Recorded: strconv.Itoa(api.DaemonAPIVersion), Present: true}); below {
+		t.Fatalf("a pod this daemon makes, recorded at %d, reads below this release's floor %d", api.DaemonAPIVersion, shipped.Floor)
 	}
 
 	t.Run("a turn holds the pod with no time limit, and its end lets the pod go", func(t *testing.T) {
@@ -87,12 +69,9 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 		}
 	})
 
-	t.Run("control: under the floor before the entry no round opens and nothing replaces the pod", func(t *testing.T) {
+	t.Run("control: under a floor at the pod's own number no round opens and nothing replaces the pod", func(t *testing.T) {
 		t.Parallel()
-		before := sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: contractEntryNumber(t, "reviewer-own-clone"), FirstFloor: api.DaemonAPIFirstFloor}
-		if before.Floor > made {
-			t.Fatalf("the floor before the entry is %d, above the older pod's contract %d", before.Floor, made)
-		}
+		before := sandbox.Contracts{Daemon: api.DaemonAPIVersion, Floor: made}
 		for _, state := range []supervise.ClaimState{supervise.StateWorking, supervise.StateReady} {
 			rig := olderPodRig(t, state, made, before)
 			rig.sweepsSettled(3)
@@ -102,8 +81,8 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 				rig.awaitPosted(claim.RoleImplementer)
 			}
 			rig.wantNoRound("an implementer " + string(state) + " in a pod at contract " + strconv.Itoa(made) + " past three bounds under the floor " + strconv.Itoa(before.Floor))
-			if c := rig.claimOf(claim.RoleImplementer); c.PluginContract != made || c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != podUpdatePod {
-				t.Errorf("the implementer records contract %d in %+v, want it left on contract %d in the pod %s", c.PluginContract, c.Locator, made, podUpdatePod)
+			if c := rig.claimOf(claim.RoleImplementer); c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != podUpdatePod {
+				t.Errorf("the implementer records %+v, want it left in the pod %s", c.Locator, podUpdatePod)
 			}
 		}
 	})

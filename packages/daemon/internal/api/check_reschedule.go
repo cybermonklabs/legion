@@ -32,22 +32,22 @@ type CheckRescheduleResponse struct {
 
 func (s *server) controllerCheckReschedule(w http.ResponseWriter, r *http.Request) {
 	var req CheckRescheduleRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if _, ok := s.controllerActor(w, r, req.GrantID, "rescheduling a production check requires a controller grant"); ok {
-		s.rescheduleCheck(w, r, AnswerCheckReschedule, req.OperatorCheckRescheduleRequest)
+		s.rescheduleCheck(w, r, req.OperatorCheckRescheduleRequest)
 	}
 }
 
 func (s *server) operatorCheckReschedule(w http.ResponseWriter, r *http.Request) {
 	var req OperatorCheckRescheduleRequest
 	if s.readBody(w, r, &req, nil) {
-		s.rescheduleCheck(w, r, answerUnparsed, req)
+		s.rescheduleCheck(w, r, req)
 	}
 }
 
-func (s *server) rescheduleCheck(w http.ResponseWriter, r *http.Request, answer AnswerID, req OperatorCheckRescheduleRequest) {
+func (s *server) rescheduleCheck(w http.ResponseWriter, r *http.Request, req OperatorCheckRescheduleRequest) {
 	if !claim.IsIssueKey(req.Issue) || req.OpenedAt.IsZero() || req.Looks == nil || *req.Looks < 0 || req.WakeAt.IsZero() {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_CHECK_RESCHEDULE",
 			"give the issue key, the check's openedAt, its completed look count and the new wakeAt")
@@ -71,6 +71,6 @@ func (s *server) rescheduleCheck(w http.ResponseWriter, r *http.Request, answer 
 	case result.Refusal != nil:
 		s.writeRefusal(w, r, result.Refusal)
 	default:
-		s.writeAnswer(w, r, answer, http.StatusOK, CheckRescheduleResponse{WakeAt: wake})
+		writeAnswer(w, http.StatusOK, CheckRescheduleResponse{WakeAt: wake})
 	}
 }

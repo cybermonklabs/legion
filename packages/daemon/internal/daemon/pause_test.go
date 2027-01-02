@@ -56,7 +56,7 @@ func TestTheSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsRea
 	launched := r.claim(token)
 	r.handle(token, supervise.StreamHello{Claim: token, Generation: launched.Generation})
 	r.handle(token, supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
-		SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+		SessionFile: "/sessions/" + session + ".jsonl"})
 	r.handle(token, supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session})
 	testwait.Eventually(t, "the spawn's agent to be ready", func() bool {
 		state := r.claim(token).State
@@ -118,7 +118,7 @@ func TestThePauseResumeAndListenerWakesOfAnotherProjectsClaimTouchNoOutboxRowOfT
 			const session = "ses-other-paused-architect"
 			r.handle(token, supervise.StreamHello{Claim: token, Generation: launched.Generation})
 			r.handle(token, supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
-				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+				SessionFile: "/sessions/" + session + ".jsonl"})
 			r.handle(token, supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session})
 			testwait.Eventually(t, "the foreign spawn's agent to be ready", func() bool {
 				state := r.claim(token).State
@@ -306,7 +306,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	const session = "ses-other-architect"
 	r.handle(token, supervise.StreamHello{Claim: token, Generation: launched.Generation})
 	r.handle(token, supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
-		SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+		SessionFile: "/sessions/" + session + ".jsonl"})
 	r.handle(token, supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session})
 	testwait.Eventually(t, "the spawn's agent to be ready", func() bool {
 		state := r.claim(token).State

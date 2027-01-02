@@ -347,8 +347,6 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 		Timeouts: supervise.Timeouts{
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	records := testpg.CloneStore(t, "legion_cmd_claims")
 	opts := api.Options{
@@ -477,7 +475,7 @@ func (d *operatorDaemon) ready(token legionclaim.Token) {
 	var registered legionclaim.RegisterResponse
 	d.post("/legion/v1/claims/register", legionclaim.RegisterRequest{
 		BootToken: bootToken, SessionID: "ses_" + string(token), OmpSessionFile: "/sessions/" + string(token) + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion,
 	}, &registered)
 	d.post("/legion/v1/claims/ready", legionclaim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_" + string(token), Secret: registered.Secret, Generation: registered.Generation,
@@ -1223,13 +1221,13 @@ func TestClaimLineNamesQueuedAndFailedClaims(t *testing.T) {
 		{
 			name: "queued, its session ended",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
-				State: "queued", Session: "ses_tester", Generation: 1, PluginContract: api.DaemonAPIVersion()},
+				State: "queued", Session: "ses_tester", Generation: 1},
 			want: "legion-legion-legion-209-tester tester LEGION-209 queued - 1 " + thisBinarysContract + " - - - -\n",
 		},
 		{
 			name: "failed",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-210-reviewer", Role: "reviewer", Issue: "LEGION-210",
-				State: "failed", Generation: 2, PluginContract: api.DaemonAPIVersion()},
+				State: "failed", Generation: 2},
 			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed - 2 " + thisBinarysContract + " - - - -\n",
 		},
 	} {
@@ -1289,7 +1287,7 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 	list := api.OperatorClaims{Claims: []api.OperatorClaim{
 		{
 			Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
-			State: "failed", Generation: 4, PluginContract: api.DaemonAPIVersion(),
+			State: "failed", Generation: 4,
 			Budgets: api.BudgetsView{LaunchFailures: 4, Deaths: 1},
 			Failure: &api.ClaimFailureView{
 				Cause: supervise.CauseDied, Detail: "launch failures ran out", At: &failedAt,
@@ -1298,7 +1296,7 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 		},
 		{
 			Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
-			State: "working", Generation: 1, PluginContract: api.DaemonAPIVersion(),
+			State: "working", Generation: 1,
 		},
 	}}
 	answer, err := json.Marshal(list)
@@ -1328,7 +1326,7 @@ func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 		},
 		{
 			Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
-			State: "failed", Generation: 3, PluginContract: api.DaemonAPIVersion(),
+			State: "failed", Generation: 3,
 			Budgets: api.BudgetsView{LaunchFailures: 3},
 			Failure: &api.ClaimFailureView{
 				Cause:  supervise.CauseLaunchRefused,

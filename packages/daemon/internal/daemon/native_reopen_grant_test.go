@@ -76,7 +76,7 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 	}, &created, asPerson)
 	issue, spec := created.Key, created.PrimaryArtifactID
 	setDispatchStatus(t, board.base, issue, "in_progress")
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, "LEGION", nil))
 	documents := &personHandoverRig{t: t, baseURL: board.base}
 	if spec == "" {
 		t.Fatal("Dispatch created no primary document")

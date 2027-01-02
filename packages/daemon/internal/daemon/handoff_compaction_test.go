@@ -149,7 +149,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *comp
 	const session = "ses_architect"
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register = %d; body %s", status, body)
@@ -219,7 +219,7 @@ func handoffDoors() []handoffDoor {
 func (r *handoffRow) controllerGrant() string {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/controller/secret",
-		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		r.t.Fatalf("the controller's secret = %d; body %s", status, body)
 	}
@@ -230,7 +230,7 @@ func (r *handoffRow) controllerGrant() string {
 	const session = "ses_controller"
 	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability.Secret, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("register the controller = %d; body %s", status, body)

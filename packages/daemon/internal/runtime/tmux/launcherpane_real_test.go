@@ -142,7 +142,7 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 	var listener *stream.Listener
 	testwait.Eventually(t, "the daemon's socket", func() bool {
 		var err error
-		listener, err = stream.Listen(ctx, "unix://"+l.socket, resolve, stream.Options{RPCTimeout: 5 * time.Second})
+		listener, err = stream.Listen(ctx, "unix://"+l.socket, stream.Options{RPCTimeout: 5 * time.Second})
 		return err == nil
 	})
 	l.rt = l.newRuntime(append([]func(*Options){func(o *Options) {

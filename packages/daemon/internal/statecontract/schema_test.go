@@ -11,7 +11,6 @@ import (
 	"time"
 
 	validator "github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
@@ -84,7 +83,7 @@ func TestRenderedSchemasAcceptEveryProducerGolden(t *testing.T) {
 	if contract == nil || contract["caller"] == nil || contract["daemon"] != nil {
 		t.Fatal("the narrowed repository golden must retain caller and scrub only the daemon contract mark")
 	}
-	mark, err := json.Marshal(api.DaemonAPIVersion())
+	mark, err := json.Marshal(api.DaemonAPIVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +133,7 @@ func TestRenderedSchemasRequireBothContractMarks(t *testing.T) {
 	if err := json.Unmarshal(readFixture(t, "state.json"), &state); err != nil {
 		t.Fatal(err)
 	}
-	contract := map[string]any{"daemon": api.DaemonAPIVersion(), "caller": api.DaemonAPIVersion()}
+	contract := map[string]any{"daemon": api.DaemonAPIVersion, "caller": api.DaemonAPIVersion}
 	state["contract"] = contract
 	if err := schema.Validate(state); err != nil {
 		t.Fatalf("complete contract marks: %v", err)
@@ -273,10 +272,10 @@ func TestRenderedMessageSchemaDescribesPublishedClaimChanges(t *testing.T) {
 		{"removed claim", `"working"`, `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := api.StateChangesAt([]stateevent.FieldChange{{
+			changes, err := api.StateChanges([]stateevent.FieldChange{{
 				Field: stateevent.FieldClaim, Role: claim.RoleImplementer,
 				Old: json.RawMessage(tc.old), New: json.RawMessage(tc.new),
-			}}, api.DaemonAPIVersion())
+			}})
 			if err != nil {
 				t.Fatal(err)
 			}

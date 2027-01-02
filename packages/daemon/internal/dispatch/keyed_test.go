@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
@@ -100,7 +98,7 @@ func TestSetStatusAtKeyedSendsItsKeyAndReadsItsEcho(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"ISSUE_CHANGED","error":"issue changed"}`))
 	}))
 	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
 	read, key := Issue{Key: "LEGION-4", Status: "in_progress", LastSeq: 12}, "legion:set_status:LEGION-4:k1"
 
 	echo, status = true, http.StatusOK

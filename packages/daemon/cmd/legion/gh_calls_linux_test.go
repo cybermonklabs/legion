@@ -32,7 +32,7 @@ func TestALegionGhCallWithATerminalForStandardErrorIsCounted(t *testing.T) {
 	master, slave := ghOpenPty(t)
 	go func() { _, _ = io.Copy(io.Discard, master) }()
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	_, wait := ghShim(t, t.TempDir(), slave, env, "", "pr", "view", "1", "-R", "acme/widgets")
+	_, wait := ghAgent(t, t.TempDir(), slave, env, "", "pr", "view", "1", "-R", "acme/widgets")
 	run := wait()
 	if run.code != 7 {
 		t.Fatalf("legion gh = exit %d; want gh's exit 7", run.code)

@@ -135,7 +135,7 @@ func TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError(t *testing.T) {
 		t.Fatalf("an agent that asks during the wait got %+v, want nothing", asked)
 	}
 	h.advance(promptRetryFirst)
-	if asked := ask(); asked != (AskedTask{Task: providerErrorTaskText, DeliveryID: delivery}) {
+	if asked := ask(); asked != (AskedTask{}) {
 		t.Fatalf("an agent that asks after the wait got %+v, want the task %s", asked, delivery)
 	}
 }

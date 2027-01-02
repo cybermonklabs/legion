@@ -87,7 +87,7 @@ func TestAnEnrolledPodCarriesAnIdentityItCanTrade(t *testing.T) {
 			}
 		})
 	}
-	probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
+	probe := r.probeManifest("legion-probe-test", ImageProbe{}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 	if found := exchangeTokenVolumes(probe, testExchangeAudience); len(found) > 0 {
 		t.Errorf("the image probe's pod projects %+v, which runs no role that trades", found)
 	}

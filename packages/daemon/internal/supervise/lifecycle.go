@@ -233,7 +233,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		m.log.Warn(relaunchRefusedLine, "error", err)
 		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
 	}
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
+	m.relaunchLater(m.deps.Timeouts.Probe, kind, relaunch)
 	level := slog.LevelDebug
 	if !m.launchCheckWaiting {
 		level = slog.LevelInfo
@@ -244,7 +244,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 }
 
 func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
+	m.relaunchLater(m.deps.Timeouts.Probe, kind, relaunch)
 	return errors.Join(err, m.persist(ctx))
 }
 
@@ -312,8 +312,8 @@ func (m *Machine) RetryWaitingLaunch() bool {
 
 func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
 	m.disarm(TimerRelaunch)
-	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),
-		retry: m.retryHolding(m.pluginRelaunch, again)}
+	m.relaunch = &waitingRelaunch{report: report, kind: WakeLaunch,
+		retry: again}
 	if m.claim.Locator == nil && m.claim.State != StateLaunching {
 		m.claim.State = StateLaunching
 		return m.persist(ctx)

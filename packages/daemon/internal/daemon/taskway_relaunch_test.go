@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -126,7 +125,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode}
+				outbox: &outbox{supervisor: r.sup}, agentRuns: runs}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"},
 				Launches: []dispatch.WorkflowLaunch{{Number: first.Launch, Session: c.Session,
@@ -144,7 +143,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			releaseHeld.Store(true)
 			commandEnabled.Store(!alreadyHeld)
 			for _, ev := range []supervise.Event{
-				supervise.RequestRegister{Claim: worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile, PluginContract: api.DaemonAPIVersion()},
+				supervise.RequestRegister{Claim: worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
 				supervise.RequestReady{Claim: worker, Generation: c.Generation, Session: c.Session},
 			} {
 				if err := machine.Handle(ctx, ev); err != nil {

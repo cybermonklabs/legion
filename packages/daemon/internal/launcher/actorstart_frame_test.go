@@ -31,7 +31,6 @@ func TestTheActorStartOfAnIssueRolePassesTheLaunchersStateHomeCheck(t *testing.T
 			DefaultBranch: "main", Prompt: runtime.PromptParts{RolePromptPaths: []string{rolePrompt}},
 		},
 		Project: "legion", ActorUID: "actor-uid", SessionDSNFile: "/var/run/legion/session-store/dsn",
-		StopGrace: 45 * time.Second, Connect: "wss://legion.legion.example:443/stream", StreamCAFile: "/etc/legion/stream/ca.pem",
 		Session: "5f0c5a34-2b56-4d0e-9a53-6a1f0c1f7a10", Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh",
 		Workspace: "/legion/workspaces/sjawhar/legion-smoke/legion-208", BootTimeout: 120 * time.Second,
 		RegistrationIntervals: 3,

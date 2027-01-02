@@ -111,7 +111,6 @@ func (s *supervision) halt(cause error) {
 		}
 		s.beginStop()
 		s.supervisor.halt()
-		s.stream.Narrow(s.decided.Holds)
 		s.cancel()
 	})
 }

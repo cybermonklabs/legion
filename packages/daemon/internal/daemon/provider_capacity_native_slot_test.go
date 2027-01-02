@@ -441,7 +441,7 @@ func TestNativeBlockerReadFailureDoesNotPreemptTaskClose(t *testing.T) {
 		_, _ = io.WriteString(out, `{}`)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(server.URL, nil)
 	reader := &blockerReadBeforeGraphProbe{Store: record.NewStore(), fail: true}
 	w := &workflowRuntime{bootStore: st, pool: pool, records: reader, log: quietLogger(), dispatch: client,
 		requestClose: client.RequestClose, dispatchProject: project, projectID: "legion", issueReconcileWake: make(chan struct{}, 1)}

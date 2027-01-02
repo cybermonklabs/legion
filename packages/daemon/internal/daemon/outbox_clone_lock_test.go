@@ -42,7 +42,7 @@ func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 	}
 	r := &outbox{
 		stateDir: state, tokens: outboxTokens{}, log: quietLogger(),
-		supervisor:    &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+		supervisor:    &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
 		acts:          paneUserActs{pane: pane},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,

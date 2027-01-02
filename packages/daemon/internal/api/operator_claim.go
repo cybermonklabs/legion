@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strings"
 	"time"
 
@@ -31,7 +30,6 @@ type OperatorClaim struct {
 	Pending            *DeliveryView     `json:"pending,omitempty"`
 	Compacting         bool              `json:"compacting,omitempty"`
 	ProcessGone        bool              `json:"processGone,omitempty"`
-	PluginContract     int               `json:"pluginContract"`
 	UpdateRound        string            `json:"updateRound,omitempty"`
 	UpdateHead         string            `json:"updateHead,omitempty"`
 	LastTurnStart      *time.Time        `json:"lastTurnStart,omitempty"`
@@ -45,39 +43,6 @@ type OperatorClaim struct {
 	Failure            *ClaimFailureView `json:"failure,omitempty"`
 	LeakCheckCause     string            `json:"leakCheckCause,omitempty"`
 	LaunchProfile      string            `json:"launchProfile,omitempty"`
-	stored             supervise.ClaimState
-}
-
-type legacyOperatorClaim struct {
-	OperatorClaim
-	InTurn *bool `json:"inTurn,omitempty"`
-}
-
-func operatorClaimWords(r *http.Request) bool {
-	contract, stated := statedContract(r)
-	return stated && contract >= entryNumber(claimWordsContract)
-}
-
-func operatorClaimFor(view OperatorClaim) legacyOperatorClaim {
-	view.State = claimStateAt(string(view.stored), 0)
-	return legacyOperatorClaim{OperatorClaim: view}
-}
-
-// operatorClaimAt is view with the claim word the contract r states reads (claimStateAt). A reader
-// before the claim words is served operatorClaimFor's stored state in its place.
-func operatorClaimAt(r *http.Request, view OperatorClaim) OperatorClaim {
-	contract, _ := statedContract(r)
-	view.State = claimStateAt(view.State, contract)
-	return view
-}
-
-func (s *server) writeOperatorClaim(w http.ResponseWriter, r *http.Request, status int, view OperatorClaim) {
-	view.Locator = operatorClaimLocator(r, view.Locator)
-	if !operatorClaimWords(r) {
-		s.writeUnparsedAnswer(w, r, status, operatorClaimFor(view))
-		return
-	}
-	s.writeUnparsedAnswer(w, r, status, operatorClaimAt(r, view))
 }
 
 type BudgetsView struct {
@@ -113,7 +78,6 @@ type OperatorClaims struct {
 	Claims          []OperatorClaim  `json:"claims"`
 	PodUpdateRounds *PodUpdateRounds `json:"pod_update_rounds"`
 	Next            string           `json:"next,omitempty"`
-	legacy          bool
 }
 
 func (c OperatorClaims) MarshalJSON() ([]byte, error) {
@@ -125,17 +89,7 @@ func (c OperatorClaims) MarshalJSON() ([]byte, error) {
 	if out.PodUpdateRounds == nil {
 		out.PodUpdateRounds = &PodUpdateRounds{}
 	}
-	if !c.legacy {
-		return json.Marshal(out)
-	}
-	claims := make([]legacyOperatorClaim, len(out.Claims))
-	for i, view := range out.Claims {
-		claims[i] = operatorClaimFor(view)
-	}
-	return json.Marshal(struct {
-		wire
-		Claims []legacyOperatorClaim `json:"claims"`
-	}{wire: out, Claims: claims})
+	return json.Marshal(out)
 }
 
 type PodUpdateRounds struct {
@@ -174,7 +128,6 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		UncertainStreak:    c.UncertainStreak,
 		Compacting:         c.Compacting,
 		ProcessGone:        c.ProcessGone,
-		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
 		UpdateHead:         c.UpdateHead,
 		LastTurnStart:      instant(c.LastTurnStart),
@@ -188,7 +141,6 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
 		LaunchProfile:      c.LaunchProfile,
-		stored:             c.State,
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{

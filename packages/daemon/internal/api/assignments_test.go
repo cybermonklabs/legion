@@ -32,7 +32,7 @@ func assignmentsOf(t *testing.T, body []byte, key string) []map[string]any {
 
 func TestTheStateShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
 	t.Parallel()
-	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims())
 
 	drawn := drawnAt(t, "memory")
 	planned := drawnAt(t, "plan-length")

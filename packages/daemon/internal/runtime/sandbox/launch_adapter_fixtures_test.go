@@ -10,10 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlaunch"
 )
@@ -40,39 +37,13 @@ type launchAdapterShape struct {
 func launchAdapterShapes() []launchAdapterShape {
 	return []launchAdapterShape{
 		{
-			name: "no-plugins", shape: "a Spawn that carries no plugin pair: the agent's argv names the image's two plugin roots",
+			name: "no-plugins", shape: "a Spawn: the agent's argv names the agent itself",
 			spec: workerSpec,
 			check: func(t *testing.T, start shimwire.LauncherStart) {
 				agent := agentOfStart(t, start)
-				if agent[0] == "/bin/sh" || !slices.Contains(agent, envoyPlugin) || !slices.Contains(agent, legionPlugin) {
-					t.Errorf("the plain launch's agent argv is %q, want the agent itself naming %s and %s", agent, envoyPlugin, legionPlugin)
+				if agent[0] == "/bin/sh" {
+					t.Errorf("the plain launch's agent argv is %q, want the agent itself", agent)
 				}
-			},
-		},
-		{
-			name: "tarball-install", shape: "a Spawn that installs a pair from tarball paths: the agent's argv is wrapped in the start script",
-			spec: func(t *testing.T) runtime.SpawnSpec {
-				spec := workerSpec(t)
-				spec.Plugins = &runtime.PluginInstall{
-					PiLegion: "/tmp/legion-e2e-pack/pi-legion/sjawhar-pi-legion-18.14.1.tgz",
-					PiEnvoy:  "/tmp/legion-e2e-pack/pi-envoy/sjawhar-pi-envoy-18.14.1.tgz", Contract: 24,
-				}
-				return spec
-			},
-			check: func(t *testing.T, start shimwire.LauncherStart) {
-				checkInstallingStart(t, start, "/tmp/legion-e2e-pack/pi-legion/sjawhar-pi-legion-18.14.1.tgz",
-					"/tmp/legion-e2e-pack/pi-envoy/sjawhar-pi-envoy-18.14.1.tgz")
-			},
-		},
-		{
-			name: "version-install", shape: "a Spawn that installs a pair by exact version: the agent's argv is wrapped in the start script",
-			spec: func(t *testing.T) runtime.SpawnSpec {
-				spec := workerSpec(t)
-				spec.Plugins = testPlugins()
-				return spec
-			},
-			check: func(t *testing.T, start shimwire.LauncherStart) {
-				checkInstallingStart(t, start, runtime.PiLegionPackage+"@"+testPlugins().PiLegion, runtime.PiEnvoyPackage+"@"+testPlugins().PiEnvoy)
 			},
 		},
 		{
@@ -108,23 +79,6 @@ func agentOfStart(t *testing.T, start shimwire.LauncherStart) []string {
 		t.Fatalf("the start command's argv %q carries no agent after --", start.Argv)
 	}
 	return start.Argv[at+1:]
-}
-
-func checkInstallingStart(t *testing.T, start shimwire.LauncherStart, legion, envoy string) {
-	t.Helper()
-	agent := agentOfStart(t, start)
-	if len(agent) < 5 || agent[0] != "/bin/sh" || agent[1] != "-c" || agent[3] != wantStartName || agent[4] != "0" {
-		t.Fatalf("the installing launch's agent argv is %q, want /bin/sh -c <script> %s 0 <agent argv…>", agent, wantStartName)
-	}
-	for _, source := range []string{legion, envoy} {
-		if !strings.Contains(agent[2], source) {
-			t.Errorf("the install script names no %s:\n%s", source, agent[2])
-		}
-	}
-	installedEnvoy, installedLegion := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(claim.RoleTester)), start.Generation))
-	if !slices.Contains(agent[5:], installedEnvoy) || !slices.Contains(agent[5:], installedLegion) {
-		t.Errorf("the wrapped agent argv %q names no installed root (%s, %s)", agent[5:], installedEnvoy, installedLegion)
-	}
 }
 
 func credentialFlag(word string) bool {

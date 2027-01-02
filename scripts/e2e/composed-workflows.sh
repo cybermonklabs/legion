@@ -199,11 +199,10 @@ upgrade_built_client() {
   mkdir -p "$files"
   git -C "$client_root" ls-tree -r --name-only HEAD packages/daemon/internal/api >"$files/source-api-paths.txt"
   printf 'null\n' >"$files/seed-sources.json"
-  client_stamp=$(jq -er .stamp "$identity")
-  two_tree_identity HEAD "$commit" "$tree" "$client_stamp" "$(jq -er .mainBasis "$identity")" \
+  two_tree_identity HEAD "$commit" "$tree" '' '' \
     "$(bash "$client_root/scripts/daemon-contract.sh")" "$built/legion" "$files" >&2
   export LEGION_TEST_CHAIN_PLUGINS=$LEGION_E2E_UPGRADE_PLUGINS
-  two_tree_record HEAD "$commit" "$tree" "$client_stamp" "$client_root" "$built/legion" '' '' "$files" \
+  two_tree_record HEAD "$commit" "$tree" '' "$client_root" "$built/legion" '' '' "$files" \
     "$proof_evidence/build-identities/client" "$(upgrade_runfile "$LEGION_TEST_CHAIN_PLUGINS")"
   client_json=$proof_evidence/build-identities/client/build.json
   printf 'null\n' >"$scratch/$release-old.json"
@@ -259,11 +258,9 @@ if [[ -n "$upgrade_case" ]]; then
       if [[ -n "${LEGION_E2E_UPGRADE_CLIENT:-}" ]]; then
         upgrade_built_client "$proof_evidence" "$release"
         upgrade_built_writer "$release" "$proof_evidence"
-        stamp=$client_stamp
       else
         LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
         export LEGION_E2E_TWO_TREE_INPUT
-        stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
         writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
         writer_bin=$scratch/$release-writer
         candidate_bin=$scratch/$release-candidate
@@ -283,7 +280,7 @@ if [[ -n "$upgrade_case" ]]; then
           set -e
           (
             composed_report "$test_name"
-            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp"
+            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m
           )
           grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$import_evidence/proof.log" ||
             refuse_input "$test_name did not take its fixture from the released $release writer"

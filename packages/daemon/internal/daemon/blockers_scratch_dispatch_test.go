@@ -72,7 +72,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		daemonFacts = apply
 	}
 	d := startDaemon(t, cfg, o)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, cfg.Project, nil))
+	client := dispatch.New(baseURL, signedScratchDaemonTransport(t, cfg.Project, nil))
 	fixture := &personHandoverRig{t: t, baseURL: baseURL}
 	selectPlan := func(issue string, tasks ...dispatch.WorkflowTask) {
 		t.Helper()
@@ -964,7 +964,7 @@ func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, 
 	session := "ses_" + string(launch.Claim)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the session of %s = %d; body %s", launch.Claim, status, body)

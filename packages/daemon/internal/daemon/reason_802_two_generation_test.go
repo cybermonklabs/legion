@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -632,7 +631,7 @@ func TestImportKeepsCarriedCompletionAndTheEarlierFailedReport(t *testing.T) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	issue := createScratchDispatchIssue(t, board.base, "legion")
 	transport := signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), transport)
+	client := dispatch.New(board.base, transport)
 	const session = "earlier-implementation"
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	handoff := writeCarriedCompletionHandoff(t, board.base, transport, issue, session, "carried-completion-earlier-failure",
@@ -677,7 +676,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"}, nil)
 	transport := signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), transport)
+	client := dispatch.New(board.base, transport)
 	failed := reason802WriterRun{generation: 3, role: "implementer", result: "failed", head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		session: "earlier-implementation-failed", pull: 42, returnTo: new(1)}
 	passed := reason802WriterRun{generation: 2, role: "implementer", result: "passed", head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -974,7 +973,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OTHER", "name": "Other scratch project"}, nil)
-		other := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "OTHER", http.DefaultTransport))
+		other := dispatch.New(board.base, signedScratchDaemonTransport(t, "OTHER", http.DefaultTransport))
 		receipt, err := other.ImportTaskWorkflow(t.Context(), issue, body)
 		var refusal *dispatch.Error
 		if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || refusal.Code != "RUN_REPORT_FORBIDDEN" {

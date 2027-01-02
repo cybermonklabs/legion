@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -243,7 +242,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			w := workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), engine: new(workflow.Engine)}
+			w := workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(server.URL, nil), engine: new(workflow.Engine)}
 			err = w.prepareTaskWorkflow(t.Context(), issue)
 			stage, readErr := store.ReadTaskWorkflowImport(t.Context(), st.Pool(), issue)
 			proofs, posts := read()

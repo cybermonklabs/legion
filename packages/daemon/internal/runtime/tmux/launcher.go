@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -19,30 +17,23 @@ import (
 )
 
 type Launcher interface {
-	Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error)
-	Marker() string
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
 }
 
 type Host struct {
-	StateDir, Legion string
-	Modes            paneuser.Modes
-	Session          string
+	StateDir string
+	Modes    paneuser.Modes
 }
 
-func NewOmpLauncher(prefix []string, invocation string) Launcher {
-	return NewOmpAgentLauncher(prefix, invocation, "")
-}
-
-// NewOmpAgentLauncher is NewOmpLauncher for panes whose launcher also runs Oh My Pi itself, over ACP. file is the
-// absolute path of the program that invocation starts, by which that launcher knows its process.
+// NewOmpLauncher is for panes whose launcher runs Oh My Pi, over ACP. file is the absolute path of the program that
+// invocation starts, by which the launcher knows its process.
 //
 // Over ACP, Oh My Pi chooses the ID of a new conversation itself, so the daemon has none that it could register at
 // the secrets broker before the start. The agent and its launcher present the token of dispatch_token_file. The order
 // names no installer of skills: Legion's plugin gives a role its skills, and the directory that the installer would
 // write is that of the person's own Oh My Pi, which all roles share. XDG_STATE_HOME names the directory of the
 // launcher's own state only to the launcher: Oh My Pi and what it starts keep the one of the pane.
-func NewOmpAgentLauncher(prefix []string, invocation, file string) Launcher {
+func NewOmpLauncher(prefix []string, invocation, file string) Launcher {
 	return ompLauncher{prefix: prefix, invocation: invocation, file: file}
 }
 
@@ -50,16 +41,6 @@ type ompLauncher struct {
 	prefix           []string
 	invocation, file string
 }
-
-func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (string, []string, error) {
-	var pairs []string
-	if spec.ResumeSessionFile != "" {
-		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
-	}
-	return innerCommand(l.prefix, l.invocation, spec, host.Session, promptFile), pairs, nil
-}
-
-func (ompLauncher) Marker() string { return "omp" }
 
 func (ompLauncher) SessionsDir(_ runtime.SpawnSpec, _ Host, env map[string]string, workDir string) (string, error) {
 	return ompdirs.SessionsDir(env, workDir)
@@ -101,15 +82,4 @@ func (l ompLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (s
 			RoleTextFile: prompt, ProviderEnvDir: run.providerEnvDir, NewTries: launcherconn.AgentNewTries,
 		},
 	}, nil
-}
-
-func agentMarkers(launchers map[runtime.Backend]Launcher) (markers []string, agents string) {
-	var names []string
-	for backend, launcher := range launchers {
-		markers = append(markers, launcher.Marker())
-		names = append(names, runtime.Backends[backend].Name)
-	}
-	slices.Sort(markers)
-	slices.Sort(names)
-	return slices.Compact(markers), strings.Join(names, " or ")
 }

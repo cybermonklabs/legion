@@ -98,7 +98,7 @@ type GateRequest struct {
 	Prefix         []string          `json:"prefix,omitempty"`
 	Timeout        time.Duration     `json:"timeout"`
 	Attempts       int               `json:"attempts,omitempty"`
-	Contract       int               `json:"contract"`
+	RoleFiles      string            `json:"role_files,omitempty"`
 	RoleReferences string            `json:"role_references,omitempty"`
 }
 

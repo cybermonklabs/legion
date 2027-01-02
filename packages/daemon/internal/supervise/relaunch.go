@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -103,8 +102,6 @@ func backgroundKind(kind string) string {
 
 const relaunchTaskPrefix = "relaunch:"
 
-func relaunchTaskID() string { return relaunchTaskPrefix + rand.Text() }
-
 func relaunchTask(id string) bool { return strings.HasPrefix(id, relaunchTaskPrefix) }
 
 func (d Delivery) Relaunch() bool { return relaunchTask(d.ID) }
@@ -113,19 +110,8 @@ func HoldsTask(pending *Delivery) bool { return pending != nil && !pending.Relau
 
 func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.NewsOnly }
 
-// TaskByCommand serves a living process as ordered and chooses a new process from the setting.
-func TaskByCommand(c Claim, configured, ordered bool) bool {
-	if c.Locator != nil && c.ProcessEndedAt().IsZero() {
-		return ordered
-	}
-	if p := c.Pending; p != nil && p.TaskLaunch == nil && !p.Relaunch() {
-		return false
-	}
-	return configured
-}
-
 // ServedRole is the built-in role whose program and way to get a task the agent of this claim has. It is
-// empty for a role of a plan or a repository that the worker shim runs, or that has not started yet.
+// empty for a role of a plan or a repository that has not started yet.
 func (c Claim) ServedRole() claim.Role {
 	if claim.IsBuiltin(c.Role) || c.Role == claim.RoleController {
 		return c.Role
@@ -133,34 +119,16 @@ func (c Claim) ServedRole() claim.Role {
 	return c.SessionRun.ServesAs
 }
 
-// ErrTaskByCommand refuses a typed task for a process that reads its tasks from Dispatch.
-var ErrTaskByCommand = errors.New("this process gets tasks by command; send a message to its session or role instead")
-
-// TakesTasksByCommand reports how the living process, or its next start, gets work.
-func (m *Machine) TakesTasksByCommand() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim)
-}
+// ErrTaskByCommand refuses a typed task, which no task launch of Dispatch stands behind.
+var ErrTaskByCommand = errors.New("an agent reads its task from Dispatch; send a message to its session or role instead")
 
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork
-	if m.agentRun() {
-		if ended.Tells() && ended.AgentRun && m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
-			m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
-			return m.persist(ctx)
-		}
+	if !m.agentRun() || !ended.Tells() || !ended.AgentRun || m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero() {
 		return nil
 	}
-	if m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
-		return nil
-	}
-	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
-		return nil
-	}
-	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",
-		"cause", ended.Cause, "ended", ended.Generation)
-	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: relaunchTaskID(), Task: RelaunchSentence(ended)})
+	m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
+	return m.persist(ctx)
 }
 
 func (m *Machine) agentRun() bool {
@@ -168,11 +136,11 @@ func (m *Machine) agentRun() bool {
 }
 
 // DropAgentRelaunch retires the old delivery when the runner owns the interruption.
-func (m *Machine) DropAgentRelaunch(ctx context.Context, byCommand bool) error {
+func (m *Machine) DropAgentRelaunch(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.unlock()
 	p := m.claim.Pending
-	if !byCommand || p == nil || !p.Relaunch() || p.TaskLaunch != nil {
+	if p == nil || !p.Relaunch() || p.TaskLaunch != nil {
 		return nil
 	}
 	if m.claim.EndedWork.AgentRun && m.agentRun() && m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {

@@ -134,13 +134,7 @@ const (
 
 const agentModelsMark = "agent-models="
 
-const extensionsMark = "extensions=discovered"
-
-// VwsdRunnableMark appears on the OK line after the virtual workspace executable check passes.
-// A virtual workspace image must report `vwsd=runnable` between `omp-resume-in-cwd=<state>` and the
-// final `daemon-api-version=<N>` in that record. An older daemon can read a record with the extra
-// virtual workspace mark because the existing fields keep their order and the numeric contract
-// stays last.
+// VwsdRunnableMark ends the OK line of an image whose check of the virtual workspace's program passed.
 const VwsdRunnableMark = "vwsd=runnable"
 
 const (
@@ -176,7 +170,7 @@ const (
 
 // OKLine: the worker escapes control characters in the Oh My Pi path so the path stays on that one
 // line.
-func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
+func OKLine(omp, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
 	}
@@ -187,8 +181,8 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 	if strings.HasPrefix(omp, `"`) || !utf8.ValidString(omp) || strings.ContainsFunc(omp, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		omp = strconv.Quote(omp)
 	}
-	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s %s%s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
-		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, extra, contract)
+	return fmt.Sprintf("%s (%s) %s%s %s%s %s%s %s%s %s%s %s%s %s%s%s", OKPrefix, omp, sessionStorageMark, sessionStorage, agentModelsMark, agentModels,
+		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, extra)
 }
 
 type ImageReport struct {
@@ -199,34 +193,26 @@ type ImageReport struct {
 
 // Result is the sole success record and its optional preceding NATS user record.
 type Result struct {
-	OmpPath              string
-	Contract             int
-	SessionStorage       string
-	ExtensionsDiscovered bool
-	AgentModels          string
-	Capabilities         string
-	ModelFallback        string
-	OmpVersion           string
-	SessionID            OmpFlagState
-	ResumeInCWD          OmpFlagState
-	VwsdRunnable         bool
-	NATSUser             string
+	OmpPath        string
+	SessionStorage string
+	AgentModels    string
+	Capabilities   string
+	ModelFallback  string
+	OmpVersion     string
+	SessionID      OmpFlagState
+	ResumeInCWD    OmpFlagState
+	VwsdRunnable   bool
+	NATSUser       string
 }
 
-var (
-	ErrMissingResult       = errors.New("missing probe-image: OK record")
-	ErrUnconfirmedContract = errors.New("missing or invalid daemon-api-version")
-)
+var ErrMissingResult = errors.New("missing probe-image: OK record")
 
 const resultPathEnd = ") " + sessionStorageMark
 const flagState = `(taken|absent|unread)`
 
-var resultFields = regexp.MustCompile(`^(probed|skipped)` +
-	`(?: extensions=(discovered))?(?: agent-models=(resolved|skipped))?(?: capabilities=(checked|browser-skipped))?` +
-	`(?: model-fallback=(on|off|unread))?(?: omp-version=([^[:space:][:cntrl:]]+) omp-session-id=` + flagState +
-	`(?: omp-resume-in-cwd=` + flagState + `)?)?( vwsd=runnable)? daemon-api-version=([0-9]+)$`)
-
-var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
+var resultFields = regexp.MustCompile(`^(probed|skipped) ` + agentModelsMark + `(resolved|skipped) ` + capabilitiesMark + `(checked|browser-skipped) ` +
+	modelFallbackMark + `(on|off|unread) ` + ompVersionMark + `([^[:space:][:cntrl:]]+) ` + sessionIDFlagMark + flagState + ` ` +
+	resumeInCWDFlagMark + flagState + `( ` + VwsdRunnableMark + `)?$`)
 
 const natsUserLabel = "probe-image: nats-nkey-user"
 const natsUserPrefix = natsUserLabel + "="
@@ -288,9 +274,6 @@ func ParseResult(output string) (Result, error) {
 func parseResultLine(record string) (Result, error) {
 	body, starts := strings.CutPrefix(record, OKPrefix+" (")
 	end := strings.LastIndex(body, resultPathEnd)
-	if !finalContract.MatchString(record) {
-		return Result{}, ErrUnconfirmedContract
-	}
 	malformed := errors.New("malformed probe-image: OK record")
 	if !starts || end <= 0 || strings.ContainsFunc(record, unicode.IsControl) {
 		return Result{}, malformed
@@ -299,17 +282,9 @@ func parseResultLine(record string) (Result, error) {
 	if fields == nil {
 		return Result{}, malformed
 	}
-	contract, err := strconv.Atoi(fields[10])
-	if err != nil || contract < 1 {
-		return Result{}, ErrUnconfirmedContract
-	}
 	result := Result{
-		OmpPath: body[:end], Contract: contract, SessionStorage: fields[1],
-		ExtensionsDiscovered: fields[2] != "", AgentModels: fields[3], Capabilities: fields[4],
-		ModelFallback: fields[5], OmpVersion: fields[6], SessionID: fields[7], ResumeInCWD: fields[8], VwsdRunnable: fields[9] != "",
-	}
-	if result.VwsdRunnable && (fields[2] == "" || fields[3] == "" || fields[4] == "" || fields[5] == "" || fields[8] == "") {
-		return Result{}, errors.New("incomplete marked probe-image: OK record")
+		OmpPath: body[:end], SessionStorage: fields[1], AgentModels: fields[2], Capabilities: fields[3],
+		ModelFallback: fields[4], OmpVersion: fields[5], SessionID: fields[6], ResumeInCWD: fields[7], VwsdRunnable: fields[8] != "",
 	}
 	if strings.HasPrefix(result.OmpPath, `"`) {
 		if path, err := strconv.Unquote(result.OmpPath); err == nil {

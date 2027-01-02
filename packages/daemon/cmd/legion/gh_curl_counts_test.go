@@ -77,7 +77,7 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 			env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 			ghRelaySetRequests(t, env)
 			const charged, guardREST = 1, 0
-			var run ghShimRun
+			var run ghAgentRun
 			switch kind {
 			case "shared visibility":
 				env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
@@ -85,7 +85,7 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				run = ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
 			case "credential":
 				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
-				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
+				_, wait := ghAgent(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
 			case "direct credential helper":
 				environ := make([]string, 0, len(env))
@@ -95,9 +95,9 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				child := clicmd.EnvironmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
 				child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
 				child[testCurlEnv] = env[testCurlEnv]
-				child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"
+				child["LEGION_TEST_AGENT_CREDENTIAL"] = "1"
 				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
-				_, wait := ghShim(t, t.TempDir(), "", child, forkRequest("outside-author/sample-project.git"), "get")
+				_, wait := ghAgent(t, t.TempDir(), "", child, forkRequest("outside-author/sample-project.git"), "get")
 				run = wait()
 				if run.stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
 					t.Errorf("the direct helper answered %q, want acme's token", run.stdout)

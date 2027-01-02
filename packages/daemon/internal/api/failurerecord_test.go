@@ -174,7 +174,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	state := failureRecordState(t, failed, retired, limits)
 
 	t.Run("GET /legion/v1/state", func(t *testing.T) {
-		body := stateStating(t, stateServer(t, state, podClaims(ServingFloor)), "192.0.2.1:41000", ServingFloor)
+		body := stateAsked(t, stateServer(t, state, podClaims()), "192.0.2.1:41000")
 		served := decodeFailureState(t, body)
 
 		held := served.Issues[failureHeldIssue]

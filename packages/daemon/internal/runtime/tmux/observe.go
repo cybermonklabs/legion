@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
@@ -46,20 +44,14 @@ func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generatio
 	}
 	stamp := "export LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + " && "
 	bootFile := filepath.Join(runtime.SecretsDir(r.stateDir), string(token))
-	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(bootFile)+" ", launcherTokenFlag(bootFile)
+	launcherFile := launcherTokenFlag(bootFile)
 	var found runtime.Locator
 	for _, line := range strings.Split(result.stdout, "\n") {
 		fields := strings.SplitN(line, "\t", 5)
-		if len(fields) != 5 || fields[3] != "0" || !strings.Contains(fields[4], stamp) {
+		if len(fields) != 5 || fields[3] != "0" || !strings.Contains(fields[4], stamp) || !strings.Contains(fields[4], launcherFile) {
 			continue
 		}
-		pane := &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}
-		switch {
-		case strings.Contains(fields[4], launcherFile):
-			pane.Generation = generation
-		case !strings.Contains(fields[4], shimFile):
-			continue
-		}
+		pane := &runtime.TmuxLocator{Window: fields[1], Pane: fields[0], Generation: generation}
 		pid, err := strconv.Atoi(fields[2])
 		if err != nil || pid <= 0 {
 			return runtime.Locator{}, false, fmt.Errorf("the task pane %s has invalid PID %q", fields[0], fields[2])
@@ -264,7 +256,8 @@ type ownedPane struct {
 	activity   time.Time
 }
 
-var panePrograms = []string{"worker-shim", "pane-host"}
+// paneProgram is the command of this daemon's binary that a pane runs.
+const paneProgram = "pane-host"
 
 func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 	var out []ownedPane
@@ -274,7 +267,7 @@ func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 			continue
 		}
 		command := strings.Join(fields[3:len(fields)-1], "\t")
-		if !slices.ContainsFunc(panePrograms, func(program string) bool { return strings.Contains(command, program) }) {
+		if !strings.Contains(command, paneProgram) {
 			continue
 		}
 		activity, ok := unixSeconds(fields[len(fields)-1])

@@ -92,17 +92,6 @@ func newProofHarness(t *testing.T) (h *harness, opts *Options, taken *int, durin
 	t.Helper()
 	taken, during = new(int), new(func())
 	h, _, _ = newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
-		o.DaemonURL = testDaemonURL
-		o.TakeTask = func(_ context.Context, _ supervise.Claim, issue, task string, current func() error) (TaskTakeResponse, error) {
-			if *during != nil {
-				(*during)()
-			}
-			if err := current(); err != nil {
-				return TaskTakeResponse{}, err
-			}
-			*taken++
-			return TaskTakeResponse{Issue: issue, Task: task, Attempt: "24ba7cc0-9418-4c22-9ce0-52148a4bd885"}, nil
-		}
 		opts = o
 	})
 	h.supervisor.deps.Secrets, h.supervisor.deps.Registrar = quietBroker{}, quietBroker{}
@@ -150,7 +139,7 @@ func provenArchitect(t *testing.T, h *harness) (agent *provingAgent, token claim
 
 func TestAnArchitectRegistersItsPlanWithTheKeyOfItsProcess(t *testing.T) {
 	t.Parallel()
-	h, _, client := taskRegistrationHarness(t, func(o *Options) { o.DaemonURL = testDaemonURL })
+	h, _, client := taskRegistrationHarness(t, func(o *Options) {})
 	client.givePlan(planDoc, 1, dispatch.DocumentBlock{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Type: plan.TaskBlockType,
 		Attributes: map[string]string{"role": "implementer"}, Text: "Build the widget."})
 	agent, _ := provenArchitect(t, h)
@@ -170,7 +159,7 @@ func TestAnArchitectRegistersItsPlanWithTheKeyOfItsProcess(t *testing.T) {
 
 func TestAnArchitectClosesItsRootWithTheKeyOfItsProcess(t *testing.T) {
 	t.Parallel()
-	h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) { o.DaemonURL = testDaemonURL })
+	h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {})
 	seedTree(t, h, "LEGION-208")
 	agent, token := provenArchitect(t, h)
 	closing := map[string]any{"issue": "LEGION-208", "reason": "The human decided no change is needed."}

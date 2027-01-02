@@ -194,7 +194,7 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &paused):
 		s.log.Info("api: refused a project release: the project is paused", "dry_run", req.DryRun,
 			"pause", paused.Pause.ID)
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, releasePausedFailure(paused))
+		writeAnswer(w, http.StatusConflict, releasePausedFailure(paused))
 		return
 	case err != nil:
 		s.logRequestFailure(r, err, "api: the project release could not start")
@@ -205,7 +205,7 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	if started {
 		status = http.StatusAccepted
 	}
-	s.writeUnparsedAnswer(w, r, status, view)
+	writeAnswer(w, status, view)
 }
 
 func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
@@ -232,5 +232,5 @@ func (s *server) readProjectRelease(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusNotFound, "no project release of this project was recorded")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, view)
+	writeAnswer(w, http.StatusOK, view)
 }

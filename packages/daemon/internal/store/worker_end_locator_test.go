@@ -47,10 +47,8 @@ func machineOn(t *testing.T, s *Store, c supervise.Claim, processes *fake.Runtim
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second,
 			Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 1,
-		RefreshGate:    supervise.NewRefreshGate(0),
-		WorkerRelease:  "v1",
-		WorkerEvent:    func(context.Context, workerevent.Event) error { return nil },
+		WorkerRelease: "v1",
+		WorkerEvent:   func(context.Context, workerevent.Event) error { return nil },
 	}, c)
 	if err != nil {
 		t.Fatalf("new machine: %v", err)
@@ -195,7 +193,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 					for _, ev := range []supervise.Event{
 						supervise.StreamHello{Claim: queued.Token, Generation: generation},
 						supervise.RequestRegister{Claim: queued.Token, Generation: generation, Session: session,
-							SessionFile: "/state/sessions/" + session + ".jsonl", CapabilityHash: []byte("capability"), PluginContract: 1},
+							SessionFile: "/state/sessions/" + session + ".jsonl", CapabilityHash: []byte("capability")},
 						supervise.RequestReady{Claim: queued.Token, Generation: generation, Session: session},
 					} {
 						if err := m.Handle(ctx, ev); err != nil {

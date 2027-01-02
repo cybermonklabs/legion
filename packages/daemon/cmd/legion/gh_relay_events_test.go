@@ -165,7 +165,7 @@ type ghRelayLookCount struct {
 	total, charged, cached int
 }
 
-func ghRelayLookCounts(t *testing.T, run ghShimRun, reads, posts []ghRelayCapturedRequest) ghRelayLookCount {
+func ghRelayLookCounts(t *testing.T, run ghAgentRun, reads, posts []ghRelayCapturedRequest) ghRelayLookCount {
 	t.Helper()
 	count := ghRelayLookCount{reads: len(reads), posts: len(posts)}
 	final := false
@@ -462,7 +462,7 @@ func TestAnInterruptedDispatchListsItsRunsOnceAfterItsEventOrTheBound(t *testing
 	const runs = "/repos/acme/widgets/actions/workflows/4242/runs"
 	type dispatchLook struct {
 		count   ghRelayLookCount
-		run     ghShimRun
+		run     ghAgentRun
 		waits   []ghRelayEventWaitCall
 		id      string
 		attempt ghKeyedAttempt
@@ -562,7 +562,7 @@ func TestAnInterruptedCommentCreateWaitsOnItsOwnersCommentsAndReadsOnce(t *testi
 	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
 	type createLook struct {
 		count ghRelayLookCount
-		run   ghShimRun
+		run   ghAgentRun
 		waits []ghRelayEventWaitCall
 	}
 	look := func(t *testing.T, events, refused bool) createLook {

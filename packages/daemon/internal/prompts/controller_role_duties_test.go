@@ -56,24 +56,22 @@ var dutyLabel = regexp.MustCompile(`(?m)^\s*(?:-|\d+\.)\s+\*\*([^*]+?)[:.]?\*\*`
 func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t *testing.T) {
 	t.Parallel()
 	own := rolePart(t, "controller.md")
-	for _, options := range []Options{{Review: ReviewApprove}, {Review: ReviewApprove, TaskByCommand: true}} {
-		composer, err := NewFor(t.TempDir(), options)
-		if err != nil {
-			t.Fatalf("compose the role prompts: %v", err)
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the role prompts: %v", err)
+	}
+	written := strings.TrimSpace(own)
+	for _, headless := range []bool{true, false} {
+		paths, err := composer.ControllerPromptPaths(headless)
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("the controller's prompt (headless %t) is %q, %v; want one text", headless, paths, err)
 		}
-		written := strings.TrimSpace(string(keepLines([]byte(own), options.lines())))
-		for _, headless := range []bool{true, false} {
-			paths, err := composer.ControllerPromptPaths(headless)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("the controller's prompt (headless %t) is %q, %v; want one text", headless, paths, err)
-			}
-			composed, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatalf("read the controller's prompt: %v", err)
-			}
-			if !strings.Contains(string(composed), written) {
-				t.Errorf("the controller's prompt (headless %t, by command %t) does not hold controller.md as written, so this test does not read what it gets", headless, options.TaskByCommand)
-			}
+		composed, err := os.ReadFile(paths[0])
+		if err != nil {
+			t.Fatalf("read the controller's prompt: %v", err)
+		}
+		if !strings.Contains(string(composed), written) {
+			t.Errorf("the controller's prompt (headless %t) does not hold controller.md as written, so this test does not read what it gets", headless)
 		}
 	}
 

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -13,12 +12,6 @@ import (
 // closed-child check notice can go out after an earlier release queued it. The way back of migration 20261228153522 waits that
 // long after the last copy was queued, so a longer time needs a longer wait there.
 const PublishedControllerNoticeRetention = 72 * time.Hour
-
-type PublishedNotice struct {
-	Issue   string
-	Payload []byte
-	Key     string
-}
 
 func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id int64, issue string, notice []byte, at time.Time) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -34,27 +27,4 @@ func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id
 		}
 		return nil
 	})
-}
-
-func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, now time.Time) (PublishedNotice, bool, error) {
-	type found struct {
-		notice PublishedNotice
-		ok     bool
-	}
-	read, err := ReadOnly(ctx, pool, "read a published controller notice", func(ctx context.Context, tx pgx.Tx) (found, error) {
-		var notice PublishedNotice
-		var payload string
-		err := tx.QueryRow(ctx, `select issue, payload::text, coalesce(payload->>'key', '') from published_controller_notices
-			where id = $1 and project = $2 and published_at >= $3`,
-			id, project, now.Add(-PublishedControllerNoticeRetention)).Scan(&notice.Issue, &payload, &notice.Key)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return found{}, nil
-		case err != nil:
-			return found{}, fmt.Errorf("read the controller notice of outbox row %d for %s: %w", id, project, err)
-		}
-		notice.Payload = []byte(payload)
-		return found{notice: notice, ok: true}, nil
-	})
-	return read.notice, read.ok, err
 }

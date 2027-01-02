@@ -43,7 +43,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CheckLookEnded":        CheckLookEnded{Issue: issue},
 		"CheckBound":            CheckBound{Issue: issue},
 		"RetroReport":           RetroReport{Issue: issue},
-		"OlderPluginTask":       OlderPluginTask{Issue: issue},
 	}
 	namesNone := map[string]Fact{
 		"ChildAdoption":             ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},

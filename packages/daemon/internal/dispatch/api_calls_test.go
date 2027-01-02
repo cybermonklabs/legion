@@ -1230,7 +1230,7 @@ func (s *documentedServer) settle() {
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
 	s.filled = false
-	client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+	client := dispatch.New("http://dispatch", roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		requests++
 		s.settle()
 		w := httptest.NewRecorder()

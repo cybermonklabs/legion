@@ -167,7 +167,7 @@ func reachesItsAgent(row int64, payload record.SuperviseRequest, held supervise.
 	if unread == nil {
 		return true
 	}
-	if held.NeedsPluginContract(unread.MinPluginContract) || unread.TaskLaunch != nil && payload.Task != "" {
+	if unread.TaskLaunch != nil && payload.Task != "" {
 		return false
 	}
 	return payload.Phase == "" || !unread.StillWorked(payload.Generation, payload.Phase, supervise.StateQueued) ||
@@ -180,7 +180,7 @@ func isTheTaskOf(payload record.SuperviseRequest, issue string, unread supervise
 	}
 	start := supervise.Delivery{Task: payload.Task, RoundNamed: payload.RoundNamed, PlanTask: payload.PlanTask, Agent: payload.Agent,
 		Branch: cmp.Or(payload.Branch, claim.IssueBranch(issue)), PhaseAssignmentEntry: payload.Entry,
-		ID: unread.ID, Reason: unread.Reason, MinPluginContract: unread.MinPluginContract, Generation: unread.Generation, Entry: unread.Entry,
+		ID: unread.ID, Reason: unread.Reason, Generation: unread.Generation, Entry: unread.Entry,
 		Role: unread.Role, Phase: unread.Phase, PhaseAssignment: unread.PhaseAssignment, PhaseAssignmentRevision: unread.PhaseAssignmentRevision,
 		QueuedAt: unread.QueuedAt, DeliveredAt: unread.DeliveredAt, MarkedBy: unread.MarkedBy, Interrupted: unread.Interrupted,
 		Prompted: unread.Prompted, OutOfMemory: unread.OutOfMemory, SendFailures: unread.SendFailures,

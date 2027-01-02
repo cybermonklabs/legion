@@ -33,10 +33,8 @@ func microVMChanged(edit func(*MicroVM)) func(*Options) {
 
 func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 	t.Parallel()
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
 		was, now func(*Options)
-		plugins  *runtime.PluginInstall
 		replaced bool
 		key      podShapeKey
 	}{
@@ -53,12 +51,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				o.LeakCheckSetting = leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
 			},
 			replaced: true, key: controllerInGVisor,
-		},
-		"an installing launch into a pod on another image": {
-			now: func(o *Options) { o.Image = nextImage }, plugins: plugins, replaced: true, key: controllerInGVisor,
-		},
-		"an installing launch into a pod whose reservation alone moved": {
-			now: movedControllerReservation, plugins: plugins, key: controllerInGVisor,
 		},
 		"the project moved from gvisor to microvm": {now: sandboxBlock(SandboxMicroVM), replaced: true, key: controllerInMicroVM},
 		"the project moved from microvm back to gvisor": {
@@ -87,16 +79,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 			}),
 			replaced: true, key: controllerInMicroVM,
 		},
-		"an installing launch after the move to microvm on the same image": {
-			now: sandboxBlock(SandboxMicroVM), plugins: plugins, key: controllerInMicroVM,
-		},
-		"an installing launch after the move to microvm on another image": {
-			now: func(o *Options) {
-				sandboxBlock(SandboxMicroVM)(o)
-				o.Image = nextImage
-			},
-			plugins: plugins, replaced: true, key: controllerInMicroVM,
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +106,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 			if want == "" {
 				t.Fatalf("the restarted runtime builds no shape for the controller's pod in %s, so no launch could tell it moved", tc.key.sandbox)
 			}
-			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-controller-g2", controllerSession, tc.plugins
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-controller-g2", controllerSession
 			next, err := r2.Resume(g.ctx, &loc, spec)
 			if err != nil {
 				t.Fatalf("Resume the controller: %v", err)
@@ -162,39 +144,20 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 					t.Errorf("the controller's new pod runs under the RuntimeClass %s, want %s", runtimeClassText(got), runtimeClass)
 				}
 			}
-			if tc.plugins != nil {
-				start := lastStart(t, g, controllerToken)
-				if start.Generation != spec.Generation {
-					t.Fatalf("the controller's last start is generation %d, want this launch's %d", start.Generation, spec.Generation)
-				}
-				i := slices.Index(start.Argv, "--")
-				if i < 0 || i+1 >= len(start.Argv) {
-					t.Fatalf("the installing launch's argv %q names no command after --", start.Argv)
-				}
-				switch wrapped := start.Argv[i+1] == "/bin/sh"; {
-				case tc.replaced && wrapped:
-					t.Errorf("the controller's pod replaced for its image was started through the install wrapper, want the plain agent: argv %q", start.Argv)
-				case !tc.replaced && !wrapped:
-					t.Errorf("the controller's kept pod was started plain, want the install wrapper: argv %q", start.Argv)
-				}
-			}
 		})
 	}
 }
 
 func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 	t.Parallel()
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
-		now     func(*Options)
-		plugins *runtime.PluginInstall
+		now func(*Options)
 	}{
-		"another image":                                    {func(o *Options) { o.Image = nextImage }, nil},
-		"another reservation":                              {movedReservation, nil},
-		"an operator volume added":                         {withOperatorVolume, nil},
-		"an operator mount added":                          {withOperatorMount, nil},
-		"another disk size":                                {func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, nil},
-		"an installing launch into a pod on another image": {func(o *Options) { o.Image = nextImage }, plugins},
+		"another image":            {func(o *Options) { o.Image = nextImage }},
+		"another reservation":      {movedReservation},
+		"an operator volume added": {withOperatorVolume},
+		"an operator mount added":  {withOperatorMount},
+		"another disk size":        {func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -209,7 +172,7 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 				t.Fatalf("PodDrift of the issue pod is empty, so this case proves nothing: its round is what replaces it")
 			}
-			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-tester-g2", resumeSession, tc.plugins
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
 			next, err := r2.Resume(g.ctx, &loc, spec)
 			if err != nil {
 				t.Fatalf("Resume the tester: %v", err)
@@ -217,15 +180,6 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 			if next.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Errorf("Resume replaced the issue pod %s with %s, want it kept: drift of its shape drains",
 					loc.Sandbox.PodUID, next.Sandbox.PodUID)
-			}
-			if tc.plugins != nil {
-				start := lastStart(t, g, workerToken)
-				if start.Generation != spec.Generation {
-					t.Fatalf("the tester's last start is generation %d, want this launch's %d", start.Generation, spec.Generation)
-				}
-				if i := slices.Index(start.Argv, "--"); i < 0 || i+1 >= len(start.Argv) || start.Argv[i+1] != "/bin/sh" {
-					t.Errorf("the installing launch into the kept issue pod started %q, want the install wrapper", start.Argv)
-				}
 			}
 		})
 	}

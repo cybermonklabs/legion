@@ -112,7 +112,7 @@ func TestGoalContextReaderLive(t *testing.T) {
 		fmt.Printf("== %s\n", name)
 		c := r.workerOf(tree.root, claim.RoleArchitect)
 		request := map[string]any{
-			"daemon": r.d.base, "contract": api.DaemonAPIVersion(), "dispatch": dispatch.base,
+			"daemon": r.d.base, "contract": api.DaemonAPIVersion, "dispatch": dispatch.base,
 			"dispatchToken": dispatch.token, "child": tree.child, "spec": tree.spec,
 			"rootPlan": tree.rootPlan, "childPlan": tree.childPlan, "approved": approved, "latest": latest,
 			"now": now.UnixMilli(),
@@ -467,7 +467,7 @@ func readerNativeClaim(r *ownerStepsRig, root, issue, team string, worker reader
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: root, Issue: issue, Role: claim.RoleReviewer,
 		Generation: 1, ServingGeneration: 1, State: worker.state, Session: worker.session,
-		SessionFile: sessionFile(worker.session), PluginContract: api.DaemonAPIVersion(),
+		SessionFile: sessionFile(worker.session),
 	}); err != nil {
 		t.Fatalf("setup: store %s reviewer: %v", worker.state, err)
 	}

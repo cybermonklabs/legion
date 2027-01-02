@@ -174,7 +174,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 func registration(generation uint64) RequestRegister {
 	return RequestRegister{
 		Claim: testToken, Generation: generation, Session: session, SessionFile: "/sessions/late.jsonl",
-		CapabilityHash: []byte("late"), PluginContract: 24,
+		CapabilityHash: []byte("late"),
 	}
 }
 

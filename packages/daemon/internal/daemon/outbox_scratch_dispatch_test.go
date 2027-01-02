@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testnatsstream"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -64,7 +63,7 @@ func TestOutboxPostsDespiteAQuotedOrForeignRowMarkerAgainstScratchDispatch(t *te
 	post := func(id int64, body string) {
 		t.Helper()
 		runner := &outbox{dispatchProject: "LEGION", log: quietLogger(),
-			dispatch: dispatch.New(base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))}
+			dispatch: dispatch.New(base, signedScratchDaemonTransport(t, "LEGION", nil))}
 		row := record.OutboxRow{ID: id, Issue: issue, CreatedAt: now}
 		if err := runner.message(t.Context(), row, record.MessagePost{Body: body}); err != nil {
 			t.Fatalf("post fallback for row %d: %v", id, err)
@@ -123,7 +122,7 @@ func TestOutboxRequiresProvenDaemonMarkerAgainstScratchDispatch(t *testing.T) {
 	requests := provedNoticeRequests(t, session)
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session)),
+		dispatch:        dispatch.New(scratch.base, requests, dispatch.WritesAs(session)),
 		log:             quietLogger(),
 	}
 	row := record.OutboxRow{ID: 74, Issue: issue, CreatedAt: now}
@@ -212,7 +211,7 @@ func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *test
 				t.Fatalf("append the marker with the unproved edit: %s %s (%v)", res.Status, editReply, err)
 			}
 
-			client := dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session))
+			client := dispatch.New(scratch.base, requests, dispatch.WritesAs(session))
 			bodies, err := client.NoticeBodiesSince(t.Context(), issue, row.CreatedAt)
 			if err != nil || len(bodies) != 1 || bodies[0].Body != editedBody {
 				t.Fatalf("the cut read must reach the edited body before the retry, got %d bodies (%v)", len(bodies), err)
@@ -259,7 +258,7 @@ func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatc
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	logs := &syncBuffer{}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records,
-		dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: slog.New(slog.NewTextHandler(logs, nil)),
+		dispatch: dispatch.New(d.base, requests), log: slog.New(slog.NewTextHandler(logs, nil)),
 		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	for range 3 {
 		if err := runner.RunOnce(t.Context()); err != nil {
@@ -286,7 +285,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	first := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -299,7 +298,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	restarted := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		pool:            pool, records: records, dispatch: dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
@@ -310,7 +309,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 		t.Fatalf("outbox rows after recovery = %d, want finished row", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
 		t.Fatalf("read real Dispatch posts: %v", err)
 	}
@@ -344,7 +343,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	firstCrash := &leasedOutboxCrash{crashAfterPostStore: crashAfterPostStore{Store: records}, rowID: id}
 	first := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: firstCrash, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", firstWrites)),
+		pool: pool, records: firstCrash, dispatch: dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", firstWrites)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -355,7 +354,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	waitForFirstDispatchWrites(t, scratch.output, logStart, firstCrash.claimedAt, firstWrites.requests())
 	restarted := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
@@ -366,7 +365,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("outbox rows after recovery = %d, want the row posted and finished", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
 		t.Fatalf("read real Dispatch posts: %v", err)
 	}
@@ -469,7 +468,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			writes := &dispatchWriteLog{rowID: legacyID}
 			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", writes)}
 			crash := &leasedOutboxCrash{crashAfterPostStore: crashAfterPostStore{Store: records}, rowID: legacyID}
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crash, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crash, dispatch: dispatch.New(baseURL, requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			var statusBefore dispatch.Issue
 			checkCRLFStatus := row.name == "193 CRLF pairs at the canonical base" && kind == "status"
 			readStatus := func() dispatch.Issue {
@@ -705,7 +704,7 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), requests)
+	client := dispatch.New(baseURL, requests)
 	now := time.Now().UTC()
 	run := func(store record.Store) {
 		t.Helper()
@@ -859,7 +858,7 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil))
 	var control struct {
 		Key string `json:"key"`
 	}
@@ -1084,7 +1083,7 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, over, now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -1092,7 +1091,7 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
 		t.Fatalf("read real Dispatch posts: %v", err)
 	}
@@ -1124,7 +1123,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
 	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue: %v", err)
@@ -1135,7 +1134,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 		record.OrdinaryStatusWrite("done", before.Status, reason), now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -1181,7 +1180,7 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	served := &syncBuffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)
-	if _, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
+	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read %s through the daemon's client: %v", issue, err)
 	}
 
@@ -1242,7 +1241,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
 	logs := &syncBuffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
@@ -1324,7 +1323,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 			"The scratch Dispatch records a result against the check.\n:::\n",
 	}, nil)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
 
 	publish := func() {

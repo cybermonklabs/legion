@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -189,7 +188,7 @@ func TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart(t *testing.T
 		DispatchStatus: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
 			State: supervise.StateWorking, Session: "ses_implementer", SessionFile: sessionFile,
-			PluginContract: api.DaemonAPIVersion(), Locator: workingPane(implementer),
+			Locator: workingPane(implementer),
 			Pending: &supervise.Delivery{ID: "outbox:11", Task: "Carry on implementing.", Generation: 1, Phase: phase.Implementing,
 				QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}})
 	writePrompt(t, cfg, implementer)
@@ -297,7 +296,7 @@ func seedWaitingTester(t *testing.T, cfg config.Config, project, root, key, rank
 		Status: "testing", DispatchStatus: "testing", Rank: rank},
 		supervise.Claim{Token: tester, Project: project, Tree: root, Issue: key, Role: claim.RoleTester, Generation: 1,
 			State: supervise.StateReady, Session: "ses_" + key, SessionFile: sessionFile,
-			PluginContract: api.DaemonAPIVersion(), Locator: workingPane(tester)},
+			Locator: workingPane(tester)},
 		record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 			Task: "Test the change.", NeedsSlot: true})
 	writePrompt(t, cfg, tester)

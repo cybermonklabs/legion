@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -284,7 +282,7 @@ func TestAnOwnerOnlyOneAppCanMintDriftsItsSlots(t *testing.T) {
 	}
 }
 
-func asymmetricOwnerRig(narrowedContract int, planned func(context.Context, string, claim.Role) (appauth.Planned, error)) rigOption {
+func asymmetricOwnerRig(planned func(context.Context, string, claim.Role) (appauth.Planned, error)) rigOption {
 	var refuse atomic.Bool
 	refuse.Store(true)
 	return withOptions(func(o *Options) {
@@ -294,7 +292,6 @@ func asymmetricOwnerRig(narrowedContract int, planned func(context.Context, stri
 		served := servesOneOf(func() []ghrepo.Repository {
 			return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")}
 		})
-		o.Contracts.Floor = narrowedContract
 		o.RoleApps.Plan = planned
 		o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, o.Log)
 		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, o.Log)
@@ -302,22 +299,6 @@ func asymmetricOwnerRig(narrowedContract int, planned func(context.Context, stri
 			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
 		}
 	})
-}
-
-func gitHubContract(t *testing.T, slug string) int {
-	t.Helper()
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == slug {
-			return entry.Number
-		}
-	}
-	t.Fatalf("the %s contract is not registered", slug)
-	return 0
-}
-
-func narrowedGitHubContract(t *testing.T) int {
-	t.Helper()
-	return gitHubContract(t, "narrowed-github-credentials")
 }
 
 func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) runtime.DriftReasons {
@@ -329,21 +310,18 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		made   string
 		narrow bool
 		round  bool
 	}{
-		{name: "narrowed projection lacks acme", made: "narrowed-github-credentials", narrow: true, round: true},
-		{name: "already projects acme", made: "narrowed-github-credentials"},
-		{name: "installation-wide pod lacks acme", made: "installation-wide-github-credentials", narrow: true},
+		{name: "narrowed projection lacks acme", narrow: true, round: true},
+		{name: "already projects acme"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			narrow := tc.narrow
-			g := newRig(t, nil, asymmetricOwnerRig(narrowedGitHubContract(t), planOfTheRigsIssue))
+			g := newRig(t, nil, asymmetricOwnerRig(planOfTheRigsIssue))
 			spec := workerSpec(t)
 			loc := g.spawn(spec)
 			podName := loc.Sandbox.Name
-			holdContract(t, g, g.r, podName, strconv.Itoa(gitHubContract(t, tc.made)))
 			if narrow {
 				projectGhItems(t, g, g.r, podName, ghItemsFor("sjawhar"))
 				editSecret(g, roleSecretName(podName, claim.RoleTester), func(secret *corev1.Secret) {
@@ -422,13 +400,11 @@ func TestANarrowedNumberedSlotUsesItsCurrentRolesAppForOwnerDrift(t *testing.T) 
 		{"newer implementer launch beats stored tester", claim.RoleTester, claim.RoleImplementer, 4, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			contract := narrowedGitHubContract(t)
 			g := newRig(t, nil,
 				withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}),
-				asymmetricOwnerRig(contract, planOfTheRigsIssue))
+				asymmetricOwnerRig(planOfTheRigsIssue))
 			loc := g.spawn(workerSpec(t))
 			podName := loc.Sandbox.Name
-			holdContract(t, g, g.r, podName, strconv.Itoa(contract))
 			projectGhItems(t, g, g.r, podName, ghItemsFor("sjawhar"))
 			const slot claim.Role = "implementer-2"
 			if held := ghItems(t, g.pod(podName), slot); !slices.Equal(held, ghItemsFor("sjawhar")) {
@@ -485,13 +461,11 @@ func TestOwnerDriftReportsFailureToReadTheCurrentSlotsPlanRole(t *testing.T) {
 		}
 		return planOfTheRigsIssue(ctx, issue, role)
 	}
-	contract := narrowedGitHubContract(t)
 	g := newRig(t, nil,
 		withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}),
-		asymmetricOwnerRig(contract, planned))
+		asymmetricOwnerRig(planned))
 	loc := g.spawn(workerSpec(t))
 	podName := loc.Sandbox.Name
-	holdContract(t, g, g.r, podName, strconv.Itoa(contract))
 	projectGhItems(t, g, g.r, podName, ghItemsFor("sjawhar"))
 	g.store.mu.Lock()
 	g.store.claims = append(g.store.claims, supervise.Claim{

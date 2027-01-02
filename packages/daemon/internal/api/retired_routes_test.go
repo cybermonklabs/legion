@@ -105,10 +105,4 @@ func TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing(t *testing.T) {
 	if reads := statuses.reads[readsBefore:]; len(reads) != 0 {
 		t.Errorf("the refusals read %v of Dispatch, want nothing", reads)
 	}
-	if _, retired := RemovedRoutes()["POST /legion/v1/gates/register"]; !retired {
-		t.Error("RemovedRoutes holds no POST /legion/v1/gates/register")
-	}
-	if _, served := pluginRequests()["POST /legion/v1/gates/register"]; served {
-		t.Error("the serving contract still takes a request of POST /legion/v1/gates/register")
-	}
 }

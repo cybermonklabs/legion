@@ -76,7 +76,7 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 		}
 	}
-	if err := runRoleShim(stop, cfg, exits); errors.Is(err, ErrRoleLeft) {
+	if err := runRoleProgram(stop, cfg, exits); errors.Is(err, ErrRoleLeft) {
 		return err
 	} else if err != nil {
 		return endFailedSetup(cfg, err)
@@ -632,7 +632,7 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	}
 }
 
-func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
+func runRoleProgram(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
 	if cfg.Preloads {
@@ -646,7 +646,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("role-init: start the role's shim: %w", err)
+		return fmt.Errorf("role-init: start the role's program: %w", err)
 	}
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()

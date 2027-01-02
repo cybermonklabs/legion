@@ -852,7 +852,7 @@ func (s *controllerSandboxShim) register() error {
 		asked = true
 		status, err = s.post("/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: s.bootToken, SessionID: controllerSandboxSession, OmpSessionFile: controllerSandboxSessionFile,
-			AgentID: controllerSandboxSession, PluginContract: api.DaemonAPIVersion(),
+			AgentID: controllerSandboxSession, PluginContract: api.DaemonAPIVersion,
 		}, &registration)
 		return err == nil && status == http.StatusOK
 	}) {

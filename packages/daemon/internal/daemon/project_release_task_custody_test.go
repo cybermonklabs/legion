@@ -70,7 +70,7 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 	fixture := &projectReleaseCustodyFixture{t: t, store: st, rig: rig, pods: pods, launch: launch, outage: outage, closeAt: time.Now()}
 	dispatchServer := httptest.NewServer(http.HandlerFunc(fixture.dispatchRequest))
 	t.Cleanup(dispatchServer.Close)
-	fixture.client = dispatch.New(dispatchServer.URL, 1, dispatchServer.Client().Transport)
+	fixture.client = dispatch.New(dispatchServer.URL, dispatchServer.Client().Transport)
 	mark := &projectRelease{}
 	s := &supervision{cfg: config.Config{Project: "LEGION", PodUpdateGrace: time.Second, WorkerStopTimeout: 2 * time.Second},
 		log: quietLogger(), plan: plan{project: rig.project, release: mark}, supervisor: rig.sup,

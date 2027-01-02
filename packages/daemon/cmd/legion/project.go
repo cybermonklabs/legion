@@ -373,7 +373,7 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 		details = append(details, fmt.Sprintf("the workspace of %s held %d unpushed commit(s) and its working copy %s at %s", orNone(line.Issue), *line.Commits, changed, read))
 	}
 	if line.Refusal != "" {
-		details = append(details, "the shim refused the read: "+line.Refusal)
+		details = append(details, "the launcher refused the read: "+line.Refusal)
 	}
 	if line.Reason != "" {
 		why := line.Reason

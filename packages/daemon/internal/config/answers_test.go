@@ -360,7 +360,7 @@ func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
 
 func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 	const answersOffBroker = "answers is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:LEGSMOKE; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without answers"
-	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
+	broker := kubernetesWith(dispatchTokenLine, brokerOn)
 	complete := answersBlock(anthropicByFile, opusPrice, daemonDSNFile)
 	for name, block := range map[string]string{
 		"a complete block":                      complete,
@@ -380,7 +380,7 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 		})
 	}
 	t.Run("control, dispatch_token_file in place of the broker", func(t *testing.T) {
-		cfg, err := LoadForValidation(writeAnswersFile(t, kubernetesFile+exchangeAudienceBlock+complete), noEnv)
+		cfg, err := LoadForValidation(writeAnswersFile(t, kubernetesFile+complete), noEnv)
 		if err != nil {
 			t.Fatalf("LoadForValidation: %v", err)
 		}

@@ -134,7 +134,7 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 					}
 				})
 			}
-			probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
+			probe := r.probeManifest("legion-probe", ImageProbe{}, time.Time{}).Spec.PodTemplate.Spec
 			if got := slices.Contains(providersItems(probe), projection); got != tc.projected {
 				t.Errorf("the probe pod mounts the session database's key: %t, want %t", got, tc.projected)
 			}
@@ -342,7 +342,7 @@ func TestTheProvidersDirectoryIsToldWhereThePodMountsIt(t *testing.T) {
 			}
 			l := launchOf(t, r, workerSpec(t))
 			argv := launcherCommand(l, r).Argv
-			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec
+			probe := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec
 			for _, site := range []struct {
 				name    string
 				pod     corev1.PodSpec

@@ -159,7 +159,7 @@ func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T)
 func TestTheImageProbeIsToldEachRolesOwnOverlays(t *testing.T) {
 	t.Parallel()
 	command := func(r *Runtime) []string {
-		return containerNamed(t, r.probeManifest("legion-probe", ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
+		return containerNamed(t, r.probeManifest("legion-probe", ImageProbe{RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
 	}
 	plain := command(runtimeWithRoleFiles(t, nil))
 	if slices.Contains(plain, bootprobe.RoleConfigFilesFlag) {
@@ -180,7 +180,7 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 		Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 	}}}}
 	line := bootprobe.RoleOverlaysRefusedLine("tester", "/etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory")
-	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{tail: line + "\n"}, nil, ImageProbe{Contract: 5, RequireResumeInCWD: true, image: testImage})
+	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{tail: line + "\n"}, nil, ImageProbe{RequireResumeInCWD: true, image: testImage})
 	want := "the probe pod legion-probe refused role tester's Oh My Pi overlays: /etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory; " +
 		"the probe pod mounts runtime.kubernetes.pod's volumes as every pod does, so the tester's Oh My Pi would not start: add the file to the ConfigMap its mount serves, or correct role_config_files.tester — log tail: " + line + "\n"
 	if outcome.Refusal == nil || outcome.Refusal.Error() != want {

@@ -15,7 +15,7 @@ func TestAResumeWithNoPaneUserOfARecordedFileThatIsThereNeedsNoSessionsDirectory
 	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
-		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}
+		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp", "omp")}}
 	})
 	spec := f.spec(t, claim.RoleTester)
 	spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, name)

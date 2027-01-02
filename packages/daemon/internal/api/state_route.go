@@ -11,16 +11,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
-	var claims []supervise.Claim
 	read := func(ctx context.Context, tx pgx.Tx) (err error) {
-		state, claims, err = s.state.State(ctx, tx)
+		state, _, err = s.state.State(ctx, tx)
 		return err
 	}
 	if !s.readSnapshot(w, r, reading, "api: state source failed", s.flowSnapshotVersion(), read) {
@@ -29,7 +27,6 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, bo
 	if s.consumerLag != nil {
 		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
 	}
-	state.LowestPluginContract = lowestPluginContract(claims)
 	return state, true
 }
 
@@ -141,14 +138,14 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		s.writeAnswer(w, r, AnswerObservedState, http.StatusOK, view)
+		writeAnswer(w, http.StatusOK, view)
 		return
 	}
 	state, ok := s.projectState(w, r)
 	if !ok {
 		return
 	}
-	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
+	writeAnswer(w, http.StatusOK, state)
 }
 
 func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
@@ -173,12 +170,12 @@ func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
 		s.logRequestFailure(r, failure.logCause, "api: goal task source failed")
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusBadGateway, GoalTasksRefusal{
+		writeAnswer(w, http.StatusBadGateway, GoalTasksRefusal{
 			Error: goalTasksUnavailable, Reason: failure.clientReason})
 		return
 	}
 	state.Issues = issues
-	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
+	writeAnswer(w, http.StatusOK, state)
 }
 
 const goalTasksUnavailable = "goal task state unavailable"

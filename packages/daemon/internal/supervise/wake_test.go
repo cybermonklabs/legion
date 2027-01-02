@@ -776,139 +776,16 @@ func waveToken(n int) claim.Token {
 	return claim.Token(fmt.Sprintf("legion-LEGION-209-worker-%02d", n))
 }
 
-func stalePluginClaim(c Claim, contract int) Claim {
-	c.State = StateReady
-	c.Generation = 1
-	c.Session, c.SessionFile = "ses_"+string(c.Token), "/state/sessions/"+string(c.Token)+".jsonl"
-	c.PluginContract = contract
-	c.Locator = &runtime.Locator{
-		Runtime:     runtime.RuntimeTmux,
-		Claim:       c.Token,
-		Incarnation: "4242:77",
-		Tmux:        &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
-	}
-	return c
-}
-
-func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = podUpdateContract + 1
-	const wave = 40
-	machines := make([]*Machine, wave)
-	for i := range machines {
-		machines[i] = h.machineFor(stalePluginClaim(wakeClaim(waveToken(i), StateReady), podUpdateContract))
-	}
-
-	for i, m := range machines {
-		h.mustPostTo(m, StalePlugin{Claim: waveToken(i), Trigger: "sweep"})
-	}
-
-	for i, m := range machines {
-		if i > 0 {
-			h.wantStarts(waveToken(i), 0)
-			h.clock.Advance(wakeInterval + wakePart)
-			testwait.Returns(t, "the decisions in flight of "+string(waveToken(i))+"'s machine to end", m.Wait)
-		}
-		h.wantStarts(waveToken(i), 1)
-	}
-	for i := range machines {
-		h.wantWakeLine(waveToken(i), "kind=plugin-refresh")
-		if got := machines[i].Claim().UpdateRound; got != "" {
-			t.Fatalf("claim %d holds round %q, want none: the lane asks its worker nothing", i, got)
-		}
-	}
-}
-
-func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = podUpdateContract + 1
-	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), podUpdateContract))
-	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "boot"})
-	for range 60 {
-		h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "sweep"})
-	}
-	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken})
-
-	if stored := h.store.load(secondToken); stored.State != StateReady || stored.Locator == nil || stored.UpdateRound != "" {
-		t.Fatalf("the stored claim is %s recording %+v in round %q, want %s recording its process in none: the gate left it as it stands",
-			stored.State, stored.Locator, stored.UpdateRound, StateReady)
-	}
-	h.wantStarts(secondToken, 0)
-	h.clock.Advance(wakeInterval + wakePart)
-	testwait.Returns(t, "the stale machine's decisions in flight to end", stale.Wait)
-
-	h.wantStarts(secondToken, 1)
-	h.wantWakeLine(secondToken, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
-
-	h.clock.Advance(wakeInterval + wakePart)
-	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
-
-	h.wantStarts(thirdToken, 1)
-	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+(2*(wakeInterval+wakePart)).String())
-}
-
-func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = podUpdateContract + 1
-	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), podUpdateContract-1))
-	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(stale, StalePlugin{Claim: secondToken, Trigger: "sweep"})
-	h.mustPostTo(behind, RequestSpawn{Claim: thirdToken})
-
-	h.wantStarts(secondToken, 0)
-	h.clock.Advance(wakeInterval + wakePart)
-	testwait.Returns(t, "the stale machine's decisions in flight to end", stale.Wait)
-
-	h.wantStarts(secondToken, 1)
-	if got := stale.Claim().UpdateRound; got != "" {
-		t.Fatalf("the relaunched claim holds round %q, want none: a worker that cannot answer is relaunched instead", got)
-	}
-	h.wantWakeLine(secondToken, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
-
-	h.clock.Advance(wakeInterval + wakePart)
-	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
-
-	h.wantStarts(thirdToken, 1)
-	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+(2*(wakeInterval+wakePart)).String())
-}
-
-func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = podUpdateContract + 1
-	c := stalePluginClaim(controllerClaim(), podUpdateContract)
-	c.State = StateReady
-	controller := h.machineFor(c)
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
-
-	h.wantStarts(c.Token, 1)
-	if got := controller.Claim().UpdateRound; got != "" {
-		t.Fatalf("the controller holds round %q, want none: no controller turn can answer one", got)
-	}
-	h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
-}
-
 func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = podUpdateContract + 1
 	launching := h.machineFor(wakeClaim(secondToken, StateQueued))
-	stale := h.machineFor(stalePluginClaim(wakeClaim(thirdToken, StateReady), podUpdateContract))
+	stale := h.machineFor(wakeClaim(thirdToken, StateReady))
 	reserved := h.clock.Now()
 
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(launching, RequestSpawn{Claim: secondToken})
-	h.mustPostTo(stale, StalePlugin{Claim: thirdToken, Trigger: "sweep"})
+	h.mustPostTo(stale, RuntimeObservation{Observation: runtime.Observation{Locator: *stale.View().Locator, Kind: runtime.StaleAddress, At: h.clock.Now()}})
 
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim the burst let out names wake %+v, want none: it launched as it was raised", held)
@@ -919,7 +796,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 		turns int
 	}{
 		{launching, WakeLaunch, 1},
-		{stale, WakePluginRefresh, 2},
+		{stale, WakeLaunch, 2},
 	} {
 		held := waiting.m.View().WakeWaiting
 		at := reserved.Add(wakePart + wakeInterval + time.Duration(waiting.turns-1)*(wakeInterval+wakePart))
@@ -947,12 +824,11 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	sent := len(h.prompts())
-	h.m.deps.PluginContract = podUpdateContract + 1
 
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	h.observe(runtime.StaleAddress)
 
 	replaced := h.locator()
-	h.wantWaitingWake(WakePluginRefresh)
+	h.wantWaitingWake(WakeLaunch)
 	if got := h.claim(); got.State != StateIdle || got.Locator == nil || *got.Locator != replaced {
 		t.Fatalf("the claim whose relaunch waits is %s recording %+v, want %s recording the process it still runs",
 			got.State, got.Locator, StateIdle)
@@ -979,8 +855,8 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	h.relaunched()
 
 	ended := h.claim().EndedWork
-	if ended.Cause != endStalePlugin || !ended.Tells() {
-		t.Fatalf("the launch's turn recorded %+v, want an untold end of the stale plugin's process", ended)
+	if ended.Cause != endRepointed || !ended.Tells() {
+		t.Fatalf("the launch's turn recorded %+v, want an untold end of the repointed process", ended)
 	}
 	if got, want := h.wantPrompts(sent + 1)[sent], relaunchSentence(ended, true)+"\n\n"+next; got.Message != want {
 		t.Fatalf("the prompt after the relaunch is %+v, want the task %q, to the process the launch started", got, want)
@@ -1053,54 +929,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	}
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("the claim serves run %d, want the task's 7", run)
-	}
-}
-
-func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
-	sent := h.pending().ID
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-
-	if got := h.claim(); got.State != StateIdle || got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose stale-plugin relaunch waits is %s marked for %d, want %s marked for 0: its launch has not run",
-			got.State, got.PluginRelaunchFor, StateIdle)
-	}
-
-	h.store.fail("PutDelivery", errBoom)
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.store.fail("PutDelivery", nil)
-
-	h.wantStarts(h.token, 1)
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Errorf("the claim is marked for %d after the take-back its store refused, want 0: the launch that mark names never ran",
-			got.PluginRelaunchFor)
-	}
-
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the re-registration after the refused take-back = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{})
-
-	again := h.wantWaitingWake(WakeLaunch)
-	h.advance(again.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Errorf("the claim after the relaunch that registration raised is marked for %d, want 25", got.PluginRelaunchFor)
 	}
 }
 
@@ -1599,11 +1427,9 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
 		t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
 	}
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
 
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
+	h.observe(runtime.StaleAddress)
+	waiting := h.wantWaitingWake(WakeLaunch)
 	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
 		t.Fatal("the park left the turn bound of the process the launch replaces armed, want it disarmed")
 	}
@@ -1769,115 +1595,6 @@ func TestARefusalOutsideAWakeArmsNoTimerTheFenceHasFired(t *testing.T) {
 	h.wantBudgets(Budgets{})
 	if _, armed := h.m.timers[TimerBoot]; armed {
 		t.Fatal("the boot interval is armed a boot interval later, want nothing of the dead process probing it while the refusal lasts")
-	}
-}
-
-func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-	store := &unansweredCheckLaunchStore{memStore: h.store}
-	h.m.deps.Store = store
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose stale-plugin relaunch waits is marked for %d, want 0: its launch has not run", got.PluginRelaunchFor)
-	}
-
-	store.failing = true
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateReady)
-	h.wantStarts(h.token, 1)
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim is marked for %d after its relaunch was refused, want 0: that relaunch started no process", got.PluginRelaunchFor)
-	}
-
-	store.failing = false
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the re-registration after the refused relaunch = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{})
-
-	again := h.wantWaitingWake(WakeLaunch)
-	h.advance(again.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Fatalf("the claim after the relaunch that ran is marked for %d, want 25", got.PluginRelaunchFor)
-	}
-}
-
-func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-	store := &unansweredCheckLaunchStore{memStore: h.store}
-	h.m.deps.Store = store
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Fatalf("the claim after the relaunch that ran is marked for %d, want 25", got.PluginRelaunchFor)
-	}
-
-	h.connect()
-	store.failing = true
-	staleRegister := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24}
-	if err := h.handle(staleRegister); err == nil {
-		t.Fatal("the registration whose charged relaunch the store could not answer = nil, want the refusal")
-	}
-
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Errorf("the claim after the refused charged relaunch is marked for %d, want the 25 the relaunch that ran left: the refusal relaunched nothing",
-			got.PluginRelaunchFor)
-	}
-
-	store.failing = false
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the registration after the store answered again = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{LaunchFailures: 1})
-}
-
-func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	failed := wakeClaim(secondToken, StateFailed)
-	failed.Failure = "launch failures ran out"
-	failed.PluginRelaunchFor = h.deps.PluginContract
-	retried := h.machineFor(failed)
-	retried.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-
-	if err := h.postTo(retried, RequestRetry{Claim: secondToken}); err == nil {
-		t.Fatal("the retry whose lifecycle check the store could not answer = nil, want the refusal")
-	}
-
-	h.wantStarts(secondToken, 0)
-	if got := retried.Claim(); got.PluginRelaunchFor != h.deps.PluginContract {
-		t.Fatalf("the failed claim after its refused retry is marked for %d, want the %d its last relaunch left: the retry relaunched nothing",
-			got.PluginRelaunchFor, h.deps.PluginContract)
 	}
 }
 
@@ -2139,75 +1856,4 @@ func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 	}
 	h.wantStarts(h.token, 1)
 	h.wantWakeDueAt(waiting)
-}
-
-func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if got := h.claim(); got.State != StateReady || got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose stale-plugin relaunch waits is %s marked for %d, want %s marked for 0: its launch has not run",
-			got.State, got.PluginRelaunchFor, StateReady)
-	}
-
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the re-registration inside the wait = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{})
-	h.wantStarts(h.token, 1)
-	h.wantWakeDueAt(waiting)
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateLaunching)
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Fatalf("the claim after the turn that replaced its process is marked for %d, want 25", got.PluginRelaunchFor)
-	}
-}
-
-func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose stale-plugin relaunch waits is marked for %d, want 0: its launch has not run", got.PluginRelaunchFor)
-	}
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 2)
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Fatalf("the claim after the relaunch that replaced its process is marked for %d, want 25", got.PluginRelaunchFor)
-	}
-	if stored := h.store.load(h.token); stored.PluginRelaunchFor != 25 {
-		t.Fatalf("the store holds the claim marked for %d, want 25: the launch's own write carries the mark",
-			stored.PluginRelaunchFor)
-	}
-
-	h.connect()
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the registration of the relaunched process = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{LaunchFailures: 1})
 }

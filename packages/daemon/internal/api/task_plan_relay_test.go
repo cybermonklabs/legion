@@ -63,7 +63,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 		}
 	}))
 	t.Cleanup(board.Close)
-	client := dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport)
+	client := dispatch.New(board.URL, board.Client().Transport)
 	h, _, documents := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 		opts.Dispatch = taskPlanRelayFixture{Client: opts.Dispatch, TaskPlanClient: client}
 	})
@@ -657,7 +657,7 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 		}
 	}))
 	t.Cleanup(board.Close)
-	client := dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport,
+	client := dispatch.New(board.URL, board.Client().Transport,
 		dispatch.WritesAs(dispatch.DaemonSession(testDispatchProject)))
 	h, _, documents := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 		opts.Dispatch = taskPlanRelayFixture{Client: opts.Dispatch, TaskPlanClient: client}

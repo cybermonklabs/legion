@@ -41,7 +41,6 @@ type Client interface {
 	Ask(ctx context.Context, id string) (Ask, error)
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
 	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
-	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error)
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
@@ -128,28 +127,27 @@ func (s IssueSummary) Issue() Issue {
 }
 
 type Issue struct {
-	Key                    string
-	Project                string
-	CreatedAt              time.Time
-	Title                  string
-	Status                 string
-	Parent                 *string
-	Rank                   string
-	Labels                 []string
-	HandedOver             bool
-	PrimaryArtifactID      string
-	VerificationArtifactID string
-	LastSeq                int64
-	CancelledCloseSeq      int64
-	RankRevision           *int64
-	Priority               *int
-	Resolved               *ResolvedPriority
-	ResolvedRepo           string
-	BlockedBy              []string
-	Claim                  *Claim
-	ClaimUnread            bool
-	Links                  []IssueLink
-	LinksKnown             bool
+	Key               string
+	Project           string
+	CreatedAt         time.Time
+	Title             string
+	Status            string
+	Parent            *string
+	Rank              string
+	Labels            []string
+	HandedOver        bool
+	PrimaryArtifactID string
+	LastSeq           int64
+	CancelledCloseSeq int64
+	RankRevision      *int64
+	Priority          *int
+	Resolved          *ResolvedPriority
+	ResolvedRepo      string
+	BlockedBy         []string
+	Claim             *Claim
+	ClaimUnread       bool
+	Links             []IssueLink
+	LinksKnown        bool
 }
 
 type IssueChild struct {
@@ -332,7 +330,6 @@ type Approval struct {
 	At             time.Time
 	Seq            int64
 	By             Actor
-	Primary        bool
 	Role           string
 	Slug           string
 	CurrentSHA256  *string

@@ -60,7 +60,7 @@ func TestTheDaemonsDurableStateCallbackCarriesTheFacts(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	sup := newSupervisor(ctx, w.idleStore, "legion", "LEGION", t.TempDir(), quietLogger())
-	w.attach(&supervision{supervisor: sup, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)})
+	w.attach(&supervision{supervisor: sup, log: quietLogger()})
 	hook := sup.durableState
 	if hook == nil {
 		t.Fatal("attach left the supervisor no durable-state callback")

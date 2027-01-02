@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func servedBlockedRows(t *testing.T, rig *stateRig, contract int, parent string) map[string]map[string]string {
+func servedBlockedRows(t *testing.T, rig *stateRig, parent string) map[string]map[string]string {
 	t.Helper()
-	body := rig.getStateStating(t, contract)
+	body := rig.getState(t)
 	var served struct {
 		Admission struct {
 			Blocked []map[string]json.RawMessage `json:"blocked"`
@@ -98,14 +98,8 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 		"LEGION-300": {"issue": `"LEGION-300"`, "blockedBy": `["LEGION-301","LEGION-302","LEGION-303"]`},
 		"LEGION-301": {"issue": `"LEGION-301"`, "blockedBy": `["LEGION-300"]`, "cycle": `"LEGION-300"`},
 	}
-	current := servedBlockedRows(t, rig, 0, "LEGION-300")
+	current := servedBlockedRows(t, rig, "LEGION-300")
 	if !maps.EqualFunc(current, want, maps.Equal) {
 		t.Errorf("the current caller's admission.blocked = %v, want %v: the merged row of LEGION-301 keeps its cycle", current, want)
-	}
-
-	below := contractEntryNumber(t, "blocked-cycle-and-merge-read") - 1
-	delete(want["LEGION-301"], "cycle")
-	if old := servedBlockedRows(t, rig, below, "LEGION-300"); !maps.EqualFunc(old, want, maps.Equal) {
-		t.Errorf("a caller at contract %d is served admission.blocked = %v, want %v: the same rows with no cycle", below, old, want)
 	}
 }

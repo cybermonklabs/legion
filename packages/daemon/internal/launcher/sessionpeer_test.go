@@ -118,7 +118,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	return &peerRig{
 		pod:     pod,
 		manager: &manager{cfg: launcherFor(t, Config{peerProc: pod.proc, selfPID: guardSelf}), role: "tester", child: &child{generation: 4, pid: peerInit}},
-		start:   shimwire.LauncherStart{ID: "start-4", Generation: 4, Argv: []string{exe, shimArgument}, AgentExecutable: link},
+		start:   shimwire.LauncherStart{ID: "start-4", Generation: 4, Argv: []string{exe, shimArgument}},
 		agent:   agent,
 	}
 }
@@ -445,7 +445,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 		start shimwire.LauncherStart
 		env   []string
 	}{
-		{"an Oh My Pi generation", shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, nil},
+		{"an Oh My Pi generation", shimwire.LauncherStart{Generation: 4}, nil},
 		{"a Claude Code generation", shimwire.LauncherStart{Generation: 5}, claude},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -510,7 +510,7 @@ func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T
 				}
 			}
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, nil)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4}, nil)
 			if tc.want == "" {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy", err)
@@ -544,7 +544,7 @@ func TestOnlyAGVisorWriterGenerationReadsTheTraceScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
 			r.m.cfg.MicroVM = tc.microVM
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, nil)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4}, nil)
 			if tc.microVM {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy, with %s read as nothing", err, path)
@@ -583,7 +583,7 @@ func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: tc.agent, Agent: tc.order}, tc.env)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, Agent: tc.order}, tc.env)
 			if tc.want == "" {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy", err)
@@ -868,7 +868,7 @@ func startPeerGenerationBy(t *testing.T, microVM, overACP bool, env ...string) *
 		t.Fatal(err)
 	}
 	start := shimwire.LauncherStart{
-		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
+		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...),
 	}
 	if overACP {
 		g.orderOverACP(&start)

@@ -31,14 +31,6 @@ exports_files(
     ],
 )
 
-# keep
-exports_files(
-    ["contract-order-status.sh"],
-    visibility = [
-        "//scripts:__pkg__",
-    ],
-)
-
 exports_files(
     ["gofmt-check.sh"],
     visibility = [

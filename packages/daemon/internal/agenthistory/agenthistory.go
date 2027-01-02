@@ -26,12 +26,11 @@ func Title(role claim.Role, issue string) string {
 }
 
 type Recorder struct {
-	Store           Store
-	Harness         func(claim.Role) runtime.Backend
-	HarnessForIssue func(context.Context, string, claim.Role) (runtime.Backend, error)
-	Now             func() time.Time
-	Mirror          *Mirror
-	Log             *slog.Logger
+	Store   Store
+	Harness func(claim.Role) runtime.Backend
+	Now     func() time.Time
+	Mirror  *Mirror
+	Log     *slog.Logger
 }
 
 func (r Recorder) harnessOf(ctx context.Context, c supervise.Claim, session string) (runtime.Backend, error) {
@@ -40,9 +39,6 @@ func (r Recorder) harnessOf(ctx context.Context, c supervise.Claim, session stri
 	}
 	if served := c.SessionRun.ServesAs; served != "" {
 		return r.Harness(served), nil
-	}
-	if r.HarnessForIssue != nil {
-		return r.HarnessForIssue(ctx, c.Issue, c.Role)
 	}
 	return r.Harness(c.Role), nil
 }

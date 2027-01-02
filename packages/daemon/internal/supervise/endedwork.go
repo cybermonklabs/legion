@@ -74,7 +74,6 @@ type ActivityReport struct {
 const (
 	noEnd          = ""
 	endRetired     = "the daemon retired it after its prompts came to nothing"
-	endStalePlugin = "it ran an older plugin and was started again on the current one"
 	endDisplaced   = "its pod was replaced"
 	endFromOutside = "its pod was ended from outside it"
 	endRepointed   = "its address changed"
@@ -100,13 +99,7 @@ func keepsWakePlace(cause string) bool {
 	return cause == endStopped
 }
 
-func stopsFirst(cause string) bool {
-	switch cause {
-	case endStalePlugin, endRepointed:
-		return true
-	}
-	return false
-}
+func stopsFirst(cause string) bool { return cause == endRepointed }
 
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }
 

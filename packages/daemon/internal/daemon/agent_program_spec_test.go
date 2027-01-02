@@ -18,7 +18,7 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +53,8 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-				commandPrompts: commandComposer, modelKeyCommand: "cat /etc/model-key",
-				backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
+				modelKeyCommand: "cat /etc/model-key",
+				backendFor:      func(claim.Role) runtime.Backend { return tc.backend }}
 			if tc.named {
 				s.agentRole = func(role claim.Role) bool { return role == tc.role }
 			}
@@ -93,7 +93,7 @@ func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commanded, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	commanded, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +107,7 @@ func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 		{"in acp_roles on Oh My Pi", true, runtime.BackendOmp, shimwire.AgentProgramOhMyPi},
 		{"not in acp_roles", false, runtime.BackendOmp, ""},
 	} {
-		s := specs{stateDir: t.TempDir(), project: "s1", prompts: today, commandPrompts: commanded, appOwners: noAppOwners,
-			agentRole:  func(claim.Role) bool { return tc.set },
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: today, appOwners: noAppOwners,
 			backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Role: claim.RoleController})
 		if err != nil {

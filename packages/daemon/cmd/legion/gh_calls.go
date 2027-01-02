@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
@@ -564,43 +565,47 @@ func trimGhCallLog(path string) {
 	ghReplaceFile(path, ".calls-", kept)
 }
 
-const ghShimSearch = 64
+const ghAgentSearch = 64
 
-var ghIsShim = ghRoleShim
+var ghIsAgent = ghRoleAgent
 
-func ghRoleShim(env map[string]string, _ int) bool {
+func ghRoleAgent(env map[string]string, _ int) bool {
 	return env["LEGION_ROLE"] != ""
 }
 
+// ghContainerLog is the error output of the role's agent, the child of the launcher's role-init, where it is a pipe:
+// the launcher copies it to the log of the pod's container. In a tmux pane no role-init runs, so there is none.
 func ghContainerLog(env map[string]string) (log *os.File, bundleRoot string) {
 	pid := os.Getppid()
-	for range ghShimSearch {
+	for range ghAgentSearch {
 		if pid <= 1 {
 			return nil, ""
 		}
 		proc := "/proc/" + strconv.Itoa(pid)
-		argv, err := os.ReadFile(proc + "/cmdline")
+		parent := ghParentOf(proc)
+		if parent <= 0 {
+			return nil, ""
+		}
+		argv, err := os.ReadFile("/proc/" + strconv.Itoa(parent) + "/cmdline")
 		if err != nil {
 			return nil, ""
 		}
-		if args := strings.Split(string(argv), "\x00"); len(args) > 1 && args[1] == "worker-shim" {
-			if !ghIsShim(env, pid) {
+		if args := strings.Split(string(argv), "\x00"); len(args) > 2 && args[1] == "launcher" && args[2] == launcher.RoleInitSubcommand {
+			if !ghIsAgent(env, pid) {
 				return nil, ""
 			}
 			log := ghOpenPipe(proc + "/fd/2")
 			if log == nil {
 				return nil, ""
 			}
-			return log, ghShimBundleRoot(proc)
+			return log, ghAgentBundleRoot(proc)
 		}
-		if pid = ghParentOf(proc); pid < 0 {
-			return nil, ""
-		}
+		pid = parent
 	}
 	return nil, ""
 }
 
-func ghShimBundleRoot(proc string) string {
+func ghAgentBundleRoot(proc string) string {
 	environ, err := os.ReadFile(proc + "/environ")
 	if err != nil {
 		return ""

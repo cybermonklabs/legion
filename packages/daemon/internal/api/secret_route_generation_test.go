@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,8 +21,7 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 		request func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, advance func()) func() *httptest.ResponseRecorder
 	}{
 		{"ready", nil, func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, advance func()) func() *httptest.ResponseRecorder {
-			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet,
-				RoleHoldersChanged: func(context.Context, supervise.Claim) error { advance(); return nil }})
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet})
 			return func() *httptest.ResponseRecorder {
 				return h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1,
@@ -35,16 +33,7 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 			if err := machine.Handle(h.ctx, supervise.RequestReady{Claim: token, Generation: old.Generation, Session: session}); err != nil {
 				t.Fatalf("ready at generation %d: %v", old.Generation, err)
 			}
-			checked := false
-			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet,
-				PluginRelaunchable: true,
-				NoPluginInstall: func(supervise.Claim) bool {
-					if !checked {
-						checked = true
-						advance()
-					}
-					return true
-				}})
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet})
 			return func() *httptest.ResponseRecorder {
 				return h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
 					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1, Reason: "phase complete",
@@ -56,7 +45,7 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 			t.Parallel()
 			h := newHarnessUnrelaunchable(t)
 			token, boot := h.launch("LEGION-209", claim.RoleImplementer)
-			old := h.registerContract(boot, session, DaemonAPIVersion()-1, false)
+			old := h.registered(boot, session)
 			machine, ok := h.supervisor.Machine(token)
 			if !ok {
 				t.Fatal("no machine for the implementer")

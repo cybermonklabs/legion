@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
@@ -82,13 +81,6 @@ func TestClaimOwedFollowsNativeTaskLaunch(t *testing.T) {
 	first := read()
 	if repeated := read(); repeated.WorkID != first.WorkID {
 		t.Fatalf("the same launch changed workId from %q to %q", first.WorkID, repeated.WorkID)
-	}
-	request := OwedRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}
-	old := h.request(http.MethodPost, "/legion/v1/claims/owed", request, stating(entryNumber(owedWorkIdContract)-1))
-	var oldAnswer owedWire
-	decodeInto(t, old, &oldAnswer)
-	if old.Code != http.StatusOK || !oldAnswer.Owes || oldAnswer.Work != first.Work || len(oldAnswer.WorkID) != 0 {
-		t.Fatalf("an older caller got %d %s; want the same owed work without the workId key", old.Code, old.Body)
 	}
 	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	standing := report.TaskWait{ID: "waiting-for-check", Task: task, Attempt: attempt, Launch: launch.Launch,

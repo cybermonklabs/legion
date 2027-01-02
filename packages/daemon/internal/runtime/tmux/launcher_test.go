@@ -18,7 +18,7 @@ import (
 )
 
 func ompOnly(invocation string) map[runtime.Backend]Launcher {
-	return map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, invocation)}
+	return map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, invocation, invocation)}
 }
 
 func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
@@ -31,7 +31,7 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		"/state/trees/x/.omp/s 1.jsonl": {"-e", "OMP_SESSION_EXCLUSIVE=1"},
 	} {
 		spec.ResumeSessionFile = resume
-		inner, pairs, err := NewOmpLauncher(prefix, "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state", Legion: "/opt/legion"}, promptFile)
+		inner, pairs, err := NewOmpLauncher(prefix, "/opt/oh-my-pi/18.0.3/omp", "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state"}, promptFile)
 		if err != nil {
 			t.Fatalf("Launch(resume %q) = %v", resume, err)
 		}
@@ -48,7 +48,7 @@ func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
 	spec.Model = "checker-model"
-	inner, _, err := NewOmpLauncher(nil, "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state", Legion: "/opt/legion"}, "/state/secrets/p-system-prompt.md")
+	inner, _, err := NewOmpLauncher(nil, "/opt/oh-my-pi/18.0.3/omp", "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state"}, "/state/secrets/p-system-prompt.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
-	host := Host{StateDir: "/state", Legion: "/opt/legion"}
+	host := Host{StateDir: "/state"}
 	for _, tc := range []struct {
 		name    string
 		profile map[string]string
@@ -83,7 +83,7 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 			env := map[string]string{"HOME": dirs["home"], "XDG_DATA_HOME": dirs["data"]}
 			maps.Copy(env, tc.profile)
 			want := filepath.Join(dirs[tc.root], tc.want)
-			if got, err := NewOmpLauncher(nil, "omp").SessionsDir(spec, host, env, "/state/workspaces/LEGION-43"); err != nil || got != want {
+			if got, err := NewOmpLauncher(nil, "omp", "omp").SessionsDir(spec, host, env, "/state/workspaces/LEGION-43"); err != nil || got != want {
 				t.Fatalf("SessionsDir = %q, %v; want %s", got, err, want)
 			}
 		})
@@ -114,7 +114,7 @@ func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
 	t.Parallel()
 	runsAgent := func(launchers map[runtime.Backend]Launcher, cmdline string) bool {
 		markers, _ := agentMarkers(launchers)
-		r := &Runtime{markers: markers, readProc: func(string) ([]byte, error) { return []byte(cmdline), nil }}
+		r := &Runtime{readProc: func(string) ([]byte, error) { return []byte(cmdline), nil }}
 		got, err := r.runsAgent(1)
 		if err != nil {
 			t.Fatal(err)
@@ -131,7 +131,7 @@ func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
 			t.Errorf("omp-only runsAgent(%q) = %v, main's = %v", cmdline, got, main)
 		}
 	}
-	both := map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, "omp"), runtime.BackendClaude: NewClaudeLauncher(testClaude)}
+	both := map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, "omp", "omp"), runtime.BackendClaude: NewClaudeLauncher(testClaude)}
 	claudeOnly := map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(testClaude)}
 	for _, tc := range []struct {
 		name      string
@@ -158,7 +158,7 @@ func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
 	if strings.Join(markers, ",") != "omp" || agents != "OMP" {
 		t.Errorf("omp-only = %q, %q", markers, agents)
 	}
-	markers, agents = agentMarkers(map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, "omp"), runtime.BackendClaude: NewClaudeLauncher(testClaude)})
+	markers, agents = agentMarkers(map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, "omp", "omp"), runtime.BackendClaude: NewClaudeLauncher(testClaude)})
 	if strings.Join(markers, ",") != " claude-bridge -- ,omp" || agents != "Claude Code or OMP" {
 		t.Errorf("both = %q, %q", markers, agents)
 	}
@@ -174,7 +174,7 @@ func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
+		Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	})
 	if err != nil {
@@ -220,13 +220,13 @@ func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", StopGrace: time.Second, ProbeInterval: time.Second,
-		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
+		Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	}
 	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: no launcher" {
 		t.Errorf("New with no launcher = %v", err)
 	}
-	opts.Launchers = map[runtime.Backend]Launcher{"no-such-backend": NewOmpLauncher(nil, "omp")}
+	opts.Launchers = map[runtime.Backend]Launcher{"no-such-backend": NewOmpLauncher(nil, "omp", "omp")}
 	if _, err := New(opts); err == nil || err.Error() != `tmux runtime: a launcher for "no-such-backend", which the tmux runtime does not launch` {
 		t.Errorf("New with an unknown backend's launcher = %v", err)
 	}

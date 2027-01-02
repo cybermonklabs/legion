@@ -1307,22 +1307,3 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpWhoseSendFailedOutlivesItsLease(t *t
 	}
 	l.loggedTheRunPastItsLease(t)
 }
-
-func TestHeldRefreshNoticeDoesNotFallBackToTheParentArchitect(t *testing.T) {
-	t.Parallel()
-	const project, parentKey, childKey = "legion", "LEGION-208", "LEGION-209"
-	parent := parentKey
-	child := record.Issue{Key: childKey, Tree: parentKey, Parent: &parent}
-	tree := map[string]record.Issue{parentKey: {Key: parentKey, Tree: parentKey}, childKey: child}
-	parentArchitect := mustClaimToken(t, parentKey, claim.RoleArchitect)
-	childArchitect := mustClaimToken(t, childKey, claim.RoleArchitect)
-	runs := func(token claim.Token) bool { return token == parentArchitect }
-	ordinary, err := noticeArchitect(project, tree, child, record.Notice{Kind: "phase-finished"}, runs)
-	if err != nil || ordinary != parentArchitect {
-		t.Fatalf("ordinary notice owner = %q, %v, want the live parent %q", ordinary, err, parentArchitect)
-	}
-	owner, err := noticeArchitect(project, tree, child, record.Notice{Kind: record.RefreshHeldNotice}, runs)
-	if err != nil || owner != childArchitect {
-		t.Fatalf("held refresh owner = %q, %v, want its issue's architect %q", owner, err, childArchitect)
-	}
-}

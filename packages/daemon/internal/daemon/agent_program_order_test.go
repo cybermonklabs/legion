@@ -41,13 +41,13 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.sup.store, rig.sup.deps.Store = st, st
-	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer, commandPrompts: composer,
-		appOwners: noAppOwners, agentRole: func(role claim.Role) bool { return role == claim.RoleImplementer },
+	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer,
+		appOwners:  noAppOwners,
 		backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
@@ -941,9 +941,7 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) {
-		return "", 0, false, false, nil
-	}, stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1694,13 +1692,13 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 	if err := prepareAgentRuns(ctx, cfg, &p, st, nil, quietLogger()); err != nil {
 		t.Fatal(err)
 	}
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.sup.store, rig.sup.deps.Store = st, st
-	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer, commandPrompts: composer,
-		appOwners: noAppOwners, agentRole: cfg.ACPRole, backendFor: cfg.BackendFor, modelKeyCommand: cfg.ModelKeyCommand,
+	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer,
+		appOwners: noAppOwners, backendFor: cfg.BackendFor, modelKeyCommand: cfg.ModelKeyCommand,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
@@ -1710,7 +1708,7 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 	}
 	way := nextAgentWay(p.agentProgramOf, rig.rt, token, role)
 	startCtx := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
-		Placement: report.Placement{Repository: "acme/widgets"}, Way: &way})
+		Placement: report.Placement{Repository: "acme/widgets"}})
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
 		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
 	if err != nil {

@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -54,7 +52,6 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 
 type taskTextOptions struct {
 	CommentReviews bool
-	TaskByCommand  bool
 	// ServesAs is the built-in role that a role of the plan or the repository serves as.
 	ServesAs claim.Role
 	RoleType string
@@ -78,8 +75,8 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if options.TaskByCommand && !claim.ByCommand(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
-		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
+	if !claim.IsBuiltin(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
+		return "", fmt.Errorf("the text of task %s of %s: the role %q serves as no role of Legion", launch.Task, launch.Issue, definition.Role)
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
@@ -149,82 +146,14 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
-	if options.TaskByCommand {
-		work := text.String()
-		if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
-			work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
-		}
-		task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
-		return work + "\n\n" + task.ReportSection(), nil
+	work := text.String()
+	if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
+		work = supervise.MergingTask(work, launch.Issue, options.CommentReviews)
 	}
+	task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
+	return work + "\n\n" + task.ReportSection(), nil
 
-	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, options.RoleType)) &&
-		definition.Merges != nil && *definition.Merges {
-		text.WriteString("\n\n" + nativeResultPullInstruction)
-	}
-
-	at := phase.Phase("step")
-	switch claim.Role(definition.Role) {
-	case claim.RolePlanner:
-		at = phase.Phase("planning")
-	case claim.RoleImplementer, "joiner":
-		at = phase.Implementing
-	case claim.RoleTester:
-		at = phase.Testing
-	case claim.RoleReviewer:
-		at = phase.Reviewing
-	}
-	if at == phase.Implementing && len(definition.Attests) != 0 {
-		at = phase.Reviewing
-	}
-	if head, asks := checkReportHead(snapshot, attempt, definition, p, at, options.Branch != nil); asks {
-		if head == "" {
-			head = "the commit you checked"
-		}
-		fmt.Fprintf(&text, "\n\nIn `handoff_complete`, give `report` as JSON text with `head` set to %s. "+
-			"Without `report`, the tool names the commit your working copy stands on, and the merge of a pull request waits until each of its checks names the pull request's head.", head)
-	}
-	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
-		reportTaskContext: reportTaskContext{Phase: at, ReportWriteRoute: confirmed.ReportWriteRoute}}
-	if b := options.Branch; b != nil && b.OwnCopy(p) {
-		identity.Branch = b.Branch
-	}
-	if attempt.TeamIssue != "" && attempt.TeamIssue != launch.Issue {
-		identity.Issue = launch.Issue
-	}
-	encoded, _ := json.Marshal(identity)
-	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
-	return text.String(), nil
 }
-
-// checkReportHead tells a check that writes no branch of its own, such as an acceptance in its
-// owner's issue working copy, which commit its report names: the revision its placement names, else
-// the one commit its inputs checked, else none (""). Without `report`, the report tool names the
-// commit the working copy stands on (handoff-record.ts standingReport), for an acceptance the
-// default branch, and Dispatch starts no merger until each check of the merge names the pull
-// request's head (generatedInputs).
-func checkReportHead(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask,
-	p report.Placement, at phase.Phase, ownBranch bool) (string, bool) {
-	if at != phase.Step || ownBranch || len(attempt.Inputs) == 0 || strings.HasPrefix(definition.ID, "generated/") ||
-		definition.Role == string(claim.RoleMerger) || definition.Role == string(claim.RoleRetro) {
-		return "", false
-	}
-	if commitid.Valid(p.Revision) && !commitid.Zero(p.Revision) {
-		return p.Revision, true
-	}
-	head := ""
-	for _, input := range attempt.Inputs {
-		source, found := taskAttemptOf(snapshot, input.Attempt)
-		if !found || source.Report == nil || !commitid.Valid(source.Report.Commit) || commitid.Zero(source.Report.Commit) ||
-			head != "" && head != source.Report.Commit {
-			return "", true
-		}
-		head = source.Report.Commit
-	}
-	return head, true
-}
-
-const nativeResultPullInstruction = "Include `pull_request` in the JSON `report` only for a pull request your own task delivers. Omit it for the pull request whose work you checked. Give its `repository`, `number`, `repository_id` from GitHub's `base.repo.id`, and `pull_id` from `id`."
 
 func attestsWithImplementationRole(definition dispatch.WorkflowTask, roleType string) bool {
 	return len(definition.Attests) != 0 && report.IsProducerTask(definition.Role, roleType, nil)

@@ -98,11 +98,11 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 			kept = append(kept, loc)
 			continue
 		}
-		detail := fmt.Sprintf("its pane's worker shim ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): this daemon stopped that pane and relaunches the claim as the pane user on its recorded session", uid, account.Name, account.UID)
+		detail := fmt.Sprintf("its pane's launcher ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): this daemon stopped that pane and relaunches the claim as the pane user on its recorded session", uid, account.Name, account.UID)
 		r.log.Warn("tmux runtime: stopping a pane whose agent runs as another Unix user than the pane user",
 			"claim", loc.Claim, "pane", p.pane, "uid", uid, "pane_user", account.Name)
 		if err := r.stop(ctx, loc); err != nil {
-			failures = append(failures, fmt.Errorf("replace the pane of %s, whose shim runs as uid %d and not as the pane user %s: %w", loc.Claim, uid, account.Name, err))
+			failures = append(failures, fmt.Errorf("replace the pane of %s, whose launcher runs as uid %d and not as the pane user %s: %w", loc.Claim, uid, account.Name, err))
 			kept = append(kept, loc)
 			continue
 		}
@@ -137,7 +137,7 @@ func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, ve
 	if !v.verified() {
 		return 0, false, nil
 	}
-	uid, err = r.paneShimUID(p.inc)
+	uid, err = r.paneLauncherUID(p.inc)
 	if err != nil {
 		return 0, false, err
 	}
@@ -238,14 +238,14 @@ func (r *Runtime) forgetReplacement(loc runtime.Locator) {
 	}
 }
 
-func (r *Runtime) paneShimUID(root incarnation) (int, error) {
-	_, uid, err := r.paneShim(root)
+func (r *Runtime) paneLauncherUID(root incarnation) (int, error) {
+	_, uid, err := r.paneLauncher(root)
 	return uid, err
 }
 
-func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
+func (r *Runtime) paneLauncher(root incarnation) (pid, uid int, err error) {
 	const maxDepth, maxProcesses = 4, 32
-	var shims []struct{ pid, uid int }
+	var launchers []struct{ pid, uid int }
 	visited := 0
 	var walk func(current incarnation, depth int) error
 	walk = func(current incarnation, depth int) error {
@@ -267,9 +267,9 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 		}
 		if isPaneProgram(cmdline) {
 			if uids[0] != uids[1] || uids[1] != uids[2] || uids[2] != uids[3] {
-				return fmt.Errorf("the worker shim %d runs with real, effective, saved and filesystem uids %v, which do not agree", current.pid, uids)
+				return fmt.Errorf("the launcher %d runs with real, effective, saved and filesystem uids %v, which do not agree", current.pid, uids)
 			}
-			shims = append(shims, struct{ pid, uid int }{current.pid, uids[1]})
+			launchers = append(launchers, struct{ pid, uid int }{current.pid, uids[1]})
 		} else {
 			children, err := procchildren.Read(current.pid, r.readProc, r.listProc)
 			if err != nil {
@@ -300,10 +300,10 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 	if err := walk(root, 0); err != nil {
 		return 0, 0, err
 	}
-	if len(shims) != 1 {
-		return 0, 0, fmt.Errorf("found %d worker shims at or below the pane's process %d, and its user is read from one", len(shims), root.pid)
+	if len(launchers) != 1 {
+		return 0, 0, fmt.Errorf("found %d launchers at or below the pane's process %d, and its user is read from one", len(launchers), root.pid)
 	}
-	return shims[0].pid, shims[0].uid, nil
+	return launchers[0].pid, launchers[0].uid, nil
 }
 
 func isPaneProgram(cmdline []byte) bool {
@@ -312,7 +312,7 @@ func isPaneProgram(cmdline []byte) bool {
 		return false
 	}
 	second, _, _ := bytes.Cut(rest, []byte{0})
-	return slices.Contains(panePrograms, string(second))
+	return string(second) == paneProgram
 }
 
 func (r *Runtime) childOf(parent, pid int) (incarnation, error) {

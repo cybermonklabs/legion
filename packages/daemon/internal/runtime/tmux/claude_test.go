@@ -266,7 +266,7 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
 	spec.Backend = runtime.BackendClaude
-	host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}
+	host := Host{StateDir: t.TempDir()}
 	launcher := NewClaudeLauncher(testClaude)
 	spec.ResumeSessionFile = "/state/trees/x/.omp/session.jsonl"
 	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), spec.ResumeSessionFile) ||

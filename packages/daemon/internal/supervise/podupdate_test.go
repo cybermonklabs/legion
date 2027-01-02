@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,7 +29,6 @@ const (
 func updateHarness(t *testing.T, contract int) *harness {
 	t.Helper()
 	h := newBareHarness(t)
-	h.deps.PluginContract = contract
 	c := queuedClaim()
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -629,53 +627,6 @@ func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 	}
 }
 
-func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
-	t.Parallel()
-	const next = "review the pull request"
-	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
-		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
-			h := updateHarness(t, contract)
-			h.reach(StateReady)
-			h.m.deps.PluginContract = podUpdateContract
-			h.openUpdate(testRound, testReasons)
-			h.must(StreamTurnStart{Claim: h.token})
-			ask := h.unsentAsk(testRound)
-			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != podUpdateContract || plugin != contract {
-				t.Fatalf("the daemon speaks contract %d and the claim's plugin %d, want %d and %d",
-					daemon, plugin, podUpdateContract, contract)
-			}
-			h.wantState(StateWorking)
-			h.wantPrompts(0)
-
-			h.must(StreamTurnEnd{Claim: h.token})
-
-			for _, p := range h.prompts() {
-				if carriesAsk(p, ask) {
-					t.Fatalf("prompt %+v carries the older daemon's ask %s, want it dropped and never sent", p, ask.ID)
-				}
-			}
-			c := h.wantRound(testRound)
-			if c.Pending != nil {
-				t.Fatalf("pending = %+v, want the older daemon's ask dropped at the end of the turn", c.Pending)
-			}
-			if d, held := h.store.delivery(h.token); held {
-				t.Errorf("the store still holds %+v, want the older daemon's ask deleted", d)
-			}
-			if c.UpdateSignalledAt != nil {
-				t.Fatalf("UpdateSignalledAt = %v after the turn ended with no call, want nil: the end of a turn is no answer", c.UpdateSignalledAt)
-			}
-			if stored := h.store.load(h.token); stored.UpdateSignalledAt != nil {
-				t.Errorf("stored claim = %+v, want no answer written for the end of a turn", stored)
-			}
-
-			h.must(RequestDeliver{Claim: h.token, Task: next})
-			if sent := h.wantPrompts(1)[0]; sent.Message != next {
-				t.Errorf("the prompt after the turn = %q, want the next task", sent.Message)
-			}
-		})
-	}
-}
-
 func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, podUpdateContract)
@@ -771,57 +722,6 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	sent := h.prompts()
 	if len(sent) != 1 || sent[0].Message != task {
 		t.Fatalf("prompts = %+v, want the held task, once", sent)
-	}
-}
-
-func TestPodUpdateRelaunchesAStalePluginThatOwesATaskAtOnce(t *testing.T) {
-	t.Parallel()
-	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
-		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
-			h := updateHarness(t, contract)
-			h.reach(StateReady)
-			h.m.deps.PluginContract = podUpdateContract + 1
-			h.m.deps.PluginRelaunchable = true
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-			h.wantState(StateLaunching)
-			h.wantCalls("Resume", 1)
-			h.wantPrompts(0)
-			c := h.wantRound("")
-			if c.PluginRelaunchFor != podUpdateContract+1 {
-				t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, podUpdateContract+1)
-			}
-		})
-	}
-}
-
-func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, podUpdateContract)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = podUpdateContract + 1
-	h.m.deps.PluginRelaunchable = true
-
-	err := h.handle(RequestRegister{
-		Claim:          h.token,
-		Generation:     h.generation(),
-		Session:        session,
-		SessionFile:    sessionFile,
-		CapabilityHash: []byte("capability"),
-		PluginContract: podUpdateContract,
-	})
-
-	if err == nil {
-		t.Fatal("the stale registration was accepted, want the refusal that names both contracts")
-	}
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
-	h.wantPrompts(0)
-	c := h.wantRound("")
-	if c.PluginRelaunchFor != podUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, podUpdateContract+1)
 	}
 }
 
@@ -1049,164 +949,6 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 		t.Fatalf("pending = %+v, want the first round's unread ask taken back", c.Pending)
 	}
 	h.wantPrompts(sent)
-}
-
-func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	h.deps.PluginContract = podUpdateContract
-	c := queuedClaim()
-	c.Token, c.Role, c.Issue, c.Tree = claim.ControllerToken("legion"), claim.RoleController, "", ""
-	h.token = c.Token
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = podUpdateContract + 1
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
-	h.wantPrompts(0)
-	got := h.wantRound("")
-	if got.PluginRelaunchFor != podUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want the contract the relaunch was made for %d",
-			got.PluginRelaunchFor, podUpdateContract+1)
-	}
-}
-
-func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, podUpdateContract)
-	h.reach(StateIdle)
-	sent := len(h.prompts())
-	round := PluginRoundPrefix + strconv.Itoa(podUpdateContract+1)
-	h.openUpdate(round, testReasons)
-	h.leftAsk(round)
-	h.wantPrompts(sent + 1)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.signalUpdate("c0ffee")
-	h.must(StreamTurnEnd{Claim: h.token})
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
-	h.wantPrompts(sent + 1)
-	h.m.deps.PluginContract = podUpdateContract + 1
-	h.m.deps.PluginRelaunchable = true
-
-	h.must(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract + 1,
-	})
-
-	c := h.wantRound("")
-	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil || c.UpdateSignalledAt != nil {
-		t.Errorf("claim after the current registration = %+v, want every update field cleared", c)
-	}
-	if stored := h.store.load(h.token); stored.UpdateRound != "" {
-		t.Errorf("stored claim = %+v, want the round cleared in the store too", stored)
-	}
-	released := h.wantPrompts(sent + 2)[sent+1]
-	if released.Message != "review the pull request" {
-		t.Errorf("the task after the registration = %q, want the one the round held back", released.Message)
-	}
-	h.wantCalls("Resume", 0)
-}
-
-func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *testing.T) {
-	restored := queuedClaim()
-	restored.State, restored.Generation = StateReady, 3
-	restored.Session, restored.SessionFile = session, sessionFile
-	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
-		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-	restored.UpdateRound = PluginRoundPrefix + "24"
-	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
-		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
-	h := newBareHarness(t)
-	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-		t.Fatal(err)
-	}
-	h.conns.Register(testToken, h.conn)
-	h.conn.SetStreaming(true)
-	h.start(restored)
-
-	h.must(RequestRegister{Claim: testToken, Generation: 3, Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
-
-	h.wantState(StateWorking)
-	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending delivery %+v, want confirmation by the streaming agent", p)
-	}
-	h.wantPrompts(0)
-}
-
-func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.T) {
-	t.Parallel()
-	const next = "review the pull request"
-	round := PluginRoundPrefix + strconv.Itoa(podUpdateContract+1)
-	for _, tc := range []struct {
-		name    string
-		suspend bool
-	}{
-		{name: "live"},
-		{name: "suspended", suspend: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := updateHarness(t, podUpdateContract)
-			h.reach(StateIdle)
-			sent := len(h.prompts())
-			h.m.deps.PluginContract = podUpdateContract + 1
-			h.openUpdate(round, testReasons)
-			h.leftAsk(round)
-			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != podUpdateContract+1 || plugin != podUpdateContract {
-				t.Fatalf("the daemon speaks contract %d and the claim's plugin %d, want %d and %d",
-					daemon, plugin, podUpdateContract+1, podUpdateContract)
-			}
-			h.wantPrompts(sent + 1)
-			h.must(StreamTurnStart{Claim: h.token})
-			h.signalUpdate("c0ffee")
-			h.must(StreamTurnEnd{Claim: h.token})
-			h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
-			h.wantPrompts(sent + 1)
-			if tc.suspend {
-				h.must(RequestEnd{Claim: h.token})
-				h.wantState(StateQueued)
-			}
-
-			h.must(PodUpdateEnded{Claim: h.token, Round: round})
-
-			c := h.wantRound("")
-			if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil ||
-				c.UpdateSignalledAt != nil || c.UpdateHead != "" {
-				t.Errorf("the claim after the end = %+v, want every field the round wrote cleared", c)
-			}
-			if stored := h.store.load(h.token); stored.UpdateRound != "" {
-				t.Errorf("the stored claim = %+v, want the round cleared in the store too: a restart must not read it back",
-					stored)
-			}
-			h.wantCalls("Resume", 0)
-			if p := h.claim().Pending; p == nil || p.Task != next {
-				t.Fatalf("the claim after the end holds %+v, want the task %q the round was holding back", p, next)
-			}
-
-			if tc.suspend {
-				h.wantPrompts(sent + 1)
-				h.must(RequestSpawn{Claim: h.token, Exempt: true})
-				h.relaunched()
-			}
-
-			want := next
-			if tc.suspend {
-				want = relaunchSentence(h.claim().EndedWork, true) + "\n\n" + next
-			}
-			if got := h.wantPrompts(sent + 2)[sent+1]; got.Message != want {
-				t.Fatalf("the prompt after the end is %+v, want the task %q the round held back", got, want)
-			}
-		})
-	}
 }
 
 func TestPodUpdateEndedOnAClaimInNoRoundDecidesNothing(t *testing.T) {
@@ -1785,7 +1527,6 @@ func TestPodUpdateAnOpenRoundKeepsANewTaskForTheNewPod(t *testing.T) {
 		c := queuedClaim()
 		var waits atomic.Bool
 		h := newBareHarness(t)
-		h.deps.PluginContract = podUpdateContract
 		h.deps.PodRoundYields = func(issue string) bool { return issue == c.Issue && waits.Load() }
 		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatal(err)

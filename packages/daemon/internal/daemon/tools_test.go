@@ -391,7 +391,7 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 		t.Errorf("resolveClaude = marker %q, invocation %q", read.launcher.Marker(), read.invocation)
 	}
 
-	acp := config.Config{ACPRoles: []claim.Role{claim.RoleImplementer}}
+	acp := config.Config{}
 	_, err = resolveClaude(acp, lookup, nil)
 	want = "worker_backends runs a role on claude, and boot is missing activate-role (set LEGION_ACTIVATE_ROLE_PATH to an absolute executable path), " +
 		"claude-agent-acp (set LEGION_CLAUDE_AGENT_ACP_PATH to an absolute executable path)"

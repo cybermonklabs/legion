@@ -30,10 +30,8 @@ type completionWork struct {
 	handlers         []intake.Handler
 	completions      workflowcore.CompletionRunner
 	tokens           appauth.Source
-	serving          func(ghrepo.Repository) ghrepo.Repository
 	githubAPI        string
 	workingCopyArg   func(record.Issue, string) string
-	waitForRequester func(context.Context, intake.Fact)
 	handoffCompleted func(string, string)
 	now              func() time.Time
 	log              *slog.Logger
@@ -60,7 +58,7 @@ func reportWork(opts Options) completionWork {
 	return completionWork{
 		completionLocation: completionLocation{pool: opts.Pool, records: opts.Record, project: opts.Project, renames: opts.RepositoryRenames},
 		handlers:           opts.Handlers, completions: opts.Completions, tokens: opts.Tokens,
-		serving:        opts.Serving,
+
 		githubAPI:      opts.GitHubAPI,
 		workingCopyArg: opts.WorkingCopyArg, handoffCompleted: opts.HandoffCompleted,
 		now: opts.Now, log: cmp.Or(opts.Log, slog.Default()),
@@ -77,14 +75,6 @@ type completionProblem struct {
 	tryAgain bool
 }
 
-func refusingCompletion(status int, code, message string) *completionProblem {
-	return &completionProblem{refusal: intake.Refusal{Status: status, Code: code, Message: message}}
-}
-
-func retryingCompletion(status int, code, message string) *completionProblem {
-	return &completionProblem{refusal: intake.Refusal{Status: status, Code: code, Message: message}, tryAgain: true}
-}
-
 func (p *completionProblem) Error() string { return p.refusal.Code + ": " + p.refusal.Message }
 
 func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, receivedAt time.Time) intake.HandoffComplete {
@@ -96,9 +86,6 @@ func phaseReportFact(position completionPosition, grant credential.Grant, req Ha
 }
 
 func (p *completionWork) apply(ctx context.Context, source, key string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
-	if p.waitForRequester != nil {
-		p.waitForRequester(ctx, fact)
-	}
 	return applyCompletionFact(ctx, p.pool, p.handlers, source, key, fact, ahead...)
 }
 

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/fixtureenv"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -1092,59 +1091,6 @@ func TestAClaudeLaunchCarriesTheIssueKeyItStampsIntoItsPane(t *testing.T) {
 	}
 }
 
-func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer, Session: "sess-1"}
-	inPlaceOfResume := withSession(base, "")
-	inPlaceOfResume.SessionLost = supervise.SessionLossResumeDirectoryUnknown
-	otherForget := withSession(base, "")
-	otherForget.SessionLost = supervise.SessionLossGone
-	for _, tc := range []struct {
-		name        string
-		runtimeName string
-		plugins     *runtime.PluginInstall
-		claim       supervise.Claim
-		want        bool
-	}{
-		{"kubernetes, session, recorded 0", "kubernetes", pair, base, true},
-		{"kubernetes, session, recorded a stale number", "kubernetes", pair, withContract(base, 23), true},
-		{"kubernetes, no session", "kubernetes", pair, withSession(base, ""), false},
-		{"kubernetes, at the daemon's contract", "kubernetes", pair, withContract(base, api.DaemonAPIVersion()), false},
-		{"kubernetes, no known pair", "kubernetes", nil, base, false},
-		{"tmux", "tmux", pair, base, false},
-		{"kubernetes, no session, after a forget for an unknown resume directory", "kubernetes", pair, inPlaceOfResume, true},
-		{"kubernetes, no session, after a forget of a session no store holds", "kubernetes", pair, otherForget, false},
-		{"kubernetes, no known pair, after a forget for an unknown resume directory", "kubernetes", nil, inPlaceOfResume, false},
-		{"tmux, after a forget for an unknown resume directory", "tmux", pair, inPlaceOfResume, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: tc.runtimeName, plugins: tc.plugins, appOwners: noAppOwners}
-			spec, err := s.SpawnSpec(context.Background(), tc.claim)
-			if err != nil {
-				t.Fatalf("SpawnSpec: %v", err)
-			}
-			if tc.want {
-				if spec.Plugins == nil || *spec.Plugins != *pair {
-					t.Fatalf("Plugins = %+v, want %+v", spec.Plugins, pair)
-				}
-				return
-			}
-			if spec.Plugins != nil {
-				t.Fatalf("Plugins = %+v, want nil", spec.Plugins)
-			}
-		})
-	}
-}
-
 func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
@@ -1215,65 +1161,12 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	}
 }
 
-func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: cfg.Runtime.Name, plugins: pair,
-		appOwners: noAppOwners, backendFor: cfg.BackendFor,
-		planRole: planRoleOn("S1-2", record.PlanRole{Role: "prober", Type: "testing", Prompt: "# Prober"})}
-	exempt := noPluginInstall(cfg)
-	if c := (supervise.Claim{Role: "builder", SessionRun: supervise.SessionRun{ServesAs: claim.RoleImplementer}}); !exempt(c) {
-		t.Error("noPluginInstall of a plan's role that runs as the Claude Code implementer = false, want true")
-	}
-	worker := func(role claim.Role) supervise.Claim {
-		token, err := claim.NewToken("s1", "S1-2", role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: role, Session: "sess-1", PluginContract: 23}
-	}
-	for _, tc := range []struct {
-		name  string
-		claim supervise.Claim
-		want  *runtime.PluginInstall
-	}{
-		{"the Claude Code implementer", worker(claim.RoleImplementer), nil},
-		{"the Oh My Pi tester", worker(claim.RoleTester), pair},
-		{"the Oh My Pi prober of the plan", worker("prober"), pair},
-		{"the daemon's controller", supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1",
-			Role: claim.RoleController, Session: "sess-1", PluginContract: 23}, pair},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec, err := s.SpawnSpec(context.Background(), tc.claim)
-			if err != nil {
-				t.Fatalf("SpawnSpec: %v", err)
-			}
-			if got := exempt(tc.claim); got != (tc.want == nil) {
-				t.Errorf("noPluginInstall = %t, want %t", got, tc.want == nil)
-			}
-			switch {
-			case tc.want == nil && spec.Plugins != nil:
-				t.Fatalf("Plugins = %+v, want nil: a Claude Code worker's plugin is the image's", spec.Plugins)
-			case tc.want != nil && (spec.Plugins == nil || *spec.Plugins != *tc.want):
-				t.Fatalf("Plugins = %+v, want %+v", spec.Plugins, tc.want)
-			}
-		})
-	}
-}
-
 func withSession(c supervise.Claim, session string) supervise.Claim {
 	c.Session = session
 	return c
 }
 
 func withContract(c supervise.Claim, contract int) supervise.Claim {
-	c.PluginContract = contract
 	return c
 }
 

@@ -37,7 +37,6 @@ func newAnsweredSendsRig(t *testing.T) *answeredSendsRig {
 			rig.rows[issue] = append(rig.rows[issue], payloads...)
 			return true, nil
 		}},
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	return rig
 }
@@ -116,7 +115,7 @@ func TestTheDaemonsSupervisionTellsTheArchitectOfAnsweredSends(t *testing.T) {
 			rows[key] = append(rows[key], payloads...)
 			return true, nil
 		},
-	}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, nil)
 	if err != nil {
 		t.Fatalf("openSupervision: %v", err)
 	}

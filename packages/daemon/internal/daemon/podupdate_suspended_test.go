@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -22,7 +21,7 @@ var (
 )
 
 func queuedRole(role claim.Role) podUpdateRole {
-	return podUpdateRole{role: role, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()}
+	return podUpdateRole{role: role, state: supervise.StateQueued, session: true}
 }
 
 func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time) (*podUpdateRig, map[string]any) {
@@ -198,7 +197,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 	t.Parallel()
 	t.Run("no claim passed over", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
-			podUpdateRole{role: claim.RolePlanner, state: supervise.StateFailed, session: true, contract: api.DaemonAPIVersion()})
+			podUpdateRole{role: claim.RolePlanner, state: supervise.StateFailed, session: true})
 		rig.drifts(podUpdateDrift)
 
 		rig.tick()

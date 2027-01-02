@@ -74,9 +74,9 @@ func (r *factRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 	if r.refusal == nil {
 		switch fact.(type) {
 		case intake.DefectReport:
-			result.Defect = &intake.DefectAnswer{Defect: 1, State: intake.DefectRecorded, NextChange: 2}
+			result.Defect = &intake.DefectAnswer{State: intake.DefectRecorded}
 		case intake.DefectWithdrawal:
-			result.Defect = &intake.DefectAnswer{Defect: 1, State: intake.DefectWithdrawn}
+			result.Defect = &intake.DefectAnswer{State: intake.DefectWithdrawn}
 		}
 	}
 	return result, nil
@@ -399,7 +399,6 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	}
 	primary := func(approval dispatch.Approval) dispatch.Approval {
 		approval.IssueKey = issue
-		approval.Primary = approval.Role == "" && approval.Slug == ""
 		return approval
 	}
 	if approval, shown := r.approvals[artifactID]; shown {

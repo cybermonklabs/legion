@@ -160,7 +160,7 @@ func (r *priorityWakeRig) mergerAfterSignOff() claim.Token {
 func (r *priorityWakeRig) retiredMerger(key string) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, claim.RoleMerger)
-	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
+	c := liveClaim(r.issue, token)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", key, key, claim.RoleMerger
 	c.State, c.ServingGeneration, c.Locator = supervise.StateQueued, 1, nil
 	m, created, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c)

@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -91,31 +89,6 @@ func (s *supervision) caches(statuses []sandbox.CacheStatus) []capabilities.Cach
 		caches = append(caches, cache)
 	}
 	return caches
-}
-
-type capabilityReportStore interface {
-	PutCapabilityReport(ctx context.Context, report capabilities.Report) error
-}
-
-func (s *supervision) capabilityReported(ctx context.Context, c supervise.Claim, report capabilities.Report) {
-	s.reportMu.Lock()
-	if s.reports == nil {
-		s.reports = map[claim.Token]capabilities.Report{}
-	}
-	s.reports[c.Token] = report
-	s.reportMu.Unlock()
-	if err := s.reportStore.PutCapabilityReport(ctx, report); err != nil {
-		s.log.Error("capabilities: the session's report could not be persisted; it is kept until the daemon stops", "claim", c.Token, "error", err)
-	}
-	encoded, _ := json.Marshal(report.Rows)
-	log := s.log.With("claim", c.Token, "role", c.Role, "issue", c.Issue,
-		"locator", report.Locator.Label(), "incarnation", report.Locator.Incarnation)
-	log.Info("capabilities: session reported", "elapsedMs", report.ElapsedMs, "rows", string(encoded))
-	for _, row := range report.Rows {
-		if !row.OK {
-			log.Warn(capabilities.State{Name: row.Name, Detail: row.Detail}.OpenLine(), "capability", string(row.Name))
-		}
-	}
 }
 
 func (s *supervision) capabilityReports() map[claim.Token]capabilities.Report {

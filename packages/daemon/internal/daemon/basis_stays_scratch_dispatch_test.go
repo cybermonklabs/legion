@@ -81,7 +81,7 @@ func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.
 	return store.TransactScoped(ctx, pool, "a test's seed", treelock.Exclusive(), write)
 }
 
-func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
+func versionNewsPluginContract() int { return api.DaemonAPIVersion }
 
 func seedLineRole(p phase.Phase) claim.Role { return recordtest.LineRole(p) }
 

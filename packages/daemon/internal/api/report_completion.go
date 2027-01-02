@@ -90,7 +90,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
-	grant := credential.Grant{Issue: launch.Issue, Claim: worker, Role: role}
+	grant := credential.Grant{Issue: launch.Issue, Claim: worker}
 	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, p.now().UTC())
 	fact.HandoffRecord, fact.HandoffVersion, fact.Session = receipt.HandoffID, receipt.HandoffVersion, launch.Session
 	outcome, err := p.applyCompletion(ctx, key, fact)

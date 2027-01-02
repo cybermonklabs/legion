@@ -80,9 +80,9 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			return paneUserActs{pane: pane}.credentialFixUp(ctx, boundRowState(t), paneuser.Entries{}, paneuser.Entries{})
 		}},
 		{"the boot gate verifies the plugins", paneuser.OpGate, func(t *testing.T, pane *paneuser.Deployment) error {
-			gate := pluginGate{
+			gate := ompGate{
 				env: map[string]string{"PATH": "/usr/bin:/bin"}, workDir: t.TempDir(),
-				invocation: "omp", contract: 1, timeout: time.Minute, log: quietLogger(), pane: pane,
+				invocation: "omp", timeout: time.Minute, log: quietLogger(), pane: pane,
 			}
 			return gate.verify(ctx)
 		}},

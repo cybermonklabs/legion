@@ -235,7 +235,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 func TestPodUpdateNamesEachClaimItDidNotWaitForInTheGroupsOrder(t *testing.T) {
 	t.Parallel()
 	failed := func(role claim.Role) podUpdateRole {
-		return podUpdateRole{role: role, state: supervise.StateFailed, session: true, contract: readyWorker(role).contract}
+		return podUpdateRole{role: role, state: supervise.StateFailed, session: true}
 	}
 	replacedThroughAProcessBesideAWaitingClaim(t, roundBreakingDrift,
 		claim.RolePlanner, failed(claim.RoleImplementer), failed(claim.RoleReviewer))
@@ -302,8 +302,7 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RolePlanner, state: supervise.StateFailed, session: true,
-			contract: readyWorker(claim.RolePlanner).contract},
+		podUpdateRole{role: claim.RolePlanner, state: supervise.StateFailed, session: true},
 	)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.drifts(podUpdateExchangeDrift)

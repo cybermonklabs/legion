@@ -503,7 +503,7 @@ func (k *podPlanArchitect) pass() {
 		// A respawn resumes the agent's session, so the plugin registers the same session again.
 		status, body := k.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: call.Spec.BootToken, SessionID: k.session, OmpSessionFile: "/sessions/" + k.session + ".jsonl",
-			AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+			AgentID: "agent", PluginContract: api.DaemonAPIVersion,
 		}, false)
 		var registered claim.RegisterResponse
 		if status != http.StatusOK || json.Unmarshal(body, &registered) != nil {
