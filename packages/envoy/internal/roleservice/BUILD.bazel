@@ -62,6 +62,7 @@ go_test(
         "nudge_test.go",
         "orders_test.go",
         "pass_test.go",
+        "push_read_table_test.go",
         "push_read_test.go",
         "read_test.go",
         "receipt_test.go",
