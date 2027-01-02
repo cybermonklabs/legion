@@ -14,7 +14,7 @@ use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
-use incremental::{Error, Result, host, profile};
+use incremental::{Error, Result, host, out, profile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -157,7 +157,7 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
     let store = how(dir)?;
     for refused in &store.refused {
-        eprintln!("not used: {refused}");
+        out::warn(format_args!("not used: {refused}"));
     }
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
@@ -179,12 +179,12 @@ fn enter(options: &Options) -> Result<(World, Store, File)> {
 fn put_back(world: &World, store: &Store) -> Result<()> {
     for (path, was) in store.put_back(world.root())? {
         let (path, was) = (path.display(), was.display());
-        eprintln!(
+        out::warn(format_args!(
             "{path}: a check that was killed had changed this file, and somebody edited it since. It is left as it is."
-        );
-        eprintln!(
+        ));
+        out::warn(format_args!(
             "    What it was before the check is in {was}. Remove the directory of that file when you are done with it"
-        );
+        ));
     }
     Ok(())
 }
@@ -238,7 +238,7 @@ fn run(options: &Options) -> Result<bool> {
     if !named.plugin.is_empty() && (named.plugin.as_str(), named.version.as_str()) != (plugin.name(), plugin.version())
     {
         let (name, version) = (plugin.name(), plugin.version());
-        eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
+        out::warn(format_args!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version));
     }
     let (load, root) = (plugin.load().cloned(), world.place(""));
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
@@ -265,23 +265,21 @@ fn run(options: &Options) -> Result<bool> {
         drop(engine);
     }
     plugin.end()?;
-    report(&ends, &made_by, &words, &options.maker.by);
-    report_lines(&lines);
+    report(&ends, &made_by, &words, &options.maker.by)?;
+    report_lines(&lines)?;
     tell_unfit();
     Ok(ends.values().all(End::is_good))
 }
 
 /// For each unit that makes others, the text that the plug-in gave beside them.
-fn report_lines(lines: &[(String, String)]) {
-    for (unit, text) in lines {
-        println!("units     {unit}: {text}");
-    }
+fn report_lines(lines: &[(String, String)]) -> Result<()> {
+    lines.iter().try_for_each(|(unit, text)| out::print(format_args!("units     {unit}: {text}")))
 }
 
 /// Names each accept that took nothing while a text began with it: it was meant for a beginning, which needs a `*`.
 fn tell_unfit() {
     for (one, what) in accept::unfit() {
-        eprintln!("{}", accept::unfit_line(&one, &what));
+        out::warn(accept::unfit_line(&one, &what));
     }
 }
 
@@ -305,24 +303,25 @@ fn say_status(options: &Options) -> Result<()> {
     let now = status(&mut engine, &options.units)?;
     engine.keep_digests();
     for path in engine.held_open() {
-        println!(
+        out::print(format_args!(
             "open      {}: somebody has it open for writing, so each run reads it. What they write through memory while a \
              unit runs, and take back before it ends, nobody sees",
             path.strip_prefix(&options.root).unwrap_or(&path).display()
-        );
+        ))?;
     }
     for (unit, now) in now {
-        match now {
-            Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
+        let text = match now {
+            Now::Holds(by) => format!("holds     {unit}: {}", seen(by)),
             Now::Restores(by, outputs, elsewhere) => match say::elsewhere(&elsewhere) {
-                None => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
-                Some(words) => println!("restores  {unit}: {} ({}; {words})", outputs.join(", "), seen(by)),
+                None => format!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
+                Some(words) => format!("restores  {unit}: {} ({}; {words})", outputs.join(", "), seen(by)),
             },
-            Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
-            Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
-            Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),
-            Now::Unplaced(unplaced) => println!("fails     {unit}: {unplaced}"),
-        }
+            Now::Runs(why) => format!("runs      {unit}: {}", because(&why)),
+            Now::Waits(need) => format!("waits     {unit}: it needs {need}"),
+            Now::Unknown => format!("unknown   {unit}: it rests on the load of the project, which only a run starts"),
+            Now::Unplaced(unplaced) => format!("fails     {unit}: {unplaced}"),
+        };
+        out::print(text)?;
     }
     note_counts(&engine);
     drop(engine);
@@ -346,25 +345,29 @@ fn check_beside(options: &Options) -> Result<bool> {
             "file": file, "changed": changed, "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now,
             "rests_on": one.rests_on,
         });
-        println!("{one}");
+        out::print(one)?;
     }
     for one in &report.missed {
         let one = json!({
             "file": one.file, "changed": one.change.text(), "unit": one.unit.unit, "kept": one.unit.kept, "now": one.unit.now,
             "failed": one.unit.failed,
         });
-        println!("{one}");
+        out::print(one)?;
     }
     for (file, change, why) in &report.stopped {
-        eprintln!("with {file} changed ({}) the plug-in stopped: {why}", change.text());
+        out::warn(format_args!("with {file} changed ({}) the plug-in stopped: {why}", change.text()));
     }
     if report.files.is_empty() {
         return Err(Error::new("nothing was checked: the plug-in read no file of the project outside the units"));
     }
     let (files, units, missed) = (report.files.len(), report.units, report.missed.len());
-    eprintln!("{files} files were changed, {units} kept units ran again, and {missed} gave something else");
+    out::warn(format_args!(
+        "{files} files were changed, {units} kept units ran again, and {missed} gave something else"
+    ));
     let (answers, unsaid) = (report.answers, report.unsaid.len());
-    eprintln!("{answers} answers were compared, and {unsaid} changed without saying that they rest on that file");
+    out::warn(format_args!(
+        "{answers} answers were compared, and {unsaid} changed without saying that they rest on that file"
+    ));
     let is_good = report.missed.is_empty() && report.unsaid.is_empty();
     let open: Vec<&str> = report.files.difference(&report.judged).map(String::as_str).collect();
     if is_good && !open.is_empty() {
@@ -397,12 +400,15 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     plugin.end()?;
     new_plugin.end()?;
     for one in &differ {
-        println!("{}", json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed}));
+        out::print(json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed}))?;
     }
     if units == 0 {
         return Err(Error::new("nothing was checked: no unit is kept in the other place"));
     }
-    eprintln!("{units} units are kept in the other place, and {} of them would give something else", differ.len());
+    out::warn(format_args!(
+        "{units} units are kept in the other place, and {} of them would give something else",
+        differ.len()
+    ));
     Ok(differ.is_empty())
 }
 
@@ -421,16 +427,16 @@ fn check(options: &Options) -> Result<bool> {
         let one = json!({
             "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now, "rests_on": one.rests_on,
         });
-        println!("{one}");
+        out::print(one)?;
     }
     let (units, reruns) = rerun(&mut engine, &options.units, options.rerun, options.jobs)?;
     for one in &reruns {
         let one = json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed, "new": one.new});
-        println!("{one}");
+        out::print(one)?;
     }
     let (looked, unwaited) = unwaited(&mut engine, &options.units)?;
     for (unit, why) in &unwaited {
-        println!("{}", json!({"unit": unit, "unwaited": why}));
+        out::print(json!({"unit": unit, "unwaited": why}))?;
     }
     tell_clocks(&engine);
     {
@@ -443,10 +449,13 @@ fn check(options: &Options) -> Result<bool> {
             "nothing was checked: the store has no kept answer and no record, and no unit that holds ran again",
         ));
     }
-    eprintln!("{answers} kept answers were asked again, and {} differ", differences.len());
-    eprintln!("{units} units that hold ran again, and {} gave something else", reruns.len());
+    out::warn(format_args!("{answers} kept answers were asked again, and {} differ", differences.len()));
+    out::warn(format_args!("{units} units that hold ran again, and {} gave something else", reruns.len()));
     let what = "say that the plug-in did not wait for the clock after their last write before it said that they ended";
-    eprintln!("{looked} units have a record, and the newest records of {} of them {what}", unwaited.len());
+    out::warn(format_args!(
+        "{looked} units have a record, and the newest records of {} of them {what}",
+        unwaited.len()
+    ));
     Ok(differences.is_empty() && reruns.is_empty() && unwaited.is_empty())
 }
 
@@ -475,7 +484,7 @@ fn show(options: &Options) -> Result<()> {
             };
             shown["carried"] = notes.map(shown_as).collect();
         }
-        println!("{shown}");
+        out::print(shown)?;
     }
     Ok(())
 }
@@ -488,7 +497,7 @@ fn report(
     made_by: &MadeBy,
     words: &BTreeMap<String, String>,
     given: &BTreeMap<String, String>,
-) {
+) -> Result<()> {
     for (unit, end) in ends {
         // Where the record was made with another text for a name given now, that text: nothing runs for it.
         let by = made_by.get(unit);
@@ -499,13 +508,14 @@ fn report(
         let then: Vec<String> = then.collect();
         let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
         let named = words.get(unit).map_or_else(|| unit.clone(), |word| format!("{unit} ({word})"));
-        println!("{}", line(&named, end, &from));
+        out::print(line(&named, end, &from))?;
     }
+    Ok(())
 }
 
 fn serve(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
-    let (from, to) = (std::io::stdin(), std::io::stdout().lock());
+    let (from, to) = (std::io::stdin(), out::Waits(std::io::stdout().lock()));
     if options.plugin.is_empty() {
         let mut engine = Engine::new(world, store, None, options.maker.clone())?;
         let served = host::serve(&mut engine, from, to);
@@ -525,7 +535,7 @@ fn serve(options: &Options) -> Result<()> {
 /// Says once for each file system that held an output and whose clock does not serve that nothing there can be kept.
 fn tell_clocks(engine: &Engine) {
     for why in engine.clocks() {
-        eprintln!("nothing here can be kept: {why}");
+        out::warn(format_args!("nothing here can be kept: {why}"));
     }
 }
 
@@ -543,7 +553,7 @@ fn withdraw(options: &Options) -> Result<()> {
         }
         other => other,
     };
-    println!("{}", store.withdraw(&withdrawal)?);
+    out::print(store.withdraw(&withdrawal)?)?;
     Ok(())
 }
 
@@ -558,7 +568,7 @@ fn collect(options: &Options) -> Result<()> {
         store.drop_refused()?;
     }
     let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60), store::LOOKED_AT)?;
-    println!("removed {} files of records and {} objects", collected.records, collected.objects);
+    out::print(format_args!("removed {} files of records and {} objects", collected.records, collected.objects))?;
     Ok(())
 }
 
@@ -577,10 +587,7 @@ fn main() -> ExitCode {
         Some("host") => serve(&options).map(|()| 0),
         Some("withdraw") => withdraw(&options).map(|()| 0),
         Some("collect") => collect(&options).map(|()| 0),
-        Some("version") => {
-            println!("incremental-engine {}", incremental::COMMIT);
-            Ok(0)
-        }
+        Some("version") => out::print(format_args!("incremental-engine {}", incremental::COMMIT)).map(|()| 0),
         _ => Err(Error::new(USAGE)),
     });
     if profile::is_on() {
@@ -589,7 +596,7 @@ fn main() -> ExitCode {
     match done {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("incremental: {error}");
+            out::warn(format_args!("incremental: {error}"));
             ExitCode::from(2)
         }
     }
