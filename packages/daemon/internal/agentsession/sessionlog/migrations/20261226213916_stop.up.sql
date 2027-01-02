@@ -1170,7 +1170,7 @@ begin
         from public.stop_drains d
         where d.drain_id = (p_body ->> 'drain_id')::uuid and d.session_id = p_sid
             and d.cgroup_id = 0 and d.incarnation = reported
-            and t.session_id = p_sid and t.state = 'consumed' and not t.outside and t.seq <= d.covers_seq
+            and t.session_id = p_sid and t.state = 'consumed' and not t.outside
             and t.incarnation = reported and t.generation = d.generation;
     end if;
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', p_sid, 'seq', head + 1, 'owner', holder))::text);
