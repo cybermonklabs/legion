@@ -26,16 +26,18 @@ type names struct {
 
 	mu    sync.Mutex
 	known map[string]string
+	given map[string]bool
 }
 
 type named struct {
 	At    time.Time `json:"at"`
 	ID    string    `json:"id"`
 	Names []string  `json:"names"`
+	Given []string  `json:"given,omitempty"`
 }
 
 func openNames(file string, log *slog.Logger) *names {
-	n := &names{file: file, log: log, known: map[string]string{}}
+	n := &names{file: file, log: log, known: map[string]string{}, given: map[string]bool{}}
 	if file == "" {
 		return n
 	}
@@ -57,6 +59,9 @@ func openNames(file string, log *slog.Logger) *names {
 		kept.Write(line)
 		for _, name := range one.Names {
 			n.known[name] = one.ID
+		}
+		for _, name := range one.Given {
+			n.given[name] = true
 		}
 	}
 	if kept.Len() == len(data) {
@@ -96,6 +101,39 @@ func (n *names) id(e listenerwire.Envelope, own string) string {
 		n.log.Error("the names of a message are not on the disk; after a restart a second copy of it can show", "message", id, "error", err)
 	}
 	return id
+}
+
+func (n *names) isGiven(once string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.given[once]
+}
+
+func (n *names) give(once, id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.given[once] {
+		return
+	}
+	n.given[once] = true
+	if n.file == "" {
+		return
+	}
+	if err := n.write(named{At: time.Now().UTC(), ID: id, Given: []string{once}}); err != nil {
+		n.log.Error("that the agent has a message is not on the disk; after a restart another copy of it can show", "message", id, "error", err)
+	}
+}
+
+func onceOf(e listenerwire.Envelope) string {
+	var payload struct {
+		Once string `json:"once"`
+	}
+	if json.Unmarshal([]byte(e.Payload), &payload) != nil || payload.Once == "" {
+		return ""
+	}
+	text, _ := json.Marshal([]string{"once", e.Source, e.SourceSession, payload.Once})
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:16])
 }
 
 func (n *names) write(one named) error {

@@ -64,6 +64,7 @@ type Mail struct {
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
 	recent    []*Received
+	onces     map[string][]onceCopy
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -122,13 +123,20 @@ type delivery struct {
 	replies  []string
 	envelope listenerwire.Envelope
 	event    dispatchEvent
+	once     string
+}
+
+type onceCopy struct {
+	d       *delivery
+	message Message
 }
 
 func NewMail(cfg MailConfig) *Mail {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
-	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
+	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log),
+		onces: map[string][]onceCopy{}}
 	close(m.person)
 	m.Reconnected()
 	return m
@@ -225,7 +233,40 @@ func (m *Mail) take(d *delivery, data []byte) {
 	case e.SourceSession != "":
 		message.Writer = "agent:" + e.SourceSession
 	}
+	if d.once = onceOf(e); d.once != "" {
+		if m.names.isGiven(d.once) {
+			m.cfg.Log.Info("the agent has another copy of this message, so this one is confirmed unseen", "message", message.ID, "topic", d.topic)
+			m.close(d)
+			return
+		}
+		if earlier, open := m.onces[d.once]; open {
+			m.onces[d.once] = append(earlier, onceCopy{d: d, message: message})
+			return
+		}
+		m.onces[d.once] = nil
+	}
 	m.put(d, message)
+}
+
+func (m *Mail) settleOnce(d *delivery, id, refused string) {
+	if d.once == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	later := m.onces[d.once]
+	delete(m.onces, d.once)
+	if refused == "" {
+		m.names.give(d.once, id)
+		for _, each := range later {
+			m.close(each.d)
+		}
+		return
+	}
+	if len(later) > 0 {
+		m.onces[d.once] = later[1:]
+		m.put(later[0].d, later[0].message)
+	}
 }
 
 func (m *Mail) put(d *delivery, message Message) {
@@ -233,6 +274,7 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
+		m.settleOnce(d, message.ID, refused)
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {
