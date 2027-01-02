@@ -19,15 +19,16 @@ import (
 const rankNeighbourRead = "select n.key, n.project_key, n.rank, n.created_at from issues n"
 
 type holdRankNeighbourRead struct {
-	mu      sync.Mutex
-	before  func()
-	resolve int
+	mu         sync.Mutex
+	before     func()
+	resolve    int
+	atNeighbor bool
 }
 
-func (h *holdRankNeighbourRead) arm(before func()) {
+func (h *holdRankNeighbourRead) arm(before func(), atNeighbor bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.before, h.resolve = before, 0
+	h.before, h.resolve, h.atNeighbor = before, 0, atNeighbor
 }
 
 func (h *holdRankNeighbourRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -36,7 +37,7 @@ func (h *holdRankNeighbourRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 	if before != nil && strings.Contains(data.SQL, access.VisibleProjectsSQL) {
 		h.resolve++
 	}
-	fire := before != nil && (h.resolve > 1 || strings.Contains(data.SQL, rankNeighbourRead))
+	fire := before != nil && ((h.resolve > 1 && !h.atNeighbor) || strings.Contains(data.SQL, rankNeighbourRead))
 	if fire {
 		h.before = nil
 	}
@@ -51,16 +52,20 @@ func (*holdRankNeighbourRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trac
 
 // TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction moves an issue of OPEN above an issue
 // of VAULT as bob, and makes VAULT private after the request read what bob sees: at the next read of
-// what he sees, or else at the read of the neighbour. The move is then refused as a move above an
-// issue no one holds, and the moved issue keeps its rank. Without the change of access the move lands.
+// what he sees, or else at the read of the neighbour, and, in the cases at the neighbour read, after
+// the write transaction read what he sees. The move is then refused as a move above an issue no one
+// holds, and the moved issue keeps its rank. Without the change of access the move lands.
 func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		revoked bool
+		name       string
+		revoked    bool
+		atNeighbor bool
 	}{
 		{name: "a neighbour its mover still sees"},
 		{name: "a neighbour of a project made private", revoked: true},
+		{name: "a neighbour its mover still sees at the neighbour read", atNeighbor: true},
+		{name: "a neighbour of a project made private at the neighbour read", revoked: true, atNeighbor: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,7 +99,7 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 					testserver.MakeMessageProjectPrivate(t, deps)
 				}
 			}
-			probe.arm(hold)
+			probe.arm(hold, tc.atNeighbor)
 			status, code, body := move(vault[1])
 			if !held {
 				t.Fatalf("the move of %s above %s read neither what bob sees again nor its neighbour", open[0], vault[1])

@@ -3,6 +3,7 @@ package issuekit
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,6 +94,36 @@ func (w *issueWrite) readRankVisibility(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	w.call.RankVisibility = access.VisibilityArgument(viewer)
+	return nil
+}
+
+var rankNeighboursSeenStatement = `with writer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+	select count(*) from issues n cross join writer
+	where n.key = any($1::text[]) and (n.project_key = $2 or ` + access.IssueProjectClause("n.key", "writer.arg") + `)`
+
+func (w *issueWrite) requireRankNeighboursSeen(ctx context.Context, tx pgx.Tx) error {
+	move := w.call.Fields.Rank
+	if w.call.RankVisibility == nil || move == nil {
+		return nil
+	}
+	var named []string
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil && !slices.Contains(named, *neighbour) {
+			named = append(named, *neighbour)
+		}
+	}
+	credential, err := access.CredentialArgument(w.call.Writer.Caller)
+	if err != nil {
+		return err
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	var seen int
+	if err := tx.QueryRow(ctx, rankNeighboursSeenStatement, named, w.found.before.Project, credential).Scan(&seen); err != nil {
+		return err
+	}
+	if seen != len(named) {
+		return refuseBoardRank(boardrank.ErrMissingNeighbour)
+	}
 	return nil
 }
 
