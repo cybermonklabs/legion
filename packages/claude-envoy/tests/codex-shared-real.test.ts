@@ -1696,6 +1696,23 @@ async function checkResume(home: Home, previous: Thread, startedAt: number, othe
   ).toBe(false)
 }
 
+async function connectedTo(home: Home, id: string) {
+  const control = await new ControlClient(home).open()
+  await untilFound(`thread/resume of ${id}`, async () => {
+    try {
+      const { thread } = await control.call<{ thread: { id: string } }>("thread/resume", {
+        threadId: id,
+      })
+      expect(thread.id).toBe(id)
+      return true
+    } catch (error) {
+      if (!String(error).includes("is closing")) throw error
+      return undefined
+    }
+  })
+  return control
+}
+
 async function endedBesideAnother(home: Home) {
   const a = await startThread(home)
   const b = await startThread(home)
@@ -1708,20 +1725,7 @@ async function endedBesideAnother(home: Home) {
 scenario("resumed", () =>
   viaDaemon(async (home) => {
     const { a, b } = await endedBesideAnother(home)
-    const control = await new ControlClient(home).open()
-    await untilFound(`thread/resume of ${a.id}`, async () => {
-      try {
-        const { thread } = await control.call<{ thread: { id: string } }>("thread/resume", {
-          threadId: a.id,
-        })
-        expect(thread.id).toBe(a.id)
-        return true
-      } catch (error) {
-        if (!String(error).includes("is closing")) throw error
-        return undefined
-      }
-    })
-    const resumed = { ...a, control }
+    const resumed = { ...a, control: await connectedTo(home, a.id) }
     const turnA = await idle(resumed)
     await checkResume(home, resumed, turnA.at, b.id)
     await absent(a.id, await ended(home, resumed), b.id)
@@ -1732,6 +1736,7 @@ scenario("resumed-cli", () =>
   viaDaemon(async (home) => {
     const { a, b } = await endedBesideAnother(home)
     const at = await resumeFromCli(home, a.id, marker("cli-resume"))
+    await connectedTo(home, a.id)
     await checkResume(home, a, at, b.id)
   }),
 )

@@ -818,6 +818,7 @@ A run plays three times at most, in CI too, and is UNKNOWN only where the last p
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
 The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
+After the command-line resume, `resumed-cli` connects a client to the thread: without one, Codex unloads it after the 5 seconds that the fixture sets, which can be before the nonce comes.
 On 0.164.0, `ended` and `resumed-cli` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The `terminals` case opens plain `codex` twice and `codex agents` once in one Codex home, and requires all three to share one app server.
