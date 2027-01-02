@@ -34,23 +34,31 @@ type StreamHello struct {
 
 // StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
 // that does not say it. Again is true when that launch told the start before: only a claim that reads ready takes it,
-// because it was not ready at the first telling. NoWork is true for a turn that is no work of the agent: a compaction, or a
-// turn whose program has not asked the model yet. Such a turn moves no issue, so its start leaves StepRecord.TurnStartedAt
-// as it is.
+// because it was not ready at the first telling. A claim in a turn reads from it only whether the turn is owed. NoWork is
+// true for a turn that is no work of the agent: a compaction, or a turn whose program has not asked the model yet. Such a
+// turn moves no issue, so its start leaves StepRecord.TurnStartedAt as it is. Stopped is true for a turn that somebody
+// stopped and that has not ended yet. Turn is the launcher's id of the turn, empty from a shim.
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
 	Generation uint64
 	Again      bool
 	NoWork     bool
+	Stopped    bool
+	Turn       string
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
 // that end, 0 from a shim that numbers none, and Generation is the run of the stream that sent it.
+// NoWork is true for the end of a turn that the launcher last told as no work of the agent: it leaves an owed turn owed.
+// Saved is set only for the end that the launcher saved of the turn with that id, one that completed, failed or was
+// stopped: it ends no turn of the claim, and settles only what the claim owes of that turn.
 type StreamTurnEnd struct {
 	Claim      claim.Token
 	Number     uint64
 	Generation uint64
+	NoWork     bool
+	Saved      string
 }
 
 type ProjectReleaseCleared struct{ Claim claim.Token }
@@ -238,18 +246,26 @@ type RequestReady struct {
 	Accepted   func(context.Context, Claim)
 }
 
+// RequestEnd ends the claim's session for the daemon. TaskStopped says that the work the claim ran was stopped, so the
+// turn the claim owes goes with it, as it does where the end cuts a turn off for another reason than a pause or a project
+// release.
 type RequestEnd struct {
 	Claim          claim.Token
 	Tree           string
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
+	TaskStopped    bool
 	Release        bool
 	ProjectRelease bool
 	PodUID         string
 	TurnStart      *time.Time
 	StartRow       int64
 	StartAttempt   string
+}
+
+func (r RequestEnd) dropsTurn() bool {
+	return r.TaskStopped || r.CutsTurn && r.Pause == 0 && !r.ProjectRelease
 }
 
 type RequestFreshSession struct {
@@ -876,7 +892,7 @@ func fillTable(t *builder) {
 		[]ClaimState{StateQueued}, StateWorking)
 	t.row(onEnd, "cancel a requeued launch if the claim owes one; otherwise its session is already ended", endQueuedSession,
 		[]ClaimState{StateQueued}, StateQueued)
-	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateFailed)
+	t.row(onEnd, "the claim runs nothing: its session is already ended, and a stop of its work ends the turn it owes", dropStoppedTurn, nil, StateFailed)
 
 	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
 		failSessionConflict, []ClaimState{StateFailed},
@@ -1455,6 +1471,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		}
 		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
 	}
+	m.noteTurn(start)
 	dateStart(task)
 	err := m.durableWrite(ctx, StateWorking, persist)
 	if err != nil || start.NoWork {
@@ -1506,6 +1523,9 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 			m.logRunInOpenTurn()
 		}
 		m.turnStartRead = true
+		if m.noteTurn(ev.(StreamTurnStart)) {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	if m.compacting != nil {
@@ -1537,7 +1557,11 @@ func (m *Machine) busyTurnBegun(delivery string) {
 	m.logTurn("supervise: the turn the agent reported has begun", delivery)
 }
 
-func turnEnded(m *Machine, ctx context.Context, _ Event) error {
+func turnEnded(m *Machine, ctx context.Context, ev Event) error {
+	settled := false
+	if end, ok := ev.(StreamTurnEnd); !ok || !end.NoWork {
+		settled = m.dropTurn()
+	}
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}
@@ -1550,6 +1574,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
+		if settled {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
@@ -1587,7 +1614,12 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+func blindTurnEnded(m *Machine, ctx context.Context, ev Event) error {
+	if end, ok := ev.(StreamTurnEnd); (!ok || !end.NoWork) && m.dropTurn() {
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
@@ -2261,6 +2293,9 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	kind, err := m.askedStopKind(ctx, by)
 	if err != nil {
 		return err
+	}
+	if by != AskedByDaemon {
+		m.dropTurn()
 	}
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
