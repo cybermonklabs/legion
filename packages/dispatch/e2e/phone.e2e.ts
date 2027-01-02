@@ -616,7 +616,7 @@ function readOverTheBar(row: Locator) {
 }
 
 // SLOW(>=2s): it seeds an issue with tasks, signs in, and scrolls a task row under the bar.
-test("on a phone every button of the selection bar stays above the row under it, its handle and its task box, and a tap there leaves the task as it was @phone @phone-only", async ({
+test("on a phone the selection bar stays above the move handle and task checkbox, and tapping the overlap leaves the task unchecked @phone @phone-only", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
