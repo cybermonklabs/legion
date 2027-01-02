@@ -319,6 +319,13 @@ for text in stages:
 print()
 print(json.dumps([found, len(told)]))
 """
+# From one place in the code, as the table has only what is read from a place that is known. Each name is in one directory
+# alone: Python hears of each that it did not find, and from then on of all that have this name.
+IN_EACH_DIRECTORY = """
+for at, names in [(".", ["table.txt"]), ("data", ["one.txt", "two.txt"]), ("..", ["link.txt"])]:
+    {}
+    reads(*names)
+"""
 # Each is what one stage after the other does, all of them in one process. `reads` opens first.txt and then the others from one
 # place in its code, so that the table has these.
 STAGES = {
@@ -360,17 +367,34 @@ STAGES = {
     "from another directory that it has open": [
         "reads('table.txt'); at = os.open('data', os.O_RDONLY); os.fchdir(at); reads('one.txt'); os.chdir('..')"
     ],
-    "from another directory where C code went": [
+    "from one directory after the other": [IN_EACH_DIRECTORY.format("os.chdir(at)")],
+    "from one directory after the other that it has open": [
+        IN_EACH_DIRECTORY.format("os.fchdir(os.open(at, os.O_RDONLY))")
+    ],
+    "from one directory after the other where C code goes": [
         "import ctypes; C = ctypes.CDLL(None)",
         *(
-            f"reads('table.txt'); C.{goes}; reads('one.txt'); C.chdir(b'..'); reads('table.txt')"
+            IN_EACH_DIRECTORY.format(f"C.{goes}")
             for goes in (
-                "chdir(b'data')",
-                "fchdir(os.open('data', os.O_RDONLY))",
-                "syscall(80, b'data')",
-                "syscall(81, os.open('data', os.O_RDONLY))",
+                "chdir(at.encode())",
+                "fchdir(os.open(at, os.O_RDONLY))",
+                "syscall(80, at.encode())",
+                "syscall(81, os.open(at, os.O_RDONLY))",
             )
         ),
+    ],
+    "from one directory after the other where a walk of C code is": [
+        "import ctypes; C = ctypes.CDLL(None)\n"
+        "def here(*given):\n"
+        "    with watch.quiet(): names = [one.name for one in os.scandir() if one.name.endswith('.txt')]\n"
+        "    reads(*names)\n"
+        "    return 0\n"
+        "each = ctypes.CFUNCTYPE(ctypes.c_int, *[ctypes.c_void_p] * 4)(here)",
+        "C.nftw(b'data', each, 8, 4)",
+        "C.fts_open.restype = C.fts_read.restype = ctypes.c_void_p\n"
+        "walk = ctypes.c_void_p(C.fts_open((ctypes.c_char_p * 2)(b'data'), 16, None))\n"
+        "while C.fts_read(walk): here()\n"
+        "C.fts_close(walk)",
     ],
     "and then written": ["reads('table.txt'); put('table.txt', 'new')"],
     "and then added to": ["reads('table.txt'); put('table.txt', 'new', 'a')"],
