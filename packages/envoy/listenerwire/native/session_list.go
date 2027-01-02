@@ -28,7 +28,7 @@ type SessionListBase struct {
 // is 0 for the null of one that never moved. Start is a program's first list, with its Presence. Saved names
 // topics saved now.
 // NewSession is true from a program that starts the session for the first time, on an empty conversation
-// and with no earlier start in its record, whoever
+// and with no earlier start in its record, or with none after which Envoy stored a list for it, whoever
 // made the session's id. Replaces are the sessions that this one replaced, the newest first and at most
 // SessionListMaxReplaces. It stands beside Start, and without it where the session names one again after
 // SessionReplacedStatusTryAgain. It is nil where the request has none, and an empty one is not the same: only a

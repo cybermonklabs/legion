@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -21,23 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A document write that names a block of another document by its qualified address reads its
-// writer's grants inside the write's transaction (refs.BlockTargets), in a package that knows no
-// timer. That read is in the write's one observation, and the read of the named blocks after it,
-// which those grants bound, is not. Each row holds one of the two, as the transaction sends it: the
-// route's gates read the same grants before the transaction begins, so no table's lock holds the
-// one read alone. The other row's bound is the time the write took less that hold.
-//
-// Control: Resolve that calls no hook is observed under the hold in the first row, still once.
+// A document write that names a block of another document by its qualified address reads the
+// named blocks inside the write's transaction (refs.BlockTargets), in a package that knows no timer.
+// That read is not in the write's one observation of its auth time: the bound is the time the write
+// took less the time the test held the read. The writer's grants are read in the same statement as
+// the targets, and the route's gates read the same grants before the transaction begins, which the
+// observation counts.
 //
 //nolint:paralleltest // it swaps pmdoc's schema manifest (pmdoc.SetBlockSchemaForTest), since this build's introduces no qualified need.
-func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing.T) {
+func TestADocumentWritesReadOfTheBlocksItNamesIsNotInItsObservedAuthTime(t *testing.T) {
 	for _, row := range []struct {
 		name, matches string
-		access        bool
 	}{
-		{"the writer's grants", access.VisibleProjectsSQL, true},
-		{"the blocks the write names", "membership as materialized", false},
+		{"the blocks the write names", "membership as materialized"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
@@ -80,10 +75,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 			took := time.Since(began)
 			testserver.RequireAuthMoved(t, "the write", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthHeaderForTest: 1})
 			observed := testserver.AuthSum(t, registry, core.AuthHeaderForTest) - spent
-			if row.access && observed < apitest.AccessHeld.Seconds() {
-				t.Errorf("observed %.3f s, want at least the %s the test held the read", observed, apitest.AccessHeld)
-			}
-			if !row.access && observed > (took-apitest.AccessHeld).Seconds() {
+			if observed > (took - apitest.AccessHeld).Seconds() {
 				t.Errorf("observed %.3f s, want no more than the %s the write took without the read the test held", observed, took-apitest.AccessHeld)
 			}
 		})
