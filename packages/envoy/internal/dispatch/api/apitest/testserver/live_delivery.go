@@ -29,6 +29,7 @@ type commitObservationContext struct {
 	recorderKey any
 	clock       *clocktest.Fake
 	delay       time.Duration
+	appended    atomic.Bool
 	committed   atomic.Bool
 	observed    atomic.Bool
 }
@@ -46,7 +47,24 @@ func (c *commitObservationContext) Value(key any) any {
 	return c.Context.Value(key)
 }
 
+// CommitObservationTrace finds the commit that stores an event of the request that ObserveCommittedRequest watches. The request
+// can commit before that one: the use of its session has a transaction of its own.
 type CommitObservationTrace struct{}
+
+func (CommitObservationTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if observed, _ := ctx.Value(commitObservationKey{}).(*commitObservationContext); observed != nil && data.Batch != nil {
+		for _, query := range data.Batch.QueuedQueries {
+			if strings.Contains(query.SQL, "insert into events ") {
+				observed.appended.Store(true)
+			}
+		}
+	}
+	return ctx
+}
+
+func (CommitObservationTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (CommitObservationTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (CommitObservationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.EqualFold(strings.TrimSpace(data.SQL), "commit") {
@@ -58,7 +76,7 @@ func (CommitObservationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 }
 
 func (CommitObservationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if observed, _ := ctx.Value(observedCommitKey{}).(*commitObservationContext); observed != nil && data.Err == nil {
+	if observed, _ := ctx.Value(observedCommitKey{}).(*commitObservationContext); observed != nil && data.Err == nil && observed.appended.Load() {
 		observed.committed.Store(true)
 	}
 }

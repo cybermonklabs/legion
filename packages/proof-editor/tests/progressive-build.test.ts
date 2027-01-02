@@ -291,6 +291,16 @@ describe("the size of each batch", () => {
   test("grows up to four times where the computer is fast", async () => {
     expect((await sizesOfTheBatches(paragraphs(BLOCKS), () => 1)).slice(0, 2)).toEqual([8, 32]);
   });
+
+  test("takes a tail of a quarter of the next batch or less with that batch, and leaves a longer one", async () => {
+    const words = (count: number) =>
+      Array.from({ length: count }, (_, at) => `Block ${at}`).join("\n\n");
+    const slowFirst = (blocks: number, batch: number) => (batch === 0 ? 33 : 4 * blocks);
+
+    expect(await sizesOfTheBatches(words(40), slowFirst)).toEqual([8, 32]);
+    expect(await sizesOfTheBatches(words(44), slowFirst)).toEqual([8, 36]);
+    expect(await sizesOfTheBatches(words(45), slowFirst)).toEqual([8, 29, 8]);
+  });
 });
 
 describe("a document built in batches", () => {

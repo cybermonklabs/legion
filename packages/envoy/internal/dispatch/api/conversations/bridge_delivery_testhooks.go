@@ -18,8 +18,6 @@ var ErrStaleFixFindingForTest = errStaleFixFinding
 
 const IntentPastBoundFormatForTest = intentPastBoundFormat
 
-var LoadCommentDeliveryForTest = loadCommentDelivery
-
 const MaxCommentMentionsForTest = maxCommentMentions
 
 func NewPreparedDeliveryForTest(resolved resolvedDelivery) *PreparedDelivery {

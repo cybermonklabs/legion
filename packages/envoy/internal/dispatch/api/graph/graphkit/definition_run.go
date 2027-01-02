@@ -90,7 +90,7 @@ func (s *Server) RunDefinition(run DefinitionRun, record *reviewer.Record, calle
 
 	var defined reviewer.Defined
 	if failure == "" {
-		if err := s.ResumeSideQuestion(ctx, ctx, run.Id); err != nil {
+		if err := s.SendSideQuestion(ctx, run.Id); err != nil {
 			s.Log().Warn("dispatch: send a definition's side question", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 		}
 		drafts := modelrun.NewDrafts(conversationkit.RewriteDraftPeriod, s.Clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {

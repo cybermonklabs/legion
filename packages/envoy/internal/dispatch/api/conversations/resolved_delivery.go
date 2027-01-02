@@ -54,6 +54,7 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 // carries (deliveryWake); nil writes no field, which the recipient reads as wake.
 type resolvedDelivery struct {
 	project        string
+	private        bool
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost
@@ -207,7 +208,7 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
-	input.DirectSend, input.Project = d.directSend, d.project
+	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
 	input.LimitPassed, input.Wake = d.sendLimitPassed, d.wake
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
