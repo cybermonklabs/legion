@@ -14,13 +14,17 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
+	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type server struct {
@@ -154,6 +158,57 @@ func TestABucketIsAskedForAgainUntilItsNextLeaderAnswers(t *testing.T) {
 				})
 				if took := time.Since(began); !errors.Is(err, c.answer) || took > c.within {
 					t.Errorf("the bucket came after %s with %v, want %v within %s", took, err, c.answer, c.within)
+				}
+			})
+		})
+	}
+}
+
+type laterLed struct {
+	jetstream.JetStream
+	leads time.Time
+}
+
+func (laterLed) Options() jetstream.JetStreamOptions {
+	return jetstream.JetStreamOptions{DefaultTimeout: 5 * time.Second}
+}
+
+func (l laterLed) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if time.Now().Before(l.leads) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return ledStream{name: name}, nil
+}
+
+type ledStream struct {
+	jetstream.Stream
+	name string
+}
+
+func (s ledStream) CachedInfo() *jetstream.StreamInfo {
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name, Metadata: map[string]string{bus.StreamIDMetadataKey: "id"}}, Cluster: &jetstream.ClusterInfo{Leader: "one"}}
+}
+
+func TestAStartWaitsUntilTheSessionRecordsHaveALeader(t *testing.T) {
+	claimed := errors.New("the start asked for its claim")
+	for name, c := range map[string]struct {
+		leads, within time.Duration
+		want          error
+		says          string
+	}{
+		"two seconds after the first question": {2 * time.Second, 2 * time.Second, claimed, ""},
+		"not within one request's time":        {time.Hour, 5 * time.Second, unanswered.ErrLimit, "KV_" + topology.SessionRecordsBucket},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				of := newCopying(Values{}, clock.Real())
+				of.goOnWith(&Stores{Life: &Life{ctx: t.Context(), clock: clock.Real(), until: began.Add(time.Hour)}, Records: laterLed{leads: began.Add(c.leads)}})
+				s := &copier{of: of, ctx: t.Context(), values: fanoutmetrics.New(metrics.New(), clock.Real()).Slice(0, nil)}
+				err := s.copy(func(context.Context) (state.Owner, error) { return state.Owner{}, claimed })
+				if took := time.Since(began); took > c.within || !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.says) {
+					t.Errorf("the start ended after %s with %v, want %v with %q within %s", took, err, c.want, c.says, c.within)
 				}
 			})
 		})

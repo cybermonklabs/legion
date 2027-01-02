@@ -65,6 +65,40 @@ func Ask[T any](ctx context.Context, limit time.Duration, request func(context.C
 	return answer, err
 }
 
+const askAgain = time.Second
+
+// Read is Ask for a request that changes nothing. It sends it again each second within limit until one gets its
+// answer, and gives that: a server that began to lead only after a request came never answers that request.
+func Read[T any](ctx context.Context, limit time.Duration, request func(context.Context) (T, error)) (T, error) {
+	return Ask(ctx, limit, func(ctx context.Context) (T, error) {
+		type result struct {
+			answer T
+			err    error
+		}
+		results := make(chan result, limit/askAgain+2)
+		ask := func() {
+			answer, err := request(ctx)
+			results <- result{answer, err}
+		}
+		again := time.NewTicker(askAgain)
+		defer again.Stop()
+		go ask()
+		for {
+			select {
+			case got := <-results:
+				if !Is(got.err) {
+					return got.answer, got.err
+				}
+			case <-again.C:
+				go ask()
+			case <-ctx.Done():
+				var none T
+				return none, ctx.Err()
+			}
+		}
+	})
+}
+
 // Publisher sends a message to a stream and gives the stream's answer; jetstream.JetStream is one.
 type Publisher interface {
 	PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error)

@@ -40,6 +40,39 @@ func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	}
 }
 
+func TestAReadIsAskedAgainEachSecondUntilItsAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		leads, within time.Duration
+		before, want  error
+		answers       bool
+	}{
+		"no answer before a leader is there":   {leads: 2500 * time.Millisecond, within: 3 * time.Second, answers: true},
+		"an answer of a server that leads not": {leads: 2500 * time.Millisecond, within: 3 * time.Second, before: bus.ErrNotFromLeader, answers: true},
+		"an answer at once":                    {answers: true},
+		"another error at once":                {leads: time.Hour, before: jetstream.ErrStreamNotFound, want: jetstream.ErrStreamNotFound},
+		"no answer at all":                     {leads: time.Hour, within: 5 * time.Second, want: ErrLimit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				answer, err := Read(t.Context(), 5*time.Second, func(ctx context.Context) (string, error) {
+					switch {
+					case time.Since(began) >= c.leads:
+						return "answer", nil
+					case c.before != nil:
+						return "", c.before
+					}
+					<-ctx.Done()
+					return "", ctx.Err()
+				})
+				if took := time.Since(began); took > c.within || !errors.Is(err, c.want) || (answer != "") != c.answers {
+					t.Errorf("after %s: %q, %v; want an answer %t, or %v, within %s", took, answer, err, c.answers, c.want, c.within)
+				}
+			})
+		})
+	}
+}
+
 type answering struct {
 	ack *jetstream.PubAck
 	err error
