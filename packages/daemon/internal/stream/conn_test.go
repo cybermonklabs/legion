@@ -306,7 +306,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 	p.conn.Close()
 	want := []Event{
 		Hello{Claim: testClaim, Generation: testGeneration},
-		TurnStart{Claim: testClaim},
+		TurnStart{Claim: testClaim, Generation: testGeneration},
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
 		TurnEnd{Claim: testClaim, Generation: testGeneration},
@@ -428,10 +428,10 @@ func TestTurnStartCarriesTheDeliveryIDOnlyWhenTheFrameDid(t *testing.T) {
 	p := h.connect(testToken)
 	p.send(shimwire.AgentStart{DeliveryID: "delivery-1"})
 	p.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim, DeliveryID: "delivery-1"}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, DeliveryID: "delivery-1", Generation: testGeneration}) {
 		t.Fatalf("replayed start = %#v, want its delivery id", event)
 	}
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("OMP's own start = %#v, want no delivery id", event)
 	}
 }
@@ -543,7 +543,7 @@ func TestAStartThatPrecedesTheAckIsStillEmitted(t *testing.T) {
 	p := h.connect(testToken)
 	frame, result := h.prompt(p, "delivery-1", "verify #41")
 	p.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want TurnStart", event)
 	}
 	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
@@ -566,7 +566,7 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
 	p.conn.Close()
 	want := []Event{
-		TurnStart{Claim: testClaim},
+		TurnStart{Claim: testClaim, Generation: testGeneration},
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
 			ConnSequence: conn.Sequence()},
 		Closed{Claim: testClaim},
@@ -903,7 +903,10 @@ func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
 		if !state.IsStreaming {
 			t.Fatal("GetState lost the chunked answer's isStreaming")
 		}
-		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}}
+		want := []Event{
+			TurnStart{Claim: testClaim, Generation: testGeneration}, TurnEnd{Claim: testClaim, Generation: testGeneration},
+			TurnStart{Claim: testClaim, Generation: testGeneration}, TurnEnd{Claim: testClaim, Generation: testGeneration},
+		}
 		var got []Event
 		for range want {
 			got = append(got, h.next())
@@ -931,7 +934,7 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 		p.send(chunk)
 	}
 	p.send(shimwire.AgentEnd{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want the interrupting TurnStart", event)
 	}
 	if event := h.next(); event != (TurnEnd{Claim: testClaim, Generation: testGeneration}) {

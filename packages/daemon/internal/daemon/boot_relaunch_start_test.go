@@ -443,6 +443,80 @@ func (completeProcessFixture) TaskProcessMissProvesAbsence() bool { return true 
 
 func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) {
 	t.Parallel()
+	for _, cut := range []string{"outbox", "pending", "acknowledged"} {
+		t.Run(cut, func(t *testing.T) {
+			t.Parallel()
+			checkImportedDeliveryAtBoot(t, cut)
+		})
+	}
+	t.Run("report from a proven live turn", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses-tester"
+		const generation = uint64(2)
+		p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
+			func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+		worker := mustClaimToken(t, custodyTestIssue, claim.RoleTester)
+		team := p.dispatch.snapshot.Attempts[0].TeamRun
+		recordImportedQueuedStart(t, p.st, worker, claim.RoleTester, team)
+		if _, err := p.st.Pool().Exec(p.ctx, `update task_workflow_imports set legacy = jsonb_set(legacy, '{claims,0}',
+			(legacy->'claims'->0) || jsonb_build_object('session', $2::text, 'generation', $3::bigint, 'state', 'working'))
+			where issue = $1`, custodyTestIssue, session, int64(generation)); err != nil {
+			t.Fatal(err)
+		}
+		loc := runtime.Locator{Claim: worker, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation("pod", generation),
+			Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "test-sandbox", PodUID: "pod", Container: runtime.IssuePodContainer, Generation: generation}}
+		c := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+			Role: claim.RoleTester, State: supervise.StateWorking, Session: session, Generation: generation, Locator: &loc}
+		now := p.now.UTC()
+		d := supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Check the earlier release's work.", PlanTask: "build",
+			Role: c.Role, Phase: phase.Testing, Generation: 1, Entry: 7, QueuedAt: now, DeliveredAt: now, Prompted: true,
+			MarkedBy: runtime.NewSend(bootStoreQueuedDelivery).ID, ShimRecord: supervise.ShimRecord{Known: true, Generation: generation}}
+		keep := func(want bool) {
+			t.Helper()
+			facts := report.Facts{Summary: "The original checks passed.", Commit: pacedLaunchHead, Body: "{}", Verdict: "pass"}
+			if matched, err := store.StageLegacyTaskWorkflowReport(p.ctx, p.st.Pool(), c.Issue, c.Token, c.Session, c.Generation, facts); err != nil || matched != want {
+				t.Fatalf("retain the original report = %t, %v, want %t", matched, err, want)
+			}
+		}
+		if _, err := p.st.PutClaimAndDelivery(p.ctx, c, d); err != nil {
+			t.Fatal(err)
+		}
+		keep(false)
+		d.ConfirmedAt = now
+		if _, err := p.st.PutClaimAndDelivery(p.ctx, c, d); err != nil {
+			t.Fatal(err)
+		}
+		keep(true)
+		reports, err := store.ReadTaskWorkflowReports(p.ctx, p.st.Pool(), c.Issue)
+		if err != nil || len(reports) != 1 || reports[0].Attempt != custodyTestAttempt || reports[0].Launch != generation {
+			t.Fatalf("saved reports = %+v, %v; want the original attempt and generation %d", reports, err, generation)
+		}
+		saved := reports[0]
+		if number, _, err := store.ReadQueuedReportLaunch(p.ctx, p.st.Pool(), c.Issue, saved); err != nil || number != 0 {
+			t.Fatalf("before binding, the staged report resolved launch %d, error %v", number, err)
+		}
+		launch, err := p.st.ReserveTaskLaunch(p.ctx, claim.TaskLaunch{Issue: c.Issue, Task: d.PlanTask, Attempt: saved.Attempt, Launch: 1}, team, worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.st.BindTaskProcessSeen(p.ctx, launch, generation, c.Locator); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.st.RecordTaskSession(p.ctx, launch, session); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.st.RetireDelivery(p.ctx, c, d.ID); err != nil {
+			t.Fatal(err)
+		}
+		keep(true)
+		if number, binding, err := store.ReadQueuedReportLaunch(p.ctx, p.st.Pool(), c.Issue, saved); err != nil || number != launch.Launch || binding != launch.BindingID {
+			t.Fatalf("the retained report resolved launch %d binding %s, error %v, want %+v", number, binding, err, launch)
+		}
+	})
+}
+
+func checkImportedDeliveryAtBoot(t *testing.T, cut string) {
+	t.Helper()
 	const session = "ses-tester"
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
 		func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
@@ -459,8 +533,34 @@ func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) 
 	const words = "Run the exact probes from the earlier release."
 	pending := supervise.Delivery{ID: bootStoreQueuedDelivery, Task: words, Role: left.Role, Phase: phase.Testing,
 		Generation: 1, Entry: 7, PlanTask: "build", QueuedAt: time.Now().UTC()}
-	if _, err := p.st.PutClaimAndDelivery(p.ctx, left, pending); err != nil {
-		t.Fatal(err)
+	switch cut {
+	case "outbox":
+		if _, err := p.st.PutClaim(p.ctx, left); err != nil {
+			t.Fatal(err)
+		}
+		row := mustOutboxRow(t, left.Issue, record.SuperviseRequest{Op: "start", Tree: left.Tree,
+			Role: left.Role, Claim: left.Token, Task: words, PlanTask: pending.PlanTask, Phase: pending.Phase,
+			Generation: pending.Generation, Entry: pending.Entry}, pending.QueuedAt)
+		rowID, err := strconv.ParseInt(strings.TrimPrefix(pending.ID, "outbox:"), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.st.Pool().Exec(p.ctx, `update task_workflow_imports set legacy = (legacy - 'deliveries') ||
+			jsonb_build_object('claims', jsonb_build_array(jsonb_build_object(
+				'token', $2::text, 'role', $3::text, 'state', 'launching', 'generation', 2, 'session', $4::text)),
+				'outbox', jsonb_build_array(jsonb_build_object(
+				'id', $5::bigint, 'kind', 'supervise', 'issue', $1::text, 'created_at', $6::timestamptz, 'payload', $7::jsonb)))
+			where issue = $1`, left.Issue, left.Token, left.Role, left.Session, rowID, pending.QueuedAt, row.Payload); err != nil {
+			t.Fatal(err)
+		}
+	case "acknowledged":
+		pending.DeliveredAt, pending.Prompted, pending.MarkedBy = pending.QueuedAt, true, runtime.NewSend(pending.ID).ID
+		pending.ShimRecord = supervise.ShimRecord{Known: true, Generation: 1}
+		fallthrough
+	default:
+		if _, err := p.st.PutClaimAndDelivery(p.ctx, left, pending); err != nil {
+			t.Fatal(err)
+		}
 	}
 	stored, found, err := p.st.ReadClaim(p.ctx, worker)
 	if err != nil || !found {
@@ -483,9 +583,15 @@ func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) 
 		t.Fatalf("boot started %d unbound workers; only the task launch may send the message", starts)
 	}
 	kept, found, err := p.st.ReadClaim(p.ctx, worker)
-	if err != nil || !found || kept.Pending == nil || kept.Pending.ID != pending.ID || kept.Pending.Task != words ||
-		!kept.Pending.ConfirmedAt.IsZero() || kept.Pending.TaskLaunch != nil || kept.Session != session {
-		t.Fatalf("boot did not leave the original message and session waiting for a bound process: %+v, found %t, %v", kept, found, err)
+	if err != nil || !found || kept.Session != session {
+		t.Fatalf("boot did not keep the original session: %+v, found %t, %v", kept, found, err)
+	}
+	switch {
+	case cut == "outbox" && kept.Pending != nil:
+		t.Fatalf("boot moved the outbox start onto the claim: %+v", kept.Pending)
+	case cut != "outbox" && (kept.Pending == nil || kept.Pending.ID != pending.ID || kept.Pending.Task != words ||
+		!kept.Pending.ConfirmedAt.IsZero() || kept.Pending.TaskLaunch != nil):
+		t.Fatalf("boot did not leave the original message waiting for a bound process: %+v", kept.Pending)
 	}
 	p.deliverSettled()
 	resumes := p.rt.CallsOf("Resume")

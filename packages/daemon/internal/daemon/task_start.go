@@ -250,6 +250,7 @@ func (s *taskStart) readWorker() {
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
 	f.StartsWithKey = registers && f.StartsByCommand && s.podRuntime
 	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
+	f.ImportedTurn = s.holdsQueued() && c.Pending.ConfirmedIn(c.Generation)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
 	case p == nil:
@@ -293,6 +294,9 @@ func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
 
 // needsNewProcess says that only the start of a process checks out the commit that the task works on.
 func (s *taskStart) needsNewProcess() bool {
+	if s.facts.ImportedTurn {
+		return false
+	}
 	d := s.attempt.Definition
 	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType, d.Type), nil)
 	return s.binding.PullRequest > 0 && (taskUsesReviewRange(d) || s.renamePossible) || s.binding.Revision != "" && producer
@@ -713,6 +717,9 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	}
 	delivery = supervise.RequestDeliver{Claim: s.c.Token, ID: launch.BindingID, Task: text, PlanTask: s.slot.Key,
 		TaskLaunch: &s.launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
+	if s.queued.OutboxRow != 0 {
+		delivery.ID = s.queued.ID
+	}
 	return delivery, true, nil
 }
 

@@ -403,6 +403,7 @@
 ["TestARestoredDoubtEndsAtItsOwnResult"]	300
 ["TestARestoredDoubtGoesOutAgainWhenNoResultComes"]	300
 ["TestARestoredDoubtInEveryState"]	300
+["TestARestoredImportedDeliveryNeedsItsOwnTurnStart"]	300
 ["TestARestoredTurnsFirstStartWritesNoTurnLine"]	300
 ["TestAResultOfThePromptADeathReplacedIsStaleUntilTheTaskGoesAgain"]	300
 ["TestAResultStoredBeforeTheRebuildRetiresTheTaskOnce"]	300

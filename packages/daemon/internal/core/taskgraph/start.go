@@ -159,13 +159,14 @@ type StartFacts struct {
 	// Left is what has to be settled first. The facts below are read after that.
 	Left StartLeft
 
-	Launch      StartLaunch
-	Worker      StartWorker
-	Dispatch    DispatchLaunch
-	Message     Message
-	Predecessor Predecessor
-	Place       Place
-	Fit         SessionFit
+	Launch       StartLaunch
+	Worker       StartWorker
+	Dispatch     DispatchLaunch
+	Message      Message
+	Predecessor  Predecessor
+	Place        Place
+	Fit          SessionFit
+	ImportedTurn bool
 
 	// Unbound says that no commit or pull request can be named for the task.
 	Unbound bool
@@ -383,7 +384,8 @@ func NextStart(f StartFacts) StartStep {
 func inTurn(f StartFacts) StartStep {
 	l := f.Launch
 	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
-	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && unbound {
+	mayAttach := f.RunsByCommand && f.Message == MessageNone || f.ImportedTurn && f.Message == MessageImported
+	if f.Worker.Process == ProcessRuns && !f.Outside && mayAttach && unbound {
 		f.Worker.State = WorkerFree
 		step := NextStart(f)
 		switch {
@@ -510,6 +512,9 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	}
 	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
 	attach := free && replace == "" && !restart && w.Session != ""
+	if f.ImportedTurn && !attach {
+		return waits
+	}
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits
 	}

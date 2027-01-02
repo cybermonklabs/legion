@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -168,6 +169,7 @@ type LegacyTaskDelivery struct {
 	QueuedAt             *time.Time `json:"queued_at"`
 	DeliveredAt          *time.Time `json:"delivered_at"`
 	ConfirmedAt          *time.Time `json:"confirmed_at"`
+	OutboxRow            int64      `json:"-"`
 }
 
 func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
@@ -178,8 +180,12 @@ func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
 
 // MatchesPending compares the retained delivery with the message still held by the claim.
 func (d LegacyTaskDelivery) MatchesPending(c supervise.Claim) bool {
+	return c.Pending != nil && c.Pending.TaskLaunch == nil && d.matchesPendingIdentity(c)
+}
+
+func (d LegacyTaskDelivery) matchesPendingIdentity(c supervise.Claim) bool {
 	p := c.Pending
-	return p != nil && p.ID != "" && p.TaskLaunch == nil && p.ConfirmedAt.IsZero() &&
+	return p != nil && p.ID != "" && (p.ConfirmedAt.IsZero() || p.ConfirmedIn(c.Generation)) &&
 		!p.NewsOnly && p.CheckLook.Look == 0 && p.RetroRun == 0 &&
 		d.ID == p.ID && d.Claim == string(c.Token) && d.Generation == int64(p.Generation) &&
 		cmp.Or(d.Entry, d.PhaseAssignmentEntry) == cmp.Or(p.Entry, p.PhaseAssignmentEntry) &&
@@ -755,7 +761,60 @@ func (s LegacyTaskSource) DeliveryForRun(run LegacyTaskRun) *LegacyTaskDelivery 
 	return nil
 }
 
+type legacyQueuedStart struct {
+	ID        int64           `json:"id"`
+	Kind      string          `json:"kind"`
+	Issue     string          `json:"issue"`
+	CreatedAt *time.Time      `json:"created_at"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func (o legacyQueuedStart) delivery(issue string, run LegacyTaskRun) (LegacyTaskDelivery, bool) {
+	if o.Kind != "supervise" || o.Issue != issue || o.ID <= 0 || o.CreatedAt == nil {
+		return LegacyTaskDelivery{}, false
+	}
+	var p struct {
+		Op          string `json:"op"`
+		Claim       string `json:"claim"`
+		Role        string `json:"role"`
+		Task        string `json:"task"`
+		PlanTask    string `json:"planTask"`
+		Phase       string `json:"phase"`
+		Entry       int64  `json:"entry"`
+		Generation  int64  `json:"generation"`
+		News        bool   `json:"news"`
+		CheckLook   int    `json:"checkLook"`
+		RetroRun    int64  `json:"retroRun"`
+		WakeKind    string `json:"wakeKind"`
+		ResumeTask  bool   `json:"resumeTask"`
+		ResendEntry bool   `json:"resendEntry"`
+	}
+	if json.Unmarshal(o.Payload, &p) != nil || p.Op != "start" || p.Task == "" || p.Phase == "" ||
+		p.PlanTask == "" || p.News || p.CheckLook != 0 || p.RetroRun != 0 || p.WakeKind != "" ||
+		p.ResumeTask || p.ResendEntry || p.Role != run.Role || p.Entry != run.Entry || p.PlanTask != run.Task ||
+		p.Generation != run.Generation {
+		return LegacyTaskDelivery{}, false
+	}
+	worker := claim.Token(run.Claim)
+	project, ok := worker.Project()
+	if !ok {
+		return LegacyTaskDelivery{}, false
+	}
+	token, _, err := claim.ResolveSlot(project, issue, claim.Role(p.Role), claim.Token(p.Claim))
+	if err != nil || token != worker {
+		return LegacyTaskDelivery{}, false
+	}
+	return LegacyTaskDelivery{Claim: string(token), ID: "outbox:" + strconv.FormatInt(o.ID, 10), Generation: p.Generation,
+		Entry: p.Entry, Role: p.Role, PlanTask: p.PlanTask, QueuedAt: o.CreatedAt, OutboxRow: o.ID}, true
+}
+
 func (s LegacyTaskSource) QueuedTaskRuns(issue string) (map[string]LegacyTaskDelivery, error) {
+	var starts []legacyQueuedStart
+	if len(s.Outbox) != 0 {
+		if err := json.Unmarshal(s.Outbox, &starts); err != nil {
+			return nil, fmt.Errorf("decode retained start outbox of %s: %w", issue, err)
+		}
+	}
 	queued := make(map[string]LegacyTaskDelivery)
 	seen := make(map[string]string)
 	for _, run := range s.Runs {
@@ -763,6 +822,22 @@ func (s LegacyTaskSource) QueuedTaskRuns(issue string) (map[string]LegacyTaskDel
 			continue
 		}
 		d := s.DeliveryForRun(run)
+		var outbox LegacyTaskDelivery
+		if d == nil && run.Kind == "step" {
+			for _, row := range starts {
+				next, ok := row.delivery(issue, run)
+				if !ok {
+					continue
+				}
+				if outbox.ID != "" {
+					return nil, fmt.Errorf("%w: starts %s and %s both name run %s of %s", ErrRetainedTaskInput, outbox.ID, next.ID, run.ID(issue), issue)
+				}
+				outbox = next
+			}
+			if outbox.ID != "" {
+				d = &outbox
+			}
+		}
 		if d == nil || d.QueuedAt == nil || d.ConfirmedAt != nil {
 			continue
 		}
@@ -866,8 +941,8 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 // Dispatch confirms a launch. A transport acknowledgment alone gives no process report authority.
 func (s *Store) HoldsImportedTaskDelivery(ctx context.Context, c supervise.Claim) (bool, error) {
 	p := c.Pending
-	if p == nil || p.ID == "" || p.TaskLaunch != nil || !p.ConfirmedAt.IsZero() ||
-		p.NewsOnly || p.CheckLook.Look != 0 || p.RetroRun != 0 || c.Issue == "" {
+	if c.Issue == "" || p == nil && c.Session == "" || p != nil && (p.ID == "" || p.TaskLaunch != nil ||
+		p.NewsOnly || p.CheckLook.Look != 0 || p.RetroRun != 0) {
 		return false, nil
 	}
 	stage, err := ReadTaskWorkflowImport(ctx, s.pool, c.Issue)
@@ -886,8 +961,12 @@ func (s *Store) HoldsImportedTaskDelivery(ctx context.Context, c supervise.Claim
 	if err != nil {
 		return false, err
 	}
+	original := slices.IndexFunc(source.Claims, func(prior LegacyTaskClaim) bool {
+		return prior.Token == string(c.Token) && prior.Role == string(c.Role) && prior.Session == c.Session &&
+			prior.Generation != 0 && prior.Generation <= c.Generation
+	})
 	for attempt, d := range queued {
-		if !d.MatchesPending(c) {
+		if !d.MatchesPending(c) && !(p == nil && d.OutboxRow != 0 && original >= 0 && d.Claim == string(c.Token)) {
 			continue
 		}
 		if stage.Payload == nil {
@@ -1421,10 +1500,15 @@ func (s LegacyTaskSource) SelectedTaskForRun(issue string, tasks json.RawMessage
 }
 
 type StagedTaskWorkflowReport struct {
-	Attempt string
-	Launch  uint64
-	Session string
-	Facts   report.Facts
+	Attempt      string
+	Launch       uint64
+	Session      string
+	Facts        report.Facts
+	NativeLaunch uint64
+}
+
+func (r StagedTaskWorkflowReport) ForReceipt(issue string, receipt report.Receipt) bool {
+	return receipt.ForLaunch(issue, r.Attempt, cmp.Or(r.NativeLaunch, r.Launch), r.Session)
 }
 
 func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
@@ -1490,6 +1574,7 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var attempt string
 		var bindings []LegacyTaskBinding
 		var owned LegacyTaskBinding
+		var retainedQueue bool
 		if len(payload) == 0 {
 			bindings, err = readLegacyTaskBindings(ctx, tx, issue)
 			if err != nil {
@@ -1509,6 +1594,13 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			attempt, err = retainedReportAttempt(payload, issue, session, generation, string(token))
 			if err != nil {
 				return err
+			}
+			if attempt == "" && !replay {
+				attempt, err = retainedQueuedReportAttempt(ctx, tx, source, payload, issue, token, session, generation)
+				if err != nil {
+					return err
+				}
+				retainedQueue = attempt != ""
 			}
 			owned = LegacyTaskBinding{Run: attempt, Number: generation, Claim: string(token), Session: session}
 		}
@@ -1577,8 +1669,8 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			}
 		} else if err := tx.QueryRow(ctx, `select exists(select 1 from task_agent_launches
 			where issue = $1 and claim_token = $2 and process_generation = $3
-			and ((ended_at is null and (attempt <> $4::uuid or launch <> $3 or session not in ('', $5)))
-				or (ended_at is not null and attempt = $4::uuid and launch = $3)))`, issue, token, int64(generation), attempt, session).Scan(&replaced); err != nil {
+			and ((ended_at is null and (attempt <> $4::uuid or (not $6 and launch <> $3) or session not in ('', $5)))
+				or (ended_at is not null and attempt = $4::uuid and ($6 or launch = $3)))`, issue, token, int64(generation), attempt, session, retainedQueue).Scan(&replaced); err != nil {
 			return err
 		}
 		if replaced {
@@ -1697,6 +1789,79 @@ func retainedReportAttempt(payload json.RawMessage, issue, session string, gener
 	return id, nil
 }
 
+// An unlaunched import can have a report from the original process after its
+// exact turn is observed. Receipt of the prompt alone does not name that turn.
+func retainedQueuedReportAttempt(ctx context.Context, tx pgx.Tx, source LegacyTaskSource, payload json.RawMessage, issue string, token claim.Token, session string, generation uint64) (string, error) {
+	queued, err := source.QueuedTaskRuns(issue)
+	if err != nil || len(queued) == 0 {
+		return "", err
+	}
+	var saved struct {
+		Attempts []struct {
+			ID       string     `json:"id"`
+			Current  bool       `json:"current"`
+			Launches []struct{} `json:"launches"`
+			Report   *struct{}  `json:"report"`
+		} `json:"attempts"`
+	}
+	if err := json.Unmarshal(payload, &saved); err != nil {
+		return "", err
+	}
+	c, err := scanClaim(tx.QueryRow(ctx, claimSelect+` where c.token = $1 and c.issue = $2
+		and c.session = $3 and c.generation = $4 and not c.over for update of c`, token, issue, session, int64(generation)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var attempt string
+	for _, a := range saved.Attempts {
+		d, ok := queued[a.ID]
+		if !ok || d.Claim != string(token) || !a.Current || len(a.Launches) != 0 || a.Report != nil {
+			continue
+		}
+		var owns bool
+		p := c.Pending
+		if p != nil && d.matchesPendingIdentity(c) && p.ConfirmedIn(generation) &&
+			(p.TaskLaunch == nil || p.TaskLaunch.Issue == issue && p.TaskLaunch.Attempt == a.ID) {
+			owns = true
+		} else if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and claim_token = $3 and session = $4
+			and process_generation = $5 and process_locator is not null and ended_at is null)`,
+			issue, a.ID, token, session, int64(generation)).Scan(&owns); err != nil {
+			return "", err
+		}
+		if owns {
+			if attempt != "" {
+				return "", ErrLegacyTaskReportNotCurrent
+			}
+			attempt = a.ID
+		}
+	}
+	return attempt, nil
+}
+
+// The staging row keeps the original process generation even when the task
+// roster's launch number differs. Once bound, retries use the first binding
+// of that exact process, including after it ends.
+func ReadQueuedReportLaunch(ctx context.Context, pool TxPool, issue string, staged StagedTaskWorkflowReport) (number uint64, binding string, err error) {
+	err = TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select l.launch, l.binding_id::text
+			from task_agent_launches l join task_workflow_recovery r using (issue)
+			where l.issue = $1 and l.attempt = $2::uuid and l.process_generation = $3
+			and l.session = $4 and l.process_locator is not null
+			and exists (select 1 from jsonb_array_elements(r.legacy->'claims') c where c->>'token' = l.claim_token
+				and c->>'session' = $4 and c->>'generation' = $3::bigint::text)
+			order by l.launch limit 1`, issue, staged.Attempt, int64(staged.Launch), staged.Session).Scan(&number, &binding)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return number, binding, err
+}
+
 func ReadTaskWorkflowReports(ctx context.Context, pool TxPool, issue string) ([]StagedTaskWorkflowReport, error) {
 	return ReadOnly(ctx, pool, "read legacy reports without Dispatch receipts", func(ctx context.Context, tx pgx.Tx) ([]StagedTaskWorkflowReport, error) {
 		rows, err := tx.Query(ctx, `select attempt::text, launch, session, facts from task_workflow_import_reports
@@ -1713,7 +1878,7 @@ func ReadTaskWorkflowReports(ctx context.Context, pool TxPool, issue string) ([]
 }
 
 func CompleteTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, staged StagedTaskWorkflowReport, receipt report.Receipt) error {
-	if !receipt.ForLaunch(issue, staged.Attempt, staged.Launch, staged.Session) {
+	if !staged.ForReceipt(issue, receipt) {
 		return fmt.Errorf("Dispatch returned another report identity for %s launch %d", staged.Attempt, staged.Launch)
 	}
 	if staged.Facts.PullRequest != nil && receipt.Status == report.Historical {

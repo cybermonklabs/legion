@@ -102,3 +102,37 @@ func TestLegacyImportKeepsAnAcknowledgedButUnconfirmedTaskQueued(t *testing.T) {
 		t.Fatalf("serving launches = %+v, %v; a superseded binding gives no authority", live, err)
 	}
 }
+
+func TestLegacyImportKeepsAStartHeldBeforeThePendingDelivery(t *testing.T) {
+	t.Parallel()
+	const issue, attempt, worker = "LEGION-72", "52c7bee3-d6ea-4c32-94b2-b37ecc09435d", "legion-legion-legion-72-tester"
+	for _, tc := range []struct {
+		name, start, want string
+	}{
+		{name: "the original start", start: `,"entry":7,"task":"Test these changes.","phase":"testing","planTask":"probe"`, want: "outbox:22"},
+		{name: "an earlier entry", start: `,"entry":6,"task":"Test these changes.","phase":"testing","planTask":"probe"`},
+		{name: "a different task", start: `,"entry":7,"task":"Test these changes.","phase":"testing","planTask":"another"`},
+		{name: "a pause wake", start: `,"pause":1,"wakeKind":"pause"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var source LegacyTaskSource
+			if err := json.Unmarshal([]byte(`{
+				"runs":[{"kind":"step","task":"probe","role":"tester","generation":5,"place":2,"starts":2,"entry":7,"claim":"`+worker+`","run":"open","record":{"id":"`+attempt+`"}}],
+				"claims":[{"token":"`+worker+`","role":"tester","state":"launching","session":"kept-conversation","generation":2,"serving_generation":5,"served_entry":6}],
+				"outbox":[{"id":22,"kind":"supervise","issue":"`+issue+`","created_at":"2026-12-01T00:00:00Z",
+					"payload":{"op":"start","tree":"`+issue+`","generation":5,"role":"tester","claim":"`+worker+`"`+tc.start+`}}]
+			}`), &source); err != nil {
+				t.Fatal(err)
+			}
+			queued, err := source.QueuedTaskRuns(issue)
+			got := queued[attempt]
+			if err != nil || got.ID != tc.want {
+				t.Fatalf("retained delivery = %q, %v; want %q", got.ID, err, tc.want)
+			}
+			if tc.want != "" && (got.Claim != worker || got.Role != "tester" || got.Generation != 5 || got.Entry != 7 || got.PlanTask != "probe" || got.DeliveredAt != nil || got.ConfirmedAt != nil) {
+				t.Fatalf("the outbox start changed identity or gained a receipt: %+v", got)
+			}
+		})
+	}
+}

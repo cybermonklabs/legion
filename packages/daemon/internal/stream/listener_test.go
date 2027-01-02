@@ -196,7 +196,7 @@ func TestNarrowKeepsTheNamedClaimsAndAnswersOnlyLaunchers(t *testing.T) {
 	launcher.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
 	launcher.expect(shimwire.TypeLauncherHelloAck)
 	kept.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want the kept connection's frames to go on arriving", event)
 	}
 	if lines := h.logs.Lines(); len(lines) != 0 {
@@ -268,7 +268,7 @@ func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
 		t.Fatal("the rejected hello replaced the live binding")
 	}
 	first.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want the first stream's TurnStart", event)
 	}
 	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
@@ -305,7 +305,7 @@ func TestFramesInTheHellosOwnWriteAreRead(t *testing.T) {
 	if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Hello", event)
 	}
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+	if event := h.next(); event != (TurnStart{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want TurnStart", event)
 	}
 }

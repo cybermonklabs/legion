@@ -110,6 +110,65 @@ func TestAnImportedDeliveryDoesNotTakeAnAcknowledgmentFromTheCurrentProcess(t *t
 	}
 }
 
+func TestARestoredImportedDeliveryNeedsItsOwnTurnStart(t *testing.T) {
+	t.Parallel()
+	for _, initial := range []ClaimState{StateReady, StateIdle} {
+		t.Run(string(initial), func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			h.deps.ImportedTaskPending = func(context.Context, Claim) (bool, error) { return true, nil }
+			c := fixture(initial)
+			const id = "outbox:12"
+			at := h.clock.Now()
+			c.Pending = &Delivery{ID: id, Task: "Run the exact checks.", QueuedAt: at, DeliveredAt: at, Prompted: true,
+				MarkedBy: runtime.NewSend(id).ID, ShimRecord: ShimRecord{Generation: c.Generation, Known: true}}
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, c, *c.Pending); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.conn.SetStreaming(true)
+			h.connect()
+			if p := h.pending(); !p.ConfirmedAt.IsZero() {
+				t.Fatalf("a streaming answer confirmed %s without its turn identity", p.ID)
+			}
+			h.conn.SetStreaming(false)
+			h.wantPrompts(0)
+			h.must(StreamTurnStart{Claim: c.Token, Generation: c.Generation})
+			if p := h.pending(); !p.ConfirmedAt.IsZero() {
+				t.Fatalf("an unrelated turn confirmed %s without its turn identity", p.ID)
+			}
+			h.must(StreamTurnEnd{Claim: c.Token, Generation: c.Generation})
+			if initial == StateReady {
+				h.must(StreamTurnStart{Claim: c.Token, DeliveryID: id, Generation: c.Generation})
+			} else {
+				result := StreamPromptResult{Claim: c.Token, DeliveryID: id, Generation: c.Generation,
+					SendID: c.Pending.MarkedBy, AgentInvoked: true, Status: shimwire.PromptStatusCompleted}
+				other := result
+				other.SendID = runtime.NewSend(id).ID
+				h.must(other)
+				if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("a different send settled the retained delivery: %+v", p)
+				}
+				h.must(result)
+			}
+			if p := h.pending(); p.ConfirmedAt.IsZero() {
+				t.Fatalf("the original turn did not confirm %s", p.ID)
+			}
+			binding := claim.TaskLaunch{Issue: c.Issue, Task: "check", Attempt: "original", Launch: 1}
+			if err := h.m.AdoptQueuedTaskDelivery(h.ctx, id, RequestDeliver{
+				Claim: c.Token, Task: "A converted task brief.", TaskLaunch: &binding,
+			}, false, c.Generation); err != nil {
+				t.Fatalf("bind the task to its proven live turn: %v", err)
+			}
+			if p := h.pending(); p.TaskLaunch == nil || *p.TaskLaunch != binding || p.ConfirmedAt.IsZero() ||
+				p.Task != c.Pending.Task || p.MarkedBy != c.Pending.MarkedBy {
+				t.Fatalf("the original turn lost its receipt when bound to its task: %+v", p)
+			}
+			h.wantPrompts(0)
+		})
+	}
+}
+
 func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -780,7 +780,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		}
 		return hello, nil
 	case stream.TurnStart:
-		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
+		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Generation: ev.Generation}, nil
 	case stream.TurnEnd:
 		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
 	case stream.ToolStep:

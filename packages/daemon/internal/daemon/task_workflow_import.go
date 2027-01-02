@@ -226,7 +226,19 @@ func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue 
 		launch := slices.IndexFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool {
 			return l.Number == queued.Launch && l.Session == queued.Session
 		})
-		if launch < 0 {
+		var binding string
+		switch {
+		case launch >= 0:
+			binding = attempt.Launches[launch].BindingID
+		case len(attempt.Launches) == 0 && attempt.Current && attempt.Report == nil:
+			queued.NativeLaunch, binding, err = store.ReadQueuedReportLaunch(ctx, w.pool, issue, queued)
+			if err != nil {
+				return err
+			}
+			if queued.NativeLaunch == 0 {
+				continue
+			}
+		default:
 			return fmt.Errorf("report of %s attempt %s has no imported launch %d", issue, queued.Attempt, queued.Launch)
 		}
 		facts, err := importedLegacyReportFacts(input.Attempts, *attempt, queued.Facts)
@@ -234,7 +246,7 @@ func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue 
 			return err
 		}
 		write := report.Submission{
-			Launch: queued.Launch, BindingID: attempt.Launches[launch].BindingID, Session: queued.Session, Facts: facts,
+			Launch: cmp.Or(queued.NativeLaunch, queued.Launch), BindingID: binding, Session: queued.Session, Facts: facts,
 		}
 		receipt, err := client.SubmitRunReport(ctx, issue, queued.Attempt, write)
 		if err != nil {
@@ -292,7 +304,7 @@ func existingLegacyReport(ctx context.Context, client dispatch.RunReports, issue
 		return report.Receipt{}, submitErr
 	}
 	held, err := client.RunReport(ctx, issue, queued.Attempt)
-	if err != nil || !held.ForLaunch(issue, queued.Attempt, queued.Launch, queued.Session) ||
+	if err != nil || !queued.ForReceipt(issue, held) ||
 		(!held.Facts.SameAs(submitted) && !held.Facts.SameAs(queued.Facts)) {
 		return report.Receipt{}, submitErr
 	}

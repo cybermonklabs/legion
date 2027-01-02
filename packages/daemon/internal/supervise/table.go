@@ -1436,6 +1436,16 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		m.asked = askedTask{}
 	}
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
+	if own && p.TaskLaunch == nil {
+		imported, err := m.importedDeliveryHeld(ctx)
+		if err != nil {
+			return err
+		}
+		if imported {
+			own = start.DeliveryID == p.ID && start.Generation == m.claim.Generation &&
+				p.acknowledgedGeneration() == start.Generation
+		}
+	}
 	persist, task := m.persist, ""
 	if own {
 		confirm := m.confirmCarrying

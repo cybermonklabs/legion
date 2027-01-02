@@ -704,11 +704,8 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return deliver(ctx, conn)
 	}
-	if m.deps.ImportedTaskPending != nil {
-		held, err := m.deps.ImportedTaskPending(ctx, m.claim)
-		if held || err != nil {
-			return err
-		}
+	if held, err := m.importedDeliveryHeld(ctx); held || err != nil {
+		return err
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
@@ -1124,6 +1121,34 @@ func (m *Machine) sentOut(d Delivery) bool {
 	return !d.ConfirmedAt.IsZero() || !d.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
 }
 
+func (m *Machine) importedDeliveryHeld(ctx context.Context) (bool, error) {
+	if m.deps.ImportedTaskPending == nil {
+		return false, nil
+	}
+	return m.deps.ImportedTaskPending(ctx, m.claim)
+}
+
+func (d Delivery) acknowledgedGeneration() uint64 {
+	if d.DeliveredAt.IsZero() || d.MarkedBy == "" {
+		return 0
+	}
+	for _, send := range d.IssuedSends {
+		if send.Request == d.MarkedBy {
+			return send.Generation
+		}
+	}
+	if len(d.IssuedSends) == 0 && d.Prompted && d.ShimRecord.Known &&
+		(d.MarkedBy == d.ID || runtime.SendDelivery(d.MarkedBy) == d.ID) {
+		return d.ShimRecord.Generation
+	}
+	return 0
+}
+
+// ConfirmedIn reports whether the held prompt was both acknowledged and taken by this process.
+func (d Delivery) ConfirmedIn(generation uint64) bool {
+	return generation != 0 && !d.ConfirmedAt.IsZero() && d.acknowledgedGeneration() == generation
+}
+
 func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool, importedGeneration uint64) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1131,8 +1156,10 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if pending == nil || pending.ID != id || request.Claim != m.claim.Token || request.TaskLaunch == nil {
 		return ErrDeliveryPending
 	}
+	taken := importedGeneration != 0 && pending.ConfirmedIn(importedGeneration)
 	if importedGeneration != 0 && (m.claim.Generation != importedGeneration || m.claim.Locator == nil ||
-		!m.claim.ProcessEndedAt().IsZero() || (m.claim.State != StateReady && m.claim.State != StateIdle)) {
+		!m.claim.ProcessEndedAt().IsZero() || (m.claim.State != StateReady && m.claim.State != StateIdle &&
+		!(taken && m.claim.State == StateWorking))) {
 		return ErrDeliveryPending
 	}
 	adopted := pending.TaskLaunch != nil
@@ -1143,6 +1170,15 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if adopted && (sent || pending.Task == request.Task) {
 		return nil
 	}
+	if taken && !adopted {
+		next := *pending
+		next.TaskLaunch, next.TaskLaunchProof = request.TaskLaunch, request.TaskLaunchProof
+		if err := m.putDelivery(ctx, next); err != nil {
+			return err
+		}
+		m.claim.Pending = &next
+		return nil
+	}
 	if sent && importedGeneration != 0 && !adopted && pending.ConfirmedAt.IsZero() && m.send == nil && !m.awaitsResult() {
 		var generation uint64
 		for _, send := range m.issued {
@@ -1150,9 +1186,8 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 				generation = max(generation, send.Generation)
 			}
 		}
-		if generation == 0 && len(pending.IssuedSends) == 0 && pending.Prompted && pending.ShimRecord.Known && runtime.SendDelivery(pending.MarkedBy) == id {
-			// The earlier sender saved its own delivery copy but kept no separate issued-send record.
-			generation = pending.ShimRecord.Generation
+		if generation == 0 {
+			generation = pending.acknowledgedGeneration()
 		}
 		sent = generation == 0 || generation >= importedGeneration
 	}
@@ -1796,6 +1831,11 @@ func (m *Machine) retireEndedDelivery(ctx context.Context) error {
 	}
 	if p.TaskLaunch != nil {
 		return nil
+	}
+	if !p.ConfirmedAt.IsZero() && p.ID != m.endRetires {
+		if held, err := m.importedDeliveryHeld(ctx); held || err != nil {
+			return err
+		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
 	ended := m.endRetires != "" && p.ID == m.endRetires

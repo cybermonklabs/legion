@@ -2485,6 +2485,13 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
+		if pending.TaskLaunch == nil {
+			held, err := m.importedDeliveryHeld(ctx)
+			if held || err != nil {
+				return err == nil && ev.Generation == m.claim.Generation && ev.SendID == pending.MarkedBy &&
+					pending.acknowledgedGeneration() == ev.Generation, err
+			}
+		}
 	case StreamLateRefusal:
 		if send := m.send; ev.unawaited() && ev.SendID != "" && send != nil && send.request == ev.SendID {
 			early := ev

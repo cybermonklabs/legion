@@ -155,6 +155,19 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	t.Parallel()
 	given := StartFacts{Left: StartLeft{Settled: true}, RunsByCommand: true, Launch: StartLaunch{Number: 1}, Place: PlaceMatches, Confirmed: true,
 		Worker: StartWorker{State: WorkerInTurn, Process: ProcessRuns, Session: "kept"}, Fit: SessionFit{Read: true}}
+	retained := given
+	retained.RunsByCommand, retained.Message = false, MessageImported
+	if step := NextStart(retained); step.Do != StartWaits || step.Missing != MissingTurnEnd {
+		t.Fatalf("an unproved turn must wait without taking the retained delivery: %+v", step)
+	}
+	retained.ImportedTurn = true
+	if step := NextStart(retained); step.Do != AttachProcess || !step.Adopt {
+		t.Fatalf("the original turn must bind to its own delivery, without starting a process: %+v", step)
+	}
+	retained.Place = PlaceDiffers
+	if step := NextStart(retained); step.Do != StartWaits || step.Missing != MissingTurnEnd {
+		t.Fatalf("a proven turn does not authorize binding a different workspace: %+v", step)
+	}
 	changes := []func(*StartFacts){
 		func(f *StartFacts) { f.Outside = true },
 		func(f *StartFacts) { f.RunsByCommand = false },

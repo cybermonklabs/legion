@@ -184,6 +184,11 @@ func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) 
 	if ctx.Err() != nil {
 		return
 	}
+	if c.Pending != nil && c.Pending.ConfirmedIn(c.Generation) && w.bootStore != nil {
+		if held, _ := w.bootStore.HoldsImportedTaskDelivery(ctx, c); held {
+			w.readTaskIssueAgain(c.Issue)
+		}
+	}
 	applying, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
 	defer cancel()
 	fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
