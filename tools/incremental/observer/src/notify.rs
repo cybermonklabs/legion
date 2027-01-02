@@ -9,7 +9,7 @@ use libc::*;
 use std::cell::RefCell;
 use std::io::Error;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -200,6 +200,9 @@ struct Shared {
 /// refuses that, and the stops only cost more). Where the work asks one call at a time, such a stop costs little more than half.
 /// Where several threads ask at once, the one that serves takes the next call instead of a pause, and the one that it let go
 /// waits behind it for the same processor. So this follows how often of late a call came while another one was served.
+///
+/// Where the work computes more than it asks, a stop costs little anyway. What counts there is that a thread stays where its memory is,
+/// and with the hand-over it is woken where the one that served it is by then. So this also follows how long it was between two calls.
 struct HandOver {
     listener: i32,
     is_on: AtomicBool,
@@ -208,13 +211,28 @@ struct HandOver {
     served: AtomicU32,
     /// How many of the last calls came beside another one, of [`ALL`].
     beside: AtomicU32,
+    /// When this began, when the last call came after that, and the mean time between the last ones, in nanoseconds.
+    began: Instant,
+    last: AtomicU64,
+    gap: AtomicU64,
 }
 
 const ALL: u32 = 1024;
+/// The mean time between two calls from which on the work computes more than it asks, in nanoseconds.
+const SELDOM: u64 = 200_000;
 
 impl HandOver {
     fn new(listener: i32) -> Self {
-        let new = Self { listener, is_on: false.into(), changes: Mutex::new(()), served: 0.into(), beside: 0.into() };
+        let new = Self {
+            listener,
+            is_on: false.into(),
+            changes: Mutex::new(()),
+            served: 0.into(),
+            beside: 0.into(),
+            began: Instant::now(),
+            last: 0.into(),
+            gap: 0.into(),
+        };
         new.change(true);
         new
     }
@@ -229,13 +247,23 @@ impl HandOver {
 
     /// A thread that serves took a call.
     fn takes(&self) {
+        self.takes_at(self.began.elapsed().as_nanos() as u64);
+    }
+
+    fn takes_at(&self, now: u64) {
         let is_beside = self.served.fetch_add(1, Relaxed) > 0;
         // Two can write this at the same moment, and then one call does not count.
         let old = self.beside.load(Relaxed);
         let beside = old - old / 32 + if is_beside { ALL / 32 } else { 0 };
         self.beside.store(beside, Relaxed);
+        // One long pause says no more than that the work paused.
+        let since = now.saturating_sub(self.last.swap(now, Relaxed)).min(4 * SELDOM);
+        let old = self.gap.load(Relaxed);
+        let gap = old - old / 32 + since / 32;
+        self.gap.store(gap, Relaxed);
         let is_on = self.is_on.load(Relaxed);
-        if is_on != (beside < if is_on { ALL / 4 } else { ALL / 8 }) {
+        let (most, seldom) = if is_on { (ALL / 4, SELDOM) } else { (ALL / 8, SELDOM / 2) };
+        if is_on != (beside < most && gap < seldom) {
             self.change(!is_on);
         }
     }
@@ -544,5 +572,23 @@ mod tests {
         hand_over.answers();
         (0..100).for_each(|_| one());
         assert!(is_on(), "one call at a time again");
+    }
+
+    #[test]
+    fn a_processor_is_not_handed_over_while_the_work_asks_seldom() {
+        let hand_over = HandOver::new(-1);
+        let mut now = 0;
+        let mut is_on_after = |calls: u32, gap: u64| {
+            for _ in 0..calls {
+                now += gap;
+                hand_over.takes_at(now);
+                hand_over.answers();
+            }
+            hand_over.is_on.load(Relaxed)
+        };
+        assert!(is_on_after(1000, 30_000), "a call each 30 microseconds");
+        assert!(!is_on_after(200, 400_000), "a call each 400 microseconds");
+        assert!(!is_on_after(200, 150_000), "between the two it stays as it is");
+        assert!(is_on_after(200, 30_000), "a call each 30 microseconds again");
     }
 }
