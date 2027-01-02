@@ -63,7 +63,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
-	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
+	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):                 "Agent",
 	reflect.TypeOf(core.ClaimAnswer{}):                   "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
@@ -73,7 +73,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
 	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
-	reflect.TypeOf(conversations.ReplyRead{}):            "MessageReplyResult",
+	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
 	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
@@ -87,6 +87,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.MentionRead{}):              "CommentMentionRead",
 	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
@@ -153,9 +154,10 @@ type rawFieldKeyOf struct {
 }
 
 type rawField struct {
-	GoType   any
-	Fragment map[string]any
-	Nullable bool
+	GoType    any
+	Fragment  map[string]any
+	Nullable  bool
+	MapValues bool
 }
 
 var openAPIPluginReceiptToAccept = map[string]any{
@@ -177,6 +179,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},

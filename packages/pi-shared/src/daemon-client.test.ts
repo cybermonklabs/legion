@@ -1609,7 +1609,7 @@ test("every request states this build's contract, a GET included", async () => {
   ]);
 });
 
-test("a record read encodes the claim query and omits it when no claim is given", async () => {
+test("a record read encodes the claim and requests the goal view when selected", async () => {
   const requests: string[] = [];
   const recording = (async (input) => {
     requests.push(input.toString());
@@ -1623,10 +1623,12 @@ test("a record read encodes the claim query and omits it when no claim is given"
 
   await client.record("LEGION/208", { reader: READER, claim });
   await client.record("LEGION/208", { reader: READER });
+  await client.record("LEGION/208", { reader: READER, view: "goal" });
 
   expect(requests).toEqual([
     `http://daemon.test/legion/v1/issues/LEGION%2F208/record?claim=${encodeURIComponent(claim)}`,
     "http://daemon.test/legion/v1/issues/LEGION%2F208/record",
+    "http://daemon.test/legion/v1/issues/LEGION%2F208/record?view=goal",
   ]);
 });
 

@@ -3,8 +3,11 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func finishMessagesAtOnce(t *testing.T, database *Store) {
@@ -18,6 +21,27 @@ func finishMessagesAtOnce(t *testing.T, database *Store) {
 		t.Fatalf("the stamp of messages asks %d times whether its fill has started, want once: %s", strings.Count(text, waiting), text)
 	}
 	changeRow(t, database, strings.Replace(text, waiting, `if false then`, 1))
+}
+
+// requireDoneOnceTheReleasePassRan asks a database in which a fill has run. Each message has its comment there, and a comment
+// that was made before this release can lack what its message knows about the writer. Only the release pass brings that, so
+// the last step waits for it, and no project can become private before.
+func requireDoneOnceTheReleasePassRan(t *testing.T, database *Store) {
+	t.Helper()
+	requireLeft := func(when string, want ...string) {
+		t.Helper()
+		left, err := keyFillsLeft(t.Context(), database.Pool)
+		done, doneErr := database.KeyFillsDone(t.Context())
+		if err != nil || doneErr != nil || !slices.Equal(left, want) || done != (len(want) == 0) {
+			t.Errorf("%s the key fill lacks %q (%v) and KeyFillsDone answers %t (%v), want it to lack %q", when, left, err, done, doneErr, want)
+		}
+	}
+	requireLeft("before the release pass", "the key fill of "+directPostsStep+" has not ended")
+	copyMovedPostWriters(t, database, 0)
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		t.Fatal(err)
+	}
+	requireLeft("after the release pass and a fill")
 }
 
 // TestAMessageToAnUnrecordedAgentWaitsForTheFill: a message without an issue takes the project of the agent that it is
@@ -36,6 +60,7 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
@@ -65,9 +90,7 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 			}
 			require("after the fill", "an agent placed later", stamp.after)
 			require("after the fill", "an agent of no project", "- person:carol")
-			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
-				t.Errorf("KeyFillsDone answers %t (%v), want true: neither a message nor an event is left without its keys", done, err)
-			}
+			requireDoneOnceTheReleasePassRan(t, database)
 		})
 	}
 }
@@ -89,6 +112,7 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
@@ -120,9 +144,7 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 			require("after the fill", placed, stamp.after)
 			require("after the fill", alone, "- session:of no project")
 			require("after the start of its table's fill", send("9f000000-0000-4000-8000-000000000023", "never recorded"), "- session:never recorded")
-			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
-				t.Errorf("KeyFillsDone answers %t (%v), want true: no entry is left without its keys", done, err)
-			}
+			requireDoneOnceTheReleasePassRan(t, database)
 		})
 	}
 }

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After a pull request merges, the wakes and the events that Dispatch sends, and the save that records
+  the merge, no longer wait while Dispatch reads every merged pull request of the repository. It now
+  reads only the pull requests that merged through that one.
+time: 2027-01-02T00:55:39Z
+custom:
+  Issue: merge-wakes-read-one-chain

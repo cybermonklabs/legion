@@ -81,6 +81,7 @@ go_library(
         "guarded_markers.go",
         "hold_timings.go",
         "image_links_fit.go",
+        "issue_closed_rooms.go",
         "ledger.go",
         "ledger_commit.go",
         "ledger_credit.go",
@@ -91,6 +92,8 @@ go_library(
         "logged_fault.go",
         "lostedit.go",
         "marks.go",
+        "moved_block_texts.go",
+        "moved_window_marks.go",
         "mutation.go",
         "new_document.go",
         "new_document_testhooks.go",
@@ -110,11 +113,13 @@ go_library(
         "persistence.go",
         "position.go",
         "preloaded_edit.go",
+        "prune.go",
         "read_behind.go",
         "read_cache.go",
         "rebuild.go",
         "rebuild_source.go",
         "rebuild_waiting.go",
+        "rebuild_write.go",
         "reference_excerpts.go",
         "refs_forms.go",
         "refs_one_source_seed.go",
@@ -130,20 +135,24 @@ go_library(
         "room_appends.go",
         "room_ask.go",
         "room_catch_up.go",
+        "room_close.go",
         "room_door.go",
         "room_faults.go",
+        "room_figures.go",
         "room_head.go",
         "room_head_testhooks.go",
         "room_idle.go",
         "room_lock_wait.go",
         "room_metrics.go",
         "room_receiver.go",
+        "room_recovery.go",
         "room_relay.go",
         "room_reread.go",
         "room_server.go",
         "room_signals.go",
         "room_socket_close.go",
         "room_sync.go",
+        "room_tx.go",
         "room_unstored.go",
         "roomcursor.go",
         "roomlimit.go",
@@ -162,16 +171,20 @@ go_library(
         "settlement_limit.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_timer.go",
         "settlement_version.go",
+        "settlement_version_credit.go",
+        "settlement_write.go",
         "shadow.go",
+        "shutdown.go",
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
-        "state_content.go",
         "still_working.go",
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
+        "suppress_slot.go",
         "task_progress.go",
         "testhooks.go",
         "testhooks_commit.go",
@@ -224,6 +237,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/refusalform",
@@ -299,28 +313,47 @@ _RENDER_STORMS = [
 # keep
 _LIMIT_HEAP = [
     "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
     "TestTheChargeCoversPastesThatArriveInOneRelay",
-    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
-    "TestWhatOneKeptDocumentTakes",
 ]
+
+# keep
+_ELEMENT_HEAP = ["TestTheChargeOfManyElementsCoversTheirHeap"]
+
+# keep
+_TEXT_HEAP = ["TestTheChargeOfTextAndItsEditsCoversItsHeap"]
+
+# keep
+_CLIENT_HEAP = ["TestTheChargeOfManyClientsCoversTheirHeap"]
 
 # keep
 _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
-_FOLD_HEAP = [
-    "TestTheChargeCoversDeletionsThatSplitALoadedText",
-    "TestTheChargeOfAFoldedDocumentCoversItsHeap",
-]
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+
+# keep
+_NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
 
 # keep
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
-    "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
-    "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestAnEditThatKeepsTheTextOwesASettlementWhereItRebuildsTheHistory",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
+]
+
+# keep
+_EDIT_REBUILD_FOLDED_CAP = ["TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision"]
+
+# keep
+_EDIT_REBUILD_COPIED_MARK = ["TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark"]
+
+# keep
+_JOINED_TEXT = [
+    "TestALoadJoinsTextThatWasStoredLetterByLetter",
+    "TestAnEditsItemsAreCountedAsTheNextLoadCountsThem",
+    "TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted",
 ]
 
 # keep
@@ -725,6 +758,11 @@ go_test(
         "marks_hooks_test.go",
         "marks_test.go",
         "markup_with_inside_span_test.go",
+        "moved_block_texts_test.go",
+        "moved_owed_test.go",
+        "moved_posts_copy_test.go",
+        "moved_posts_rig_test.go",
+        "moved_window_marks_test.go",
         "mutation_hooks_test.go",
         "mutation_test.go",
         "newer_content_test.go",
@@ -994,7 +1032,6 @@ go_test(
         "spec_issue_test.go",
         "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
-        "state_content_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_hooks_test.go",
@@ -1087,7 +1124,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS + _ONE_SOURCE),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS + _ONE_SOURCE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1114,7 +1151,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 61,  # keep
+    shards = 56,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1163,6 +1200,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
@@ -1172,7 +1210,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/xidwindowtest",
@@ -1533,6 +1571,51 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_element_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ELEMENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_text_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_TEXT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_client_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_CLIENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_norace_limit_peak_test",
     size = "small",
     timeout = "short",
@@ -1563,6 +1646,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_nested_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_NESTED_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_edit_rebuild_test",
     of = "docs_test",
     args = [
@@ -1575,6 +1673,59 @@ go_test_part(
         "cpu:3",
         "resources:memory:1024",
     ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_folded_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_FOLDED_CAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:3",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_copied_mark_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_COPIED_MARK),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:3",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_joined_text_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_JOINED_TEXT),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

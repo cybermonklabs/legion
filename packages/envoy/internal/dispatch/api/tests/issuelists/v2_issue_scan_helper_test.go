@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -223,12 +224,11 @@ func (rig *v2IssueScanRig) Send(t *testing.T, req *http.Request, mayReadNothing 
 		if trimmed == "" || trimmed == storetest.PoolPing || isTxControlSQL(trimmed) {
 			continue
 		}
-		lower := strings.ToLower(trimmed)
-		namesIssues := strings.Contains(lower, issuesTable) || strings.Contains(lower, lastEventTable)
+		measures := v2IssueScanMeasures(strings.ToLower(trimmed))
 		matched := false
 		for j := tracedIdx; j < len(traced); j++ {
 			if strings.TrimSpace(traced[j].Sql) == trimmed {
-				if namesIssues {
+				if measures {
 					measured = append(measured, traced[j])
 				}
 				tracedIdx = j + 1
@@ -236,14 +236,25 @@ func (rig *v2IssueScanRig) Send(t *testing.T, req *http.Request, mayReadNothing 
 				break
 			}
 		}
-		if !matched && namesIssues {
-			t.Fatalf("untraced wire statement touched issues or issue_last_event: %q (traced had %d entries)", trimmed, len(traced))
+		if !matched && measures {
+			t.Fatalf("untraced wire statement touched issues or a relation of an item's summary: %q (traced had %d entries)", trimmed, len(traced))
 		}
 	}
 	if len(measured) == 0 && !mayReadNothing {
 		t.Fatalf("%s %s sent no SQL statements", req.Method, req.URL.RequestURI())
 	}
 	return rec, measured
+}
+
+func v2IssueScanMeasures(statement string) bool {
+	names := func(name string) bool { return strings.Contains(statement, name) }
+	if names(issuesTable) || names(lastEventTable) {
+		return true
+	}
+	findsTheEventHorizon := names("event_horizon") || names("pg_current_xact_id")
+	return slices.ContainsFunc(v2PageRelations, func(relation v2PageRelation) bool {
+		return names(relation.name) && (relation.name != "events" || !findsTheEventHorizon)
+	})
 }
 
 func isTxControlSQL(trimmed string) bool {
@@ -496,6 +507,9 @@ func sqlParamsAndLiterals(t *testing.T, arguments []any) (params []string, liter
 				}
 				literals = append(literals, "array["+strings.Join(elems, ", ")+"]::smallint[]")
 			}
+		case time.Time:
+			params = append(params, "timestamptz")
+			literals = append(literals, quote(v.UTC().Format(time.RFC3339Nano))+"::timestamptz")
 		case *time.Time:
 			params = append(params, "timestamptz")
 			if v == nil {

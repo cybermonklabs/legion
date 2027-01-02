@@ -122,7 +122,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := Shake(w, firstEnd, ShakeOptions{MinBytes: 64})
+	items, err := Shake(w, firstEnd, ShakeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if w, err = Resume(snap.Checkpoint, snap.Tail); err != nil {
 		t.Fatal(err)
 	}
-	soft, err := Soft(ctx, w, secondEnd, 0, func(context.Context, modelcall.Request) (string, error) { return "Two reads of the log.", nil })
+	soft, err := Soft(ctx, w, secondEnd, SoftOptions{}, func(context.Context, modelcall.Request) (string, error) { return "Two reads of the log.", nil })
 	if err != nil {
 		t.Fatal(err)
 	}

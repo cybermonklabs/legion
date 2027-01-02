@@ -8,9 +8,11 @@ import {
   CONTROL_TARGET,
 } from "./control-size";
 import { Icon } from "./Icon";
+import type { SignName } from "./kind-signs";
 import type { MarkedValue } from "./marked-value";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
+import { Sign } from "./Sign";
 import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
@@ -58,6 +60,7 @@ const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
 const IN_LINE = `${BOX} rounded-xl border px-2`;
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
+const STATED_WORDS = "px-2 text-xs font-medium";
 
 interface Look {
   readonly selected: boolean | undefined;
@@ -74,7 +77,7 @@ function lookOf({ selected, size, smallOnPhone = false, tone, wrap }: Look): str
   }
   const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
   if (selected === undefined) {
-    return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
+    return `${face} ${STATED_WORDS} ${PAGE_STATED[tone]}`;
   }
   const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
   const colours = PAGE_CHOICE[tone]?.[selected ? "chosen" : "resting"];
@@ -132,11 +135,10 @@ export function ChipText({
 }
 
 export function ChipSize({ label }: { readonly label: string }) {
-  const look = lookOf({ selected: undefined, size: "page", tone: "neutral", wrap: false });
   return (
     <span
       aria-hidden="true"
-      className={`invisible ${SHAPE} ${look} before:content-[attr(data-chip-size)]`}
+      className={`invisible ${SHAPE} ${ONE_LINE} ${CONTROL_FACE} ${STATED_WORDS} border-transparent before:content-[attr(data-chip-size)]`}
       data-chip-size={label}
     />
   );
@@ -159,6 +161,7 @@ export type ChipProps = Omit<
     | {
         readonly removable?: boolean;
         readonly selected?: boolean;
+        readonly sign?: never;
         readonly size?: BarSize;
         readonly smallOnPhone?: never;
         readonly tone?: ChipTone;
@@ -168,6 +171,7 @@ export type ChipProps = Omit<
     | {
         readonly removable?: never;
         readonly selected: boolean;
+        readonly sign?: SignName | undefined;
         readonly size: "page";
         readonly smallOnPhone?: boolean;
         readonly tone?: ChoiceTone | undefined;
@@ -176,6 +180,7 @@ export type ChipProps = Omit<
       }
     | ({
         readonly selected?: never;
+        readonly sign?: never;
         readonly size: "page";
         readonly smallOnPhone?: never;
         readonly tone?: StatedTone;
@@ -193,6 +198,7 @@ export function Chip({
   onKeyDown,
   removable = false,
   selected,
+  sign,
   size = "comfortable",
   smallOnPhone = false,
   title,
@@ -218,6 +224,7 @@ export function Chip({
       title={tooltips ? press : undefined}
       type="button"
     >
+      {sign === undefined ? null : <Sign className="size-4 shrink-0" sign={sign} />}
       <Words label={label} title={tooltips ? title : undefined} value={value} wrap={wrap} />
       {press !== undefined ? <Icon name="close" /> : null}
       {removable === true ? <span aria-hidden="true">×</span> : null}

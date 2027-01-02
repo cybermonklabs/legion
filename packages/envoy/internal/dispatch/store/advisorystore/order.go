@@ -1,10 +1,9 @@
 package advisorystore
 
 // Order is the published lock order, every row of the registry once each: a transaction takes a
-// row only after each row it holds that comes before it here, but for a known cycle's exempt
-// edges. The recorded edges decide where a row that they name stands; a
-// row that no recorded edge names stands where the code of its writers takes it: an access write
-// takes the approval lock of the person it removes, a group's name and then that group's owner
+// row only after each row it holds that comes before it here. The recorded edges decide where a row
+// that they name stands; a row that no recorded edge names stands where the code of its writers takes
+// it: an access write takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // repository's default-branch lock, shared, and then its link-read lock, before any owner lock
@@ -31,15 +30,15 @@ package advisorystore
 // the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
-// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
-// locks (boardrank.TryRankKeys), and so does a create its one (boardrank.LockLast),
-// which a try may do, since it waits for nothing; the priority members' lock comes after every
-// lock a transaction takes before its commit, since the deferred triggers of priority_members and
-// issue_resolved take it at the commit and each boot fill's batch takes no other; and the locks of
-// the sessions and then of the people of person_nodes come after that one and after the lock of a
-// command bar item, which its guards take at the commit (going_copies_lock), since the deferred
-// trigger that takes them runs behind every other deferred trigger (person_nodes_settle) and each
-// batch of their fill takes one person's lock with no other. A duty lease comes first: a pass
+// connection of its own; a create and a board move only try their issue rank keys, after their
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
+// members' lock comes after every lock a transaction takes before its commit, since the deferred
+// triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
+// takes no other; and the locks of the sessions and then of the people of person_nodes come after
+// that one and after the lock of a command bar item, which its guards take at the commit
+// (going_copies_lock), since the deferred trigger that takes them runs behind every other deferred
+// trigger (person_nodes_settle) and each batch of their fill takes one person's lock with no other.
+// A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
 // tries it, as a unit of a duty that tries it for its transaction alone does first
 // (duty.TryTransactionLease). The migration runner's key comes next: the runner holds it,
@@ -55,7 +54,7 @@ package advisorystore
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
 // (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
-// dependency, rank and owner locks; an approved call holds it in a separate guard transaction
+// dependency, owner and rank locks; an approved call holds it in a separate guard transaction
 // around its canonical write route (going.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
@@ -65,8 +64,8 @@ package advisorystore
 // lock, and a write of the setting takes it exclusive first in its transaction
 // (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
-// of the wait graph takes the deployment's dependency lock and then, before its rank and owner
+// after those and before their dependency, owner and rank locks (api.lockGitHubIssueLinks). A write
+// of the wait graph takes the deployment's dependency lock and then, before its owner and rank
 // locks, the locks of the issue trees that it reads and changes.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
@@ -94,6 +93,7 @@ var Order = []string{
 	AgentArtifacts.Name,
 	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
+	PullRequestHeadIdentity.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
@@ -144,7 +144,6 @@ var Order = []string{
 	PersonNodesSession.Name,
 	PersonNodesPerson.Name,
 	ClickHouseMigration.Name,
-	DeferredIndexBuild.Name,
 	MigrationRun.Name,
 	GitHubGraphQLSlot.Name,
 }

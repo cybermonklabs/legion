@@ -584,7 +584,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			request.Header.Set("X-Dispatch-User", "alice")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
+			if got := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
 				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
 		}

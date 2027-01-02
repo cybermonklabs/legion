@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -124,8 +125,19 @@ func (d Deps) observePublished(settled []*batchEvent, closed closedEvents, windo
 			d.Broker.Delivery().Untimed(events.DeliveredBus, events.UntimedNoBusAnswer)
 			continue
 		}
-		d.Broker.Delivery().Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, time.Time{}, at)
+		d.Broker.Delivery().Delivered(events.DeliveredBus, committedEventID(event.event), event.event.CreatedAt, time.Time{}, at)
 	}
+}
+
+func committedEventID(event model.Event) int64 {
+	if event.Type != model.ControllerFeedEventType {
+		return event.ID
+	}
+	feed, err := model.ControllerFeed.Payload(event)
+	if err != nil || feed.Write.EventID == 0 {
+		return event.ID
+	}
+	return feed.Write.EventID
 }
 
 func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }

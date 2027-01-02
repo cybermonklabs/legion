@@ -50,6 +50,45 @@ type Mention struct {
 	Target    string  `json:"target"`
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id"`
+	// AddedAt is the time of the edit that added the mention, or on an agent's answer of the Retry
+	// that did, nil on one the comment was written with. A comment's read gives it; an event and a
+	// frame do not, since a listener withholds a direct post's frame that holds a member it does not
+	// know.
+	AddedAt *time.Time `json:"-"`
+}
+
+// AddressedTo is the one session or role the comment was sent to as a message is, "" where it was
+// sent so to none or to several.
+func (c Comment) AddressedTo() string {
+	target := ""
+	for index := range c.Deliveries {
+		attempt := &c.Deliveries[index]
+		if !attempt.QueuesUnknownSession || attempt.Target == target {
+			continue
+		}
+		if target != "" {
+			return ""
+		}
+		target = attempt.Target
+	}
+	return target
+}
+
+// WrittenTo is the party the comment was written to: the one mention it was written with, nil where
+// it was written with none or with several. A thread's recipient is its first post's, whichever
+// mentions an edit adds, as an edit never gave a message a target.
+func (c Comment) WrittenTo() *string {
+	var target *string
+	for index := range c.Mentions {
+		if c.Mentions[index].AddedAt != nil {
+			continue
+		}
+		if target != nil {
+			return nil
+		}
+		target = &c.Mentions[index].Target
+	}
+	return target
 }
 
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
@@ -70,8 +109,8 @@ func DeliveryTaken(state string) bool {
 // rule for the window that the agents' answers read is measured over and its sessions
 // (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
 // type alone and so hold for every ask.resolved, and the stored publication keys with their actor
-// test (PersonWordsSQL). PersonWordsEvent is its Go reading. event_delivery_schedule and the
-// legacy indexes spell the same list in SQL; a change of this list must update those predicates.
+// test (PersonWordsSQL). event_delivery_schedule and the index events_person_words_with_declines
+// spell the same list in SQL; a change of this list must update those predicates.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
 // PersonWordsSQL is the actor-and-type condition of PersonWordsEventTypesSQL, over the events row
@@ -80,16 +119,6 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // because store cannot import model.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
-}
-
-// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
-// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
-func PersonWordsEvent(actorKind, eventType string) bool {
-	switch eventType {
-	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
-		return actorKind == "user"
-	}
-	return false
 }
 
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
@@ -106,18 +135,70 @@ type CommentDelivery struct {
 	ResolveError *string   `json:"resolve_error"`
 	ReplyID      *string   `json:"reply_id"`
 	CreatedAt    time.Time `json:"created_at"`
+	// RequestedBy is the actor whose write opened the attempt: the person who wrote a direct post
+	// or retried a mention, or the session a bearer's Retry named. Absent on an attempt that records
+	// nobody, which no take reads as a person's.
+	RequestedBy *Actor `json:"requested_by,omitempty"`
+	// AcceptedAt and AcceptedAs record that the attempt's session took a direct post as
+	// AcceptedAs, "user_turn" (PUT /comments/{id}/deliveries/{attempt}/state). At most one attempt
+	// of a comment is ever accepted.
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	AcceptedAs *string    `json:"accepted_as,omitempty"`
+	// WithdrawnAt records that a Stop removed the post from the attempt's session queue.
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	// Urgency and ConnectedOnly are what the attempt's sends carry: the urgency a person set on a
+	// direct post, and its ask that only a running session take it.
+	Urgency       *string `json:"urgency,omitempty" closedset:"urgency"`
+	ConnectedOnly bool    `json:"connected_only,omitempty"`
+	// CommandOutcome is what the attempt's session reported of the command line the post held:
+	// ran, refused or not_sent (SessionAnswerCommandOutcome).
+	CommandOutcome       *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+	QueuesUnknownSession bool                         `json:"-"`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
+}
+
+// CommentAcceptedEventPayload is `comment.accepted`: the session an attempt of a direct post went
+// to took the post as AcceptedAs. It is never a second `comment.delivery` receipt; the attempt's
+// send still appends its own. DirectSessionID is the conversation's session, which owns the event.
+type CommentAcceptedEventPayload struct {
+	CommentID       string `json:"comment_id"`
+	Attempt         int    `json:"attempt"`
+	SessionID       string `json:"session_id"`
+	AcceptedAs      string `json:"accepted_as"`
+	Target          string `json:"target"`
+	DirectSessionID string `json:"direct_session_id,omitempty"`
+}
+
+// CommentWithdrawnEventPayload is `comment.withdrawn`: a Stop removed the post from SessionID's
+// queue, on the latest attempt to it. DirectSessionID is the session of the direct conversation
+// the post is of, which owns the event where no issue and no document does; absent on an issue's
+// or a document's comment.
+type CommentWithdrawnEventPayload struct {
+	CommentID       string `json:"comment_id"`
+	Attempt         int    `json:"attempt"`
+	SessionID       string `json:"session_id"`
+	Target          string `json:"target"`
+	TurnID          string `json:"turn_id"`
+	DirectSessionID string `json:"direct_session_id,omitempty"`
 }
 
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
 	ArtifactID *string `json:"artifact_id"`
-	Author     Actor   `json:"author"`
-	Body       string  `json:"body"`
-	Anchor     *Anchor `json:"anchor"`
+	// DirectSessionID is the session whose direct conversation holds the comment: set on each of
+	// its posts (its root, a reply in it, a broadcast's copy, a side question), the session's own
+	// replies among them, and null on a comment of an issue or of a document. A comment has
+	// exactly one of IssueKey, ArtifactID and DirectSessionID.
+	DirectSessionID *string `json:"direct_session_id"`
+	BroadcastID     *string `json:"broadcast_id"`
+	Moved           bool    `json:"-"`
+	Note            bool    `json:"-"`
+	Author          Actor   `json:"author"`
+	Body            string  `json:"body"`
+	Anchor          *Anchor `json:"anchor"`
 	AnchorPosition
 	ReplyTo        *string           `json:"reply_to"`
 	Answers        *string           `json:"answers"`
@@ -135,7 +216,15 @@ type Comment struct {
 	Deliveries     []CommentDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
-	Scope          TextScope         `json:"-"`
+	// BroadcastPosition is a broadcast copy's place in the order its sender listed the sessions
+	// (comments.broadcast_position), which a broadcast's read orders its copies by; nil on every
+	// other comment. No answer carries it.
+	BroadcastPosition *int `json:"-"`
+	// AnswerTarget is the target of the attempt that the comment, a session's answer or its
+	// follow-up, answers, which a message's answer was written to; nil on every other comment. Only a
+	// message route reads it.
+	AnswerTarget *string   `json:"-"`
+	Scope        TextScope `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -164,7 +253,9 @@ type Comment struct {
 // (comments.replies_to_quote and replies_to_occurrence, and the same two of messages): both or
 // neither, absent on a reply that quotes nothing, as the marks are absent where the post holds
 // none. A read leaves both out once the quoted post is deleted (refs.ReplyBlocks), as they are
-// words of that post.
+// words of that post, and QuoteWithheld then says that the reply stored a quote. Only the reads
+// give it (api's replyBlockRead): an event's reply_block keeps to the fields of contracts' strict
+// WrittenReplyBlockSchema.
 type ReplyBlock struct {
 	Node       string     `json:"node"`
 	Ref        string     `json:"ref,omitempty"`
@@ -177,6 +268,8 @@ type ReplyBlock struct {
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
 	Scope      TextScope  `json:"-"`
+
+	QuoteWithheld bool `json:"-"`
 }
 
 // Suggestion carries a proposed document replacement and its resolution.

@@ -2,9 +2,14 @@
 set -euo pipefail
 
 case_matrix=(
-  'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive'
-  'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive'
-  'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|5m'
+  'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive|50s'
+  'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive|50s'
+  'no-child-input|no-child-input|no child input|parent-waits-no-input|TestParentWaitsWithoutAChildInputLive|50s'
+  'older-wire|positional-plan|positional plan|parent-waits-older-wire|TestParentWaitsOnTheOlderWireLive|50s'
+  'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|50s'
+  'stream-orders|stream-orders|stream orders|parent-waits-stream-orders|TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive|50s'
+  'restart-orders|restart-orders|restart orders|parent-waits-restart-orders|TestTheParentsWorkThroughARestartAroundItsChildsCloseLive|50s'
+  'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
 )
 parts=()
 declare -A seen_parts=()

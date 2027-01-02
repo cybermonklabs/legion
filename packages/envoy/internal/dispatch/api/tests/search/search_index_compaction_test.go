@@ -172,6 +172,10 @@ type scriptedCompactor struct {
 	reads      int
 	asked      []string
 	stepped    []string
+	looks      int
+	beforeLook int // what the process had asked of the database before its latest look
+	ended      bool
+	lookErr    error
 
 	savedInAStep int
 	wroteAfter   []int
@@ -219,6 +223,12 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 		c.owing = slices.DeleteFunc(slices.Clone(c.owing), func(owed string) bool { return owed == index })
 	}
 	return store.SearchIndexStep{Ran: step.err == nil, Took: step.took, LevelsBefore: []int32{8}, Levels: []int32{0, 1}}, step.err
+}
+
+func (c *scriptedCompactor) EndSearchIndexStepWaitedFor(context.Context) (bool, error) {
+	c.looks++
+	c.beforeLook = c.reads + c.joinsLeft + c.scriptedWriter.reads
+	return c.ended, c.lookErr
 }
 
 func (c *scriptedCompactor) WriteOutSearchIndexes(ctx context.Context, unwritten store.SearchItemsUnwritten, besideSteps bool) ([]string, error) {
@@ -365,6 +375,48 @@ func TestAPassLeavesAnIndexToAVacuum(t *testing.T) {
 	run("half an hour into the third", 3, []string{"first"}, vacuum)
 	if failed := compactionLines(records, search.SearchIndexStepFailedLineForTest); len(failed) != 0 {
 		t.Errorf("the passes beside a VACUUM say %v, want no failure", failed)
+	}
+}
+
+// A step that was cancelled before its limit says one INFO line, and the index after it still gets
+// its step. However often that comes in a row, it pauses no index, and between two cuts it does not
+// start their count again.
+//
+// Negative controls: a pass that counts it as a cut pauses the first index at the second of them;
+// one that lets it start the count again does not pause after the second cut.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestAStepThatGaveWayIsNoCut(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	compactor := &scriptedCompactor{t: t}
+	pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+	gave := scriptedStep{"first", 3 * time.Minute, fmt.Errorf("%w: the cancel", store.ErrSearchIndexStepGaveWay)}
+	cut := scriptedStep{"first", 15 * time.Minute, fmt.Errorf("%w: the limit", store.ErrSearchIndexStepCut)}
+	run := func(when string, owing []string, steps ...scriptedStep) {
+		t.Helper()
+		compactor.expect(owing, steps...)
+		if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
+			t.Fatalf("%s the pass failed", when)
+		}
+		compactor.requireDone(when)
+	}
+
+	run("with a join of the second index after the step that gave way", []string{"first", "second"}, gave, scriptedStep{index: "second"}, gave)
+	run("with a third step that gave way", []string{"first"}, gave)
+	if lines := compactionLines(records, search.SearchIndexStepGaveWayLineForTest); len(lines) != 3 || lines[0]["level"] != "INFO" || lines[0]["index"] != "first" || lines[0]["took"] != "3m0s" {
+		t.Errorf("three steps that gave way say %v, want an INFO line each with the index and its time", lines)
+	}
+	if lines := compactionLines(records, search.SearchIndexStepCutLineForTest); len(lines) != 0 {
+		t.Errorf("the steps that gave way say %v, want no line of a cut", lines)
+	}
+	run("with a cut before a step that gave way", []string{"first"}, cut, gave)
+	if paused := compactionLines(records, search.SearchIndexCompactionPausedLineForTest); len(paused) != 0 {
+		t.Fatalf("after one cut the pass says %v", paused)
+	}
+	run("with a second cut", []string{"first"}, cut)
+	if paused := compactionLines(records, search.SearchIndexCompactionPausedLineForTest); len(paused) != 1 {
+		t.Errorf("after the second cut the pass says %v, want one line of the pause", paused)
 	}
 }
 
@@ -525,7 +577,7 @@ func TestASearchIndexIsAskedAgainOnlyOnceItsAnswerCanHaveChanged(t *testing.T) {
 }
 
 // levelCompactor has one index with the segments of levels, and joins them as pg_textsearch does: eight of the
-// lowest level that has as many become one of the next level. After a join into level 3 it has old pages to give
+// lowest level that has as many become one of the next level. After a join into level 2 it has old pages to give
 // back, which takes owed steps that are cut off. A short step that gives none back takes as long as joinTakes. One
 // with its whole limit is cut off while cut is set.
 type levelCompactor struct {
@@ -602,10 +654,10 @@ func TestWhereOnlyTheStepsJoinAPassWaitsForAFullLevel(t *testing.T) {
 	}
 }
 
-// shortStep is the limit that a pass gives the nth short step after a large join: a second, and five seconds
-// for one in 32, which also has to join eight segments.
-func shortStep(n int) time.Duration {
-	if n%32 == 0 {
+// shortStep is the limit that a pass gives the nth short step of calls after a large join: a second, and five
+// seconds for one in 32, and for one in eight of the last 32, which also has to join eight segments.
+func shortStep(n, calls int) time.Duration {
+	if n%32 == 0 || n > calls-32 && n%8 == 0 {
 		return 5 * time.Second
 	}
 	return time.Second
@@ -633,9 +685,9 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 			}
 		}
 	}
-	compactor := &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3}
+	compactor := &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 0, 0, 0}, owed: 3}
 	run := compactor.passes(t)
-	run("with eight small segments, whose join fills each level in turn", 0, 0, 0)
+	run("with eight small segments, whose join fills the next level", 0, 0)
 	run("with old pages to give back and nothing to join")
 	compactor.levels[0] = 8
 	for n := range 3 {
@@ -648,35 +700,45 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 	run("in the hour after it")
 	lines("after two cuts by the whole limit", map[string]int{search.SearchIndexStepCutLineForTest: 2, search.SearchIndexCompactionPausedLineForTest: 1})
 
+	for _, large := range []struct {
+		when        string
+		levels      []int32
+		first       []time.Duration
+		calls, ends int
+	}{
+		{"after a join of segments of up to 64 MB", []int32{0, 8, 0, 0, 0}, []time.Duration{0}, 32, 8},
+		{"where larger segments stand at the first count", []int32{0, 0, 7, 0, 0}, nil, search.SearchIndexGiveBackCallsForTest, 32},
+	} {
+		records = &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: slices.Clone(large.levels), owed: 3, joinTakes: 1700 * time.Millisecond}
+		run = compactor.passes(t)
+		run(large.when, large.first...)
+		compactor.levels[0] = 8
+		for n := 1; n <= large.ends; n++ {
+			run(fmt.Sprintf("%s, with a join that needs 1.7 seconds, at call %d", large.when, n), shortStep(n, large.calls))
+		}
+		if run(large.when + ", after the call that ended it"); compactor.levels[0] != 0 {
+			t.Errorf("%s, after %d short steps the small segments are not joined: %v", large.when, large.ends, compactor.levels)
+		}
+		lines(large.when+", after a join that needed the longer call", nil)
+
+		compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: slices.Clone(large.levels), owed: 1 << 20}
+		run = compactor.passes(t)
+		run(large.when, large.first...)
+		compactor.levels[0] = 8
+		for n := 1; n <= large.calls; n++ {
+			run(fmt.Sprintf("%s, with pages that do not end, at call %d", large.when, n), shortStep(n, large.calls))
+		}
+		lines(large.when+", after the last short step", map[string]int{search.SearchIndexGiveBackLongLineForTest: 1})
+		run(large.when+", after it", 0)
+	}
+
 	records = &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3, joinTakes: 1700 * time.Millisecond}
+	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 0, 0, 0}, owed: 3, sync: true}
 	run = compactor.passes(t)
-	run("with eight small segments before a join that needs 1.7 seconds", 0, 0, 0)
-	compactor.levels[0] = 8
-	for n := 1; n <= 32; n++ {
-		run(fmt.Sprintf("with that join to make, at call %d", n), shortStep(n))
-	}
-	if run("after the call that ended it"); compactor.levels[0] != 0 {
-		t.Errorf("after 32 short steps the small segments are not joined: %v", compactor.levels)
-	}
-	lines("after a join that needed the longer call", nil)
-
-	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 1 << 20}
-	run = compactor.passes(t)
-	run("with eight small segments again", 0, 0, 0)
-	compactor.levels[0] = 8
-	for n := range search.SearchIndexGiveBackCallsForTest {
-		run(fmt.Sprintf("with pages that do not end, at call %d", n+1), shortStep(n+1))
-	}
-	lines("after the last short step", map[string]int{search.SearchIndexGiveBackLongLineForTest: 1})
-	run("after it", 0)
-
-	records = &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3, sync: true}
-	run = compactor.passes(t)
-	run("with eight small segments on a database that refuses the short limit", 0, 0, 0)
+	run("with eight small segments on a database that refuses the short limit", 0, 0)
 	compactor.levels[0] = 8
 	run("with the step after the large join there", time.Second)
 	compactor.levels[0] = 8
@@ -686,11 +748,11 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 	}
 }
 
-// recordedSteps is a store that takes no step: it notes the limit of each, and join changes the segments instead.
+// recordedSteps is a store that takes no step: it notes the limit of each, and joined changes the segments instead.
 type recordedSteps struct {
 	*store.Store
 	limits []time.Duration
-	join   func()
+	joined func(step int)
 }
 
 func (s *recordedSteps) SearchIndexOwesJoin(context.Context, string) (bool, error) {
@@ -699,17 +761,22 @@ func (s *recordedSteps) SearchIndexOwesJoin(context.Context, string) (bool, erro
 
 func (s *recordedSteps) CompactFullSearchIndex(_ context.Context, _ string, limit time.Duration) (store.SearchIndexStep, error) {
 	s.limits = append(s.limits, limit)
-	s.join()
+	s.joined(len(s.limits))
 	return store.SearchIndexStep{Ran: true}, nil
 }
 
-// A worker that starts after a large join and before its old pages are given back, as after a release, also
-// gives them back in short steps. It is a new job on a store with connections of its own, and it shares nothing
-// with the worker that made the join but the database. So what it knows of that join is what the index answers
-// to its first count: a segment of more than 512 MB. A stand-in for bm25_level_counts keeps the segments of one
-// index in a table, because a test cannot make a segment of that size.
+// The step after a join that made a segment of more than 64 MB gives the old pages back in a short step: after
+// one of 64 to 512 MB, which eight smaller ones or eight of that size became, and after a larger one. A worker
+// that starts after the join, as after a release, does so too. It is a new job on a store with connections of its
+// own, and it shares nothing with the worker that made the join but the database. So what it knows of that join is
+// what the index answers to its first count. While old pages can wait, a pass leaves eight larger segments alone
+// until eight small ones stand, whose join a short step can end. A stand-in for bm25_level_counts keeps the
+// segments of one index in a table, because a test cannot make segments of that size.
 //
-// Negative control: a process that goes by the joins it has seen itself gives its first step the whole limit.
+// Negative controls: a worker that goes by the joins it has seen itself gives its first step the whole limit; one
+// that goes by segments of more than 512 MB gives it to the step after each smaller join; one that looks for a
+// larger number of them gives it to the step after eight of 64 to 512 MB became one; one that steps at each full
+// level tries a large join in a short step.
 func TestAProcessStartedAfterALargeJoinGivesItsPagesBackInShortSteps(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -726,26 +793,47 @@ func TestAProcessStartedAfterALargeJoinGivesItsPagesBackInShortSteps(t *testing.
 		begin
 			return case when index = 'search_items_bm25'::regclass then (select levels from stand_in.segments) else '{0,0,0,0,0}' end;
 		end $$`)
-	worker := func() (run func(when string, before, after []int32, limit time.Duration)) {
+	type segments = []int32
+	const whole, short = time.Duration(0), time.Second
+	// run sets the first of levels, and each step of the pass the next one.
+	worker := func() (run func(when string, levels []segments, limits ...time.Duration)) {
 		fake := clocktest.New(time.Unix(0, 0))
 		steps := &recordedSteps{Store: storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
 		})}
 		pass := search.NewSearchIndexCompactionInStepsForTest(fake, steps)
-		return func(when string, before, after []int32, limit time.Duration) {
+		return func(when string, levels []segments, limits ...time.Duration) {
 			t.Helper()
-			exec(`update stand_in.segments set levels = $1`, before)
-			steps.limits, steps.join = nil, func() { exec(`update stand_in.segments set levels = $1`, after) }
-			if !search.SearchIndexCompactionRunForTest(pass, ctx) || !slices.Equal(steps.limits, []time.Duration{limit}) {
-				t.Errorf("%s the pass takes steps with the limits %v, want one with %v", when, steps.limits, limit)
+			stand := func(step int) { exec(`update stand_in.segments set levels = $1`, levels[min(step, len(levels)-1)]) }
+			stand(0)
+			steps.limits, steps.joined = nil, stand
+			if !search.SearchIndexCompactionRunForTest(pass, ctx) || !slices.Equal(steps.limits, limits) {
+				t.Errorf("%s the pass takes steps with the limits %v, want %v", when, steps.limits, limits)
 			}
 			fake.Advance(search.SearchIndexCompactionIntervalForTest)
 		}
 	}
-	worker()("with eight segments whose join makes one of more than 512 MB", []int32{0, 0, 8, 0, 0}, []int32{0, 0, 0, 1, 0}, 0)
-	started := worker()
-	started("in a worker that starts after that join, with eight small ones,", []int32{8, 0, 0, 1, 0}, []int32{0, 1, 0, 1, 0}, time.Second)
-	started("once it has given the old pages back and joined the small ones", []int32{8, 1, 0, 1, 0}, []int32{0, 2, 0, 1, 0}, 0)
+	first := worker()
+	first("with eight small segments, then eight of up to 64 MB", []segments{{8, 7, 0, 0, 0}, {0, 8, 0, 0, 0}, {0, 0, 1, 0, 0}}, whole, whole)
+	for _, join := range []struct {
+		made          string
+		before, after segments
+	}{
+		{"eight of 64 to 512 MB became one of that size", segments{0, 1, 8, 0, 0}, segments{0, 1, 1, 0, 0}},
+		{"eight of 64 to 512 MB became one of more than 512 MB", segments{0, 1, 8, 0, 0}, segments{0, 1, 0, 1, 0}},
+	} {
+		first("with eight of 64 to 512 MB before the old pages are back", []segments{join.before, join.after})
+		small := slices.Clone(join.before)
+		small[0], small[1] = 8, 0
+		first("with eight small ones as well", []segments{small, join.before, join.after}, short, whole)
+		small = slices.Clone(join.after)
+		small[0] = 8
+		joined := slices.Clone(join.after)
+		joined[1]++
+		first("with eight small ones after "+join.made, []segments{small, joined}, short)
+		first("with the next eight", []segments{small, joined}, whole)
+		worker()("in a worker that starts after "+join.made, []segments{small, joined}, short)
+	}
 }
 
 // A pass leaves the joins to the steps before its own steps, each time, and writes nothing out. Where another
@@ -822,6 +910,54 @@ func TestAPassThatFindsTheLeaseHeldAsksNoFurther(t *testing.T) {
 	compactor.requireDone("beside another process's step")
 	if want := []string{"first"}; !slices.Equal(compactor.asked, want) {
 		t.Errorf("beside another process's step the pass asks %q, want %q", compactor.asked, want)
+	}
+}
+
+// Each pass looks once, before all else, whether a session waits for another process's step: also where
+// none owes a join, where the pass has paused them all and where they cannot be read, and where the joins
+// are left to the steps. It says so where it ended a step or the look failed, and goes on.
+//
+// Negative controls: a pass that looks only where its own step finds the lease held, or only where it
+// writes the indexes out itself, leaves the step of a process that is gone to its limit; one that looks at
+// its end leaves it there for as long as the pass joins.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestEachPassLooksAfterTheStepOfAnotherProcess(t *testing.T) {
+	away := errors.New("the database is away")
+	for _, row := range []struct {
+		name       string
+		ended      bool
+		lookErr    error
+		unreadable error
+		want       map[string]int
+	}{
+		{name: "nobody waits for a step, and nothing is owed"},
+		{name: "a session waits for a step", ended: true, want: map[string]int{search.SearchIndexStepEndedLineForTest: 1}},
+		{name: "the look fails", lookErr: away, want: map[string]int{search.SearchIndexStepLookLineForTest: 1}},
+		{name: "the indexes cannot be read", ended: true, unreadable: away, want: map[string]int{search.SearchIndexStepEndedLineForTest: 1}},
+	} {
+		for _, joinsInSteps := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, joins in steps %t", row.name, joinsInSteps), func(t *testing.T) {
+				records := &logtest.Recorder{}
+				logtest.SetDefault(t, records)
+				compactor := &scriptedCompactor{t: t, ended: row.ended, lookErr: row.lookErr, unreadable: row.unreadable}
+				pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+				if joinsInSteps {
+					pass = search.NewSearchIndexCompactionInStepsForTest(clocktest.New(time.Unix(0, 0)), compactor)
+				}
+				if ok := search.SearchIndexCompactionRunForTest(pass, t.Context()); ok != (row.unreadable == nil) {
+					t.Errorf("the pass answers %v, want %v", ok, row.unreadable == nil)
+				}
+				if compactor.looks != 1 || compactor.beforeLook != 0 || compactor.reads != 1 {
+					t.Errorf("the pass looks %d times, after %d questions, and reads the indexes %d times, want one look before all else and one read", compactor.looks, compactor.beforeLook, compactor.reads)
+				}
+				for _, line := range []string{search.SearchIndexStepEndedLineForTest, search.SearchIndexStepLookLineForTest} {
+					if got := len(compactionLines(records, line)); got != row.want[line] {
+						t.Errorf("the pass writes %d lines %q, want %d", got, line, row.want[line])
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 
 func askingProject(t *testing.T) (*testserver.BrokerTokenRig, apitest.ProjectFixture) {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, RecipientsAtCommit: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 		testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")

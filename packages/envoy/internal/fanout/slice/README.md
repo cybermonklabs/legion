@@ -14,8 +14,13 @@ The package needs inputs of the session records.
 `records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 It also has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
-A handover that the loop itself reads can lead to a name whose list lies below the start.
-The loop then asks `History` for that name before it routes the next message, and waits at that message while the lists cannot be read.
+A handover that the loop itself reads can lead to a name whose list lies below the start, or bring a session of the slice names that led elsewhere at the start.
+The loop then asks `History.At` for the session that handed over before it routes the next message, and waits at that message while a store gives no answer.
+It does not ask for the successor, whose record already names every session that hands over to it next: with a thousand of them each handover would read all thousand.
+A handover that is written again leads nobody anew, so the loop asks nothing.
+Where a list, a row or a record stands and cannot be read, the loop goes on, and the session at the end of the chain gets one `chain_not_readable`.
+Where that end is not known, the session that handed over gets it.
+A record that the server lists and does not return counts as one that cannot be read, since a slice that asked again would wait for good.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
@@ -42,10 +47,18 @@ A row can name a list that `Entries` does not give: then `Take` looks for it at 
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
 If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
 A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
+It does the same for a session whose record is gone, as after a loss of the session records.
+Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
+Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice, or to the lowest mark of a session that is behind where that is lower.
+After that it reads only the sessions that the duty names in `open`, but it still reads all while that lowest place lies below the log's end at the comparison (`log_last`).
+A session that came back leads nowhere by its newest entry, so the comparison leaves no name for it, and mail from before its return still goes by its handover.
+A duty whose record cannot be read counts as one that has not compared them.
+A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
 Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
-A mark of an earlier stay is dropped.
+A mark of an earlier stay is dropped: the move back began the old side at it, so its mail is settled there.
+A gap that it still owes goes on under the new stay.
 Each standing mark reaches the old-log pass before the first log message is read, so owed mail goes before later mail.
 
 A copy of the former owner can land as late as 1,180 seconds after the claim, in the mailbox of any session.
@@ -138,8 +151,8 @@ Both clocks of the process count, and the later one decides.
 ## Copies and rows
 
 The core gives the copy writer one copy of a session at a time and keeps the later ones itself.
-The writer takes no number from `Known` or `Recover` while it still ends the session's last copy.
-The slice then calls `Known` again before the session's next copy, and `Recover` after it has judged the session's own copy once more.
+The writer takes no number from `Known` or `Recover` while a copy of the session has no result, which can be one of an earlier run of the slice in the same process.
+The slice then sends that session nothing and calls `Known` again after a pause, and `Recover` after it has judged the session's own copy once more.
 Nothing is written behind a later stay, so what an earlier stay owed is skipped once the row names a copy of a later one of the same log.
 The slice does not check whether such a message has its own copy.
 A row of an earlier stay covers nothing that a later one owes.
@@ -267,9 +280,12 @@ A number of an earlier identity means something only through `look.Ancestry`.
 A row of an earlier log comes under the present one as a whole, with the mailbox changed or not:
 
 - A log number above the last one that both logs have becomes that one, the row counts as a gap, and its time is the gap's own or else that of the newest entry.
-- The removal's number is lowered to the same limit.
-- The note of a move's start goes if its list's number is above the limit, since that list can be written back at another number and the messages before it are then owed.
+- The removal's number is lowered to the same limit, and where the log is read again from a lower number, to that one.
+- The note of a move's start goes if its list's number is above the lower of the two, since that list can be written back at another number and the messages before it are then owed.
 - Under an unknown log the row keeps no number and no note.
+
+A mark of an unknown log stands at the log's first message: after two recoveries nothing says where that session's mail begins, and the pass judges each message by the session's own copies.
+Before that mail the session gets `stood_still`, unless the message at the mark is as new as the log's first one, since the log then still holds everything from the mark on.
 
 ## Signs of loss
 
@@ -316,7 +332,8 @@ A place without a message, or a recovery without that time, proves nothing, and 
 A lost `loss.log` key is rebuilt with the value that the newest copy names.
 While the leader lists an entry above that copy and does not give it out, no lost key is rebuilt, and `Take` ends with `ErrLossUnproven`.
 Before that, the owner compares the highest number that the eight places name under this value.
-The same message there gives `through` and `at`, and `before` is the value that the newest copy of the stream before the recovery names.
+The same message there gives `through` and `at`.
+`before` is the value that the newest copy of the mailboxes before the recovery names, and only where the mailboxes alone were recovered: that copy names the log's present stream, and the present value is the one that new mailboxes give the log.
 Without such a copy `before` is empty, and the proven number stands all the same.
 Another message or none means that the log has lost its end since, so the key gets a new value, and the next owner keeps it although the newest copy still names the one before.
 A message that has ended by its age gives `through` 0.
@@ -325,12 +342,28 @@ A new owner that never held the message at its place writes its stored time alon
 A hole of the log is judged by the same look: mail that ended by its age gives `stood_still`, and a hole inside the log waits.
 `Runner.Lost` takes the same report from the old-log pass for one session's mark.
 
+Where the mailboxes alone have a new identity, the log gets a new loss value as well, although it lost nothing.
+Each position in the log then belongs to an earlier identity, and that sends the slices back to the messages whose copies are gone.
+The log keeps its `envoy_stream_id`, and `loss.log.through` is its last number.
+This value is a hash of the value before it and of the mailboxes' identity, so each owner finds the same one and no second one is drawn.
+`Take` writes it before the mailboxes' value and reads the two keys in the other order, so nobody sees the mailboxes' new value without it.
+Before that, `Take` looks whether the log lost messages too.
+It did where a note of it stands, and where the log no longer holds the same message at `loss.log.through`, at a number of one of the eight places, or at one that the newest 100 copies name.
+Each of these numbers is compared by itself, and a message that has ended by its age is no sign.
+Then `Take` leaves a note and draws neither value until the log has its own new identity, since a new value would end the note.
+
 ## A recovery
 
-After a recovery both loss values are drawn, each with the last number that is proven under the value before.
+After a recovery of both stores or of the mailboxes alone, both loss values are drawn, each with the last number that is proven under the value before.
+A slice sees such a recovery in each look and in each round of a wait, also while a note stands, and ends with `ErrStoreChanged`, so that its service takes it again.
 The slice goes on from the lowest of its own place, the log's proven number and the last message before the mailboxes' proven time.
+If it was behind when the mailboxes lost their end, it goes back further, since the lost copies were of messages from long before that time.
+Its newest 100 copies in the mailboxes' proven part say so: where the one of the highest log number was stored more than `LossMargin` after its message, the slice starts with that message, since another session can have lost a copy of it.
+A copy of an unknown log counts there as one of the log's first message.
+A slice without a copy there, or with an up-to-date one, keeps the other three numbers, so one with little mail does not read a day of the log again.
 One place write stores that point under the new identities, before any copy.
 A row's copy numbers are read anew from the mailbox, and a mark's position goes through `look.Ancestry.Owed`.
+A copy from before the mailboxes' recovery no longer says that the start of its session's mail was copied, since the copies behind it can be gone.
 `History` gives the list of a session whose row names only lists above that point.
 Where `Entries` lacks the list entry that a row names under the present log, `Take` reads it from the log.
 

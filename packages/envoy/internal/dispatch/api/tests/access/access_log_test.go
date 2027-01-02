@@ -371,12 +371,14 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 
 			message := apitest.DecodeBody[model.Message](t, response)
 			var storedBody, target string
-			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+			if err := database.Pool.QueryRow(t.Context(), `
+				select c.body, m.target from comments c join comment_mentions m on m.comment_id = c.id
+				where c.id = $1 and c.direct_session_id = 's1'`,
 				message.ID).Scan(&storedBody, &target); err != nil {
-				t.Fatalf("read stored message %s: %v", message.ID, err)
+				t.Fatalf("read stored post %s: %v", message.ID, err)
 			}
 			if storedBody != body || target != "session:s1" {
-				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+				t.Fatalf("post %s stored for %q with body %q", message.ID, target, storedBody)
 			}
 			if row.id != nil {
 				if *row.id == "" {
@@ -1053,12 +1055,12 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
 			dismissHandler, dismissPID := heldDismissalHandler(t, deps)
 
-			hold := apitest.HoldGateRow(t, database, "the session reply alice answers",
-				"select 1 from messages where id = $1 for update", sessionReply.ID)
+			hold := apitest.HoldGateRow(t, database, "alice's read mark of the session reply",
+				"insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's1', $1)", sessionReply.ID)
 			logged := apitest.CaptureLog(t)
 			agentReply := apitest.StartOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held read mark", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
@@ -1291,7 +1293,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, searchkit.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchkit.SearchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1529,13 +1531,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a number of nine digits",
 			url.Values{"q": {nineDigitNumber}},
-			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a run ID at a cut",
 			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1552,7 +1554,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
-		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKindsForTest[:]}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKinds[:]}, false)
 		if unnamed == named {
 			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}

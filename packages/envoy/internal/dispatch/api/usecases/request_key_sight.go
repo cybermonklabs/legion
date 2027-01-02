@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 )
 
 type keptAnswer int
@@ -58,6 +58,7 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 	"POST /issues/{key}/check-in/reminders":     keptReminder,
 
+	"POST /agents/{session_id}/comments":       keptNoProject,
 	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
 	"POST /broadcasts":                         keptBroadcast,
@@ -194,7 +195,7 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names keptAn
 		return nil
 	}
 	if names == KeptCheck {
-		seen, err := (&apiissues.Server{Server: s.Server}).SeesTheCheckOf(ctx, stored)
+		seen, err := results.Of(s.Server).SeesTheCheckOf(ctx, stored)
 		if err == nil && !seen {
 			err = errKeptUnjudged
 		}
@@ -238,7 +239,7 @@ func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error
 	if problem != "" {
 		return errKeptUnjudged
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	_, seen, err := s.SeesAgent(r.Context(), w, session)
 	if err == nil && !seen {
 		err = errKeptUnjudged
 	}

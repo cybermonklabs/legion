@@ -38,7 +38,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
   it reserves one root, and makes it and points `TMPDIR` at it in a `beforeAll` whose `afterAll` puts the name back and removes the root.
   Anything staged under that root is staged in a hook too, since the name holds the caller's value until that `beforeAll` has run.
   Both forms take `root`, the directory the temporary one is made in, for a test that needs another filesystem, such as `/dev/shm` for a rename that must cross one.
-  `memoryRoot({ need })` (`@legion/test-fixtures/memory-root`, which Node also loads) names `/dev/shm` where it is a tmpfs that allows exec, this process may write in and search it, and it has `need` bytes free (0 unless given), else `tmpdir()`:
+  `memoryRoot({ need })` (`@legion/test-fixtures/memory-root`, which Node also loads) names `/dev/shm` where it is a tmpfs that allows exec, this process may write in and search it, and it has `need` bytes free (0 unless given), else `otherwise` (`tmpdir()` unless given):
   a suite that makes or removes many entries inside one row's or hook's time takes it as `root`, so a busy shared disk does not set that time.
   A suite that holds much there gives `need`:
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.
@@ -48,7 +48,8 @@ The one Bun package that does not is the fixture package itself, which holds no 
 
 - `bazel/bun/runner.sh` gives each command a private `TMPDIR`, made under the caller's `TMPDIR` when that is set and not empty, and under `/tmp` otherwise.
   A non-empty `TMPDIR` that does not name an absolute directory the runner can make a directory in stops the runner with exit 2, before it copies the runfiles or runs the command.
-  The runner removes only its private directory on exit, and leaves the caller's directory as it found it.
+  The runner removes only its private directory on exit, and tries the removal for two to three seconds, because a process that outlives the command can still write there.
+  Where it gives up, the directory stays in the caller's: the runner says in one line what is left, a target with `tmpdir_left_empty` fails, and every other target keeps the command's own status.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.

@@ -199,6 +199,7 @@ a {
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
   --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
 }
 
 [data-palette="icon-rail"] {
@@ -343,9 +344,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
     left: 0;
-    transform: translateY(-50%);
+    translate: 0 -50%;
   }
 }
 
@@ -388,9 +389,12 @@ html[data-issue-page-drawn] {
   }
 
   .ds-press-below
-    :is(.ds-control, [data-head-assign] button, [data-head-dismiss] button):not(
-      [role="menu"] *
-    )::before {
+    :is(
+      .ds-control,
+      [data-ask-head-priority] button,
+      [data-inbox-snooze],
+      :is([data-head-assign], [data-head-dismiss]) button
+    ):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -550,17 +554,6 @@ html[data-issue-page-drawn] {
 @media (any-pointer: coarse) {
   .field-control {
     isolation: isolate;
-  }
-
-  .field-search::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: min(0px, calc(50% - 22px));
-  }
-
-  .field-search > input {
-    position: relative;
   }
 }
 
@@ -761,6 +754,14 @@ html[data-issue-page-drawn]
 
 .dispatch-doc.dispatch-description .milkdown .editor {
   min-height: 6rem;
+}
+
+[data-inbox-pane-scroller]
+  [data-ask-documents]
+  .dispatch-doc[data-read-only="true"]
+  .milkdown
+  .editor {
+  min-height: 0;
 }
 
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
@@ -1047,6 +1048,12 @@ html[data-issue-page-drawn]
   position: absolute;
   visibility: hidden;
   width: var(--ask-measure-width);
+}
+
+.proof-typed-block-ask[data-ask-returned-height] > [data-proof-block-content] {
+  height: var(--ask-returned-height);
+  margin-bottom: var(--ask-returned-margin);
+  overflow: clip;
 }
 
 .proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(

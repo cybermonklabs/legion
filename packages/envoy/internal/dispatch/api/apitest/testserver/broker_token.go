@@ -111,6 +111,24 @@ func (r *BrokerTokenRig) AgentOf(t *testing.T, person string, projects ...string
 	}
 }
 
+// DaemonOf gives the requests of the Legion daemon of project, on its own token of the secrets broker.
+func (r *BrokerTokenRig) DaemonOf(t *testing.T, project string) func(method, path string, body any) *http.Request {
+	t.Helper()
+	caller := NewBrokerCaller(t)
+	token := "the-daemon-of-" + project + "-" + caller.Jkt
+	r.Broker.Says(token, LiveDaemonTokenOf(caller.Jkt, project))
+	return func(method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
+	}
+}
+
+// DesignGatesRequest publishes the design gates of an issue as the Legion daemon of its project.
+func (r *BrokerTokenRig) DesignGatesRequest(t *testing.T, issue string, body any) *http.Request {
+	t.Helper()
+	return r.DaemonOf(t, core.LegionProjectOfForTest(issue))(http.MethodPut, "/api/v1/issues/"+issue+"/design-gates", body)
+}
+
 func (r *BrokerTokenRig) Agent(t *testing.T, session, person, token string) apitest.Sender {
 	t.Helper()
 	caller := NewBrokerCaller(t)

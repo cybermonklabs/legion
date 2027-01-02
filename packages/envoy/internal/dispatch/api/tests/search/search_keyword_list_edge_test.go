@@ -87,7 +87,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 			for _, text := range texts {
 				search.fields.Text = text
 				inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-					engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
+					engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -137,7 +137,7 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 			const quoted = `"aurora tidewater"`
 			parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t, oneList)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, quoted)
+				engine, err := searchkit.ReadSearchEngine(ctx, tx, quoted)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -175,7 +175,7 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
 	best := func(ctx context.Context, tx pgx.Tx, text string) (all, best []string) {
-		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
+		engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -197,9 +197,9 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	}
 }
 
-// TestABareRunIDLeadsWithEveryHolderOnTheOneList writes the number into more messages than the one
-// keyword list takes. Each message of the list stands above a row that only its meaning finds, and the
-// total counts the messages past the list too.
+// TestABareRunIDLeadsWithEveryHolderOnTheOneList writes the number into more comments than the one
+// keyword list takes. Each comment of the list stands above a question that only its meaning finds, and
+// the total counts the comments past the list too.
 func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	t.Parallel()
 	const past = 7
@@ -207,9 +207,9 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: true}})
 	host := apitest.CreateInteractionIssue(t, handler, "DEPTH", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, searchkit.SearchKeywordListRows+past)
-	apitest.SeedExec(t, database, "the number in every message", `update messages set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
-	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.99, 2))
+	apitest.SeedExec(t, database, "the number in every comment", `update comments set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
+	near := apitest.CreateSearchAsk(t, handler, host, "Is the quay quiet?", "Yes")
+	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+near, apitest.AngledVector(0.99, 2))
 	apitest.ProcessAllPending(t, database, embedder)
 	w := runIDWorld{handler: handler}
 	for keywordsOnly, byMeaning := range map[string][]string{"false": {near}, "true": nil} {
@@ -232,7 +232,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 			held := slices.Clone(ids[:searchkit.SearchKeywordListRows])
 			slices.Sort(held)
 			if len(slices.Compact(held)) != searchkit.SearchKeywordListRows || slices.ContainsFunc(held, func(id string) bool { return !slices.Contains(holders, id) }) {
-				t.Errorf("the first %d results are not as many messages that hold the number", searchkit.SearchKeywordListRows)
+				t.Errorf("the first %d results are not as many comments that hold the number", searchkit.SearchKeywordListRows)
 			}
 		})
 	}
@@ -322,7 +322,7 @@ func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, bes
 	t.Helper()
 	search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora", WideRows: wide}}
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "aurora")
+		engine, err := searchkit.ReadSearchEngine(ctx, tx, "aurora")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -630,7 +630,7 @@ func TestRowsThatDifferInTheirTitleAloneTakeTheirOwnScores(t *testing.T) {
 	for kind, pairs := range map[string]int{"issue": 1, "document": 3} {
 		search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "lantern sextant compass"}, kinds: []string{kind}}
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, search.fields.Text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -672,7 +672,7 @@ func TestHiddenDocumentsOfOneScoreChangeNothingWhereEachIsScoredByItself(t *test
 	}
 	documents := func(project string) (rows []scoredItem) {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "lantern sextant compass")
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, "lantern sextant compass")
 			if err != nil {
 				t.Fatal(err)
 			}
