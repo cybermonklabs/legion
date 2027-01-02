@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person who puts a question aside while another write holds its project no longer holds up comments
+  on the same issue or document. The snooze waits for the busy project alone, and takes the question's
+  issue or document only once the project is free.
+time: 2027-01-02T14:06:00Z
+custom:
+    Issue: INFRA-10516
