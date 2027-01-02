@@ -355,3 +355,43 @@ test("tree-focus-shown-again: after t s then t c, and after a press on Spec then
   await nextFrames(page);
   expect(await offsets(), "Conversation came back scrolled").toEqual(before);
 });
+
+// SLOW(>=2s): three posts, one page load, and Conversation shown again once.
+test("tree-focus-shown-again-low: in a window too low for any row, Conversation shown again leaves the focus on its tab", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const key = await newIssue("Conversation in a low window");
+  for (const thought of ["First", "Second", "Third"]) {
+    await comment(key, `dispatch://${key}`, `${thought} thought about the log.`, "session");
+  }
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await landed(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const rowsTop = await page.evaluate(
+    () => document.querySelector("[role=tree] [data-tree-row]")?.getBoundingClientRect().top ?? 0
+  );
+  const tab = viewTab(page, "Conversation");
+  const tabFoot = await tab.evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(rowsTop, "no room between the tab and the first row").toBeGreaterThan(tabFoot + 2);
+  await page.setViewportSize({
+    height: Math.floor((rowsTop + tabFoot) / 2),
+    width: DESK.width,
+  });
+  await nextFrames(page);
+  for (const view of ["Spec", "Conversation"] as const) {
+    await viewTab(page, view).evaluate((element) => element.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await expectView(page, view);
+  }
+  await nextFrames(page);
+  expect(
+    await page.evaluate(() =>
+      [...document.querySelectorAll("[role=tree] [data-tree-row]")].every(
+        (row) => row.getBoundingClientRect().top >= window.innerHeight
+      )
+    ),
+    "a row stands in the window"
+  ).toBe(true);
+  await expect(tab, "a row below the window took the focus").toBeFocused();
+});
