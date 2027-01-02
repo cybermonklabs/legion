@@ -11,6 +11,7 @@ import { readEngine } from "../lib/engine.mjs";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName, objectNames } from "../lib/model.mjs";
 import { readJson, updateJson } from "../lib/store.mjs";
+import { parseWithdrawArgs } from "../lib/withdraw.mjs";
 import {
   ATTEMPT_LABEL,
   createIndexReader,
@@ -332,19 +333,18 @@ export function argsAsRun(job) {
   return container.args.map((arg) => kubeExpand(arg, variables));
 }
 
-// What a withdrawal Job withdraws, as the withdraw arguments its pod receives name it, and its attempt label:
-// { engine, generation or commit, attempt }.
+// What a withdrawal Job withdraws, as codegraph-base withdraw's own parser (parseWithdrawArgs) reads the arguments its
+// pod receives, and its attempt label: { engine, generation or commit, attempt }. A refusal of the parser throws, and
+// so does any engine count but one.
 export function withdrawalMade(job) {
-  const [command, ...pairs] = argsAsRun(job);
+  const [command, ...args] = argsAsRun(job);
   assert.equal(command, "withdraw");
-  const flags = {};
-  for (let i = 0; i < pairs.length; i += 2) flags[pairs[i]] = pairs[i + 1];
+  const opts = parseWithdrawArgs(args);
+  assert.equal(opts.engines.length, 1, "a withdrawal Job names one engine");
   const target =
-    flags["--generation"] === undefined
-      ? { commit: flags["--commit"] }
-      : { generation: flags["--generation"] };
+    opts.generation === undefined ? { commit: opts.commit } : { generation: opts.generation };
   return {
-    engine: flags["--engine"],
+    engine: opts.engines[0],
     ...target,
     attempt: Number(job.metadata.labels[ATTEMPT_LABEL]),
   };
