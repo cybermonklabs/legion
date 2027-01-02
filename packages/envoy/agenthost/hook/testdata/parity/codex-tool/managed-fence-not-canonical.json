@@ -1,0 +1,105 @@
+{
+  "name": "managed-fence-not-canonical",
+  "hook": "tool",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-tool-hook.ts"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\",\"tool_use_id\":\"call-1\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "LEGION_CODEX_THREAD_FILE": "${ROOT}/marker",
+    "LEGION_GENERATION": "1",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "home/.codex",
+      "dir": true
+    },
+    {
+      "path": "home/.codex/.legion-phase-news",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "marker",
+      "json": {
+        "threadId": "01a2c32f-41ea-7930-af61-c1b043981a73",
+        "transcriptPath": "${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl"
+      },
+      "mode": "0600"
+    },
+    {
+      "path": "marker.role",
+      "json": {
+        "threadId": "01a2c32f-41ea-7930-af61-c1b043981a73",
+        "claimToken": "claim-1"
+      },
+      "mode": "0600"
+    },
+    {
+      "path": "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/waiting/000000000000001-aaaaaaaa.json",
+      "json": {
+        "content": "Ship it.",
+        "dispatchMessageId": "m-1",
+        "take": {
+          "sessionId": "01a2c32f-41ea-7930-af61-c1b043981a73",
+          "messageId": "m-1"
+        }
+      }
+    },
+    {
+      "path": "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/wait-declaration-sequence",
+      "text": "01",
+      "mode": "0600"
+    }
+  ],
+  "ignore": [
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite",
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite-journal",
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite-wal",
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite-shm"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:\"hook\":\\{\"pid\":([0-9]+),\"started\":\"[0-9]+\"\\}",
+      "replace": "\"hook\":{\"pid\":$1,\"started\":\"${HOOK_START}\"}"
+    },
+    {
+      "pattern": "re:\\{\"at\":[0-9]+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "codex": {
+    "sqlite": [
+      "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite"
+    ]
+  },
+  "note": "a wait fence of 01 is not a positive sequence",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not prepare the Codex hook take; the message is still waiting\n",
+    "exit": 0,
+    "files": {
+      "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite.rows": {
+        "text": "[\n  {\n    \"name\": \"hook_wait_target\",\n    \"sql\": \"CREATE TABLE hook_wait_target (\\n        sequence INTEGER PRIMARY KEY,\\n        declaration INTEGER,\\n        observed_wait_id TEXT,\\n        taken INTEGER NOT NULL DEFAULT 0\\n      )\",\n    \"rows\": []\n  },\n  {\n    \"name\": \"managed_acceptance\",\n    \"sql\": \"CREATE TABLE managed_acceptance (\\n        claim_token TEXT NOT NULL,\\n        generation INTEGER NOT NULL,\\n        message_id TEXT NOT NULL,\\n        attempt INTEGER NOT NULL,\\n        request TEXT NOT NULL,\\n        declaration INTEGER,\\n        wait_id TEXT,\\n        PRIMARY KEY (claim_token, message_id, attempt)\\n      )\",\n    \"rows\": []\n  },\n  {\n    \"name\": \"managed_handoff\",\n    \"sql\": \"CREATE TABLE managed_handoff (\\n        claim_token TEXT NOT NULL,\\n        message_id TEXT NOT NULL,\\n        attempt INTEGER,\\n        sequence INTEGER NOT NULL UNIQUE,\\n        client_id TEXT NOT NULL UNIQUE,\\n        content TEXT NOT NULL,\\n        event_id TEXT,\\n        declaration INTEGER,\\n        wait_id TEXT,\\n        hook_declaration INTEGER,\\n        admission TEXT NOT NULL DEFAULT 'prepared'\\n          CHECK (admission IN ('prepared', 'attempted', 'accepted')),\\n        PRIMARY KEY (claim_token, message_id)\\n      )\",\n    \"rows\": []\n  },\n  {\n    \"name\": \"phase_input\",\n    \"sql\": \"CREATE TABLE phase_input (\\n        sequence INTEGER PRIMARY KEY,\\n        claim_token TEXT NOT NULL,\\n        generation INTEGER NOT NULL,\\n        wait_id TEXT,\\n        waiting_on TEXT,\\n        wake_at TEXT,\\n        inbox TEXT,\\n        entry TEXT,\\n        output_digest TEXT,\\n        update_mark TEXT,\\n        take_generation INTEGER,\\n        message_id TEXT,\\n        turn_id TEXT,\\n        reservation TEXT,\\n        host_confirmed INTEGER NOT NULL DEFAULT 0,\\n        settled INTEGER NOT NULL DEFAULT 0,\\n        UNIQUE (claim_token, inbox, entry)\\n      )\",\n    \"rows\": []\n  },\n  {\n    \"name\": \"retired_wait\",\n    \"sql\": \"CREATE TABLE retired_wait (\\n        claim_token TEXT NOT NULL,\\n        wait_id TEXT NOT NULL,\\n        PRIMARY KEY (claim_token, wait_id)\\n      )\",\n    \"rows\": []\n  },\n  {\n    \"name\": \"sqlite_autoindex_managed_acceptance_1\",\n    \"sql\": \"\",\n    \"rows\": null\n  },\n  {\n    \"name\": \"sqlite_autoindex_managed_handoff_1\",\n    \"sql\": \"\",\n    \"rows\": null\n  },\n  {\n    \"name\": \"sqlite_autoindex_managed_handoff_2\",\n    \"sql\": \"\",\n    \"rows\": null\n  },\n  {\n    \"name\": \"sqlite_autoindex_managed_handoff_3\",\n    \"sql\": \"\",\n    \"rows\": null\n  },\n  {\n    \"name\": \"sqlite_autoindex_phase_input_1\",\n    \"sql\": \"\",\n    \"rows\": null\n  },\n  {\n    \"name\": \"sqlite_autoindex_retired_wait_1\",\n    \"sql\": \"\",\n    \"rows\": null\n  },\n  {\n    \"name\": \"wait_publication\",\n    \"sql\": \"CREATE TABLE wait_publication (\\n        sequence INTEGER PRIMARY KEY,\\n        predecessor INTEGER CHECK (predecessor \\u003c sequence)\\n      )\",\n    \"rows\": []\n  }\n]\n",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/taken": {
+        "mode": "0700",
+        "dir": true
+      }
+    },
+    "requests": null
+  }
+}
