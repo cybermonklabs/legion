@@ -206,15 +206,7 @@ type SharedCommits struct {
 var sharedPullRequestHeadsBegin = "with attributed as (" + headsAttributedWriterRead + `)`
 
 const sharedPullRequestHeadsMatch = `
-	where (h.head_sha = $2 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $2
-	)) and (h.head_sha = $3 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $3
-	))`
+	where (h.head_sha = $2 or public.pull_request_left_commit(coalesce(nullif(h.pull_repo, ''), h.repo), h.number, $2)) and (h.head_sha = $3 or public.pull_request_left_commit(coalesce(nullif(h.pull_repo, ''), h.repo), h.number, $3))`
 
 const sharedPullRequestHeadsOrder = `
 	order by repo, number

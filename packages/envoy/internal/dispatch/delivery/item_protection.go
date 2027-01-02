@@ -203,11 +203,6 @@ const itemCommitQuery = `
 		where (lower(h.repo) = any(array(select name from names)) or lower(h.read_via) = any(array(select name from names)))
 			and starts_with(lower(h.head_sha), lower($2))
 		union
-		select regexp_replace(lower(f.repo), '\.git$', ''), f.number from pull_request_former_heads f
-		where starts_with(lower(f.head_sha), lower($2)) and (lower(f.repo) = any(array(select name from names)) or exists (
-			select from pull_request_heads h
-			where lower(h.repo) = lower(f.repo) and h.number = f.number and lower(h.read_via) = any(array(select name from names))))
-		union
 		select ih.repo, ih.number from ` + itemHeadRecords + ` ih
 		where (ih.repo = any(array(select name from names)) or ih.read_via = any(array(select name from names)))
 			and starts_with(ih.head_sha, lower($2))

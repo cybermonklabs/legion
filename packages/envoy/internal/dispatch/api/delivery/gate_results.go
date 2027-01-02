@@ -220,12 +220,16 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
-	rows, err := g.S.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
-		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
-	if err != nil {
-		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
-	}
-	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var former []string
+	err := store.AsOwnerIn(ctx, g.S.Deps.Store.Pool, store.OwnerAttributesPullRequests, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select distinct head_sha from pull_request_item_heads
+			where repo = any(check_states_repo_spellings($1)) and number = $2 and left_at is not null`, row.RowRepo(), row.Number)
+		if err != nil {
+			return err
+		}
+		former, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err = g.testHooks.runAfterRead("former heads", err); err != nil {
 		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
 	}

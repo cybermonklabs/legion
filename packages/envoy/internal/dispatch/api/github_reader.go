@@ -96,16 +96,19 @@ func (g GitHubReader) sightOf(ctx context.Context, repository string, numbers []
 
 func (g GitHubReader) pullRequestsAt(ctx context.Context, repository, commit string) ([]int, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := g.database.Pool.Query(ctx, `select number from pull_request_heads
-		where lower(repo) = lower($1) and head_sha >= lower($2) and head_sha < lower($2) || 'g'
-		union
-		select number from pull_request_former_heads
-		where lower(repo) = lower($1) and head_sha >= lower($2) and head_sha < lower($2) || 'g'`, repository, commit)
-	if err != nil {
-		return nil, fmt.Errorf("read the pull requests of a commit: %w", err)
-	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
+	var numbers []int
+	if err := store.AsOwnerIn(ctx, g.database.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select number from pull_request_heads
+			where lower(repo) = lower($1) and head_sha >= lower($2) and head_sha < lower($2) || 'g'
+			union
+			select number from pull_request_item_heads
+			where left_at is not null and repo = lower($1) and head_sha >= lower($2) and head_sha < lower($2) || 'g'`, repository, commit)
+		if err != nil {
+			return err
+		}
+		numbers, err = pgx.CollectRows(rows, pgx.RowTo[int])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the pull requests of a commit: %w", err)
 	}
 	return numbers, nil

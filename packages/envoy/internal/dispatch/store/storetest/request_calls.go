@@ -872,6 +872,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  cataloguePullRequests,
 		Calls: pullRequestCalls(`select * from public.pull_request_items_admission(array['%s'], array[%d])`),
 	},
+	"pull_request_left_commit": {
+		Rows: slices.Concat(cataloguePullRequests, []string{`insert into public.pull_request_item_heads (repo, number, head_sha, left_at)
+			values ('acme/catalogue', 2, repeat('1', 40), now())`}),
+		Calls: ownerCalls(`select public.pull_request_left_commit('acme/catalogue', 2, repeat('1', 40))`),
+	},
 	"session_addressed_visible": {
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject,
