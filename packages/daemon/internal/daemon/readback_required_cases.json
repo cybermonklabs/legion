@@ -58,6 +58,9 @@
   "//packages/daemon/internal/daemon:daemon_readback_held_issue_read_test": [
     "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_joined_story_test": [
+    "TestTheStoredEventDecidesEachNoticeAcrossOneIssuesStory"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_frees_work_test": [
     "TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission"
   ],
