@@ -350,6 +350,9 @@ func fillUnswitchedDatabase(t *testing.T, database *store.Store) map[string]stri
 	upkeepExec(t, database, `update embeddings set next_attempt_at = now() + interval '1 day', pending_since = now() - interval '1 hour' *
 		array_position(array['waiting', 'stale', 'stored', 'dead'], substring(text_snapshot from 'waiting|stale|stored|dead'))`)
 	storetest.QueuePendingEmbeddings(t, database)
+	fake.hold(func(text string) bool {
+		return strings.Contains(text, " waiting") || strings.Contains(text, " since its vector")
+	})
 	return fake.settings("embed-x")
 }
 

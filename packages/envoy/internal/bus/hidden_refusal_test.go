@@ -379,7 +379,15 @@ func TestADiscardedConnectionIsForgottenOnceItIsClosed(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	test := goroutinetest.ID()
+	dispatchers := func() int {
+		return strings.Count(strings.Join(goroutinetest.StartedBy(test), "\n"), ").asyncCBDispatcher(")
+	}
+	before := dispatchers()
 	discarded := testnats.Connect(t, uri)
+	if started := dispatchers() - before; started != 1 {
+		t.Fatalf("the connection started %d goroutines that run its callbacks, want 1: the test cannot tell when its last callback has ended", started)
+	}
 	keeps := func() (errors, report bool) {
 		client.heard.mu.Lock()
 		_, errors = client.heard.handled[discarded]
@@ -395,8 +403,14 @@ func TestADiscardedConnectionIsForgottenOnceItIsClosed(t *testing.T) {
 		t.Fatalf("the client keeps the errors of a connection that it heard: %t, its report: %t, want both", errors, report)
 	}
 	client.discard(discarded)
-	testwait.Eventually(t, "the client to forget the discarded connection's errors", func() bool { errors, _ := keeps(); return !errors })
-	testwait.Eventually(t, "the client to forget the discarded connection's report", func() bool { _, report := keeps(); return !report })
+	testwait.Eventually(t, "the last callback of the discarded connection to end", func() bool { return dispatchers() == before })
+	errors, report := keeps()
+	if errors {
+		t.Error("the client still keeps the errors of the closed connection")
+	}
+	if report {
+		t.Error("the client still keeps the report of the closed connection")
+	}
 }
 
 type storedPublisher struct {

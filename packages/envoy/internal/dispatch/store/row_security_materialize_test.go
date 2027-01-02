@@ -61,6 +61,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 		{"20270102062101_text_editions_keys", RowSecurityTextEditionsSQL, RowSecurityTextEditionsDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
+		{commentWrittenEventsMigration, RowSecurityCommentWrittenSQL, RowSecurityCommentWrittenDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

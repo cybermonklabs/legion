@@ -363,6 +363,12 @@ const rewrites = [
     table: "artifact_version_pass_sweep",
     set: "after_artifact = NULL, marked = 0, finished_at = now(), left_rows = NULL, left_at = NULL",
   },
+  {
+    table: "document_block_text_compaction",
+    set:
+      "paused = DEFAULT, changed_since = NULL, changed_due_at = NULL, changed_began = NULL, changed_artifact = NULL, " +
+      "whole_due_at = NULL, whole_artifact = NULL, whole_block = NULL, whole_version = NULL",
+  },
 ];
 
 function scopedTables(): string {

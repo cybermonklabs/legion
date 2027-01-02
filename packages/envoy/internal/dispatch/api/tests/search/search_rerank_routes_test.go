@@ -246,8 +246,8 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 // runSearchStages). Where the project is given to the reader after that read, the search still
 // finds nothing, calls no reranker, records no rerank step and keeps no meaning slot. The next
 // search reads the project: its words are reranked once, to the reverse of the same search without
-// the reranker, and a key alone keeps the order of that search without the reranker, though the two
-// issues that name the key give the reranker two hits to order below the named issue.
+// the reranker, and a key written twice, words that are keys alone, keeps the order of that search
+// without the reranker, though the issue and the two that name it give the reranker hits to order.
 func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *testing.T) {
 	t.Parallel()
 	const word = "Lanternwort"
@@ -259,7 +259,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 		reversed bool
 	}{
 		{"a word", func(string) string { return word }, 1, []string{"reranked"}, true},
-		{"a key alone", func(key string) string { return key }, 0, nil, false},
+		{"keys alone", func(key string) string { return key + " " + key }, 0, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -366,7 +366,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 		calls.Add(1)
 		return reverseRerank(ctx, q, inputs)
 	})}
-	path := "/api/v1/search?" + url.Values{"q": {key}}.Encode()
+	path := "/api/v1/search?" + url.Values{"q": {key + " " + key}}.Encode()
 	search := func(what string) []string {
 		t.Helper()
 		calls.Store(0)

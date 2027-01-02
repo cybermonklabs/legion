@@ -11,7 +11,95 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
+	"github.com/sjawhar/envoy/testexec"
 )
+
+const fakeMetadataCurl = `#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE_CURL_ARGS"
+[[ ${*: -1} == http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity ]] || exit 22
+printf '%s' "$FAKE_ID_TOKEN"
+`
+
+func requireRemoteExecution(t *testing.T, args []string, settings BuildSettings) {
+	t.Helper()
+	for _, want := range []string{"--config=remote", "--remote_executor=" + settings.RemoteExecutor, "--remote_cache=" + settings.RemoteExecutor,
+		"--remote_instance_name=" + settings.RemoteInstanceName, "--remote_default_exec_properties=container-image=" + settings.RemoteExecImage,
+		"--remote_cache_compression"} {
+		if !slices.Contains(args, want) {
+			t.Errorf("the Bazel test invocation has no %q", want)
+		}
+	}
+	value := func(flag string) string {
+		t.Helper()
+		var found []string
+		for _, arg := range args {
+			if v, ok := strings.CutPrefix(arg, flag+"="); ok {
+				found = append(found, v)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("the Bazel test invocation has %d %s flags, want 1", len(found), flag)
+		}
+		return found[0]
+	}
+	ca, err := os.ReadFile(value("--tls_certificate"))
+	if err != nil || strings.TrimSpace(string(ca)) != strings.TrimSpace(settings.RemoteCA) || pemCertificates(string(ca)) != nil {
+		t.Fatalf("the --tls_certificate file holds %q (%v), want the settings' certificate authority", ca, err)
+	}
+	host, helper, _ := strings.Cut(value("--credential_helper"), "=")
+	if host != testRemoteHost || !filepath.IsAbs(helper) {
+		t.Fatalf("--credential_helper=%s=%s, want the executor's host %s and an absolute path", host, helper, testRemoteHost)
+	}
+	bin, record := t.TempDir(), filepath.Join(t.TempDir(), "curl-args")
+	if err := testexec.WriteFile(filepath.Join(bin, "curl"), []byte(fakeMetadataCurl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argv := filepath.Join(t.TempDir(), "argv")
+	for _, name := range []string{"jq", "cat"} {
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim := fmt.Sprintf("#!/usr/bin/env bash\nprintf '%%s\\n' '== %s' \"$@\" >>\"$HELPER_ARGV\"\nexec '%s' \"$@\"\n", name, real)
+		if err := testexec.WriteFile(filepath.Join(bin, name), []byte(shim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(token string, args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), helper, args...)
+		cmd.Stdin = strings.NewReader(`{"uri":"https://` + testRemoteHost + `/build.bazel.remote.execution.v2.Execution/Execute"}`)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_CURL_ARGS="+record, "FAKE_ID_TOKEN="+token, "HELPER_ARGV="+argv)
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	const token = "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJidWlsZCJ9.c2lnbmF0dXJl"
+	out, err := run(token, "get")
+	if want := `{"headers":{"Authorization":["Bearer ` + token + `"]}}` + "\n"; err != nil || out != want {
+		t.Fatalf("the credential helper printed %q (%v), want %q", out, err, want)
+	}
+	started, err := os.ReadFile(argv)
+	switch {
+	case err != nil || !strings.Contains(string(started), "== jq\n"):
+		t.Fatalf("the commands that the credential helper started recorded %q (%v), want jq among them", started, err)
+	case strings.Contains(string(started), token):
+		t.Errorf("a command that the credential helper started holds the token in its arguments: %q", started)
+	}
+	asked, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Metadata-Flavor: Google", "--get", "audience=" + settings.RemoteAudience, "format=full"} {
+		if !slices.Contains(strings.Split(string(asked), "\n"), want) {
+			t.Errorf("the credential helper asked the metadata server with %q, want %q among its arguments", asked, want)
+		}
+	}
+	if out, err := run(token, "store"); err == nil {
+		t.Errorf("the credential helper answered a store request with %q, want a refusal", out)
+	}
+	if out, err := run("", "get"); err == nil {
+		t.Errorf("the credential helper answered with no token: %q, want a refusal", out)
+	}
+}
 
 func prepareFailedPartCommand(t *testing.T) partcommandtest.Fixture {
 	t.Helper()
@@ -53,11 +141,11 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 		bytestream   bool
 		logFault     string
 		noHook       bool
-		cache        bool
+		remote       bool
 	}{
 		{name: "verified_archive", digest: digest, usable: true, attempts: single},
 		{name: "without_base_hook_or_tree_target", digest: digest, usable: true, attempts: single, noHook: true},
-		{name: "with_shared_cache", digest: digest, usable: true, attempts: single, cache: true},
+		{name: "with_remote_execution", digest: digest, usable: true, attempts: single, remote: true},
 		{name: "two_failed_shards", digest: digest, usable: true, attempts: shards},
 		{name: "unreadable_shard_log", digest: digest, usable: true, attempts: shards, logFault: "missing"},
 		{name: "bytestream_single_log", digest: digest, usable: true, attempts: single, bytestream: true},
@@ -113,11 +201,8 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			}
 			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
 				WriterPin: map[string]WriterPin{"amd64": {URL: partcommandtest.WriterURL, SHA256: tc.digest}}}
-			const cache = "grpcs://cache.example.invalid:443"
-			const helper = "cache.example.invalid=/usr/local/bin/bazel-cache-credential"
-			if tc.cache {
-				settings.RemoteCache = cache
-				settings.CacheCredentialHelper = helper
+			if tc.remote {
+				settings = withRemoteExecution(t, settings, 1)
 			}
 			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
@@ -138,19 +223,21 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				t.Fatalf("read target Bazel invocation: %v", err)
 			}
 			actual := strings.Split(string(args), "\n")
-			if tc.cache {
-				for _, want := range []string{"--remote_cache=" + cache, "--credential_helper=" + helper, "--remote_accept_cached=true", "--remote_upload_local_results=true"} {
-					if !slices.Contains(actual, want) {
-						t.Errorf("configured cache flag %q was absent from the Bazel test invocation", want)
-					}
-				}
+			if tc.remote {
+				requireRemoteExecution(t, actual, settings)
 			} else {
 				for _, arg := range actual {
-					for _, flag := range []string{"--remote_cache", "--credential_helper", "--remote_accept_cached", "--remote_upload_local_results"} {
+					for _, flag := range []string{"--config=remote", "--remote_executor", "--remote_cache", "--remote_instance_name",
+						"--remote_default_exec_properties", "--credential_helper", "--tls_certificate"} {
 						if strings.HasPrefix(arg, flag) {
-							t.Errorf("with no remote_cache the Bazel test invocation has %q", arg)
+							t.Errorf("with no remote execution the Bazel test invocation has %q", arg)
 						}
 					}
+				}
+			}
+			for _, arg := range actual {
+				if strings.Contains(arg, "remote_upload") {
+					t.Errorf("the Bazel test invocation has %q; the build service refuses a client's action-cache write", arg)
 				}
 			}
 			paths, records := []string{"BUILD.bazel"}, []string{"BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after"}
