@@ -39,7 +39,7 @@ func (e LoginEntry) Valid() bool {
 		return e == "" || e == CopyLoginProjectsPrefix
 	}
 	for i, key := range keys {
-		if !projectKeyPattern.MatchString(key) || i > 0 && keys[i-1] >= key {
+		if !projectKeyPattern().MatchString(key) || i > 0 && keys[i-1] >= key {
 			return false
 		}
 	}
@@ -73,7 +73,7 @@ func ParseProtectedProjects(entries []string) (ProtectedProjects, error) {
 	var login LoginEntry
 	for _, entry := range entries {
 		switch {
-		case projectKeyPattern.MatchString(entry):
+		case projectKeyPattern().MatchString(entry):
 		case entry == "" || !LoginEntry(entry).Valid():
 			return ProtectedProjects{}, errors.New("an entry is neither a project key nor a login entry")
 		case login != "":
@@ -101,7 +101,7 @@ func (p ProtectedProjects) entries() []string {
 
 func readProtectedProjects(r *recordReader, key string, max int) ProtectedProjects {
 	entries := readSorted(r, key, max+1, func(entry string) bool {
-		return projectKeyPattern.MatchString(entry) || strings.HasPrefix(entry, CopyLoginProjectsPrefix)
+		return projectKeyPattern().MatchString(entry) || strings.HasPrefix(entry, CopyLoginProjectsPrefix)
 	})
 	protected, err := ParseProtectedProjects(entries)
 	switch {

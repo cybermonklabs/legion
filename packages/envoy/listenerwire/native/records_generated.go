@@ -3,7 +3,10 @@
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 const (
 	DeadLetterFormSession   = "session"
@@ -149,9 +152,9 @@ const (
 var floorUnknownReasons = []FloorUnknownReason{FloorUnknownConsumerMissing, FloorUnknownExpired, FloorUnknownStreamReplaced, FloorUnknownUnreadable, FloorUnknownNoList}
 
 var (
-	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	mailboxIDPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
+	capabilityPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z][a-z0-9-]*$`) })
+	mailboxIDPattern  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Za-z0-9._-]+$`) })
+	visibleASCII      = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[\x21-\x7e]+$`) })
 )
 
 // The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS.

@@ -148,7 +148,7 @@ func (m *PresenceMail) valid() bool {
 	if m.MailboxID == "" {
 		return len(m.AtHost) == 0
 	}
-	if len(m.MailboxID) > PresenceMailIdentityMaxBytes || !mailboxIDPattern.MatchString(m.MailboxID) || len(m.AtHost) > PresenceMailboxesMax {
+	if len(m.MailboxID) > PresenceMailIdentityMaxBytes || !mailboxIDPattern().MatchString(m.MailboxID) || len(m.AtHost) > PresenceMailboxesMax {
 		return false
 	}
 	for session, seq := range m.AtHost {
@@ -239,7 +239,7 @@ func DecodePresence(raw []byte) (Presence, error) {
 }
 
 func validCapability(word string) bool {
-	return len(word) <= PresenceCapabilityMaxBytes && capabilityPattern.MatchString(word)
+	return len(word) <= PresenceCapabilityMaxBytes && capabilityPattern().MatchString(word)
 }
 
 func decodeCapabilities(r *recordReader) []string {

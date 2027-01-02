@@ -398,17 +398,19 @@ go_test_part(
 # keep
 go_test_part(
     name = "envoy_forbidigo_test",
-    size = "small",
+    size = "medium",
     of = "envoy_test",
     args = [
         "-test.run",
         anchored(["TestContractReadsForbidigo"]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/envoy/envoy_forbidigo_test.tsv",
     data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
         "//:go_work",
         "//packages/envoy:go_tree",
     ],
+    deadline = 120,
     tools = [
         "go",
         "golangci_lint",
@@ -427,7 +429,6 @@ go_test_part(
     ],
     data = _ENVOY_TEST_DATA + [
         "//:go_work",
-        "//packages/envoy:go_import_tree",
         "//packages/envoy:go_tree",
     ],
     tools = [

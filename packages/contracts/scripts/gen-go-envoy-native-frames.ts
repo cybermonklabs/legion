@@ -104,7 +104,10 @@ export function renderEnvoyNativeFramesGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 ${constBlock("// The domain tags of the native digests (digest.go, gap.go, header.go).", [
   ["PublicationDigestTag", PUBLICATION_DIGEST_TAG],

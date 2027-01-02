@@ -56,7 +56,7 @@ func ReadDispatchRequestNames(raw []byte) DispatchRequestNames {
 	}
 	_ = json.Unmarshal(raw, &body)
 	names := DispatchRequestNames{Acts: body.ReadOnly == false}
-	if id, _ := body.RequestID.(string); dispatchRequestIDPattern.MatchString(id) {
+	if id, _ := body.RequestID.(string); dispatchRequestIDPattern().MatchString(id) {
 		names.RequestID = id
 	}
 	names.SessionID, _ = body.SessionID.(string)
