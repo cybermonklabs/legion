@@ -345,6 +345,7 @@ _EDIT_REBUILD = [
 # keep
 _JOINED_TEXT = [
     "TestALoadJoinsTextThatWasStoredLetterByLetter",
+    "TestAnEditsItemsAreCountedAsTheNextLoadCountsThem",
     "TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted",
 ]
 

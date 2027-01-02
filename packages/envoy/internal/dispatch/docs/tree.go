@@ -566,6 +566,12 @@ func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOp
 	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
 }
 
+func joinedCopy(doc *crdt.Doc, options ...crdt.DocOption) *crdt.Doc {
+	joined := doc.Clone(options...)
+	crdt.RunGC(joined)
+	return joined
+}
+
 var emptyUpdateV1 = crdt.EncodeStateAsUpdateV1(crdt.New(), nil)
 
 type forkTreeCounts struct {
