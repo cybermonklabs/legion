@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  `legion controller prompt` prints the role text used for the supervised controller.
+  Use `--terminal` for the interactive controller and `--repository-role` to include a repository role file.
+  The built-in controller instructions cover board work and leave issue work with the architect.
+time: 2026-12-29T07:40:49Z
+custom:
+    Issue: INFRA-9487
