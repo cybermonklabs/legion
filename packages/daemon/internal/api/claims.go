@@ -108,16 +108,9 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	if s.refusedPlanRole(w, r, m.Claim(), launch, req.PluginContract) {
 		return
 	}
-	secret := rand.Text()
 	ctx, decided := s.decision(r, launch.Claim)
-	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
-		Claim:          launch.Claim,
-		Generation:     launch.Generation,
-		Session:        req.SessionID,
-		SessionFile:    req.OmpSessionFile,
-		CapabilityHash: capabilityHash(secret),
-		PluginContract: req.PluginContract,
-	})
+	registered, ended, err := s.registerWorker(ctx, decided, m, launch, req.SessionID, req.OmpSessionFile, req.AgentID,
+		req.PluginContract, func(answer error) { s.writeEarlyRegistration(w, r, launch.Claim, answer) })
 	if !ended {
 		return
 	}
@@ -126,13 +119,34 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
+	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, registered)
+}
+
+// registerWorker registers one session of a worker's launch under its claim's machine: it draws the
+// claim's secret, has the machine decide the registration (registerAnswering), and builds the register
+// answer. ended false means the machine answered early and early delivered that answer. The registration
+// route and the Go harness's enrolled link (Registrations) both register a worker through it.
+func (s *server) registerWorker(ctx context.Context, decided func(), m *supervise.Machine, launch BootToken,
+	session, sessionFile, agent string, pluginContract int, early func(answer error)) (claim.RegisterResponse, bool, error) {
+	secret := rand.Text()
+	ended, err := s.registerAnswering(ctx, decided, m, supervise.RequestRegister{
+		Claim:          launch.Claim,
+		Generation:     launch.Generation,
+		Session:        session,
+		SessionFile:    sessionFile,
+		CapabilityHash: capabilityHash(secret),
+		PluginContract: pluginContract,
+	}, early)
+	if !ended || err != nil {
+		return claim.RegisterResponse{}, ended, err
+	}
 	c := m.Claim()
 	if s.claimRegistered != nil {
 		s.claimRegistered(c)
 	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
-		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{
+		"session", session, "agent", agent, "pluginContract", pluginContract)
+	return claim.RegisterResponse{
 		ClaimToken:   c.Token,
 		Tree:         c.Tree,
 		Issue:        c.Issue,
@@ -140,12 +154,21 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		Generation:   launch.Generation,
 		Secret:       secret,
 		PromptAgents: s.promptAgentsList(),
-		Replaces:     replacedSession(c, req.SessionID),
-	})
+		Replaces:     replacedSession(c, session),
+	}, true, nil
 }
 
 func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,
 	ev supervise.RequestRegister) (ended bool, err error) {
+	return s.registerAnswering(ctx, decided, m, ev, func(answer error) { s.writeEarlyRegistration(w, r, ev.Claim, answer) })
+}
+
+// registerAnswering has the claim's machine decide ev. Once the decision ends it returns ended true and
+// the decision's error, and the caller runs decided after it answers. When the machine answers before
+// its decision ends, early gets that answer and must deliver it before it returns; the decision then
+// ends in the background, which runs decided, and registerAnswering returns ended false.
+func (s *server) registerAnswering(ctx context.Context, decided func(), m *supervise.Machine, ev supervise.RequestRegister,
+	early func(answer error)) (ended bool, err error) {
 	answered, written, done := m.HandleAnswering(pg.Worker(ctx, pg.ClassAPI), ev)
 	var answer error
 	select {
@@ -153,12 +176,7 @@ func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *htt
 		return true, err
 	case answer = <-answered:
 	}
-	held := &heldAnswer{header: w.Header()}
-	s.claimFailure(held, r, "register", ev.Claim, answer)
-	w.Header().Set("Content-Length", strconv.Itoa(held.body.Len()))
-	w.WriteHeader(held.status)
-	_, _ = w.Write(held.body.Bytes())
-	_ = http.NewResponseController(w).Flush()
+	early(answer)
 	written()
 	go func() {
 		end := <-done
@@ -166,6 +184,17 @@ func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *htt
 		s.logRegistrationEnded(ev.Claim, answer, end)
 	}()
 	return false, nil
+}
+
+// writeEarlyRegistration writes and flushes the registration route's answer of a machine that answered
+// before its decision ended.
+func (s *server) writeEarlyRegistration(w http.ResponseWriter, r *http.Request, token claim.Token, answer error) {
+	held := &heldAnswer{header: w.Header()}
+	s.claimFailure(held, r, "register", token, answer)
+	w.Header().Set("Content-Length", strconv.Itoa(held.body.Len()))
+	w.WriteHeader(held.status)
+	_, _ = w.Write(held.body.Bytes())
+	_ = http.NewResponseController(w).Flush()
 }
 
 type heldAnswer struct {
@@ -204,19 +233,28 @@ func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.R
 
 func (s *server) refusedPlanRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
 	pluginContract int) bool {
+	refusal, refused := s.planRoleRefusal(c, launch, pluginContract)
+	if refused {
+		s.refuse(w, r, http.StatusConflict, refusal)
+	}
+	return refused
+}
+
+// planRoleRefusal is the refusal of a registration whose plugin, below the contract that reads a role
+// outside Legion's six, would read c's role wrongly.
+func (s *server) planRoleRefusal(c supervise.Claim, launch BootToken, pluginContract int) (string, bool) {
 	first := entryNumber(deploymentRolesContract)
 	if floorRole(c.Role) || pluginContract >= first || s.pluginRelaunchable {
-		return false
+		return "", false
 	}
 	const remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
 	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
 		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
 		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
 		"remedy", remedy)
-	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is outside Legion's six, "+
+	return fmt.Sprintf("the role %s is outside Legion's six, "+
 		"and the plugin speaks daemon API contract %d, which reads a claim's role as one of Legion's "+
-		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy))
-	return true
+		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy), true
 }
 
 func replacedSession(c supervise.Claim, session string) string {

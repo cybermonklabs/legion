@@ -78,6 +78,7 @@ type Options struct {
 	ProjectRelease       ProjectRelease
 	Drained              context.Context
 	Decisions            *RouteDecisions
+	Registrations        *Registrations
 	Log                  *slog.Logger
 	Tokens               appauth.Source
 	Served               func(ghrepo.Repository) bool
@@ -347,6 +348,7 @@ func newServer(opts Options) *server {
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
+	opts.Registrations.bind(s)
 
 	completion.waitForRequester = s.waitForRequester
 	s.reportCompletion = completion
@@ -478,7 +480,12 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) decision(r *http.Request, token claim.Token) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	return s.decisionFrom(r.Context(), token)
+}
+
+// decisionFrom is decision for a request that came by another way than HTTP, with the values of ctx.
+func (s *server) decisionFrom(from context.Context, token claim.Token) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(from))
 	stop := context.AfterFunc(s.drained, cancel)
 	ended := s.decisions.begin([]claim.Token{token})
 	return ctx, func() {
