@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +31,9 @@ import (
 // each page holds the records of the whole list at its place, with the whole list's total, so no page comes out short.
 // While every project is public, both full members read alice's search in a project that does not exist and the search
 // of an agent recorded after it, as before; with HIDDEN private, neither reads the first, and of the second only alice,
-// who sees every project. At the end, a record, the opened hits and the issues of SEEN are hidden from the role of
-// requests, and the route shows none of them: it reads each in that role.
+// who sees every project. At the end, alice's newest record, the opened hits and the issues of SEEN are hidden from the
+// role of requests. The route then shows none of them, and a read after that record is refused as one after the newest: it
+// reads each in that role.
 func TestSearchRecordsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
 	for _, hiddenPrivate := range []bool{false, true} {
@@ -211,17 +213,22 @@ func searchRecordsInEachStateOfRowSecurity(t *testing.T, hiddenPrivate bool) {
 		})
 	})
 
-	hiddenRecord := idOf["dave's search in SEEN"]
-	storetest.HideFromRequests(t, database, "search_records", `id = '`+hiddenRecord+`'::uuid`)
+	_, before := read(byRule, "alice", url.Values{"limit": {"500"}})
+	newest := before.Items[len(before.Items)-1]
+	storetest.HideFromRequests(t, database, "search_records", `id = '`+newest.ID+`'::uuid`)
 	storetest.HideFromRequests(t, database, "search_opened_hits", `true`)
 	storetest.HideFromRequests(t, database, "issues", `project_key = 'SEEN'`)
 	_, got := read(handler, "alice", url.Values{"limit": {"500"}})
 	_, want := read(byRule, "alice", url.Values{"limit": {"500"}})
-	if listed := searchRecordIDs(want); !slices.Equal(searchRecordIDs(got), slices.DeleteFunc(listed, func(id string) bool { return id == hiddenRecord })) ||
-		*got.Total != *want.Total-1 || !slices.Contains(searchRecordIDs(want), hiddenRecord) {
-		t.Errorf("with dave's search in SEEN hidden from the role of requests, alice lists %v and total %d, want %v without it and total %d",
-			searchRecordIDs(got), *got.Total, searchRecordIDs(want), *want.Total-1)
+	if listed := searchRecordIDs(want); !slices.Equal(searchRecordIDs(got), slices.DeleteFunc(listed, func(id string) bool { return id == newest.ID })) ||
+		*got.Total != *want.Total-1 || !slices.Contains(searchRecordIDs(want), newest.ID) {
+		t.Errorf("with alice's newest record hidden from the role of requests, she lists %v and total %d, want %v without %s and total %d",
+			searchRecordIDs(got), *got.Total, searchRecordIDs(want), newest.ID, *want.Total-1)
 	}
+	afterNewest := url.Values{"limit": {"500"}, "after": {searchRecordPosition(newest)}}
+	read(byRule, "alice", afterNewest)
+	requireOpenedHitRefused(t, "alice's read after her newest record, which the role of requests does not see",
+		apitest.DispatchRequest(t, handler, http.MethodGet, target(afterNewest), nil, "alice"), apicode.PositionInvalid)
 	names := func(answer searchRecordsAnswer, item string) (opened, named int) {
 		quoted, _ := json.Marshal(item)
 		for _, record := range answer.Items {
