@@ -160,6 +160,9 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 		{"the keys of an address of /api/internal", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.SharedKeysOf = "PUT /api/internal/projects/{key}/fence"
 		}), testserver.Paints, routing.Hooks{})), "PUT /api/internal/projects/{key}/fence, which is no address of /api/v2 that holds keys of its own or has ended"},
+		{"the keys of an address that shares another's", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.SharedKeysOf = path
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of " + path + ", which is no address of /api/v2 that holds keys of its own or has ended"},
 		{"the keys of an address with other path values", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.SharedKeysOf = "POST /api/v2/issues"
 		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/issues, and holds the path values [key] where that address holds []"},
