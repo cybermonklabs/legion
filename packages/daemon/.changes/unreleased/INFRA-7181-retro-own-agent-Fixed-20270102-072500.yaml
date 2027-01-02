@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A worker of a plan can no longer take the agent of a retro. A plan names the agent of each step by
+  a key, and the daemon makes names of its own, such as task-1e696838076b8175bb26b3f3, for a retro.
+  Before, a plan that used such a name as a key gave that worker the retro's agent, with its session
+  and its place in the pod. Now the worker gets an agent of its own, and two tasks with the same key
+  still share one.
+
+  A retro that was withdrawn also stops holding up the pod where the daemon couldn't read its record
+  at the issue's close. The next read of the issue tries again. Before, the other retro of the issue
+  waited for its new pod until the daemon restarted.
+time: 2027-01-02T07:25:00Z
+custom:
+  Issue: INFRA-7181
