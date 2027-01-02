@@ -387,7 +387,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		}
 		for i, m := range unit {
 			if pulls[i].Merged {
-				return unitStopped, "", nil, l.failFor(ctx, m, pulls[i].Head, reason, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
+				return unitStopped, "", nil, l.failFor(ctx, m, pulls[i].Head, reason, nil, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
 			}
 		}
 	}
@@ -570,7 +570,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	top := unit[len(unit)-1]
 	stack := len(unit) > 1 || prs[top.Number].Stack != nil
 	if stack && !l.b.Stacks[l.s.Repo] {
-		return false, "", l.failFor(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), []int{})
+		return false, "", l.failFor(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), nil, []int{})
 	}
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
@@ -579,7 +579,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		pull := pulls[i]
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
-			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", []int{})
+			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", nil, []int{})
 		}
 		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
 			return false, "", nil
@@ -654,7 +654,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	if readinessErr != nil {
-		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, readinessErr.Error(), unreadyNamed)
+		fact, cause := unreadyFact(unready, readinessErr)
+		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, fact, cause, unreadyNamed)
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)
@@ -906,7 +907,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		case state == unitStopped:
 			return false, "", nil
 		}
-		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
+		return false, "", l.failFrom(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request", top.Number), err)
 	}
 	found, err := l.settle(ctx)
 	if err != nil || found.failed == "" {
@@ -949,7 +950,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
 			return false, "", revokeErr
 		}
-		return false, "", l.fail(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub: %s", top, notSent.Reason))
+		return false, "", l.failFrom(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub", top), notSent)
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
@@ -1419,10 +1420,18 @@ func (l *landing) end(ctx context.Context, reason string) error {
 // fail stops the landing for reason and records lefts, the departures that end it, in one durable
 // write (LandStore.FailLanding), then settles what the landing posted.
 func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	return l.failFrom(ctx, reason, nil, lefts...)
+}
+
+func (l *landing) failFrom(ctx context.Context, reason string, cause error, lefts ...StagingLeft) error {
 	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
-	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "reason", reason}
+	if cause != nil {
+		attrs = append(attrs, "error", cause)
+	}
+	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", attrs...)
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err
@@ -1433,11 +1442,11 @@ func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft)
 // failFor fails the landing because member was not ready at head. Its not-ready departure and the
 // landing's failure are one write: after a stop between two writes, the next pass would find the
 // departure and fail the landing, also where the member is ready again.
-func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
+func (l *landing) failFor(ctx context.Context, member Member, head, reason string, cause error, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	return l.fail(ctx, reason, left)
+	return l.failFrom(ctx, reason, cause, left)
 }
 
 func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {

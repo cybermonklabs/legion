@@ -1049,7 +1049,10 @@ and discards the staging. Members that merged stay merged, and the next staging 
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
-in a later group, before which no success stands on its head.
+in a later group, before which no success stands on its head. The check run is public, so the
+reason names the member and the fact, such as `member #N issue facts are unreadable`, and not the
+text of an error. Where an error caused the failure, the server's warning `dispatch: merge bot:
+landing failed; it merges nothing more` holds it in its `error` field.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with

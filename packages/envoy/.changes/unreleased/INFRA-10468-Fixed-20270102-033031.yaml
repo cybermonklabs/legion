@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A failed landing no longer shows the text of an error on the public merge-bot check run. The
+  check run names the member and the fact: `member #N issue facts are unreadable`, `the merge
+  call of #N did not reach GitHub`, or `the stack merge of #N has no recorded request`. The
+  server's `landing failed` warning holds the error in its `error` field. Before, the check run
+  title and summary held the whole error, such as a database or proxy error.
+time: 2027-01-02T03:30:31Z
+custom:
+  Issue: INFRA-10468
