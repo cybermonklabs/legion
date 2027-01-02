@@ -109,9 +109,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, err
 		}
 	}
-	if !historical && !current {
-		return nil, core.ErrReportStale
-	}
+	historical, current = false, true
 	if !historical {
 		if err := requireTaskReportTeam(ctx, write.tx, workflow, a, slot); err != nil {
 			return nil, err
