@@ -141,6 +141,8 @@ func runtimeOrigin(kind, runtimeID string) serviceends.Origin {
 
 // Ended is what one call of EndService ended, and what goes on.
 type Ended struct {
+	// At is from when the end counts, by the database's clock.
+	At time.Time
 	// Logins is how many live machine logins this call ended.
 	Logins int
 	// Enrollments is how many enrollments this call ended: those that run in the pod, or the sessions that the
@@ -183,7 +185,7 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, endingLimit)
 	defer cancel()
-	var done Ended
+	done := Ended{At: at}
 	ids, err := s.endedEnrollments(ctx, end, at)
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)

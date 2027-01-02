@@ -2,8 +2,10 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,14 @@ func (r *holdRig) requireNothingEnded(t *testing.T, when string) {
 	}
 }
 
+func (a holdAnswer) requireConfirms(t *testing.T, what string, halves ...string) {
+	t.Helper()
+	var confirms []string
+	if err := json.Unmarshal(a.fields["confirms"], &confirms); err != nil || confirms == nil || !slices.Equal(confirms, halves) {
+		t.Errorf("%s = %d %s, want it to confirm %q", what, a.status, a.body, halves)
+	}
+}
+
 func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
@@ -64,13 +74,14 @@ func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 		name, field, sent, kind, record, panes string
 		fields                                 int
 	}{
-		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID, "", 5},
-		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine, `["example-pane"]`, 6},
-		{"a Google account without a pane", "account", "google:without-a-pane@example-project.iam.gserviceaccount.com", "service", "without-a-pane@example-project.iam.gserviceaccount.com", `[]`, 6},
+		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID, "", 6},
+		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine, `["example-pane"]`, 7},
+		{"a Google account without a pane", "account", "google:without-a-pane@example-project.iam.gserviceaccount.com", "service", "without-a-pane@example-project.iam.gserviceaccount.com", `[]`, 7},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{row.field: row.sent, "reason": "its token leaked"}).
 				require(t, "the end of "+row.name, http.StatusOK, "")
+			got.requireConfirms(t, "the end of "+row.name, "broker", "hub")
 			at, err := time.Parse(time.RFC3339Nano, got.str("ended_at"))
 			if err != nil || got.str(row.field) != row.record || got.num("cut") != int64(i+1) || len(got.fields) != row.fields {
 				t.Fatalf("the end is answered %s, want %s %s, its time, the row %d and what it ended", got.body, row.field, row.record, i+1)
@@ -153,9 +164,11 @@ func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
 	alterEnds(`add constraint takes_no_end check (record = '')`)
 	if got := end(); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" || atTheRoutes() != 0 {
 		t.Errorf("an end that the routes' database refuses = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
+	} else {
+		got.requireConfirms(t, "an end that stands nowhere")
 	}
 	alterEnds(`drop constraint takes_no_end`)
-	end().require(t, "an end where nothing is cut", http.StatusConflict, "cut_off")
+	end().require(t, "an end where nothing is cut", http.StatusConflict, "cut_off").requireConfirms(t, "an end where nothing is cut", "broker")
 	if stored := atTheRoutes(); stored != 1 {
 		t.Errorf("%d ends are stored for the routes where nothing is cut, want 1", stored)
 	}
@@ -163,7 +176,7 @@ func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
 	ownCall().require(t, "a call of the ended pod", http.StatusForbidden, "service_ended")
 
 	switchCut(true)
-	end().require(t, "the same end once the cut is on", http.StatusOK, "")
+	end().require(t, "the same end once the cut is on", http.StatusOK, "").requireConfirms(t, "the same end once the cut is on", "broker", "hub")
 	if stored := rig.count(`select count(*) from nats_ended where record = $1`, endedPodUID); stored != 1 {
 		t.Errorf("%d ends are stored for the hub once the cut is on, want 1", stored)
 	}
@@ -212,6 +225,8 @@ func TestAnEndIsStoredWhileItsPodKeepsEachConnectionWaiting(t *testing.T) {
 	}
 	if got := end(); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" {
 		t.Errorf("the end while its pod keeps each connection waiting = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
+	} else {
+		got.requireConfirms(t, "the end while its pod keeps each connection waiting", "hub")
 	}
 	var atTheRoutes, atTheHub int
 	if err := reader.QueryRow(ctx, `select (select count(*) from service_ends), (select count(*) from nats_ended)`).Scan(&atTheRoutes, &atTheHub); err != nil {
@@ -326,10 +341,18 @@ func TestAnEndThatTheLoginCannotStoreLeavesNothingThere(t *testing.T) {
 	if _, err := rig.pool.Exec(context.Background(), `alter table nats_cuts rename to away_nats_cuts`); err != nil {
 		t.Fatal(err)
 	}
-	answer := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"pod_uid": endedPodUID, "reason": "example"})
-	if answer.status != http.StatusServiceUnavailable || answer.str("code") != "DATABASE_UNAVAILABLE" {
-		t.Fatalf("the end = %d %s, want 503 DATABASE_UNAVAILABLE", answer.status, answer.body)
+	refused := func(what string, halves ...string) {
+		answer := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"pod_uid": endedPodUID, "reason": "example"})
+		if answer.status != http.StatusServiceUnavailable || answer.str("code") != "DATABASE_UNAVAILABLE" {
+			t.Fatalf("%s = %d %s, want 503 DATABASE_UNAVAILABLE", what, answer.status, answer.body)
+		}
+		answer.requireConfirms(t, what, halves...)
 	}
+	refused("an end that the login cannot store", "broker")
+	if _, err := rig.pool.Exec(context.Background(), `alter table service_ends add constraint takes_no_end check (record = '') not valid`); err != nil {
+		t.Fatal(err)
+	}
+	refused("an end that neither can store")
 	if _, err := rig.pool.Exec(context.Background(), `alter table away_nats_cuts rename to nats_cuts`); err != nil {
 		t.Fatal(errors.Join(errors.New("put the table back"), err))
 	}

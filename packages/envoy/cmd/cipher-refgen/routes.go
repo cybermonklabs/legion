@@ -17,7 +17,7 @@ const approvalDir = envoyDir + "/internal/cipher/approval"
 
 const varies = "(varies)"
 
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writePathRefusal": "pathRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal", "writeOutdatedRefusal": "outdatedRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writePathRefusal": "pathRefusal", "writeEndInPart": "endInPart", "writeEndCutOff": "endCutOff", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal", "writeOutdatedRefusal": "outdatedRefusal"}
 
 var pageAnswerers = map[string]string{"WriteRateLimited": approvalDir}
 

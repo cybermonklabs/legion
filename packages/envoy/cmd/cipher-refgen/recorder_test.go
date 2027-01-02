@@ -25,6 +25,10 @@ func writeHoldRefusal(w http.ResponseWriter, status int, code, msg string) { wri
 
 func writePathRefusal(w http.ResponseWriter, status int, code, msg string, state any) { writeJSON(w, status) }
 
+func writeEndInPart(w http.ResponseWriter, status int, code, msg string, confirms []string) { writeJSON(w, status) }
+
+func writeEndCutOff(w http.ResponseWriter, status int, code, msg string, confirms []string) { writeJSON(w, status) }
+
 func writeHoldNoRow(w http.ResponseWriter, status int, code, msg string, holdRead bool) { writeJSON(w, status) }
 
 func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) { writeJSON(w, status) }

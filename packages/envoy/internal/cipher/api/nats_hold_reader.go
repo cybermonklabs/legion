@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/loginroutes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natsholdwire"
 )
@@ -29,8 +30,7 @@ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller,
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
 	verified, err := hold.ReaderToken(oidc.WithKeysDeadline(r.Context(), keysDeadline), bearer(r))
-	if err == nil && (verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestOperatorToken ||
-		!verified.Expiry.After(time.Now()) || !slices.Contains(hold.Readers, verified.Account)) {
+	if err == nil && (loginroutes.TokenFault(verified, time.Now()) != nil || !slices.Contains(hold.Readers, verified.Account)) {
 		err = errNotHoldReader
 	}
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
