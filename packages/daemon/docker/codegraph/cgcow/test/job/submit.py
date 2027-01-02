@@ -393,7 +393,7 @@ def report(args):
             elif event['ev'] == 'tree':
                 print(table_row(event))
             elif event['ev'] == 'crash':
-                keys = ('variant', 'kind', 'point', 'slot', 'sync', 'killed', 'hook_fired', 'events', 'commits', 'next_available',
+                keys = ('variant', 'kind', 'point', 'valve', 'slot', 'sync', 'killed', 'hook_fired', 'events', 'commits', 'next_available',
                         'outcome', 'refusal', 'integrity_ok', 'tables_differ_last', 'base_unchanged')
                 print('crash ' + json.dumps({k: event[k] for k in keys if k in event}, sort_keys=True))
             elif event['ev'] in ('verdict', 'crash_verdict', 'target', 'summary', 'error'):

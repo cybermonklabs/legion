@@ -47,6 +47,7 @@ REQUIRED_KINDS = ('slot-write', 'wal-sync', 'checkpoint')
 RECOVERED = ('last', 'next', 'refused')
 BLOCK = 4096
 SAMPLE_KINDS = 'function,method,class,interface,struct,trait,enum,type_alias,variable,constant,property,field'
+VALVE = {'CODEGRAPH_WAL_VALVE_MB': '1'}
 FIXED = {
     'GIT_AUTHOR_NAME': 'cgeq', 'GIT_AUTHOR_EMAIL': 'cgeq@invalid', 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
     'GIT_COMMITTER_NAME': 'cgeq', 'GIT_COMMITTER_EMAIL': 'cgeq@invalid', 'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z',
@@ -458,7 +459,9 @@ class Harness:
                 continue
             plan = ['A2'] if a.baseline else []
             if set_name == a.control_set:
-                plan += [v for v in CONTROLS if v in self.layers]
+                plan += [v for v in ('wbase', 'copybase') if v in self.layers]
+            if set_name == a.drop_set and 'dropblock' in self.layers:
+                plan.append('dropblock')
             if 'prod' in self.layers:
                 plan.append('prod')
             target = None
@@ -537,10 +540,10 @@ class Harness:
                 shutil.copyfile(ignore, co.cg / '.gitignore')
             slots.put(co)
 
-        def run(variant, layer, kind, point, trace=False):
+        def run(variant, layer, kind, point, env=None, trace=False):
             co = slots.get()
             try:
-                return self.trial(co, variant, layer, kind, point, trace)
+                return self.trial(co, variant, layer, kind, point, env, trace)
             finally:
                 slots.put(co)
 
@@ -550,38 +553,47 @@ class Harness:
             layer = self.layers[variant]
             trace = run(variant, layer, 'trace', None, trace=True)
             emit('crash', repository=a.name, **trace)
-            plan = self.kill_plan(variant, trace.get('events', {}), trace['sync']['wall_s'])
-            trials = []
+            trials, valve = [], None
+            if not trace.get('events', {}).get('wal-truncate'):
+                extra = run(variant, layer, 'trace', None, VALVE, trace=True)
+                emit('crash', repository=a.name, **extra)
+                trials.append(extra)
+                valve = extra.get('events', {}).get('wal-truncate', 0)
+            plan = self.kill_plan(variant, trace.get('events', {}), trace['sync']['wall_s'], valve)
             with ThreadPoolExecutor(a.crash_slots) as pool:
-                futures = [pool.submit(run, variant, layer, kind, point) for kind, point in plan]
+                futures = [pool.submit(run, variant, layer, kind, point, env) for kind, point, env in plan]
                 for future in as_completed(futures):
                     result = future.result()
                     trials.append(result)
                     emit('crash', repository=a.name, **result)
             self.crash_verdict(variant, trace, trials)
 
-    def kill_plan(self, variant, events, wall):
+    def kill_plan(self, variant, events, wall, valve):
+        """Kill points spread over the trace's event counts. WAL truncation points use a low stock WAL valve
+        (CODEGRAPH_WAL_VALVE_MB) when the default sync never truncates the WAL to zero."""
         a = self.args
         spread = lambda count, fractions: sorted({min(count, max(1, math.ceil(count * f))) for f in fractions}) if count else []
         plan = []
         if variant == 'hooks':
             for kind in KILL_KINDS:
-                plan += [(kind, n) for n in spread(events.get(kind, 0), (0.1, 0.5, 0.9))]
+                plan += [(kind, n, None) for n in spread(events.get(kind, 0), (0.1, 0.5, 0.9))]
+            plan += [('wal-truncate', n, VALVE) for n in spread(valve or 0, (0.1, 0.5, 0.9))]
             rng = random.Random(f'{a.name}/{a.crash_seed}')
-            plan += [('time', round(wall * rng.uniform(0.05, 0.95), 2)) for _ in range(a.random_kills)]
+            plan += [('time', round(wall * rng.uniform(0.05, 0.95), 2), None) for _ in range(a.random_kills)]
         else:
             for kind, fractions in (('wal-truncate', (0.0, 1.0)), ('wal-sync', (0.9,)), ('checkpoint', (1.0,))):
-                plan += [(kind, n) for n in spread(events.get(kind, 0), fractions)]
+                plan += [(kind, n, None) for n in spread(events.get(kind, 0), fractions)]
+            plan += [('wal-truncate', n, VALVE) for n in spread(valve or 0, (0.0, 1.0))]
         return plan
 
-    def trial(self, co, variant, layer, kind, point, trace=False):
+    def trial(self, co, variant, layer, kind, point, env=None, trace=False):
         """Sync through layer until a kill point, reopen through prod, compare with the shadow log's replay."""
         a = self.args
-        tdir = self.work / 'trials' / f'{variant}-{kind}-{point}'
+        tdir = self.work / 'trials' / f'{variant}-{kind}-{point}{"-valve" if env else ""}'
         if tdir.exists():
             shutil.rmtree(tdir)
         tdir.mkdir(parents=True)
-        result = {'variant': variant, 'kind': kind, 'point': point, 'slot': co.repo.name}
+        result = {'variant': variant, 'kind': kind, 'point': point, 'slot': co.repo.name, 'valve': bool(env)}
         try:
             co.clean()
             receipt = node_json(['attach', str(layer / 'cgcow.so'), str(co.db), str(self.base)], self.env)
@@ -595,6 +607,7 @@ class Harness:
                 extra['CGCOW_TRACE_HOOKS'] = '1'
             elif kind != 'time':
                 extra['CGCOW_KILL_AT'] = f'{kind}:{point}'
+            extra.update(env or {})
             log = tdir / 'sync.log'
             sync = Measured([CODEGRAPH, 'sync', str(co.repo)], env=self.env_for(layer, extra), cwd=co.repo, log=log,
                             timeout=point if kind == 'time' else a.sync_timeout)
@@ -800,6 +813,7 @@ def main():
     job.add_argument('--arms', default='equality')
     job.add_argument('--sets', default='one,many,hour')
     job.add_argument('--control-set', default='one')
+    job.add_argument('--drop-set', default='many')
     job.add_argument('--crash-set', default='many')
     job.add_argument('--crash-slots', type=int, default=4)
     job.add_argument('--crash-seed', default='1')
