@@ -1,0 +1,1 @@
+pi-saved-goes-on|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_PI_STORAGE=sql|follows/native-saved-goes-on-on-the-relay|
