@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { renderInbound } from "@legion/envoy-client/delivery"
+import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -1460,38 +1460,83 @@ test("a closed conversation ends its waits at once, and is closed once its runni
   await closing
 })
 
-test("a Stop does not name a message whose next sending may still run on the native path, and tells its person of this one", async () => {
+test.each([
+  {
+    native: "may still run its next sending",
+    ends: async (next: DispatchDelivery) => [{ delivery: next, end: "not-known" as const }],
+    isTold: true,
+  },
+  {
+    native: "does not know whether this sending ran",
+    ends: async (next: DispatchDelivery) => [
+      { delivery: { ...next, attempt: 1 }, end: "not-known" as const },
+    ],
+    isTold: false,
+  },
+  {
+    native: "closes before it answers",
+    ends: () => Promise.reject(new Error("the session's mail is closed")),
+    isTold: true,
+  },
+])(
+  "a Stop names no message where the native path $native, and tells its person of this sending: $isTold",
+  async ({ ends, isTold }) => {
+    const f = await fixture()
+    const preparing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const told: (string | undefined)[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: { notification: async () => undefined },
+      router: () => ({
+        async prepareRecorded() {
+          preparing.resolve()
+          await release.promise
+          return undefined
+        },
+        observe: () => undefined,
+        idle: async () => undefined,
+      }),
+      reply: async (_, { error }) => {
+        told.push(error)
+      },
+      stderr: () => undefined,
+    })
+    const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
+    if (question === undefined) throw new Error("the next sending is no person's message")
+    const first = delivery.enqueue(attemptOfPost(1), openDelivery)
+    await preparing.promise
+    const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
+    release.resolve()
+    expect(await delivery.savedWithdrawals(withdrawn, ends(question))).toEqual([])
+    expect(await first).toBe(true)
+    await settled()
+    expect(told).toEqual(isTold ? [STOP_WITHDREW] : [])
+  },
+)
+
+test("a message that the native path took back at a Stop is told in the name of its own session, also where the program went on to another one", async () => {
   const f = await fixture()
-  const preparing = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const told: (string | undefined)[] = []
+  const told: string[] = []
+  const identity = new SessionIdentity(sessionId, "/tmp")
   const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
+    identity,
     runtime: () => f.runtime,
     notifier: { notification: async () => undefined },
-    router: () => ({
-      async prepareRecorded() {
-        preparing.resolve()
-        await release.promise
-        return undefined
-      },
-      observe: () => undefined,
-      idle: async () => undefined,
-    }),
-    reply: async (_, { error }) => {
-      told.push(error)
+    router: () => undefined,
+    reply: async (_, __, recipient) => {
+      told.push(recipient)
     },
     stderr: () => undefined,
   })
-  const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
-  if (question === undefined) throw new Error("the next sending is no person's message")
-  const first = delivery.enqueue(attemptOfPost(1), openDelivery)
-  await preparing.promise
-  const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
-  release.resolve()
-  const onNative = Promise.resolve([{ delivery: question, end: "not-known" as const }])
-  expect(await delivery.savedWithdrawals(withdrawn, onNative)).toEqual([])
-  expect(await first).toBe(true)
+  const question = renderInbound(attemptOfPost(1).raw, sessionId, subject).delivery
+  if (question === undefined) throw new Error("the message is no person's")
+  identity.set("44444444-4444-4444-8444-444444444444")
+  await delivery.savedWithdrawals(
+    undefined,
+    Promise.resolve([{ delivery: question, end: "not-run" as const }]),
+  )
   await until("the person to hear", () => told.length > 0)
-  expect(told).toEqual([STOP_WITHDREW])
+  expect(told).toEqual([sessionId])
 })
