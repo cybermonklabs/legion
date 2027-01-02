@@ -544,7 +544,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
   The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.
   The agent is told once: with Envoy's reason where the answer names the topic, and as changed elsewhere where nothing in the answer does.
-  The library leaves the list out of an answer that changes nothing in the saved one, so the saved list counts then.
+  The library leaves the list out of an answer that changes nothing in the last one that it gave, so the host keeps that one (`listOfLibrary`) and ends the topic only where the saved list lacks it too, since another process can have saved an older or a newer one.
   Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
 
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).

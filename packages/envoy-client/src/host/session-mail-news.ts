@@ -309,6 +309,7 @@ function listWithout(
 export function stepOfNews(
   view: RecordView,
   heard: SessionNews,
+  ofLibrary: Pick<NativeList, "topics"> | undefined,
   writer: NewsWriter
 ): {
   readonly step: NativeStep | undefined;
@@ -320,14 +321,14 @@ export function stepOfNews(
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
   const isFollowed = normalized(saved?.topics ?? []);
-  const newestList = heard.list ?? native.list;
-  const listedNow = newestList && normalized(newestList.topics);
+  const listsNow = heard.list === undefined ? [ofLibrary, native.list] : [heard.list];
+  const mayBeListed = listsNow.map((list) => list && normalized(list.topics));
   const isAskOver = (topic: string): boolean => {
     const ask = savedBefore.unansweredAsk.get(topic);
     return (
       ask !== undefined &&
       heard.answered.includes(ask) &&
-      listedNow?.has(normalizeSubscriptionTopic(topic)) === false
+      mayBeListed.every((topics) => topics?.has(normalizeSubscriptionTopic(topic)) === false)
     );
   };
   const isAskedAgain = (topic: string): boolean =>

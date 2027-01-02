@@ -22,7 +22,7 @@ import type { DispatchClientOptions } from "../dispatch-http";
 import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
-import type { TopicChange } from "../native/session-news";
+import { afterSave, type TopicChange } from "../native/session-news";
 import {
   type AnswerDebt,
   type AnswerKind,
@@ -1648,6 +1648,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const listGivenBack = (current: RecordView): readonly string[] =>
     current.native.list?.topics ?? savedFollows(current).state?.topics ?? [];
   let slept: readonly string[] = [];
+  let listOfLibrary: SessionMailOptions["savedList"];
   const sessionGapText = (
     gap: SessionMailPageGap,
     losses: readonly Loss[],
@@ -2086,7 +2087,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         const saveOnce = async (): Promise<readonly TopicChange[] | undefined> => {
           const current = await view();
           if (saved.listWasAsked === true) slept = listGivenBack(current);
-          const { step, open, made } = stepOfNews(current, saved, {
+          const { step, open, made } = stepOfNews(current, saved, listOfLibrary, {
             newId,
             wordsOfGap: (gap) =>
               sessionGapText(
@@ -2111,6 +2112,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         };
         let asks = await saveOnce();
         while (asks === undefined) asks = await saveOnce();
+        listOfLibrary = afterSave(listOfLibrary, saved);
         showOwed();
         for (const { id } of saved.changes ?? []) atLibrary.add(id);
         handOnce(asks);
@@ -2197,6 +2199,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     ...(handledBefore === undefined ? {} : { handledBefore }),
     isNew,
   };
+  listOfLibrary = options.savedList;
   showOwed();
   for (const saved of owed.filter(isAnswerOwed))
     if (saved.debt.delivery !== undefined) payAgain(saved, saved.debt.delivery);
