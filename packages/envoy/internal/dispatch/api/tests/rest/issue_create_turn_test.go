@@ -156,9 +156,10 @@ func TestANewIssueWaitsForItsProjectWithoutTheLockOfItsOwnKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	create := process.send(t, turnCreate("TEST", "The new issue", nil))
-	if place := process.awaitPlaces(t, "the create to wait for the board", create); place.AtLock != 1 {
-		t.Fatalf("the create does not wait for the board: %s", place)
-	}
+	testwait.Until(t, "the create to wait for the board", func() (turnCount, bool) {
+		place := process.count(t, []*turnCall{create})
+		return place, place.AtLock == 1
+	})
 	var next int
 	if err := store.LockOwnerAndRead(ctx, older, store.ProjectOwner("TEST"), `select next_number from projects where key = $1`, []any{"TEST"}, &next); err != nil {
 		t.Fatal(err)

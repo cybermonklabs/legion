@@ -147,7 +147,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
 	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
-		"issues/{key}/events", "artifacts/{id}/events":
+		"issues/{key}/events", "artifacts/{id}/events", "artifacts/{id}", "artifacts/{id}/versions":
 		return scopedReadGroupCommentsAndEvents, true
 	default:
 		return "", false

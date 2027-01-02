@@ -1740,13 +1740,15 @@ The shared listener hub always uses `dispatch-listener <process id>`, and the HN
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
-Four kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+Five kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
 
 - the write-out of a keyword index: `dispatch-search-index-write-out`
 
 - a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
+
+- the HNSW freeze's session during each `VACUUM`: `dispatch-index-build`, so that a migration run cancels it
 
 - a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
@@ -1801,7 +1803,8 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken`, `gave_way` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`gave_way` is a `VACUUM` that another session cancelled, as a migration run does where it waits for the heap's lock: the next pass takes the heap again if it is still due.
 `lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
 It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
@@ -1826,7 +1829,7 @@ It begins with the partition that PostgreSQL's catalog (`pg_class.relpages`) hol
 The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
 The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
 A partition that another session holds locked waits for a later pass.
-Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
+Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken`, `gave_way` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
@@ -1855,7 +1858,8 @@ order by 1, 2;
 The migration creates the table, its index and the function, and locks no existing table.
 The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
-A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
+A vacuum to prevent wraparound, a manual `VACUUM`, the HNSW freeze's among them, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot.
+A migration run ends the server's own vacuums and index builds, and one behind another such holder for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
 An attempt that fails at any statement rolls back whole, leaving none of its own changes, and two attempts that race converge through that transaction, the second finding the first's triggers under the lock; the sweep's lease runs one process's attempt at a time anyway.
 The coverage start is the database's `clock_timestamp()` read once the lock is held, so every write of a transaction that starts at or after it waits for the triggers and is counted; a missing or disagreeing comment on any of the three makes the install incomplete, and the next attempt records one new start on all three.
@@ -1878,8 +1882,8 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-The last of them, step 5, runs `legion-envoy-v90.0.0`.
-Any other database that neither that release nor a later one has migrated yet, or on which a query of step 5 still shows work, takes only that step 5.
+Step 5 of them runs `legion-envoy-v91.0.0`.
+Any other database that `legion-envoy-v91.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes those steps without steps 3 and 4.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -1956,10 +1960,10 @@ If a lock holder outlasts the attempts of any other migration, the run fails and
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 **To upgrade an existing database** that a release before `legion-envoy-v79.6.0` created, take these steps in order.
-A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 1 to 4.
+A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 5.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 6.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2050,7 +2054,11 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v90.0.0` until the database owes no index build, which is once this query answers no row:
+5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+
+   This version stores rows that a server of an earlier release cannot read, so no such server may run beside this version or after it.
+   A server of that release whose roles include `worker` does all three.
+   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2060,14 +2068,9 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   and until it has copied how far the delivery of each older event is, which is once this query answers true:
+   Where a later release before this one already runs on every server, keep it, and go on once the three queries answer so.
 
-   ```sql
-   select seeded from event_delivery_rollout;
-   ```
-
-   A server of that release whose roles include `worker` does both.
-   Then upgrade to this version, or start the auto-deployer's service again, which does it for you.
+6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
 This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
 Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
@@ -2228,7 +2231,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
 
 7. Start Dispatch from the release that you start next.
-   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step, once the query on the work of `legion-envoy-v79.6.0` answers `0`.
+   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step.
    Otherwise start that service now.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
@@ -2552,17 +2555,14 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor: this version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send.
-A build before `legion-envoy-v80.1.0` reads and writes tables and columns that this version removes
-([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
-A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
+
+- This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table.
+
 From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
-A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
-Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
-Where you must, stop every process of this version first.
-Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
-Start the earlier build once they have succeeded.
+Each build from the rollback floor on reads the event log without that notification.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -2663,9 +2663,9 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
-`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
-do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so a query key they do
+not declare is not refused, except `as_of` (`400 AS_OF_NOT_SERVED`), and their `PUT` and `DELETE`
+take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
