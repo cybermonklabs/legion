@@ -1,0 +1,1 @@
+{"name": "the deploys", "routes": ["GET /api/v2/deploys", "POST /api/v2/deploys"], "tables": ["deploys"]}

@@ -1,0 +1,8 @@
+//packages/envoy/internal/dispatch/api/tests/projects:contracts_test
+//packages/envoy/internal/dispatch/api/tests/projects:no_database_test
+//packages/envoy/internal/dispatch/api/tests/projects:norace_test
+//packages/envoy/internal/dispatch/api/tests/projects:projects_test_shard_1
+//packages/envoy/internal/dispatch/app/humadoc:humadoc_test
+//packages/envoy/internal/dispatch/app:app_test
+//packages/envoy/internal/dispatch/platform/routing:routing_test
+//packages/envoy:go_vet_linux

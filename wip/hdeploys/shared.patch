@@ -1,0 +1,145 @@
+diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
+index 3871deed2fc..144e8c55a1b 100644
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -422,6 +422,7 @@ func (s *server) background() Background {
+ 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
+ 		},
+ 		Mux:     s.mux,
++		Server:  s.Server,
+ 		Chain:   s.operationChain,
+ 		Request: s.requestValue,
+ 		WarmCommentLists: func() {
+@@ -530,8 +531,10 @@ type Background struct {
+ 	// readers (warmCommentLists). The process calls it once, as it starts serving.
+ 	WarmCommentLists func()
+ 	Mux              RouteMux
+-	Chain            func(facts routing.OperationFacts) func(http.Handler) http.Handler
+-	Request          func(r *http.Request) *routing.Request
++	// Server is the server itself, for the operations whose handlers are still in a package under api.
++	Server  *core.Server
++	Chain   func(facts routing.OperationFacts) func(http.Handler) http.Handler
++	Request func(r *http.Request) *routing.Request
+ 	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
+ 	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+ 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
+diff --git a/packages/envoy/internal/dispatch/app/humadoc/humadoc.go b/packages/envoy/internal/dispatch/app/humadoc/humadoc.go
+index 6a6c1b9b683..d204784cc69 100644
+--- a/packages/envoy/internal/dispatch/app/humadoc/humadoc.go
++++ b/packages/envoy/internal/dispatch/app/humadoc/humadoc.go
+@@ -393,5 +393,22 @@ func jsonMap(value any) (map[string]any, error) {
+ 	}
+ 	var read map[string]any
+ 	err = json.Unmarshal(encoded, &read)
++	nullFirst(read)
+ 	return read, err
+ }
++
++func nullFirst(stated any) {
++	switch stated := stated.(type) {
++	case map[string]any:
++		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
++			slices.Reverse(types)
++		}
++		for _, member := range stated {
++			nullFirst(member)
++		}
++	case []any:
++		for _, item := range stated {
++			nullFirst(item)
++		}
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/app/modules_test.go b/packages/envoy/internal/dispatch/app/modules_test.go
+index 532790ec6d6..f1650a0509b 100644
+--- a/packages/envoy/internal/dispatch/app/modules_test.go
++++ b/packages/envoy/internal/dispatch/app/modules_test.go
+@@ -65,7 +65,7 @@ func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
+ 			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
+ 		}
+ 		route.Route.MountCases()
+-		return app.Build([]app.Module{scratch(route)}, everyRouteDeps).Faults
++		return app.BuildSets([]app.Module{scratch(route)}, nil, everyRouteDeps).Faults
+ 	}
+ 	if faults := compose(served.Route.RouteRow); len(faults) > 0 {
+ 		t.Errorf("a route whose entry states all is refused: %q", faults)
+diff --git a/packages/envoy/internal/dispatch/app/openapi_test.go b/packages/envoy/internal/dispatch/app/openapi_test.go
+index 8f64ccf489e..53d7e3de391 100644
+--- a/packages/envoy/internal/dispatch/app/openapi_test.go
++++ b/packages/envoy/internal/dispatch/app/openapi_test.go
+@@ -5,6 +5,8 @@ package app_test
+ import (
+ 	"bytes"
+ 	"encoding/json"
++	"errors"
++	"reflect"
+ 	"slices"
+ 	"strings"
+ 	"testing"
+@@ -46,7 +48,7 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
+ // scratch module added: they hold each composed route once and beside them only the RUM forward, which
+ // package routes mounts itself (api.InternalMount), a test hook in the
+ // hooks' own document alone and none in that of /api/internal, and every path and schema of package
+-// api's rows keeps its bytes but for a schema that both parts name.
++// api's rows stays as it was but for a schema that both parts name.
+ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
+ 	t.Parallel()
+ 	rows, err := api.RenderOpenAPI()
+@@ -162,8 +164,8 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
+ 		}
+ 		for name, schema := range before.Components.Schemas {
+ 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
+-			if !shared && !bytes.Equal(after.Components.Schemas[name], schema) {
+-				t.Errorf("the schema %s of the rows changed in the joined document", name)
++			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
++				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
+ 			}
+ 			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+ 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
+@@ -172,6 +174,15 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
+ 	}
+ }
+ 
++func sameJSON(t *testing.T, a, b json.RawMessage) bool {
++	t.Helper()
++	var left, right any
++	if err := errors.Join(json.Unmarshal(a, &left), json.Unmarshal(b, &right)); err != nil {
++		t.Fatal(err)
++	}
++	return reflect.DeepEqual(left, right)
++}
++
+ // TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation holds each document's bytes, whose
+ // escapes an encoding of it again would change.
+ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
+@@ -180,7 +191,10 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	files, err := app.RenderOpenAPI()
++	withRowsAlone := slices.DeleteFunc(app.Modules(), func(module app.Module) bool {
++		return len(module.Build(everyRouteDeps).Operations) > 0
++	})
++	files, err := app.BuildSets(withRowsAlone, nil, everyRouteDeps).RenderOpenAPI()
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/app/scratch_rig_test.go b/packages/envoy/internal/dispatch/app/scratch_rig_test.go
+index 79ed4bbdb46..181efaba061 100644
+--- a/packages/envoy/internal/dispatch/app/scratch_rig_test.go
++++ b/packages/envoy/internal/dispatch/app/scratch_rig_test.go
+@@ -180,7 +180,12 @@ func (transport signedIn) RoundTrip(request *http.Request) (*http.Response, erro
+ 
+ func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
+ 	t.Helper()
+-	server := httptest.NewServer(forms.operations)
++	return calledAs(t, "alice", forms.operations)
++}
++
++func calledAs(t *testing.T, person string, served http.Handler) (*http.Client, string) {
++	t.Helper()
++	server := httptest.NewServer(served)
+ 	testcleanup.Add(t, server.Close)
+-	return &http.Client{Transport: signedIn{"alice"}}, server.URL
++	return &http.Client{Transport: signedIn{person}}, server.URL
+ }

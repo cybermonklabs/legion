@@ -1,0 +1,1 @@
+{"name": "the acts of a priority", "routes": ["GET /api/v2/priorities/{id}/acts"], "tables": ["priority_tuples"]}

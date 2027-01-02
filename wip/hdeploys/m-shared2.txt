@@ -1,0 +1,8 @@
+test(dispatch): the walk over the gates and the published document admit a route on Huma (INFRA-10462)
+
+Two parts of the priorities on Huma that each other conversion needs, unchanged: the walk over the
+authorization gates watches an operation at its mounted route, and the document names null first in the
+type of a field that can be null. Package locksteps names package app in its BUILD file, since it imports it.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

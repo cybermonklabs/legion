@@ -1,0 +1,14 @@
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/delivery:live_on_time_test
+//packages/envoy/internal/dispatch/api/tests/delivery:no_database_test
+//packages/envoy/internal/dispatch/app:app_test
+//packages/envoy/internal/dispatch/platform/routing:routing_test
+//packages/envoy/cmd/dispatch:openapi_check
+//packages/envoy/cmd/dispatch:openapi_hooks_check
+//:gazelle_test
+//packages/contracts:bun_test
+//packages/envoy:go_vet_linux
+//packages/envoy/checks/dead-code:unused_test
+//packages/envoy/checks/dead-code:deadcode_test

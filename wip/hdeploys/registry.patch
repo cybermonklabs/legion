@@ -1,0 +1,137 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/finish_fields_test.go b/packages/envoy/internal/dispatch/platform/routing/finish_fields_test.go
+index c80cddb555f..46ab0c472a0 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/finish_fields_test.go
++++ b/packages/envoy/internal/dispatch/platform/routing/finish_fields_test.go
+@@ -37,6 +37,14 @@ func (nullEpoch) Schema(huma.Registry) *huma.Schema {
+ 	return &huma.Schema{Type: huma.TypeInteger, Format: "epoch"}
+ }
+ 
++type statedTree json.RawMessage
++
++func (statedTree) JSONSchemaBytes() ([]byte, error) {
++	return []byte(`{"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}`), nil
++}
++
++func (statedTree) InlineJSONSchema() {}
++
+ type nullForms struct {
+ 	Plain     *nullOwner     `json:"plain"`
+ 	Noted     *nullOwner     `json:"noted" doc:"who holds it"`
+@@ -63,14 +71,18 @@ type nullForms struct {
+ 	Unnamed   *nullOwner
+ 	Guest     string `json:"guest"`
+ 	guest     *nullOwner
+-	Lists     []*nullOwner `json:"lists"`
+-	Tags      []string     `json:"tags,omitempty"`
+-	Ranks     []int        `json:"ranks,omitzero"`
+-	Owners    *[]string    `json:"owners"`
+-	Blank     *string      `json:"blank,omitzero"`
+-	Cleared   *string      `json:"cleared,omitempty" nullable:"true"`
+-	Emptied   []string     `json:"emptied,omitempty" nullable:"true"`
+-	Handed    *nullOwner   `json:"handed,omitempty" ornull:"true"`
++	Lists     []*nullOwner           `json:"lists"`
++	Tags      []string               `json:"tags,omitempty"`
++	Ranks     []int                  `json:"ranks,omitzero"`
++	Owners    *[]string              `json:"owners"`
++	Blank     *string                `json:"blank,omitzero"`
++	Cleared   *string                `json:"cleared,omitempty" nullable:"true"`
++	Emptied   []string               `json:"emptied,omitempty" nullable:"true"`
++	Handed    *nullOwner             `json:"handed,omitempty" ornull:"true"`
++	Tree      statedTree             `json:"tree,omitempty"`
++	Trees     []statedTree           `json:"trees,omitempty"`
++	Grown     map[string]*statedTree `json:"grown,omitempty"`
++	Told      *nullOwner             `json:"told" description:"who was told"`
+ 	*NullHead
+ }
+ 
+@@ -78,7 +90,8 @@ type nullForms struct {
+ // a map and a list can be null where encoding/json writes them empty, the tag nullable:"false"
+ // says that the server never does, and nullable:"true" that it does though the field is left out
+ // when it is empty, as ornull:"true" says of a pointer to an object. A pointer to a number has no format but the one that its tag gives. An embedded
+-// pointer has no member of its own, and neither has a field that is not exported.
++// pointer has no member of its own, and neither has a field that is not exported. A type that states
++// its schema in place keeps it, also in a list and in a map, and the tag description gives a text as doc does.
+ func TestThePassReadsTheGoField(t *testing.T) {
+ 	t.Parallel()
+ 	for _, version := range []int{1, 2} {
+@@ -118,6 +131,10 @@ func TestThePassReadsTheGoField(t *testing.T) {
+ 			"cleared": {"type": ["string", "null"]},
+ 			"emptied": {"type": ["array", "null"], "items": {"type": "string"}},
+ 			"handed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
++			"tree": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"},
++			"trees": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
++			"grown": {"type": "object", "additionalProperties": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
++			"told": {"description": "who was told", "anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
+ 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
+ 		}`)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 017edc2fdce..2dc0740aa28 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -3,6 +3,7 @@ package routing
+ import (
+ 	"cmp"
+ 	"encoding"
++	"encoding/json"
+ 	"fmt"
+ 	"maps"
+ 	"reflect"
+@@ -151,6 +152,9 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
+ //     option v1, and takes no null where the field is required.
+ //   - Bytes have the format base64, or the one of their format tag, where Huma states a
+ //     contentEncoding.
++//   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
++//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
++//   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
+ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
+ 	requests := typeSet(sets.Requests)
+ 	components := r.Map()
+@@ -242,6 +246,12 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
+ 		if member == nil {
+ 			continue
+ 		}
++		member = statedInPlace(member, field.Type)
++		if text := field.Tag.Get("description"); text != "" && field.Tag.Get("doc") == "" {
++			described := *member
++			described.Description = text
++			member = &described
++		}
+ 		if _, given := field.Tag.Lookup("format"); !given && pointsToNumber(field.Type) {
+ 			plain := *member
+ 			plain.Format = ""
+@@ -288,6 +298,34 @@ func listClosedSets(r huma.Registry) {
+ 	}
+ }
+ 
++func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
++	for t.Kind() == reflect.Pointer {
++		t = t.Elem()
++	}
++	stated, ok := reflect.Zero(t).Interface().(interface {
++		JSONSchemaBytes() ([]byte, error)
++		InlineJSONSchema()
++	})
++	if !ok {
++		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
++		case t.Kind() == reflect.Map && mapped:
++			member.AdditionalProperties = statedInPlace(values, t.Elem())
++		case (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && member.Items != nil:
++			member.Items = statedInPlace(member.Items, t.Elem())
++		}
++		return member
++	}
++	schema := &huma.Schema{}
++	encoded, err := stated.JSONSchemaBytes()
++	if err == nil {
++		err = json.Unmarshal(encoded, schema)
++	}
++	if err != nil {
++		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
++	}
++	return schema
++}
++
+ func listedSet(field reflect.StructField, version int) (values []string, listed bool) {
+ 	tag, tagged := field.Tag.Lookup("closedset")
+ 	name, option, _ := strings.Cut(tag, ",")

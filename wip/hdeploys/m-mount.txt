@@ -1,0 +1,7 @@
+test(dispatch): the tests mount the modules with the server (INFRA-10462)
+
+Tests that registered package api's server alone now mount the composed one, as the command does,
+so a route that a module serves is there for them too.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

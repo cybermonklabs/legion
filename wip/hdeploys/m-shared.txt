@@ -1,0 +1,7 @@
+feat(dispatch): hand a Huma module the running server
+
+A module whose handlers run on the API's server takes it from api.Background, and the tests of the
+composition and of the document admit a module that serves operations.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

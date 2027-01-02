@@ -1,0 +1,3 @@
+//packages/envoy/internal/dispatch/app:app_test
+//packages/envoy/internal/dispatch/api/tests/projects:projects_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/projects:contracts_test

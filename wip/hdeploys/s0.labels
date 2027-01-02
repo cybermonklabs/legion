@@ -1,0 +1,6 @@
+//:gazelle_test
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/projects:projects_test_shard_1
+//packages/envoy/internal/dispatch/routes:routes_test

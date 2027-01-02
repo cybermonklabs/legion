@@ -1,0 +1,282 @@
+===== deploys requests 88 differences 340 groups 49
+3 GET /api/v2/deploys (None, None) [(32, 'cookie', None), (177, 'the person alice', None)]
+       ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 GET /api/v2/deploys (None, None) [(33, 'cookie', None)]
+       ('body /code', '"INVALID_UTF8"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+3 GET /api/v2/deploys (None, None) [(36, 'cookie', None), (197, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"limit is given with no value"')
+       ('body /error', '"limit must be one integer from 1 to 200', '"limit is given with no value"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+3 GET /api/v2/deploys (None, None) [(38, 'cookie', None), (198, 'the person alice', None)]
+       ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+       ('body /detail', '"offset must be one integer of 0 or more', '"offset is given with no value"')
+       ('body /error', '"offset must be one integer of 0 or more', '"offset is given with no value"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 GET /api/v2/deploys (None, None) [(51, 'cookie', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /detail', '"session is given 2 times; it names one ', '"session is given 2 times; it takes one ')
+       ('body /error', '"session is given 2 times; it names one ', '"session is given 2 times; it takes one ')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+3 GET /api/v2/deploys (None, None) [(52, 'cookie', None), (207, 'the person alice', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(73, 'none', 1)]
+       ('table delivery_rank_order_wakes', '(absent)', 'inserted')
+       ('table delivery_rank_order_wakes', 'inserted', '(absent)')
+1 POST /api/v2/deploys (None, None) [(105, 'cookie', None)]
+       ('header Vary', '6 values: Accept-Encoding, Dispatch-Tree', '5 values: Accept-Encoding, Dispatch-Tree')
+       ('table request_keys', '(absent)', 'deleted')
+       ('table request_keys', '(absent)', 'inserted')
+1 POST /api/v2/deploys (None, None) [(106, 'cookie', None)]
+       ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(107, 'cookie', None)]
+       ('body /code', '"INVALID_UTF8"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(109, 'cookie', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /detail', '"session is given 2 times; it names one ', '"session is given 2 times; it takes one ')
+       ('body /error', '"session is given 2 times; it names one ', '"session is given 2 times; it takes one ')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+       ('header Vary', '6 values: Accept-Encoding, Dispatch-Tree', '5 values: Accept-Encoding, Dispatch-Tree')
+       ('table request_keys', '(absent)', 'deleted')
+1 POST /api/v2/deploys (None, None) [(111, 'cookie', None)]
+       ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+       ('body /detail', '"repo must be owner/repo"', '"body: expected required property repo t')
+       ('body /error', '"repo must be owner/repo"', '"body: expected required property repo t')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+       ('header Idempotency-Key', '5baf30ba-dd66-456f-8213-5989f55b321b', '(absent)')
+       ('table request_keys', '(absent)', 'deleted')
+1 POST /api/v2/deploys (None, None) [(112, 'cookie', None)]
+       ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+       ('body /detail', '"program must be 1 to 64 lowercase lette', '"body: expected required property progra')
+       ('body /error', '"program must be 1 to 64 lowercase lette', '"body: expected required property progra')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+       ('header Idempotency-Key', '5d8d4403-855b-4582-b0ac-d9d4e03e9405', '(absent)')
+       ('table request_keys', '(absent)', 'deleted')
+1 POST /api/v2/deploys (None, None) [(113, 'cookie', None)]
+       ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+       ('body /detail', '"program must be 1 to 64 lowercase lette', '"body: expected required property commit')
+       ('body /error', '"program must be 1 to 64 lowercase lette', '"body: expected required property commit')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+       ('header Idempotency-Key', '9b64c3eb-0f8d-4fd5-bc73-8a7d6f399c7b', '(absent)')
+       ('table request_keys', '(absent)', 'deleted')
+1 POST /api/v2/deploys (None, None) [(114, 'cookie', None)]
+       ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+       ('body /detail', '"origin_repository_id must be a positive', '"body.apply_receipt: expected required p')
+       ('body /error', '"origin_repository_id must be a positive', '"body.apply_receipt: expected required p')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+       ('header Idempotency-Key', 'cd08b6a7-c121-45d9-b9e4-64cef996bcdb', '(absent)')
+       ('table request_keys', '(absent)', 'deleted')
+3 POST /api/v2/deploys (None, None) [(123, 'cookie', None), (127, 'cookie', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+       ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(125, 'session-elsewhere', None)]
+       ('body /code', '"QUERY_KEY_UNKNOWN"', '"PROJECT_SCOPE_DEPLOYMENT"')
+       ('body /declared', '["session"]', '(absent)')
+       ('body /detail', '"this route does not declare the query k', '"this request\'s credential names project')
+       ('body /error', '"this route does not declare the query k', '"this request\'s credential names project')
+       ('body /key', '"zz_undeclared"', '(absent)')
+       ('body /status', '400', '403')
+1 POST /api/v2/deploys (None, None) [(139, 'cookie', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: parsing time \\" \\" a', '"body.deployed_at: parsing time \\" \\" as')
+       ('body /error', '"invalid JSON body: parsing time \\" \\" a', '"body.deployed_at: parsing time \\" \\" as')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(140, 'cookie', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: parsing time \\"zz no', '"body.deployed_at: parsing time \\"zz non')
+       ('body /error', '"invalid JSON body: parsing time \\"zz no', '"body.deployed_at: parsing time \\"zz non')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(148, 'cookie', None)]
+       ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+       ('body /detail', '"origin_repository_id must be a positive', '"body.apply_receipt: expected required p')
+       ('body /error', '"origin_repository_id must be a positive', '"body.apply_receipt: expected required p')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+       ('header Idempotency-Key', 'ff3b1275-6fbf-41c1-b395-5e002e50dd23', '(absent)')
+       ('table request_keys', '(absent)', 'deleted')
+2 GET /api/v2/deploys (None, None) [(179, 'the person alice', None), (312, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"limit is given 2 times; it takes one va')
+       ('body /error', '"limit must be one integer from 1 to 200', '"limit is given 2 times; it takes one va')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/deploys (None, None) [(180, 'the person alice', None), (313, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"query.limit: invalid integer"')
+       ('body /error', '"limit must be one integer from 1 to 200', '"query.limit: invalid integer"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/deploys (None, None) [(181, 'the person alice', None), (314, 'the person alice', None)]
+       ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+       ('body /detail', '"offset must be one integer of 0 or more', '"query.offset: expected number \\u003e= 0')
+       ('body /error', '"offset must be one integer of 0 or more', '"query.offset: expected number \\u003e= 0')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/deploys (None, None) [(183, 'the person alice', None), (316, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003e= 1"')
+       ('body /error', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003e= 1"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/deploys (None, None) [(185, 'the person alice', None), (318, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003c= 20')
+       ('body /error', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003c= 20')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 POST /api/v2/deploys (None, None) [(211, 'the person alice', None), (344, 'the person alice', None)]
+       ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+       ('body /detail', '"url holds a NUL character (U+0000) at c', '"body: url holds a NUL character or a by')
+       ('body /error', '"url holds a NUL character (U+0000) at c', '"body: url holds a NUL character or a by')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 POST /api/v2/deploys (None, None) [(212, 'the person alice', None), (345, 'the person alice', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 1"')
+       ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 1"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(213, 'the person alice', None)]
+       ('body /code', '(absent)', '"INVALID_INPUT"')
+       ('body /commit', '"222222222222222222222222222222222222222', '(absent)')
+       ('body /deployed_at', '"2027-01-02T12:08:58.522934Z"', '(absent)')
+       ('body /detail', '(absent)', '"body.commit: duplicate object member na')
+       ('body /error', '(absent)', '"body.commit: duplicate object member na')
+       ('body /id', '2', '(absent)')
+2 POST /api/v2/deploys (None, None) [(214, 'the person alice', None), (347, 'the person alice', None)]
+       ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+       ('body /detail', '"program must be 1 to 64 lowercase lette', '"body.commit: expected string"')
+       ('body /error', '"program must be 1 to 64 lowercase lette', '"body.commit: expected string"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 POST /api/v2/deploys (None, None) [(216, '', 1), (349, '', 1)]
+       ('body /id', '3', '2')
+2 POST /api/v2/deploys (None, None) [(219, 'the person alice', None), (352, 'the person alice', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: generation takes a w', '"body.generation: expected integer"')
+       ('body /error', '"invalid JSON body: generation takes a w', '"body.generation: expected integer"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 POST /api/v2/deploys (None, None) [(220, 'the person alice', None), (353, 'the person alice', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: the value takes an o', '"body: expected object"')
+       ('body /error', '"invalid JSON body: the value takes an o', '"body: expected object"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 POST /api/v2/deploys (None, None) [(221, 'the person alice', None)]
+       ('body /code', '(absent)', '"INVALID_INPUT"')
+       ('body /commit', '"222222222222222222222222222222222222222', '(absent)')
+       ('body /deployed_at', '"2027-01-02T12:08:58.608969Z"', '(absent)')
+       ('body /detail', '(absent)', '"body: expected required property repo t')
+       ('body /error', '(absent)', '"body: expected required property repo t')
+       ('body /id', '4', '(absent)')
+2 POST /api/v2/deploys (None, None) [(222, '', 1), (355, '', 1)]
+       ('body /id', '5', '3')
+2 POST /api/v2/deploys (None, None) [(223, 'the person alice', None), (356, 'the person alice', None)]
+       ('body /id', '6', '4')
+2 POST /api/v2/deploys (None, None) [(224, 'the person alice', None), (357, 'the person alice', None)]
+       ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+       ('body /detail', '"repo must be owner/repo"', '"body: expected object"')
+       ('body /error', '"repo must be owner/repo"', '"body: expected object"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 POST /api/v2/deploys (None, None) [(226, 'the person alice', None), (359, 'the person alice', None)]
+       ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+       ('body /detail', '"run_id must be a positive decimal numbe', '"body.apply_receipt: expected required p')
+       ('body /error', '"run_id must be a positive decimal numbe', '"body.apply_receipt: expected required p')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+4 POST /api/v2/deploys (None, None) [(228, '', 1), (229, 'the person alice', None)]
+       ('body /id', '7', '5')
+2 POST /api/v2/deploys (None, None) [(231, 'the person alice', None), (364, 'the person alice', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"invalid JSON body: parsing time \\"yeste', '"body.deployed_at: parsing time \\"yester')
+       ('body /error', '"invalid JSON body: parsing time \\"yeste', '"body.deployed_at: parsing time \\"yester')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 POST /api/v2/deploys (None, None) [(236, '', 1), (369, '', 1)]
+       ('body /id', '8', '6')
+2 POST /api/v2/deploys (None, None) [(238, 'the person alice', None), (371, 'the person alice', None)]
+       ('body /id', '9', '7')
+2 POST /api/v2/deploys (None, None) [(239, 'the person alice', None), (372, 'the person alice', None)]
+       ('body /id', '10', '8')
+2 POST /api/v2/deploys (None, None) [(240, 'the person alice', None), (373, 'the person alice', None)]
+       ('body /id', '11', '9')
+2 POST /api/v2/deploys (None, None) [(241, 'the person alice', None), (374, 'the person alice', None)]
+       ('body /id', '12', '10')
+2 POST /api/v2/deploys (None, None) [(242, 'the person alice', None), (375, 'the person alice', None)]
+       ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+       ('body /detail', '"request body must contain one JSON valu', '"body: invalid character \'x\' after top-l')
+       ('body /error', '"request body must contain one JSON valu', '"body: invalid character \'x\' after top-l')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+4 POST /api/v2/deploys (None, None) [(243, '', 1), (244, 'the person alice', None)]
+       ('body /id', '13', '11')
+2 POST /api/v2/deploys (None, None) [(247, 'the person alice', None), (380, 'the person alice', None)]
+       ('body /id', '14', '12')
+1 POST /api/v2/deploys (None, None) [(346, 'the person alice', None)]
+       ('body /code', '(absent)', '"INVALID_INPUT"')
+       ('body /commit', '"222222222222222222222222222222222222222', '(absent)')
+       ('body /deployed_at', '"2027-01-02T12:08:58.544058Z"', '(absent)')
+       ('body /detail', '(absent)', '"body.commit: duplicate object member na')
+       ('body /error', '(absent)', '"body.commit: duplicate object member na')
+       ('body /id', '2', '(absent)')
+1 POST /api/v2/deploys (None, None) [(354, 'the person alice', None)]
+       ('body /code', '(absent)', '"INVALID_INPUT"')
+       ('body /commit', '"222222222222222222222222222222222222222', '(absent)')
+       ('body /deployed_at', '"2027-01-02T12:08:58.635265Z"', '(absent)')
+       ('body /detail', '(absent)', '"body: expected required property repo t')
+       ('body /error', '(absent)', '"body: expected required property repo t')
+       ('body /id', '4', '(absent)')
+===== acts requests 27 differences 100 groups 13
+1 GET /api/v2/priorities/{id}/acts (None, None) [(32, 'cookie', None)]
+       ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 GET /api/v2/priorities/{id}/acts (None, None) [(33, 'cookie', None)]
+       ('body /code', '"INVALID_UTF8"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+3 GET /api/v2/priorities/{id}/acts (None, None) [(36, 'cookie', None), (94, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"limit is given with no value"')
+       ('body /error', '"limit must be one integer from 1 to 200', '"limit is given with no value"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 GET /api/v2/priorities/{id}/acts (None, None) [(38, 'cookie', None)]
+       ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+       ('body /detail', '"offset must be one integer of 0 or more', '"offset is given with no value"')
+       ('body /error', '"offset must be one integer of 0 or more', '"offset is given with no value"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+3 GET /api/v2/priorities/{id}/acts (None, None) [(41, 'cookie', None), (97, 'the person alice', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /detail', '"sort takes one of at, each ascending, o', '"sort is given with no value"')
+       ('body /error', '"sort takes one of at, each ascending, o', '"sort is given with no value"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+1 GET /api/v2/priorities/{id}/acts (None, None) [(42, 'cookie', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /detail', '"session is given 2 times; it names one ', '"session is given 2 times; it takes one ')
+       ('body /error', '"session is given 2 times; it names one ', '"session is given 2 times; it takes one ')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+3 GET /api/v2/priorities/{id}/acts (None, None) [(43, 'cookie', None), (70, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"limit is given 2 times; it takes one va')
+       ('body /error', '"limit must be one integer from 1 to 200', '"limit is given 2 times; it takes one va')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+4 GET /api/v2/priorities/{id}/acts (None, None) [(73, 'the person alice', None), (114, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"query.limit: invalid integer"')
+       ('body /error', '"limit must be one integer from 1 to 200', '"query.limit: invalid integer"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/priorities/{id}/acts (None, None) [(76, 'the person alice', None), (172, 'the person alice', None)]
+       ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+       ('body /detail', '"offset must be one integer of 0 or more', '"query.offset: expected number \\u003e= 0')
+       ('body /error', '"offset must be one integer of 0 or more', '"query.offset: expected number \\u003e= 0')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/priorities/{id}/acts (None, None) [(79, 'the person alice', None), (175, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003e= 1"')
+       ('body /error', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003e= 1"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/priorities/{id}/acts (None, None) [(85, 'the person alice', None), (181, 'the person alice', None)]
+       ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+       ('body /detail', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003c= 20')
+       ('body /error', '"limit must be one integer from 1 to 200', '"query.limit: expected number \\u003c= 20')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/priorities/{id}/acts (None, None) [(103, 'the person alice', None), (199, 'the person alice', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /detail', '"sort takes one of at, each ascending, o', '"query.sort: expected value to be one of')
+       ('body /error', '"sort takes one of at, each ascending, o', '"query.sort: expected value to be one of')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')
+2 GET /api/v2/priorities/{id}/acts (None, None) [(127, 'the person alice', None), (223, 'the person alice', None)]
+       ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+       ('body /type', '"https://cybermonklabs.github.io/legion/', '"https://cybermonklabs.github.io/legion/')

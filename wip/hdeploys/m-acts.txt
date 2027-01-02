@@ -1,0 +1,7 @@
+feat(dispatch): serve the acts of a priority from one declaration on Huma (INFRA-10462)
+
+GET /api/v2/priorities/{id}/acts is an operation of packages/envoy/dispatchops/priorities, with one input
+and one answer. It answers at its served address through the decoder of today.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

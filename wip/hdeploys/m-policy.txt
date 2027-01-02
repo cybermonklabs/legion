@@ -1,0 +1,7 @@
+feat(dispatch): serve the deploys from one declaration on Huma (INFRA-10462)
+
+GET /api/v2/deploys and POST /api/v2/deploys are two operations of packages/envoy/dispatchops/deploys,
+each with one input and one answer. They answer at their served addresses through the decoder of today.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/apitest/locksteps/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/locksteps/BUILD.bazel
+index fd50324d45..6e9ab045c7 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/locksteps/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/apitest/locksteps/BUILD.bazel
+@@ -26,6 +26,7 @@ go_library(
+         "//packages/envoy/internal/dispatch/api/core/conversationkit",
+         "//packages/envoy/internal/dispatch/api/going",
+         "//packages/envoy/internal/dispatch/api/issues",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/docs",
+         "//packages/envoy/internal/dispatch/graphstore",
+         "//packages/envoy/internal/dispatch/model",
+vet hooks 0

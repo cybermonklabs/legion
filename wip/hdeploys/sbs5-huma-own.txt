@@ -1,0 +1,352 @@
+10145 GET /api/v2/deploys cookie None
+      ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+10146 GET /api/v2/deploys cookie None
+      ('body /code', '"INVALID_UTF8"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_utf8"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+10149 GET /api/v2/deploys cookie None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"limit is given with no value"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"limit is given with no value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+10151 GET /api/v2/deploys cookie None
+      ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+      ('body /detail', '"offset must be one integer of 0 or more"', '"offset is given with no value"')
+      ('body /error', '"offset must be one integer of 0 or more"', '"offset is given with no value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_offset"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+10164 GET /api/v2/deploys cookie None
+      ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+      ('body /detail', '"session is given 2 times; it names one session"', '"session is given 2 times; it takes one value"')
+      ('body /error', '"session is given 2 times; it names one session"', '"session is given 2 times; it takes one value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_query"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+10165 GET /api/v2/deploys cookie None
+      ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_query"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+10181 GET /api/v2/deploys deploys-only None
+      ('body /detail', '"this request\'s credential is a deploys token, which may call only the routes Dispatch\'s deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/', '"this request\'s credential is a deploys token, which may call only the routes Dispatch\'s deploys list names (GET /api/v1/whoami, GET /api/
+      ('body /error', '"this request\'s credential is a deploys token, which may call only the routes Dispatch\'s deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/', '"this request\'s credential is a deploys token, which may call only the routes Dispatch\'s deploys list names (GET /api/v1/whoami, GET /api/v
+38407 POST /api/v2/deploys cookie None
+      ('table request_keys', '(absent)', 'inserted')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Vary', '6 values: Accept-Encoding, Dispatch-Trees, Authorization, Cookie, X-Dispatch-User, X-Goog-IAP-JWT-Assertion', '5 values: Accept-Encoding, Dispatch-Trees, Authorization, Cookie, X-Dispatch-User, X-Goog-IAP-JWT-Assertion')
+38408 POST /api/v2/deploys cookie None
+      ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38409 POST /api/v2/deploys cookie None
+      ('body /code', '"INVALID_UTF8"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_utf8"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38411 POST /api/v2/deploys cookie None
+      ('table request_keys', '(absent)', 'inserted')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Vary', '6 values: Accept-Encoding, Dispatch-Trees, Authorization, Cookie, X-Dispatch-User, X-Goog-IAP-JWT-Assertion', '5 values: Accept-Encoding, Dispatch-Trees, Authorization, Cookie, X-Dispatch-User, X-Goog-IAP-JWT-Assertion')
+      ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+--
+38413 POST /api/v2/deploys cookie None
+      ('table request_keys', 'updated', '(absent)')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Idempotency-Key', '7ccf62a2-45fb-43ec-8c8e-b80a51b47647', '(absent)')
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+--
+38414 POST /api/v2/deploys cookie None
+      ('table request_keys', 'updated', '(absent)')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Idempotency-Key', '36e17960-31e4-416b-bf90-c2c665adf445', '(absent)')
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+--
+38415 POST /api/v2/deploys cookie None
+      ('table request_keys', 'updated', '(absent)')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Idempotency-Key', '9a20a82b-2c44-4e9f-a98e-7b4dff500f27', '(absent)')
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+--
+38416 POST /api/v2/deploys cookie None
+      ('table request_keys', 'updated', '(absent)')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Idempotency-Key', 'e2943584-66f2-462e-8c26-dc1008d5f4d2', '(absent)')
+      ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+--
+38425 POST /api/v2/deploys cookie None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+      ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38427 POST /api/v2/deploys session-elsewhere None
+      ('status', '400', '403')
+      ('body /code', '"QUERY_KEY_UNKNOWN"', '"PROJECT_SCOPE_DEPLOYMENT"')
+      ('body /declared', '["session"]', '(absent)')
+      ('body /detail', '"this route does not declare the query key \\"zz_undeclared\\"; it declares session"', '"this request\'s credential names project OTHER, and POST /api/v2/deploys belongs to the deployment rather than to a project"')
+--
+38429 POST /api/v2/deploys cookie None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+      ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38433 POST /api/v2/deploys outsider None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+      ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 2"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38441 POST /api/v2/deploys cookie None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: parsing time \\" \\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\" \\" as \\"2006\\""', '"body.deployed_at: parsing time \\" \\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\" \\" as \\"2006\\""')
+      ('body /error', '"invalid JSON body: parsing time \\" \\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\" \\" as \\"2006\\""', '"body.deployed_at: parsing time \\" \\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\" \\" as \\"2006\\""')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38442 POST /api/v2/deploys cookie None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: parsing time \\"zz none\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"zz none\\" as \\"2006\\""', '"body.deployed_at: parsing time \\"zz none\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"zz none\\" as \\"2006\\""')
+      ('body /error', '"invalid JSON body: parsing time \\"zz none\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"zz none\\" as \\"2006\\""', '"body.deployed_at: parsing time \\"zz none\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"zz none\\" as \\"2006\\""')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+38450 POST /api/v2/deploys cookie None
+      ('table request_keys', 'updated', '(absent)')
+      ('table request_keys', '(absent)', 'deleted')
+      ('header Idempotency-Key', 'cc560d88-4e19-4c0e-b613-bcef3db14275', '(absent)')
+      ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+--
+43310 POST /api/v2/deploys the person alice None
+      ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+      ('body /detail', '"url holds a NUL character (U+0000) at character 2, which Dispatch cannot store"', '"body: url holds a NUL character or a byte that is not UTF-8, which Dispatch cannot store"')
+      ('body /error', '"url holds a NUL character (U+0000) at character 2, which Dispatch cannot store"', '"body: url holds a NUL character or a byte that is not UTF-8, which Dispatch cannot store"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43311 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 1"')
+      ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 1"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43312 POST /api/v2/deploys the person alice None
+      ('table deploys', 'inserted', '(absent)')
+      ('status', '201', '400')
+      ('header Content-Type', 'application/json', 'application/problem+json')
+      ('body /code', '(absent)', '"INVALID_INPUT"')
+--
+43313 POST /api/v2/deploys the person alice None
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+      ('body /detail', '"program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"', '"body.commit: expected string"')
+      ('body /error', '"program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"', '"body.commit: expected string"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploy_input"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43315 POST /api/v2/deploys  None
+      ('body /id', '27', '26')
+43318 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: generation takes a whole number, not a string"', '"body.generation: expected integer"')
+      ('body /error', '"invalid JSON body: generation takes a whole number, not a string"', '"body.generation: expected integer"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43319 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: the value takes an object, not a list"', '"body: expected object"')
+      ('body /error', '"invalid JSON body: the value takes an object, not a list"', '"body: expected object"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43320 POST /api/v2/deploys the person alice None
+      ('table deploys', 'inserted', '(absent)')
+      ('status', '201', '400')
+      ('header Content-Type', 'application/json', 'application/problem+json')
+      ('body /code', '(absent)', '"INVALID_INPUT"')
+--
+43321 POST /api/v2/deploys  None
+      ('body /id', '29', '27')
+43322 POST /api/v2/deploys the person alice None
+      ('body /id', '30', '28')
+43323 POST /api/v2/deploys the person alice None
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+      ('body /detail', '"repo must be owner/repo"', '"body: expected object"')
+      ('body /error', '"repo must be owner/repo"', '"body: expected object"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploy_input"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43325 POST /api/v2/deploys the person alice None
+      ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+      ('body /detail', '"run_id must be a positive decimal number of at most nineteen digits"', '"body.apply_receipt: expected required property archive_digest to be present"')
+      ('body /error', '"run_id must be a positive decimal number of at most nineteen digits"', '"body.apply_receipt: expected required property archive_digest to be present"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploy_receipt_invalid"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43327 POST /api/v2/deploys  None
+      ('body /id', '31', '29')
+43328 POST /api/v2/deploys the person alice None
+      ('body /id', '31', '29')
+43330 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""', '"body.deployed_at: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""')
+      ('body /error', '"invalid JSON body: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""', '"body.deployed_at: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43335 POST /api/v2/deploys  None
+      ('body /id', '32', '30')
+43337 POST /api/v2/deploys the person alice None
+      ('body /id', '33', '31')
+43338 POST /api/v2/deploys the person alice None
+      ('body /id', '34', '32')
+43339 POST /api/v2/deploys the person alice None
+      ('body /id', '35', '33')
+43340 POST /api/v2/deploys the person alice None
+      ('body /id', '36', '34')
+43341 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"request body must contain one JSON value"', '"body: invalid character \'x\' after top-level value after offset 94"')
+      ('body /error', '"request body must contain one JSON value"', '"body: invalid character \'x\' after top-level value after offset 94"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+43342 POST /api/v2/deploys  None
+      ('body /id', '37', '35')
+43343 POST /api/v2/deploys the person alice None
+      ('body /id', '37', '35')
+43346 POST /api/v2/deploys the person alice None
+      ('body /id', '38', '36')
+67291 GET /api/v2/deploys the person alice None
+      ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67293 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"limit is given 2 times; it takes one value"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"limit is given 2 times; it takes one value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67294 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"query.limit: invalid integer"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"query.limit: invalid integer"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67295 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+      ('body /detail', '"offset must be one integer of 0 or more"', '"query.offset: expected number \\u003e= 0"')
+      ('body /error', '"offset must be one integer of 0 or more"', '"query.offset: expected number \\u003e= 0"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_offset"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67297 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003e= 1"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003e= 1"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67299 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003c= 200"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003c= 200"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67311 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"limit is given with no value"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"limit is given with no value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67312 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+      ('body /detail', '"offset must be one integer of 0 or more"', '"offset is given with no value"')
+      ('body /error', '"offset must be one integer of 0 or more"', '"offset is given with no value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_offset"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+67321 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_query"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95269 POST /api/v2/deploys the person alice None
+      ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+      ('body /detail', '"url holds a NUL character (U+0000) at character 2, which Dispatch cannot store"', '"body: url holds a NUL character or a byte that is not UTF-8, which Dispatch cannot store"')
+      ('body /error', '"url holds a NUL character (U+0000) at character 2, which Dispatch cannot store"', '"body: url holds a NUL character or a byte that is not UTF-8, which Dispatch cannot store"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95270 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 1"')
+      ('body /error', '"invalid JSON body: unexpected EOF"', '"body: unexpected EOF after offset 1"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95271 POST /api/v2/deploys the person alice None
+      ('table deploys', 'inserted', '(absent)')
+      ('status', '201', '400')
+      ('header Content-Type', 'application/json', 'application/problem+json')
+      ('body /code', '(absent)', '"INVALID_INPUT"')
+--
+95272 POST /api/v2/deploys the person alice None
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+      ('body /detail', '"program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"', '"body.commit: expected string"')
+      ('body /error', '"program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"', '"body.commit: expected string"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploy_input"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95274 POST /api/v2/deploys  None
+      ('body /id', '12', '11')
+95277 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: generation takes a whole number, not a string"', '"body.generation: expected integer"')
+      ('body /error', '"invalid JSON body: generation takes a whole number, not a string"', '"body.generation: expected integer"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95278 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: the value takes an object, not a list"', '"body: expected object"')
+      ('body /error', '"invalid JSON body: the value takes an object, not a list"', '"body: expected object"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95279 POST /api/v2/deploys the person alice None
+      ('table deploys', 'inserted', '(absent)')
+      ('status', '201', '400')
+      ('header Content-Type', 'application/json', 'application/problem+json')
+      ('body /code', '(absent)', '"INVALID_INPUT"')
+--
+95280 POST /api/v2/deploys  None
+      ('body /id', '14', '12')
+95281 POST /api/v2/deploys the person alice None
+      ('body /id', '15', '13')
+95282 POST /api/v2/deploys the person alice None
+      ('body /code', '"DEPLOY_INPUT"', '"INVALID_INPUT"')
+      ('body /detail', '"repo must be owner/repo"', '"body: expected object"')
+      ('body /error', '"repo must be owner/repo"', '"body: expected object"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploy_input"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95284 POST /api/v2/deploys the person alice None
+      ('body /code', '"DEPLOY_RECEIPT_INVALID"', '"INVALID_INPUT"')
+      ('body /detail', '"run_id must be a positive decimal number of at most nineteen digits"', '"body.apply_receipt: expected required property archive_digest to be present"')
+      ('body /error', '"run_id must be a positive decimal number of at most nineteen digits"', '"body.apply_receipt: expected required property archive_digest to be present"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploy_receipt_invalid"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95286 POST /api/v2/deploys  None
+      ('body /id', '16', '14')
+95287 POST /api/v2/deploys the person alice None
+      ('body /id', '16', '14')
+95289 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"invalid JSON body: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""', '"body.deployed_at: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""')
+      ('body /error', '"invalid JSON body: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""', '"body.deployed_at: parsing time \\"yesterday\\" as \\"2006-01-02T15:04:05Z07:00\\": cannot parse \\"yesterday\\" as \\"2006\\""')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95294 POST /api/v2/deploys  None
+      ('body /id', '17', '15')
+95296 POST /api/v2/deploys the person alice None
+      ('body /id', '18', '16')
+95297 POST /api/v2/deploys the person alice None
+      ('body /id', '19', '17')
+95298 POST /api/v2/deploys the person alice None
+      ('body /id', '20', '18')
+95299 POST /api/v2/deploys the person alice None
+      ('body /id', '21', '19')
+95300 POST /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_JSON"', '"INVALID_INPUT"')
+      ('body /detail', '"request body must contain one JSON value"', '"body: invalid character \'x\' after top-level value after offset 94"')
+      ('body /error', '"request body must contain one JSON value"', '"body: invalid character \'x\' after top-level value after offset 94"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+95301 POST /api/v2/deploys  None
+      ('body /id', '22', '20')
+95302 POST /api/v2/deploys the person alice None
+      ('body /id', '22', '20')
+95305 POST /api/v2/deploys the person alice None
+      ('body /id', '23', '21')
+102869 GET /api/v2/deploys the person alice None
+      ('body /code', '"NUL_CHARACTER"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102871 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"limit is given 2 times; it takes one value"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"limit is given 2 times; it takes one value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102872 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"query.limit: invalid integer"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"query.limit: invalid integer"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102873 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+      ('body /detail', '"offset must be one integer of 0 or more"', '"query.offset: expected number \\u003e= 0"')
+      ('body /error', '"offset must be one integer of 0 or more"', '"query.offset: expected number \\u003e= 0"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_offset"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102875 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003e= 1"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003e= 1"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102877 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003c= 200"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"query.limit: expected number \\u003c= 200"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102889 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_LIMIT"', '"INVALID_INPUT"')
+      ('body /detail', '"limit must be one integer from 1 to 200"', '"limit is given with no value"')
+      ('body /error', '"limit must be one integer from 1 to 200"', '"limit is given with no value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_limit"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102890 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_OFFSET"', '"INVALID_INPUT"')
+      ('body /detail', '"offset must be one integer of 0 or more"', '"offset is given with no value"')
+      ('body /error', '"offset must be one integer of 0 or more"', '"offset is given with no value"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_offset"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')
+102899 GET /api/v2/deploys the person alice None
+      ('body /code', '"INVALID_QUERY"', '"INVALID_INPUT"')
+      ('body /type', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_query"', '"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input"')

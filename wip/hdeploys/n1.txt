@@ -1,0 +1,15 @@
+#### n1d
+exit 0
+EV only --route GET /api/v2/deploys --route POST /api/v2/deploys
+EV served exit 1
+EV served dispatch-side-by-side: 2 differences; with no --plan, no request of production's mix was sent; /work/tmp/sbs/out-served/report.md
+EV huma exit 1
+EV huma dispatch-side-by-side: 340 differences; with no --plan, no request of production's mix was sent; /work/tmp/sbs/out-huma/report.md
+20270102T115831Z-4d6d3838acc0-5c14
+#### n1a
+exit 0
+EV only --route GET /api/v2/priorities/{id}/acts
+EV served exit 0
+EV huma exit 1
+EV huma dispatch-side-by-side: 100 differences; with no --plan, no request of production's mix was sent; /work/tmp/sbs/out-huma/report.md
+20270102T115843Z-e7b9e79fa776-7f2b

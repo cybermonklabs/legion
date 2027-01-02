@@ -1,0 +1,303 @@
+diff --git a/packages/envoy/internal/dispatch/api/tests/access/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/access/BUILD.bazel
+index 855e4d57ea..05af52475c 100644
+--- a/packages/envoy/internal/dispatch/api/tests/access/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/access/BUILD.bazel
+@@ -68,6 +68,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asof",
+         "//packages/envoy/internal/dispatch/auth",
+diff --git a/packages/envoy/internal/dispatch/api/tests/artifacts/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/artifacts/BUILD.bazel
+index aaf4ea10d6..b0ea85fe11 100644
+--- a/packages/envoy/internal/dispatch/api/tests/artifacts/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/artifacts/BUILD.bazel
+@@ -59,6 +59,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/routes",
+diff --git a/packages/envoy/internal/dispatch/api/tests/asks/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/asks/BUILD.bazel
+index 2487fa31f3..45589bfdc2 100644
+--- a/packages/envoy/internal/dispatch/api/tests/asks/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/asks/BUILD.bazel
+@@ -57,6 +57,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+         "//packages/envoy/internal/dispatch/api/legion",
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/askstest",
+diff --git a/packages/envoy/internal/dispatch/api/tests/closes/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/closes/BUILD.bazel
+index a592aed45d..e7993766d2 100644
+--- a/packages/envoy/internal/dispatch/api/tests/closes/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/closes/BUILD.bazel
+@@ -52,6 +52,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/delivery",
+         "//packages/envoy/internal/dispatch/displaymodel",
+diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
+index 765b83caa3..1ae5f86f74 100644
+--- a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
+@@ -62,6 +62,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/graph/graphkit",
+         "//packages/envoy/internal/dispatch/api/inbox",
+         "//packages/envoy/internal/dispatch/api/issues",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks/routes",
+         "//packages/envoy/internal/dispatch/asof",
+diff --git a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
+index 0b61be6499..7a5e125413 100644
+--- a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
+@@ -61,6 +61,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asof",
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
+index 5c4fcd9b1a..cbccbe7c9b 100644
+--- a/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
+@@ -61,6 +61,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/routes",
+diff --git a/packages/envoy/internal/dispatch/api/tests/github/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/github/BUILD.bazel
+index cf99dc8fc3..efbab87f4a 100644
+--- a/packages/envoy/internal/dispatch/api/tests/github/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/github/BUILD.bazel
+@@ -43,6 +43,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/core",
+         "//packages/envoy/internal/dispatch/api/core/checkkit",
+         "//packages/envoy/internal/dispatch/api/github",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/duty",
+         "//packages/envoy/internal/dispatch/events",
+diff --git a/packages/envoy/internal/dispatch/api/tests/issues/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/issues/BUILD.bazel
+index 68e4986be6..60c935419b 100644
+--- a/packages/envoy/internal/dispatch/api/tests/issues/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/issues/BUILD.bazel
+@@ -73,6 +73,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/routes",
+diff --git a/packages/envoy/internal/dispatch/api/tests/issuestate/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/issuestate/BUILD.bazel
+index 0f533197a8..e5efeb3945 100644
+--- a/packages/envoy/internal/dispatch/api/tests/issuestate/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/issuestate/BUILD.bazel
+@@ -56,6 +56,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/platform",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks/routes",
+         "//packages/envoy/internal/dispatch/asof",
+diff --git a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
+index b1d587d5b2..82155df6b8 100644
+--- a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
+@@ -63,6 +63,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/rows",
+diff --git a/packages/envoy/internal/dispatch/api/tests/projects/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/projects/BUILD.bazel
+index 4a443a36cf..af37fe2d0b 100644
+--- a/packages/envoy/internal/dispatch/api/tests/projects/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/projects/BUILD.bazel
+@@ -58,6 +58,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+         "//packages/envoy/internal/dispatch/api/issues/lists",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks/routes",
+         "//packages/envoy/internal/dispatch/asks/rows",
+diff --git a/packages/envoy/internal/dispatch/api/tests/requests/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/requests/BUILD.bazel
+index c0060be244..fdf50013aa 100644
+--- a/packages/envoy/internal/dispatch/api/tests/requests/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/requests/BUILD.bazel
+@@ -74,6 +74,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/apptest/callerfixture",
+         "//packages/envoy/internal/dispatch/asks",
+diff --git a/packages/envoy/internal/dispatch/api/tests/rest/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/rest/BUILD.bazel
+index e9d70b663d..54c5073fe6 100644
+--- a/packages/envoy/internal/dispatch/api/tests/rest/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/rest/BUILD.bazel
+@@ -76,6 +76,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/rows",
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/search/BUILD.bazel
+index 5fef611c32..5870ac5f91 100644
+--- a/packages/envoy/internal/dispatch/api/tests/search/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/search/BUILD.bazel
+@@ -47,6 +47,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/search",
+         "//packages/envoy/internal/dispatch/api/search/searchkit",
+         "//packages/envoy/internal/dispatch/api/usecases",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asks/compare",
+diff --git a/packages/envoy/internal/dispatch/api/tests/workflow/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/workflow/BUILD.bazel
+index 51590921a4..364eba0e0a 100644
+--- a/packages/envoy/internal/dispatch/api/tests/workflow/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/workflow/BUILD.bazel
+@@ -54,6 +54,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/legion",
+         "//packages/envoy/internal/dispatch/api/platform",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/cievents",
+         "//packages/envoy/internal/dispatch/cievents/cieventstest",
+diff --git a/packages/envoy/internal/dispatch/api/tests/writes/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/writes/BUILD.bazel
+index aeadc1cdf8..488a070efc 100644
+--- a/packages/envoy/internal/dispatch/api/tests/writes/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/writes/BUILD.bazel
+@@ -73,6 +73,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/issues/results",
+         "//packages/envoy/internal/dispatch/api/usecases",
+         "//packages/envoy/internal/dispatch/apirefusal",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/apptest",
+         "//packages/envoy/internal/dispatch/asks/routes",
+         "//packages/envoy/internal/dispatch/asks/rows",
+diff --git a/packages/envoy/internal/dispatch/dashboard/BUILD.bazel b/packages/envoy/internal/dispatch/dashboard/BUILD.bazel
+index 1b61616556..972c8e1b80 100644
+--- a/packages/envoy/internal/dispatch/dashboard/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/dashboard/BUILD.bazel
+@@ -33,7 +33,7 @@ go_test(
+     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+     services = ["postgres_dispatch"],
+     deps = [
+-        "//packages/envoy/internal/dispatch/api",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/docs",
+         "//packages/envoy/internal/dispatch/events",
+diff --git a/packages/envoy/internal/dispatch/deliveryaudit/BUILD.bazel b/packages/envoy/internal/dispatch/deliveryaudit/BUILD.bazel
+index 981de2319c..9b8974ba48 100644
+--- a/packages/envoy/internal/dispatch/deliveryaudit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/deliveryaudit/BUILD.bazel
+@@ -34,6 +34,7 @@ go_test(
+         "//packages/envoy/envoybus/envoybustest",
+         "//packages/envoy/internal/contracts",
+         "//packages/envoy/internal/dispatch/api",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/asks/rows",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/docs",
+diff --git a/packages/envoy/internal/dispatch/deliveryrank/integration/BUILD.bazel b/packages/envoy/internal/dispatch/deliveryrank/integration/BUILD.bazel
+index bdd6b4ba42..2986f2f675 100644
+--- a/packages/envoy/internal/dispatch/deliveryrank/integration/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/deliveryrank/integration/BUILD.bazel
+@@ -11,6 +11,7 @@ go_test(
+     deps = [
+         "//packages/envoy/dispatchwire/issues",
+         "//packages/envoy/internal/dispatch/api",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/deliveryrank",
+         "//packages/envoy/internal/dispatch/docs",
+diff --git a/packages/envoy/internal/dispatch/inbox/integration/BUILD.bazel b/packages/envoy/internal/dispatch/inbox/integration/BUILD.bazel
+index fb89d5da4b..736b5e0fed 100644
+--- a/packages/envoy/internal/dispatch/inbox/integration/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/inbox/integration/BUILD.bazel
+@@ -16,6 +16,7 @@ go_test(
+     deps = [
+         "//packages/envoy/internal/dispatch/access",
+         "//packages/envoy/internal/dispatch/api",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/asof",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/docs",
+diff --git a/packages/envoy/internal/dispatch/outbox/BUILD.bazel b/packages/envoy/internal/dispatch/outbox/BUILD.bazel
+index f6ad00c5ba..d4cd7e6512 100644
+--- a/packages/envoy/internal/dispatch/outbox/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/outbox/BUILD.bazel
+@@ -540,6 +540,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/access",
+         "//packages/envoy/internal/dispatch/api",
+         "//packages/envoy/internal/dispatch/api/conversations",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/asks",
+         "//packages/envoy/internal/dispatch/asof",
+         "//packages/envoy/internal/dispatch/auth",
+diff --git a/packages/envoy/internal/dispatch/push/BUILD.bazel b/packages/envoy/internal/dispatch/push/BUILD.bazel
+index 02eb0c8811..1e8a008b8b 100644
+--- a/packages/envoy/internal/dispatch/push/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/push/BUILD.bazel
+@@ -46,8 +46,8 @@ go_test(
+     services = ["postgres_dispatch"],
+     deps = [
+         "//packages/envoy/clock/clocktest",
+-        "//packages/envoy/internal/dispatch/api",
+         "//packages/envoy/internal/dispatch/api/platform",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/docs",
+         "//packages/envoy/internal/dispatch/docs/docstest",
+diff --git a/packages/envoy/internal/dispatch/routes/BUILD.bazel b/packages/envoy/internal/dispatch/routes/BUILD.bazel
+index 03381d22fd..49b4f426aa 100644
+--- a/packages/envoy/internal/dispatch/routes/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/routes/BUILD.bazel
+@@ -169,6 +169,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/api/callerheadertest",
+         "//packages/envoy/internal/dispatch/api/core",
+         "//packages/envoy/internal/dispatch/api/core/requestkit",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/delivery/githubfacts",
+         "//packages/envoy/internal/dispatch/docs",
+diff --git a/packages/envoy/internal/dispatch/upkeep/BUILD.bazel b/packages/envoy/internal/dispatch/upkeep/BUILD.bazel
+index f803616f4e..68b2ffec88 100644
+--- a/packages/envoy/internal/dispatch/upkeep/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/upkeep/BUILD.bazel
+@@ -86,6 +86,7 @@ go_test(
+         "//packages/envoy/internal/contracts",
+         "//packages/envoy/internal/dispatch/api",
+         "//packages/envoy/internal/dispatch/api/apitest",
++        "//packages/envoy/internal/dispatch/app",
+         "//packages/envoy/internal/dispatch/architecture",
+         "//packages/envoy/internal/dispatch/auth",
+         "//packages/envoy/internal/dispatch/docs",

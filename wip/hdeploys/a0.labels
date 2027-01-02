@@ -1,0 +1,10 @@
+//:gazelle_test
+//packages/contracts:bun_test
+//packages/envoy/checks/dead-code:deadcode_test
+//packages/envoy/checks/dead-code:unused_test
+//packages/envoy/cmd/dispatch:openapi_check
+//packages/envoy/cmd/dispatch:openapi_hooks_check
+//packages/envoy/internal/dispatch/api/tests/issues:contracts_test
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/issues:no_database_test

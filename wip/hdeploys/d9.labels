@@ -1,0 +1,13 @@
+//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_6_test
+//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_4_test
+//packages/envoy/internal/dispatch/api/tests/routes:openapi_invocations_test
+//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_6_test
+//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_16_test
+//packages/envoy/internal/dispatch/api/tests/routes:held_refusals_4_test
+//packages/envoy/internal/dispatch/api/tests/routes:keyed_writes_10_test
+//packages/envoy/internal/dispatch/api/tests/routes:keyed_writes_20_test
+//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_4_test
+//packages/envoy/internal/dispatch/api/tests/sight:limited_walk_2_test
+//packages/envoy/internal/dispatch/api/tests/sight:limited_walk_12_test
+//packages/envoy/internal/dispatch/api/tests/rest:removal_request_test

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/app/modules_test.go b/packages/envoy/internal/dispatch/app/modules_test.go
+index 532790ec6d6..f1650a0509b 100644
+--- a/packages/envoy/internal/dispatch/app/modules_test.go
++++ b/packages/envoy/internal/dispatch/app/modules_test.go
+@@ -65,7 +65,7 @@ func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
+ 			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
+ 		}
+ 		route.Route.MountCases()
+-		return app.Build([]app.Module{scratch(route)}, everyRouteDeps).Faults
++		return app.BuildSets([]app.Module{scratch(route)}, nil, everyRouteDeps).Faults
+ 	}
+ 	if faults := compose(served.Route.RouteRow); len(faults) > 0 {
+ 		t.Errorf("a route whose entry states all is refused: %q", faults)
