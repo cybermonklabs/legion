@@ -83,6 +83,12 @@ _NEXT_CHANGE_DOORS = [
     "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
 ]
 
+# The test runs one scratch Dispatch and a daemon rig for each of its thirty cases, side by side, so it
+# has a part of its own.
+_NEW_WORK_CONTINUATION = [
+    "TestNewWorkOnMergedWorkContinuesItsIssue",
+]
+
 _HELD_SHUTDOWN = [
     "TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce",
     "TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall",
@@ -169,6 +175,7 @@ PART_TESTS = (
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
+    + _NEW_WORK_CONTINUATION
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _SESSION_PARK_STOP
@@ -443,6 +450,29 @@ def daemon_test_parts(daemon_test_env):
         services = ["postgres"],
         shared = True,
         tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_new_work_continuation_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NEW_WORK_CONTINUATION),
+        ],
+        deadline = 60,
+        images = [],
+        services = [
+            "nats_jetstream_pool",
+            "postgres_dispatch",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
         tools = ["jj"],
     )
 
