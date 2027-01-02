@@ -162,15 +162,12 @@ type releasePods struct {
 	acts           map[runtime.RecordedAct]runtime.ActState
 	actErr         error
 
-	mu            sync.Mutex
-	deleted       []string
-	removed       []string
-	released      []claim.Token
-	reads         []runtime.UnpushedRead
-	readClaims    []claim.Token
-	launcherReads []string
-	storeLists    int
-	lists         int
+	mu         sync.Mutex
+	deleted    []string
+	removed    []string
+	released   []claim.Token
+	storeLists int
+	lists      int
 }
 
 func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
@@ -204,6 +201,7 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 var (
 	_ runtime.PodWorkspaceReader = (*releasePods)(nil)
 	_ interface {
@@ -218,6 +216,8 @@ func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ []stri
 	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (p *releasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -241,6 +241,7 @@ func (p *releasePods) ProjectSandboxesFromAPI(context.Context) ([]runtime.Projec
 	return p.sandboxes, nil
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -249,6 +250,8 @@ func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead,
 	return runtime.UnpushedWork{}, errors.New("the test's pods read no workspace")
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (p *releasePods) DeleteProjectSandbox(_ context.Context, name string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

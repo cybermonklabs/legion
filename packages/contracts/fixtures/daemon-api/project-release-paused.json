@@ -1,6 +1,10 @@
 {
   "code": "PROJECT_PAUSED",
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   "error": "project release refused: the project is paused (pause 7, by the operator since 2026-11-15T09:00:00Z: the model provider is refusing every turn). A release does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again",
+=======
+  "error": "project release refused: the project is paused (pause 7, by the operator since 2026-11-15T09:00:00Z: the model provider is refusing every turn). For this request, nothing was recorded, stopped or deleted. Resume the project first (legion project resume) and run the release again",
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   "pause": {
     "id": 7,
     "since": "2026-11-15T09:00:00Z",

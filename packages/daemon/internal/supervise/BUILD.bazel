@@ -28,10 +28,10 @@ go_library(
         "plugin.go",
         "podstart.go",
         "providererror.go",
+        "ran_out.go",
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",
-        "release_task.go",
         "repoint.go",
         "role_entries.go",
         "role_epoch.go",
@@ -129,6 +129,7 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
+        "held_refresh_hold_end_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
         "judged_death_test.go",
@@ -220,7 +221,11 @@ go_test(
         "review_head_test.go",
         "role_entries_test.go",
         "role_epoch_test.go",
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
         "role_failures_test.go",
+=======
+        "root_restart_budget_test.go",
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",

@@ -29,15 +29,25 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
+		failure := noticeFailure(fact)
+		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
+			Failure: failure, Reason: deathReason(fact, failure != nil)}
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		ranOut := supervise.BudgetRanOut(fact.Reason)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue, true, ranOut, supervise.SessionConflicted(fact.Reason))
 		if err != nil {
 			return intake.Result{}, err
 		}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		died.Reason += rootRestartSentence(*issue, restart)
+=======
+		if restart == ownerRanOut {
+			return intake.Result{}, e.askRootRanOut(ctx, tx, *issue, fact)
+		}
+		died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
@@ -48,7 +58,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue, false, supervise.BudgetRanOut(fact.Reason), false)
 		switch {
 		case err != nil:
 			return intake.Result{}, err

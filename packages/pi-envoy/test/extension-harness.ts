@@ -504,9 +504,16 @@ export function targetedDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
   frame: {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     readonly attempt?: number;
     readonly bodyTruncated?: boolean;
     readonly messageID?: string;
+=======
+    readonly bodyTruncated?: boolean;
+    readonly direct?: boolean;
+    readonly body?: string;
+    readonly summary?: string;
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   } = {}
 ): string {
   return JSON.stringify({
@@ -517,23 +524,23 @@ export function targetedDispatchEnvelope(
     payload: JSON.stringify({
       event: {
         actor: { id: "alice", kind: "user" },
-        issue_key: "CORE-1",
+        issue_key: frame.direct === true ? null : "CORE-1",
         payload: {
           author: { id: "alice", kind: "user" },
-          body: `Delivery ${mode} ${dedupeKey}`,
+          body: frame.body ?? `Delivery ${mode} ${dedupeKey}`,
           ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
           created_at: "2026-09-12T00:00:00Z",
           deliveries: [],
           id: frame.messageID ?? "11111111-1111-4111-8111-111111111111",
           in_reply_to: null,
-          issue_key: "CORE-1",
+          issue_key: frame.direct === true ? null : "CORE-1",
           target: "session:ses_delivery",
         },
         type: "message.created",
       },
       delivery: { attempt: frame.attempt ?? 1, mode },
     }),
-    payload_summary: `Delivery ${mode} ${dedupeKey}`,
+    payload_summary: frame.summary ?? `Delivery ${mode} ${dedupeKey}`,
     source: "dispatch",
     source_event_id: "1",
     topic: "notifications.agent.ses_delivery",

@@ -767,7 +767,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
+test("the architect's retired escalation operations never contact the daemon", async () => {
   const accepted = { status: 200, body: {} };
   const { posted, daemon } = goldenDaemon({
     "/legion/v1/grants": "grant.json",
@@ -786,31 +786,14 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
   });
   const ctx = context();
 
-  const reason = "The worker reached its restart limit.";
-  await expect(
-    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
-  ).resolves.toMatchObject({ details: {} });
-  expect(posted).toEqual([
-    [
-      "/legion/v1/grants",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    [
-      "/legion/v1/escalations",
-      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
-    ],
-  ]);
-
-  const before = posted.length;
-  const retired = await tool.execute(
-    "",
+  for (const operation of [
+    { op: "escalate", reason: "The worker reached its restart limit." },
     { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
-    undefined,
-    undefined,
-    ctx
-  );
-  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
-  expect(retired.isError).toBe(true);
+  ]) {
+    const result = await tool.execute("", operation, undefined, undefined, ctx);
+    expect(result.isError).toBe(true);
+  }
+  expect(posted).toEqual([]);
 });
 
 test("architect legion refuses stop_task without contacting the daemon", async () => {
@@ -2929,6 +2912,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
   expect(declared).toContain("read_record");
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   for (const retired of [
     "set_status",
     "release_children",
@@ -2936,6 +2920,9 @@ test("an architect's operation set is the tree's operations and none of the agen
     "stop_task",
     "register_gate",
   ]) {
+=======
+  for (const retired of ["set_status", "release_children", "rerun_child", "escalate"]) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     expect(declared).not.toContain(retired);
   }
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
@@ -2953,7 +2940,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_plan",
       "take_task",
       "request_backward_move",
-      "escalate",
       "sign_off",
       "report_defect",
       "withdraw_defect",

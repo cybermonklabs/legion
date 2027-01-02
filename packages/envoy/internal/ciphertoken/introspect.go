@@ -85,6 +85,7 @@ func cutOf(answer Introspection) (time.Time, error) {
 
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		Session:         answer.Session,
 		Person:          answer.Person,
 		PersonPod:       answer.PersonPod,
@@ -108,6 +109,26 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
 	if authority, err := native.DecodeTokenAnswer(answer.Authority); err == nil {
 		caller.Authority = &authority
+=======
+		Session:       answer.Session,
+		Person:        answer.Person,
+		PersonPod:     answer.PersonPod,
+		AgentEnrolled: answer.AgentEnrolled,
+		Service:       answer.Service,
+		Projects:      slices.Clone(answer.Projects),
+		ProjectScope:  oauthwire.BaseProjectScope(answer.ProjectScope),
+		ReadOnly:      shape == shapeReadOnly,
+		ResultsOnly:   shape == shapeResults,
+		ApproveOnly:   shape == shapeApproveOnly,
+		DeploysOnly:   shape == shapeDeploys,
+		CI:            run,
+		Cut:           cut,
+		Held:          answer.Held,
+		StoredPath:    answer.StoredPath,
+		PathProblem:   answer.PathProblem,
+		PathInstall:   answer.PathInstall,
+		ListDiffers:   answer.ListDiffers,
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID

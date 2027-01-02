@@ -212,9 +212,15 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 		approved bool
 		clear    func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
 	}{
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		{name: "approved, then the tree's clear", approved: true, clear: clearTree},
 		{name: "approved, then the issue's clear", approved: true, clear: clearIssue},
 		{name: "not approved, then the tree's clear", clear: clearTree},
+=======
+		{name: "for the architect, approved, then the tree's clear", approved: true, clear: clearTree},
+		{name: "for the architect, approved, then the issue's clear", approved: true, clear: clearIssue},
+		{name: "for the architect, not approved, then the tree's clear", clear: clearTree},
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -238,9 +244,12 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
 				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
@@ -251,9 +260,14 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				}
 			}
 			request := soleNoticeRow(t, pool, "design-changes-requested")
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			if told := len(architectNotices(t, publisher)) + controllerPublished(publisher); told != 0 {
 				t.Fatalf("told %d notices before the clear, want the request's row %d waiting",
 					told, request.id)
+=======
+			if told := architectNotices(t, publisher); len(told) != 0 {
+				t.Fatalf("told %v before the clear, want the request's row %d waiting", told, request.id)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			}
 
 			clock = clock.Add(time.Minute)
@@ -266,12 +280,17 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				t.Fatalf("clear the generation: %v", err)
 			}
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			publisher.holds(legionController, "ses_controller")
 			publisher.setAbsent()
 			left := func() int {
 				return outboxRowsOfKind(t, pool, "LEGION-1", record.OutboxKindNotice) +
 					outboxRowsOfKind(t, pool, "LEGION-1", record.OutboxKindControllerNotice)
 			}
+=======
+			publisher.setAbsent()
+			left := func() int { return outboxRowsOfKind(t, pool, "LEGION-1", record.OutboxKindNotice) }
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			for run := 0; run < 5 && left() > 0; run++ {
 				clock = clock.Add(time.Hour)
 				if err := runner.RunOnce(ctx); err != nil {
@@ -279,15 +298,23 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				}
 			}
 			if rows := left(); rows != 0 {
-				t.Fatalf("%d notice and controller rows of LEGION-1 left, want every row finished; log %s",
-					rows, logged.String())
+				t.Fatalf("%d notice rows of LEGION-1 left, want every row finished; log %s", rows, logged.String())
 			}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			want := []record.NoticeKind{"design-changes-requested"}
 			if tc.approved {
 				want = []record.NoticeKind{"design-approved"}
 			}
 			if told := architectNotices(t, publisher); !reflect.DeepEqual(told, want) {
 				t.Fatalf("told %v, want %v; runner's log %s", told, want, logged.String())
+=======
+			want := record.NoticeKind("design-changes-requested")
+			if tc.approved {
+				want = "design-approved"
+			}
+			if told := architectNotices(t, publisher); !slices.Equal(told, []record.NoticeKind{want}) {
+				t.Fatalf("told %v, want %s; runner's log %s", told, want, logged.String())
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			}
 			finished := textLines(cleared.String(), `msg="workflow: a queued changes request `+
 				`finished unpublished at its generation's clear: the person's approval followed it"`)
@@ -297,9 +324,12 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				}
 				return
 			}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			kind := record.OutboxKindNotice
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			line := fmt.Sprintf("row=%d kind=%s issue=LEGION-1 root=LEGION-1 "+
-				"ref=dispatch://LEGION-1/spec version=3 approved=3", request.id, kind)
+				"ref=dispatch://LEGION-1/spec version=3 approved=3", request.id, record.OutboxKindNotice)
 			if len(finished) != 1 || !strings.Contains(finished[0], line) ||
 				!strings.Contains(finished[0], "level=INFO") {
 				t.Fatalf("the clear logged %q, want one Info line naming %s", finished, line)
@@ -349,9 +379,8 @@ func TestAKeptChangesRequestStandsOnceTheGateLeavesItsDocument(t *testing.T) {
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
-			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
 				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
@@ -363,7 +392,11 @@ func TestAKeptChangesRequestStandsOnceTheGateLeavesItsDocument(t *testing.T) {
 			}
 			kept := keptDecisions(t, pool, records, "LEGION-1")
 			if len(kept) != 1 || kept[0].Decision != record.DecisionDesignChangesRequested || kept[0].Artifact != "artifact-1" {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 				t.Fatalf("before the clear the tree keeps %#v; want the request kept, with the document reviewed", kept)
+=======
+				t.Fatalf("before the clear the tree keeps %#v, want the request including the document reviewed", kept)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			}
 
 			clock = clock.Add(time.Minute)
@@ -374,6 +407,7 @@ func TestAKeptChangesRequestStandsOnceTheGateLeavesItsDocument(t *testing.T) {
 				t.Fatalf("clear the generation: %v", err)
 			}
 			kept = keptDecisions(t, pool, records, "LEGION-1")
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			if len(kept) != 1 || kept[0].Decision != record.DecisionDesignChangesRequested {
 				t.Fatalf("after %s the tree keeps %#v; want the request to stand: the approval "+
 					"of artifact-2 answers no review of artifact-1", tc.name, kept)
@@ -397,11 +431,16 @@ func TestAKeptChangesRequestStandsOnceTheGateLeavesItsDocument(t *testing.T) {
 			}
 			if told := controllerPublished(publisher); told != 0 {
 				t.Fatalf("told the controller %d notices, want none; log %s", told, logged.String())
+=======
+			if len(kept) != 1 || kept[0].Decision != record.DecisionDesignChangesRequested || kept[0].Artifact != "artifact-1" {
+				t.Fatalf("after %s the tree keeps %#v, want the request to stand after approval of a different document", tc.name, kept)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			}
 		})
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 // controllerPublished counts the notices published on the controller's role topic.
 func controllerPublished(publisher *holderPublisher) int {
 	_, delivered := publisher.snapshot()
@@ -414,6 +453,8 @@ func controllerPublished(publisher *holderPublisher) int {
 	return told
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func textLines(logged, text string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {

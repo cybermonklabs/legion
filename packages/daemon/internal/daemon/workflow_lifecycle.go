@@ -51,8 +51,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		Project:  cfg.Project,
 		AckWait:  cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow},
-		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		PrepareRepository: w.prepareRepository,
+		WakeOutbox:        w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
 		Scoped:    cfg.ScopedNATSIntake,
 	}

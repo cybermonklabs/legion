@@ -86,6 +86,15 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if input.NotifyAssignee {
+		if !s.authorizeAssigneeMessage(w, r, input.Actor) {
+			return
+		}
+		if input.InReplyTo != nil || input.Target != nil || input.Delivery != nil {
+			core.WriteError(w, r, apicode.MessageInput, "notify_assignee requires a new message without a target or delivery")
+			return
+		}
+	}
 	if err := s.RefuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -106,9 +115,34 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760:packages/envoy/internal/dispatch/api/conversations/messages.go
 	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
 		ShapedMessage: NewShapedMessage(message, texttrees.Wanted(r)), People: people,
 	}, advice))
+=======
+	answer := core.WithAdvice(issueMessageResponse{
+		ShapedMessage: core.NewShapedMessage(message, core.WantsDisplayTrees(r)), People: people,
+		NotifyAssignee: input.NotifyAssignee,
+	}, advice)
+	if input.NotifyAssignee {
+		core.WritePrivateAssigneeReceipt(w, http.StatusCreated, answer)
+		return
+	}
+	core.WriteJSON(w, http.StatusCreated, answer)
+}
+
+func (s *server) authorizeAssigneeMessage(w http.ResponseWriter, r *http.Request, actor *model.Actor) bool {
+	writer, err := s.RequestWriter(r, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !writer.ProvesProjectDaemon(core.LegionProjectOf(r.PathValue("key"))) {
+		core.WriteError(w, r, apicode.MessageInput, "only the issue project's daemon can notify its assignee")
+		return false
+	}
+	return true
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb:packages/envoy/internal/dispatch/api/messages.go
 }
 
 func (s *Server) confirmSearchIntakeDestination(ctx context.Context, tx pgx.Tx, message model.Message) error {
@@ -255,6 +289,12 @@ func (s *Server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 	message, err := s.RecoveredMessage(r.Context(), who, point)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if point.NotifyAssignee {
+		s.WriteRefreshedPrivateAssigneeReceipt(w, r, http.StatusCreated, stored, issueMessageResponse{
+			ShapedMessage: core.NewShapedMessage(message, core.WantsDisplayTrees(r)), NotifyAssignee: true,
+		})
 		return
 	}
 	s.WriteRefreshed(w, r, http.StatusCreated, stored, message)

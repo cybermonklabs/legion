@@ -94,7 +94,11 @@ func originalTaskKey(source dispatch.WorkflowSnapshot, task string) string {
 }
 
 func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTaskCapabilityCheck {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	baseLaunch := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil)
+=======
+	launch := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	return func(ctx context.Context, issue string, task dispatch.WorkflowTask, repo ghrepo.Repository) error {
 		role := taskRuntimeRole(task.Role)
 		if !claim.IsRole(role) || !s.cfg.Deployment().Lists(task.Model) {

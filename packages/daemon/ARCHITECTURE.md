@@ -25,7 +25,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It saves an interrupted first rollout write outside the sessions directory before retrying.
   Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
   The parent role service and model provider read their credentials outside that shell sandbox.
-  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
+  Managed working-copy preparation and handoff snapshots start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends without completing its assignment.
   Only the applicable handoff completes it.
@@ -456,9 +456,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
+=======
+  A stopped root resumes when a person moves it to `todo`; answers and approvals remain in Dispatch for the architect to read after resumption.
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
@@ -693,7 +697,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A next change's implementer on the issue's branch can get `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command resets an existing branch only if its tip is the merged head or one of its ancestors.
-  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` in `internal/workspace/work.go` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).
+  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` and `leftBehind` in `internal/workspace/start_at_branch.go` count it.
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
   Checkers use their assigned checkout and the inputs named in the task brief.
@@ -916,6 +920,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A launch under `codex_issues` that waits at the limit adds one to the counter `legion_kept_volume_limit_refusals_total` once for each wait, not at each try.
 
 - No pod is released for idle time.
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running (`leave`, `beginLinger`, `internal/workflow/linger.go`).
   At verified close, a retro or an agent still running a previously taken Dispatch production task can keep its pod to finish and report.
@@ -923,6 +928,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+=======
+  How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
+  Workflow teardown and the cleanup of a rebuilt pod for a departed child use the issue's lifecycle and the pod's identity.
+  A retro, production check, or live role activity can keep the pod while its work is still due.
+  Durable work belongs in pushed commits or Dispatch.
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
@@ -1033,6 +1044,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
   A failed read fails each bundle as before, and no list is served past its five minutes, except to a relaunch of the project's controller in a launch chain, below.
@@ -1066,6 +1078,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).
   Moving an issue to Backlog in Dispatch stops its local team.
   An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro keeps.
+=======
+- The controller is the one persistent session.
+  Among agents, only its grant may name an agent to stop, retry, compact, or give a fresh session.
+  A round its `replace_pod` opens checks the target pod, project pause, and role activity before replacing it.
+  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.

@@ -194,19 +194,34 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	architect := claim.Token(token)
 	_, agent, _ := architect.Cut()
 	ours, _ := architect.Project()
-	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
+	if (!legacy && project != r.dispatchProject) || ours != r.project {
 		return reportedNotice{}, false, nil
 	}
 	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
 	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+	if kind != record.EventGivenUpNotice && agent != claim.Agent(claim.RoleArchitect) {
+		return reportedNotice{}, false, nil
+	}
+	if kind == record.ClosedCheckFailedNotice {
+		return r.closedChildException(ctx, exception, reportedNotice{issue: issue, key: exception.DedupeKey, architect: architect}, row, createdAt)
+	}
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
 		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
 	})
 	notice, isNotice := payload.(record.Notice)
 	if err != nil || !isNotice || kind != notice.Kind || notice.Resends < 0 {
 		return reportedNotice{}, false, nil
+	}
+	if kind == record.EventGivenUpNotice {
+		recipient, err := record.ClaimOrOwn(r.project, issue, notice.Role, notice.Claim)
+		if err != nil || recipient != architect {
+			return reportedNotice{}, false, nil
+		}
 	}
 	if !createdAt.IsZero() {
 		kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, exception.DedupeKey)

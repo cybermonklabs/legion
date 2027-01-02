@@ -1,4 +1,8 @@
 {
   "code": "PROJECT_RELEASING",
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z). Pause once the release has finished (legion project release reads it)"
+=======
+  "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z): nothing was paused. Pause once the release has finished (legion project release reads it)"
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }

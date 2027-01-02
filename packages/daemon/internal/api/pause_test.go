@@ -243,7 +243,11 @@ func TestPauseRoutes(t *testing.T) {
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	t.Run("the operator's routes record the operator", func(t *testing.T) {
+=======
+	t.Run("the operator's routes record the operator without waking the controller", func(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		h := newPauseHarness(t)
 		h.controllerSession()
 
@@ -255,12 +259,18 @@ func TestPauseRoutes(t *testing.T) {
 		h.clock.advance(5 * time.Minute)
 		var resumed ProjectResumeResponse
 		decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed)
-		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
-			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator", resumed.Pause, began.ID)
+		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator ||
+			resumed.Pause.EndedAt == nil || !resumed.Pause.EndedAt.Equal(pauseStartsAt.Add(5*time.Minute)) {
+			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator five minutes later", resumed.Pause, began.ID)
 		}
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		if notices := h.controllerNotices(); notices != 0 {
 			t.Fatalf("the operator's pause and resume queued %d controller notices, want none", notices)
+=======
+		if notices := h.pauseNotices(); len(notices) != 0 {
+			t.Fatalf("the operator's pause and resume queued %d notices, want none: %+v", len(notices), notices)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		}
 		h.wantActs(1, 1, "operator", "")
 
@@ -283,8 +293,13 @@ func TestPauseRoutes(t *testing.T) {
 		if resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
 			t.Fatalf("a resume through the operator's grant = %+v, want it the operator's", resumed.Pause)
 		}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		if notices := h.controllerNotices(); notices != 0 {
 			t.Fatalf("the pause and resume through the operator's grant queued %d controller notices, want none", notices)
+=======
+		if notices := h.pauseNotices(); len(notices) != 0 {
+			t.Fatalf("the pause and resume through the operator's grant queued %d notices, want none: %+v", len(notices), notices)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		}
 		h.wantActs(1, 1, "operator", "")
 	})

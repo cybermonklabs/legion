@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
 	r.wait(ctx, run, pod)
 	if ctx.Err() != nil {
@@ -125,6 +126,8 @@ func (r *projectReleaser) logHold(run *releaseRun, pod *releasePod, held release
 	r.log.Info(line, append([]any{"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339)}, held.attributes()...)...)
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (r *projectReleaser) background(ctx context.Context, claims []supervise.ClaimView) backgroundHold {
 	var hold backgroundHold
 	for _, view := range claims {
@@ -144,6 +147,36 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 	return hold
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
+	r.awaitQuiet(ctx, run, pod)
+	if ctx.Err() == nil {
+		r.stopAndDelete(ctx, run, pod)
+	}
+}
+
+func (r *projectReleaser) awaitQuiet(ctx context.Context, run *releaseRun, pod *releasePod) {
+	bound := r.boundTimer(run.bound)
+	defer bound.Stop()
+	reread := time.NewTicker(r.reread)
+	defer reread.Stop()
+	for {
+		claims := r.issueViews(pod.sandbox.Issue)
+		if !inTurn(claims) && !r.background(ctx, claims).holds() && !inTurn(r.issueViews(pod.sandbox.Issue)) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-bound.C():
+			return
+		case <-reread.C:
+		}
+	}
+}
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod) {
 	tokens := releaseStopTokens(pod.stop)
 	pending, err := r.stopClaims(ctx, run, pod.sandbox.Issue, tokens, "the project release stops it to delete its pod")

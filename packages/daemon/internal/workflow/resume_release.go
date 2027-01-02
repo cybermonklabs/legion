@@ -56,6 +56,7 @@ func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.
 	return nil
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 type releasedOutOfWorkflow struct {
 	held  record.SuspendedClaim
 	issue record.Issue
@@ -63,6 +64,14 @@ type releasedOutOfWorkflow struct {
 }
 
 func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+=======
+// resumeReleasedInWorkflow keeps the promise a project release's line makes for a claim it stopped on
+// an issue of the workflow whose tree runs (bootStarts, from the release's bootLeaves): the next boot
+// starts it. A claim the outbox holds a start of gets it from that start, and the boot's own relaunch
+// and the acceptance architect's start take theirs; any other such claim would stay queued. The boot
+// gives a claim that owns its issue's phase that phase's resume task, and any other its release start.
+func (e *Engine) resumeReleasedInWorkflow(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
 		return err
@@ -75,6 +84,7 @@ func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, own
 	for _, issue := range owners.issues {
 		byKey[issue.Key] = issue
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	var candidates []releasedOutOfWorkflow
 	var keys []record.RoleRunKey
 	for _, held := range stopped {
@@ -96,12 +106,43 @@ func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, own
 		keys = append(keys, record.RunKey(held.Token, issue, held.Role))
 	}
 	if len(candidates) == 0 {
+=======
+	owned := make(map[claim.Token]queuedOwner, len(owners.queued))
+	for _, owner := range owners.queued {
+		owned[owner.token] = owner
+	}
+	var keys []record.RoleRunKey
+	held := make(map[claim.Token]record.SuspendedClaim, len(stopped))
+	for _, c := range stopped {
+		issue, ok := byKey[c.Issue]
+		if !ok || issue.Project != e.cfg.Project || !record.InWorkflow(issue) || record.HeldAcceptanceArchitect(issue, c.Role) {
+			continue
+		}
+		if _, runs := owners.running[issue.Tree]; !runs {
+			continue
+		}
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(c.Token) {
+			continue
+		}
+		left, err := LeftToTaskRestart(ctx, e.store, tx, issue, c.Role)
+		if err != nil {
+			return err
+		}
+		if left {
+			continue
+		}
+		held[c.Token] = c
+		keys = append(keys, record.RunKey(c.Token, issue, c.Role).AllStartGenerations())
+	}
+	if len(keys) == 0 {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		return nil
 	}
 	runs, err := e.store.RoleRuns(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	for _, stopped := range candidates {
 		run := releasedClaimRun(runs[stopped.held.Token], project, stopped.issue.Key, stopped.held.Token)
 		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
@@ -117,10 +158,52 @@ func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, own
 				return err
 			}
 		}
+=======
+	for _, key := range keys {
+		c, run := held[key.Token()], runs[key.Token()]
+		if run.Claim == nil || !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
+			continue
+		}
+		issue := byKey[c.Issue]
+		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+			of, err := queued.Request.ClaimOf(project, issue.Key)
+			return queued.Request.Op == "start" && err == nil && of == c.Token
+		}) {
+			continue
+		}
+		if owner, ok := owned[c.Token]; ok {
+			entry, err := e.entryRunOn(ctx, tx, owner.scope.issue, owner.scope.walk, owner.role)
+			if err != nil {
+				return err
+			}
+			behind, err := e.startQueuedOwner(ctx, tx, owner, entry)
+			if err != nil {
+				return err
+			}
+			if behind {
+				e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped that owns its issue's phase and stands behind its entry, with that entry's work",
+					"issue", issue.Key, "role", owner.role, "phase", owner.scope.at(), "entry", entry.Entry.Entry, "claim", c.Token)
+				continue
+			}
+			e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped that owns its issue's phase, with that phase's resume task",
+				"issue", issue.Key, "role", owner.role, "phase", owner.scope.at(), "claim", c.Token)
+			continue
+		}
+		named, err := record.SuperviseClaimNamed(project, issue.Key, c.Role, c.Token)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.ReleaseStoppedStart(issue.Tree, c.Role, named, issue.GenerationOf("start", c.Role))); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on an issue of the workflow, which the outbox held no start of",
+			"issue", issue.Key, "role", c.Role, "claim", c.Token)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	return nil
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func releasedClaimRun(run record.RoleRun, project, issue string, token claim.Token) record.RoleRun {
 	var stop int64
 	if run.Claim != nil {
@@ -171,6 +254,8 @@ func (e *Engine) startReleasedRetroWake(ctx context.Context, tx pgx.Tx, stopped 
 	return nil
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 type OutOfWorkflowStart struct {
 	RetroRun  uint64
 	RetroTask string

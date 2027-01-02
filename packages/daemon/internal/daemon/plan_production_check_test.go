@@ -54,6 +54,24 @@ func (r *ownerStepsRig) reattach(c *stepClaimant) {
 	c.attach(launch)
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID string) {
+	t := r.t
+	t.Helper()
+	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production holds every requirement", Verdict: "pass", CheckOpenedAt: &opened, LookID: lookID}); status != http.StatusOK {
+		t.Fatalf("the tester's report on %s's look = %d %s, want 200", r.key, status, body)
+	}
+	c.endTurn()
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s production check", func() bool {
+		return !readProductionCheck(t, r.st.Pool(), r.records, r.key).Open()
+	})
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, r.d.stateMeets(func(s api.State) bool {
+		return string(s.Issues[r.key].Phase) == string(phase.Done)
+	}))
+}
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 const productionOutboxSweep = 100 * time.Millisecond
 
 func productionPrefixProxy(t *testing.T, r *ownerStepsRig, watched *watchedKey, hook *atomic.Pointer[func(*http.Response) error]) {

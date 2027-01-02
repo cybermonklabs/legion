@@ -173,6 +173,7 @@ func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 		})
 	}
 }
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 
 func statusLogEvent(seq int, typ, status, title string) json.RawMessage {
 	return logEvent(seq, typ, "user", fmt.Sprintf(`{"key":"LEGION-755","status":%q,"title":%q,"labels":["legion"]}`, status, title))
@@ -384,3 +385,5 @@ func TestStatusReachedBetweenNamesTheEventItCannotDecode(t *testing.T) {
 		})
 	}
 }
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb

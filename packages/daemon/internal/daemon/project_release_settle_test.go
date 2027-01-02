@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const releaseSettlePod = "legion-legion-legion-208"
+
 const roundReleasePod = "legion-legion-legion-484"
 
 const settledReleasePod = "legion-legion-legion-208"
@@ -36,14 +38,10 @@ func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize
 	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
 }
 
-func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return p.rt.PodWorkspaceWork(ctx, issue, mergedHeads)
-}
-
 func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {
 	listed := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: roundReleasePod, Kind: runtime.ProjectSandboxIssue,
 		Issue: podUpdateIssue, Tree: podUpdateIssue, PodUID: podUpdatePod, ConfiguredImage: true}}}
-	release := testReleaser(ctx, mark, releasingStore{r.st}, r.sup, listed)
+	release := testReleaser(ctx, mark, r.st, r.sup, listed)
 	release.pods, release.log = &roundPods{releasePods: listed, rt: r.rt}, r.log
 	return release
 }
@@ -100,11 +98,16 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 		forgot[0]["pod"] != podUpdatePod || forgot[0]["operation"] != operation {
 		r.t.Errorf("the release logged %v for the records it forgot, want one line naming %s, pod %s and operation %s", forgot, podUpdateIssue, podUpdatePod, operation)
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.Reason != "" {
 		r.t.Errorf("the pod's line is %s, want deleted with no count and no reason: the release reads no workspace", lineJSON(line))
 	}
 	if reads := len(r.rt.CallsOf("WorkspaceWork")) + len(r.rt.CallsOf("PodWorkspaceWork")); reads != 0 {
 		r.t.Errorf("the release made %d workspace reads, want none", reads)
+=======
+	if line.Outcome != api.ReleaseDeleted || line.Reason != "" {
+		r.t.Errorf("the pod's line is %s, want deleted", lineJSON(line))
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	if ended := r.rt.CallsOf("EndIssuePod"); len(ended) != 1 || ended[0].Issue != podUpdateIssue {
 		r.t.Errorf("the release ended the pods %+v, want %s's once", ended, podUpdateIssue)
@@ -226,17 +229,29 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 				records.stop = []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 					Session: "ses_implementer", State: supervise.StateQueued}}
 			}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: settledReleasePod, Kind: runtime.ProjectSandboxIssue,
 				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
 				acts: acts, actErr: tc.actErr}
 			release := api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}
 			line := releaseLine(t, release, settledReleasePod)
+=======
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: releaseSettlePod, Kind: runtime.ProjectSandboxIssue,
+				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
+				acts: acts, actErr: tc.actErr}
+			release := api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}
+			line := releaseLine(t, release, releaseSettlePod)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			pods.mu.Lock()
 			deleted := slices.Clone(pods.deleted)
 			pods.mu.Unlock()
 			if tc.says == nil {
 				if line.Outcome != api.ReleaseDeleted || !slices.Equal(deleted, []string{"LEGION-208"}) {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want LEGION-208's deleted", lineJSON(line), deleted)
+=======
+					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want LEGION-208's pod deleted", lineJSON(line), deleted)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 				}
 			} else {
 				if line.Outcome != api.ReleaseLeft || len(deleted) != 0 {
@@ -312,8 +327,13 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	}
 	line := rig.roundReleaseLine()
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.Reason != "" {
 		t.Errorf("the pod's line is %s, want deleted with no count and no reason: the release reads no workspace", lineJSON(line))
+=======
+	if line.Outcome != api.ReleaseDeleted {
+		t.Errorf("the pod's line is %s, want deleted by what its launcher read", lineJSON(line))
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	methods := rig.rt.Methods()
 	replaced := slices.IndexFunc(methods, func(method string) bool { return strings.HasPrefix(method, "ReplaceIssuePod") })

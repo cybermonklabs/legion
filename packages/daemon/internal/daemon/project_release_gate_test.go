@@ -315,7 +315,11 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the retirement of an ended look's task", record.SuperviseRequest{Op: "retire_look"}, false},
 		},
 		record.OutboxKindUpdateAsk: {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			{"an ask under a release's round, which no release writes", record.UpdateAsk{Round: "release:7"}, true},
+=======
+			{"a historical release ask", record.UpdateAsk{Round: ownRound}, true},
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			{"a pod update round's ask", record.UpdateAsk{Round: "update:3"}, true},
 			{"the ask of the round the controller's pod update opened", record.UpdateAsk{Round: "pod:0f1e2d3c"}, true},
 		},
@@ -323,6 +327,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a notice", record.Notice{}, true},
 			{"an architect's notice of a run of provider errors", record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect}, true},
 		},
+		record.OutboxKindMergeUncertain: {{"a verified reopen's uncertain merge notice", record.MergeUncertain{}, true}},
 		record.OutboxKindControllerNotice: {
 			{"a controller notice", record.ControllerNotice{}, true},
 			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},
@@ -404,6 +409,10 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			t.Errorf("the row %q carries the supervise op %q, which no supervise row may carry", tc.name, op)
 		}
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int, lastError string, present bool) {

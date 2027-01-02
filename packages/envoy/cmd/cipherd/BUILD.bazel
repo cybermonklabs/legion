@@ -451,9 +451,13 @@ go_test(
         "broker_moved_test.go",
         "carried_websocket_live_test.go",
         "configuration_test.go",
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
         "connection_cut_live_test.go",
         "connection_cut_stand_test.go",
         "connection_cut_test.go",
+=======
+        "controller_wake_test.go",
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",
         "detached_reread_test.go",

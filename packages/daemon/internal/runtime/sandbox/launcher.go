@@ -3,13 +3,19 @@ package sandbox
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	"slices"
 	"strings"
+=======
+	"net"
+	"os"
+	"strconv"
+	"sync"
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -52,6 +58,30 @@ type launchers struct {
 	log              *slog.Logger
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+type launcherSession struct {
+	owner            *launchers
+	token            claim.Token
+	issue            string
+	keptSince        time.Time
+	id               string
+	podUID           string
+	resumesBySession bool
+	credentialWait   bool
+
+	mu                 sync.Mutex
+	conn               net.Conn
+	write              *shimwire.Writer
+	state              shimwire.LauncherState
+	ready              chan struct{}
+	waiters            map[string]chan shimwire.Frame
+	closed             bool
+	leakCheckTag       string
+	leakCheckInstalled bool
+}
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, agentRuns launcherconn.AgentRuns, log *slog.Logger) *launchers {
 	d := &launchers{leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
@@ -60,6 +90,7 @@ func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStar
 	return d
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func (d *launchers) podReport(session *launcherconn.Session, report shimwire.Frame) {
 	switch report := report.(type) {
 	case shimwire.LauncherRestored:
@@ -196,6 +227,296 @@ func (r *Runtime) launcherRequest(ctx context.Context, issue, pod string, sessio
 	}
 	work.PodUID = pod
 	return work, nil
+=======
+func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
+	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
+		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
+		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
+		credentialWait: hello.CredentialWait}
+	d.mu.Lock()
+	old := d.sessions[token]
+	d.sessions[token] = s
+	d.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	return s
+}
+
+func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwire.Writer) {
+	s.mu.Lock()
+	s.conn, s.write = conn, writer
+	closed := s.closed
+	s.mu.Unlock()
+	defer s.close()
+	if closed {
+		return
+	}
+	frames := shimwire.NewReader(reader)
+	for {
+		line, err := frames.ReadLine()
+		if err != nil {
+			return
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			return
+		}
+		switch value := frame.(type) {
+		case shimwire.LauncherState:
+			s.mu.Lock()
+			s.state = value
+			select {
+			case <-s.ready:
+			default:
+				close(s.ready)
+			}
+			s.mu.Unlock()
+			if s.owner.reported != nil {
+				s.owner.reported(s.token)
+			}
+		case shimwire.LauncherStartResult:
+			s.mu.Lock()
+			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&
+				(s.state.Child == nil || s.state.Child.Generation < value.RunningGeneration) {
+				s.state.Child = &shimwire.LauncherChild{Generation: value.RunningGeneration}
+			}
+			s.mu.Unlock()
+			s.deliver(value.ID, value)
+		case shimwire.LauncherStopResult:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherRefreshGitHubResult:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherLeakCheckResult:
+			s.deliver(sliceWaiter(value.ID, value.Index), value)
+		case shimwire.LauncherRestored:
+			s.owner.earlierRestoreReport(s, value)
+		case shimwire.LauncherMemoryKill:
+			s.owner.memoryKilled(s, value)
+		case shimwire.LauncherVolumeReport:
+			s.owner.volumeReported(s, value)
+		default:
+			return
+		}
+	}
+}
+
+func (s *launcherSession) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	for _, waiter := range s.waiters {
+		close(waiter)
+	}
+	s.waiters = nil
+	conn := s.conn
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	s.owner.remove(s.token, s)
+}
+
+func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
+	s.mu.Lock()
+	waiter := s.waiters[id]
+	delete(s.waiters, id)
+	s.mu.Unlock()
+	if waiter != nil {
+		waiter <- frame
+		close(waiter)
+	}
+}
+
+func (d *launchers) remove(token claim.Token, session *launcherSession) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sessions[token] == session {
+		delete(d.sessions, token)
+	}
+}
+
+func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil || session.podUID != podUID {
+		return shimwire.LauncherState{}, false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed {
+		return shimwire.LauncherState{}, false
+	}
+	select {
+	case <-session.ready:
+	default:
+		return shimwire.LauncherState{}, false
+	}
+	return session.state, true
+}
+
+func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil || session.podUID != podUID {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return !session.closed && session.resumesBySession
+}
+
+func (d *launchers) await(ctx context.Context, token claim.Token, podUID string) (*launcherSession, error) {
+	for {
+		d.mu.Lock()
+		session := d.sessions[token]
+		d.mu.Unlock()
+		if session != nil && session.podUID == podUID {
+			select {
+			case <-session.ready:
+				session.mu.Lock()
+				closed := session.closed
+				session.mu.Unlock()
+				if !closed {
+					return session, nil
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (d *launchers) request(ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
+	session, err := d.await(ctx, token, podUID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
+	}
+	return d.requestSession(ctx, session, frame, id)
+}
+
+func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
+	waiter := make(chan shimwire.Frame, 1)
+	session.mu.Lock()
+	if session.closed || session.write == nil {
+		session.mu.Unlock()
+		return nil, nil, errors.New("launcher connection closed")
+	}
+	session.waiters[id] = waiter
+	deadline := time.Now().Add(apiTimeout)
+	ctxBound := false
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline, ctxBound = until, true
+	}
+	err := session.conn.SetWriteDeadline(deadline)
+	if err == nil {
+		err = d.writeFrame(ctx, session, frame)
+		_ = session.conn.SetWriteDeadline(time.Time{})
+	}
+	session.mu.Unlock()
+	defer func() {
+		session.mu.Lock()
+		delete(session.waiters, id)
+		session.mu.Unlock()
+	}()
+	if err != nil {
+		session.close()
+		if errors.Is(err, os.ErrDeadlineExceeded) && (ctxBound || ctx.Err() != nil) {
+			<-ctx.Done()
+			return nil, nil, fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+		return nil, nil, err
+	}
+	select {
+	case answer, ok := <-waiter:
+		if !ok {
+			return nil, nil, errors.New("launcher connection closed before its answer")
+		}
+		d.mu.Lock()
+		current := d.sessions[session.token]
+		d.mu.Unlock()
+		if current != session {
+			return nil, nil, errors.New("launcher process changed before its answer was confirmed")
+		}
+		return answer, session, nil
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+}
+
+func (d *launchers) writeFrame(ctx context.Context, session *launcherSession, frame shimwire.Frame) error {
+	cut := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cut)
+		_ = session.conn.SetWriteDeadline(time.Now())
+	})
+	err := session.write.WriteFrame(frame)
+	if !stop() {
+		<-cut
+	}
+	return err
+}
+
+func (d *launchers) current(session *launcherSession) bool {
+	d.mu.Lock()
+	current := d.sessions[session.token]
+	d.mu.Unlock()
+	if current != session || session.podUID == "" {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return !session.closed
+}
+
+type startRefusal struct {
+	token      claim.Token
+	generation uint64
+	reason     string
+	session    shimwire.SessionRefusal
+}
+
+func (e startRefusal) Error() string {
+	return fmt.Sprintf("launcher %s start generation %d: %s", e.token, e.generation, e.reason)
+}
+
+func (e startRefusal) Unwrap() error {
+	switch e.session {
+	case shimwire.SessionGone:
+		return runtime.ErrSessionFileMissing
+	case shimwire.SessionStoreUnreachable:
+		return runtime.ErrSessionStore
+	}
+	return nil
+}
+
+func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
+	answer, _, err := d.requestSession(ctx, session, command, command.ID)
+	if err != nil {
+		return err
+	}
+	result, ok := answer.(shimwire.LauncherStartResult)
+	if !ok {
+		return fmt.Errorf("launcher %s start: got %T", token, answer)
+	}
+	if !result.OK {
+		return startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+	}
+	if result.RunningGeneration != command.Generation {
+		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)
+	}
+	return nil
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 const leakCheckHopBound = 2 * time.Minute

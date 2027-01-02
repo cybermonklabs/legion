@@ -455,6 +455,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	if err := q.applyTriageLabel(ctx, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	if err := q.applyReviewFact(ctx, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
@@ -594,6 +595,9 @@ func (w *workflowRuntime) chainUnread(member record.Issue, issue intake.Dispatch
 		"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "missing", missing)
 	issue.Ancestors, issue.AncestorsKnown = nil, false
 	return issue
+=======
+	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 const (
@@ -1295,7 +1299,9 @@ func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot disp
 			if q.offerClosedChildCheckNotice == nil {
 				return nil
 			}
-			notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: defect.Text}
+			reason := fmt.Sprintf("%s If the remedy needs a person's decision, open one Dispatch question on %s for that person.",
+				defect.Text, proof.Parent)
+			notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: reason}
 			return q.offerClosedChildCheckNotice(ctx, tx, defect.Issue, record.ClosedChildCheckNotice{Notice: notice, Proof: proof})
 		})
 	})
@@ -3283,6 +3289,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	outsideErr = errors.Join(outsideErr, w.tellTaskCheckFailures(ctx, snapshot))
+	outsideErr = errors.Join(outsideErr, w.tellOverduePostMergeChecks(ctx, snapshot))
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err

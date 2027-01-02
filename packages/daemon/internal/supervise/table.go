@@ -181,6 +181,41 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. If you cannot push work you want to keep there, save it on a new recovery branch from a separate checkout. " +
+	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref."
+
+func UpdateTask(round, reasons string, endsAt time.Time) string {
+	ends := endsAt.UTC().Format(time.RFC3339)
+	return "The daemon must replace the pod that runs this issue's roles. " +
+		fmt.Sprintf("The reasons are: %s.", reasons) +
+		fmt.Sprintf(`
+
+The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
+
+If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
+
+This message can arrive while you are in a turn. Do these five steps, in this order:
+
+1. `+saveWorkBeforePodEnds+`
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Follow step 1 for work you want to keep and have each subagent do the same for its own work.
+3. Attach other files that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
+4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
+5. End your turn.
+
+If a subagent or a background job finishes after you answer, follow step 2. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
+
+A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
+
+If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 and 3 now. Then end your turn. The round ends at %[2]s whatever you do.
+
+Replacing the pod ends the running turn, subagents, background jobs and named services. A new volume also starts without the old volume's test database and caches.
+
+The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends)
+}
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 type PodUpdateEnded struct {
 	Claim claim.Token
 	Round string
@@ -310,6 +345,9 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	// AfterFailure is the workflow's start of an owner whose claim failed, which counts toward the claim's launch
+	// failure limit (RestartCounts).
+	AfterFailure bool
 	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
 	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
 	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
@@ -2125,6 +2163,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	m.claim.PendingCause = ""
 	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
 	// count runs on past ready so that the backoff grows and its issue is told at the limit.
@@ -2135,6 +2174,13 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	}
+=======
+	// The claim keeps its launch failures through ready: a failure after ready counts unless the run stayed up
+	// (forgiveLaunchFailures).
+	m.claim.PendingCause = ""
+	m.clearLaunchFailures()
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -2207,6 +2253,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
 	retried, isRetry := ev.(RequestRetry)
 	rowless := isRetry && retried.Row == 0
+	launchFailures, counted := m.claim.Budgets.LaunchFailures, isRetry && m.restartCounts(retried)
 	session.liftsStop = direct || rowless
 	if rowless && m.claim.StoppedStartRow != 0 {
 		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
@@ -2222,6 +2269,13 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			budgets = m.claim.Budgets.OneAttemptLeft(m.deps.Limits)
 			m.log.Info("supervise: retrying with one attempt left of each budget the failure spent",
 				"failed", m.claim.Budgets, "budgets", budgets, "cause", m.claim.FailureCause)
+		} else if counted {
+			budgets.LaunchFailures = launchFailures + 1
+			// The failure is the start's failure until the start reaches ready, so the run this start begins did not
+			// stay up (stayedUp) until then.
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = m.claim.Failure, m.deps.Clock.Now()
+			m.log.Info("supervise: the start of an architect whose claim failed for a cause no failure budget counts counts toward its launch budget",
+				"launchFailures", budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}

@@ -87,6 +87,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	if starts := architectStarts(t, pool, waiting); starts != 1 || !slices.Contains(reads, waiting) {
 		t.Fatalf("after the pause %s has %d architect starts and Dispatch reads %v, want one start and a fresh read", waiting, starts, reads)
 	}
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {

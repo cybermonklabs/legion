@@ -51,6 +51,25 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 				}, nil)
 			}
 		}},
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+		{"ready for update", func(t *testing.T, h *harness, machine *supervise.Machine, token claim.Token, generation uint64) {
+			if err := machine.Handle(h.ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: session}); err != nil {
+				t.Fatalf("ready at generation %d: %v", generation, err)
+			}
+			if err := machine.Handle(h.ctx, supervise.PodUpdateOpen{Claim: token, Round: testUpdateRound, Reasons: "image"}); err != nil {
+				t.Fatalf("open the update round: %v", err)
+			}
+		}, func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, _ func()) func() *httptest.ResponseRecorder {
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet})
+			return func() *httptest.ResponseRecorder {
+				return h.readyForUpdate(claim.ReadyForUpdateRequest{
+					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1,
+					Round: testUpdateRound, Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
+				})
+			}
+		}},
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

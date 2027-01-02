@@ -31,6 +31,7 @@ func (r *projectRelease) mark() bool {
 	return true
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 // recorded names release id as the release that holds the mark.
 func (r *projectRelease) recorded(id int64) {
 	r.episodeID.Store(id)
@@ -60,6 +61,8 @@ func (r *projectRelease) complete(id int64) bool {
 	return true
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (r *projectRelease) finish() {
 	r.finishedActs.Store(true)
 }
@@ -69,7 +72,10 @@ func (r *projectRelease) finished() bool {
 }
 
 func (r *projectRelease) unmark() {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	r.episodeID.Store(0)
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	r.marked.Store(false)
 	if r.unmarked != nil {
 		r.unmarked()

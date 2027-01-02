@@ -85,11 +85,16 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	refusesListings   bool
 	historyAfterRead  map[string]int64
 	historyRead       map[string]bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
+=======
+	// people holds, per issue, the fields of the people of its workflow that the board serves in place of its own.
+	people map[string]map[string]any
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -575,6 +580,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.takeCloseRequest(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
 		b.showCloseState(key, req, w)
+	case servedRanOutQuestion(b.t, w, req):
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2290,10 +2296,15 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 		"tasks": []any{}, "attempts": b.stepAttemptsLocked(key), "failure_rounds": []any{}, "checks": []any{},
 		"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
 		"approval": map[string]any{"required": false, "approved": true, "cited": []any{}, "revision": revision},
-		"people": map[string]any{
+		"people": peopleOf(map[string]any{
 			"status":    map[string]any{"value": issue.status, "issue_revision": revision, "changed": statusSourceOf(events, issue.status)},
 			"approvals": []any{}, "asks": []any{}, "waits": []any{}, "notices": []any{},
-		},
+		}, b.people[key]),
 		"asks": []any{}, "opening_pull_request": nil,
 	}, true
+}
+
+func peopleOf(served, shown map[string]any) map[string]any {
+	maps.Copy(served, shown)
+	return served
 }

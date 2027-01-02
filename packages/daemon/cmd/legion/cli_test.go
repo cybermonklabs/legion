@@ -144,7 +144,7 @@ var legionCommands = [][]string{
 	{"actor"}, {"actor", "delete"},
 	{"sessions"}, {"sessions", "import"},
 	{"probe-boot"},
-	{"controller"}, {"controller", "start"},
+	{"controller"}, {"controller", "start"}, {"controller", "prompt"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"ci-history"},
@@ -153,9 +153,96 @@ var legionCommands = [][]string{
 	{"working-copy"},
 }
 
+func TestControllerPromptHelpListsBothSelectors(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr strings.Builder
+	code := run(testwait.Context(t), []string{"legion", "help", "controller", "prompt"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("legion help controller prompt: exit %d, stderr %q", code, stderr.String())
+	}
+	for _, option := range []string{"--terminal", "--repository-role"} {
+		if !strings.Contains(stdout.String(), option) {
+			t.Errorf("legion help controller prompt omitted %q from %q", option, stdout.String())
+		}
+	}
+}
+
+func TestControllerPromptAssemblesLaunchVariants(t *testing.T) {
+	t.Parallel()
+	binary := buildLegion(t)
+	dir := t.TempDir()
+	const repositoryText = "Use the repository's board labels."
+	for _, mode := range []string{"overlay", "replace"} {
+		role := filepath.Join(dir, mode+" role.md")
+		if err := os.WriteFile(role, []byte("---\nmode: "+mode+"\n---\n\n"+repositoryText+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			flags   []string
+			want    string
+			exclude string
+		}{
+			{"headless", nil, "Treat a task from the operator as a person's request.", "Treat the operator's typed requests as person requests."},
+			{"terminal", []string{"--terminal"}, "Treat the operator's typed requests as person requests.", "Treat a task from the operator as a person's request."},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				args := append([]string{"controller", "prompt", "--repository-role", role}, tc.flags...)
+				cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if err != nil || stderr.Len() != 0 {
+					t.Fatalf("legion %v: %v, stderr %q", args, err, stderr.String())
+				}
+				prompt := string(out)
+				if got := strings.HasPrefix(prompt, "# Controller\n"); got != (mode == "overlay") {
+					t.Errorf("%s prompt starts with the built-in controller role = %t", mode, got)
+				}
+				last := -1
+				for _, part := range []string{"## In every role", "## How this controller runs", tc.want, "## Your repository's guidance for this role", repositoryText} {
+					at := strings.Index(prompt, part)
+					if at <= last {
+						t.Fatalf("%s prompt has %q at %d after a part at %d", tc.name, part, at, last)
+					}
+					last = at
+				}
+				for _, text := range []string{tc.exclude, "mode: " + mode} {
+					if strings.Contains(prompt, text) {
+						t.Errorf("%s prompt unexpectedly includes %q", tc.name, text)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestControllerPromptRefusesInvalidRepositoryRole(t *testing.T) {
+	t.Parallel()
+	binary := buildLegion(t)
+	dir := t.TempDir()
+	role := filepath.Join(dir, "controller.md")
+	if err := os.WriteFile(role, []byte("---\nmode: unknown\n---\nRepository text.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{filepath.Join(dir, "absent.md"), "read repository role"},
+		{role, `the front matter's mode is "unknown"`},
+	} {
+		var stdout, stderr strings.Builder
+		code := runCommandBinary(t, testwait.Context(t), binary, []string{"controller", "prompt", "--repository-role", tc.path}, &stdout, &stderr)
+		if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) || !strings.Contains(stderr.String(), tc.path) {
+			t.Errorf("legion controller prompt --repository-role %q: exit %d, stdout %q, stderr %q; want exit 1, no prompt, and %q", tc.path, code, stdout.String(), stderr.String(), tc.want)
+		}
+	}
+}
+
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
-	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"},
 	{"claude-bridge"}, {"codex-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},

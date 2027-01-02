@@ -60,6 +60,10 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 
 		var logged bytes.Buffer
 		tickThrough(t, pool, ruledAdmission(t, 5, rule, slog.New(slog.NewJSONHandler(&logged, nil))), "tick")
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+		assertControllerNotices(t, pool, nil)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 
 		lines := loggedLines(t, &logged, "admission: slots reading")
 		if len(lines) != 1 {

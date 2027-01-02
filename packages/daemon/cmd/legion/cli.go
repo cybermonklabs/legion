@@ -50,8 +50,13 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		clicmd.Group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
 		),
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		clicmd.Group(&cobra.Command{Use: "controller", Short: "start the controller, give an agent its orders, or run a command in an issue pod"},
 			append(controllerOrders(stdout, own), newControllerExecCommand(stderr))...,
+=======
+		clicmd.Group(&cobra.Command{Use: "controller", Short: "start the controller, print its role prompt, or run a command in an issue pod"},
+			newControllerExecCommand(stderr),
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		),
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),

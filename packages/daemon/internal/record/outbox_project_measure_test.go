@@ -440,8 +440,11 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	unfinished.laneListing = true
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	ofIssue := outboxStatementPlan{filter: "issue = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, singleProject: sp}
 	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	holderPlan := holderClaimsPlan
 	holderPlan.singleProject = sp
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
@@ -505,10 +508,13 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"WaitingNoticesOfIssue", func(tx pgx.Tx) error { _, e := s.WaitingNoticesOfIssue(ctx, tx, projectKey, issue, now); return e }, []outboxStatementPlan{ofIssue}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		{"tellGiveUp", func(tx pgx.Tx) error {
 			_, e := s.tellGiveUp(ctx, tx, issue, giveUpRecord, now)
 			return e
 		}, []outboxStatementPlan{ofIssue, primary}},
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)

@@ -2,14 +2,10 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -71,6 +67,7 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 		t.Fatalf("the slots line %q does not say %q", reading.Line, want)
 	}
 }
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 
 func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t *testing.T) {
 	t.Parallel()
@@ -133,3 +130,5 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 		t.Fatalf("admission.slots = %+v, want its one holder working and none idle", reading)
 	}
 }
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb

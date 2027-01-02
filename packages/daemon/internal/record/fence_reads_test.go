@@ -282,10 +282,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		"record Postgres.tellGiveUp": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.tellGiveUp(ctx, tx, "TEST-1", 1, time.Now())
 			return err
 		},
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		"record Postgres.PauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.PauseHeldRows(ctx, tx, "TEST", time.Now())
 			return err

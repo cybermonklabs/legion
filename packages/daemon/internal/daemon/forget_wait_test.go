@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -144,7 +145,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			}
 			return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
 		})
-		runtime := sup.deps.Runtime.(*fake.Runtime)
+		rt := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
 		token := claim.ControllerToken("legion")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
@@ -170,7 +171,10 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		mu.Lock()
 		freed = true
 		mu.Unlock()
-		runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pull the controller's image: not found")})
+		// The launch fails for a cause no failure budget counts, a system prompt too large to launch: a launch failure
+		// that spent the controller's budget would hold the controller (holdPastBudget), and the keeper retries only a
+		// failed controller.
+		rt.ScriptSpawn(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleController, Bytes: 1 << 20, Frame: 1 << 21}})
 		if err := k.keep(); err == nil || errors.Is(err, supervise.ErrForgetWaitsForRole) {
 			t.Logf("the admitted retry answered %v", err)
 		}
@@ -186,6 +190,51 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 		if strings.Contains(retries[2], `"reason"`) {
 			t.Fatalf("the retry after an admitted one names a reason: %s; the held episode ended when the retry was admitted", retries[2])
+		}
+	})
+
+	// Control: the same held retry and admitted retry, and the admitted retry's launch fails for the cause the row above
+	// read before, an image that does not pull, which the launch failure budget counts, at the limit of 1. The
+	// controller never ends on a failure budget, so its launch is held (holdPastBudget): the claim is launching with
+	// its launch failure, not failed, and the keeper, which retries only a failed controller, does not retry it.
+	t.Run("control: the controller keeper, a retry admitted and then a launch failure the budget counts", func(t *testing.T) {
+		var mu sync.Mutex
+		freed := false
+		sup := shared(t, func(context.Context, string) (notify.Holder, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if freed {
+				return notify.Holder{}, nil
+			}
+			return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
+		})
+		rt := sup.deps.Runtime.(*fake.Runtime)
+		sup.deps.Limits.LaunchFailures = 1
+		token := claim.ControllerToken("legion")
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}); err != nil {
+			t.Fatalf("create the failed controller: %v", err)
+		}
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
+		clock := time.Now()
+		k.now = func() time.Time { return clock }
+		for range 2 {
+			if err := k.keep(); err != nil {
+				t.Fatalf("keep while the role is held: %v", err)
+			}
+			clock = clock.Add(time.Hour)
+		}
+		mu.Lock()
+		freed = true
+		mu.Unlock()
+		rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pull the controller's image: not found")})
+		if err := k.keep(); err != nil {
+			t.Logf("the admitted retry answered %v", err)
+		}
+		m, _ := sup.Machine(token)
+		if got := m.Claim(); got.State != supervise.StateLaunching || got.Budgets.LaunchFailures != 1 {
+			t.Fatalf("after the admitted retry's launch failed at the limit the controller is %s with %d launch failures, want launching "+
+				"with 1: its launch is held, it does not fail", got.State, got.Budgets.LaunchFailures)
 		}
 	})
 

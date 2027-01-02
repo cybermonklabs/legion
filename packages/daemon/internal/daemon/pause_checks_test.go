@@ -779,6 +779,7 @@ func TestPauseKeepsThePods(t *testing.T) {
 				return fmt.Sprintf("%s's worker is in round %q told at %v while the project is paused, want the round open and its bound not reached",
 					issue, c.UpdateRound, c.UpdateToldAt)
 			}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			before := original[c.Token]
 			if c.Generation != before.Generation || c.Session != before.Session ||
 				!reflect.DeepEqual(c.Locator, before.Locator) || r.rt.suspendedOf(c.Token) != 0 {
@@ -786,6 +787,10 @@ func TestPauseKeepsThePods(t *testing.T) {
 			}
 			if told := r.count(`select count(*) from outbox where issue = $1 and (kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
 				or kind = 'notice' and payload->>'kind' = 'message-refused' and payload->>'reason' like 'The update round %')`, issue); told != 0 {
+=======
+			if told := r.count(`select count(*) from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'update-stalled'
+				and issue = $1`, issue); told != 0 {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 				return fmt.Sprintf("%s's round was told past its bound %d times while the project is paused, want never", issue, told)
 			}
 		}
@@ -871,8 +876,14 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 		t.Fatal(fault)
 	}
 	calls := r.rt.Calls()
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	if read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue }); read >= 0 {
 		t.Fatalf("the round read the architect's disk at call %d, want its pod replaced with no read of the workspace", read)
+=======
+	replaced := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "ReplaceIssuePod" && call.Issue == issue })
+	if replaced < 0 {
+		t.Fatalf("the resumed round did not replace %s's pod: %+v", issue, calls)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 }
 

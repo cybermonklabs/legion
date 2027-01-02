@@ -115,6 +115,10 @@ func TestTheTickReadsEachHeldIssueAsTheStateDoes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("project the state: %v", err)
 		}
+		if !reflect.DeepEqual(state.Admission.Held, wantHeld) || !reflect.DeepEqual(state.Admission.Blocked, wantBlocked) {
+			t.Fatalf("state held = %#v and blocked = %#v, want %#v and %#v",
+				state.Admission.Held, state.Admission.Blocked, wantHeld, wantBlocked)
+		}
 		held = make(map[string]record.HeldReason, len(state.Admission.Held))
 		for _, row := range state.Admission.Held {
 			held[row.Issue] = row.Reason
@@ -136,4 +140,19 @@ func TestTheTickReadsEachHeldIssueAsTheStateDoes(t *testing.T) {
 	if otherReading := tickReadingOf(t, pool, other); len(otherReading.held) != 0 || len(otherReading.blocked) != 0 {
 		t.Fatalf("the tick of a project holding nothing read the held rows %#v and the blocked rows %#v, want none", otherReading.held, otherReading.blocked)
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+	inTx(t, pool, func(tx pgx.Tx) {
+		state, err := projection.Project(context.Background(), projection.Inputs{
+			Tx: tx, Store: record.NewStore(), Project: otherProject,
+			Steps: other.engine.GatedSteps(), Now: fixedNow,
+		})
+		if err != nil {
+			t.Fatalf("project the state: %v", err)
+		}
+		if len(state.Admission.Held) != 0 || len(state.Admission.Blocked) != 0 {
+			t.Fatalf("other project's held = %#v and blocked = %#v, want neither", state.Admission.Held, state.Admission.Blocked)
+		}
+	})
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }

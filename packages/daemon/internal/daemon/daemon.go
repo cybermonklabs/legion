@@ -310,7 +310,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
-	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
+	workflowClock := o.workflowClock
+	if workflowClock == nil {
+		workflowClock = plan.clock.Now
+	}
+	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, workflowClock, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
 	if err != nil {
 		abandonStart()
 		if ctx.Err() != nil {
@@ -506,10 +510,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
 		if o.taskQueue != nil {
 			o.taskQueue(workflow.taskIssues)
 		}
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		workflow.noteRepositoryCachesOf(s.runtime)

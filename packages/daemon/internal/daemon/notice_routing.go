@@ -415,8 +415,15 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.Kind == record.EventGivenUpNotice {
+		return record.ClaimOrOwn(project, issue.Key, notice.Role, notice.Claim)
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice {
+=======
+		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.PostMergeCheckOverdueNotice {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	if (record.LaunchesFailing(notice) || record.DiesWithWork(notice)) && issue.Parent != nil {

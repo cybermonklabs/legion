@@ -27,10 +27,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestAnUnrecordedRootInTriageIsNotRecordedWhenItCarriesTheLabel(t *testing.T) {
+=======
+func TestTriageLabelChangesLeaveTheRootInTriageWithoutWakingTheController(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	registerController(t, pool)
 
 	apply(t, pool, admission, "created-unlabeled", intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "New", Rank: "A", HandedOver: false}, engineStub{})
 	labeled := intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "New", Rank: "A", HandedOver: true}
@@ -45,7 +50,6 @@ func TestAnUnrecordedRootInTriageIsNotRecordedWhenItCarriesTheLabel(t *testing.T
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAPersonsLabelOnAnUnrecordedRootInTriageIsQueuedByTheDaemon(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

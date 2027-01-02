@@ -45,6 +45,7 @@
       "types": "./src/role-claim-stopping.ts",
       "bun": "./src/role-claim-stopping.ts"
     },
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     "./startup-turn": {
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
@@ -53,6 +54,8 @@
       "types": "./src/host-intent.ts",
       "bun": "./src/host-intent.ts"
     },
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     "./host-agent-registry": {
       "types": "./src/host-agent-registry.ts",
       "bun": "./src/host-agent-registry.ts"

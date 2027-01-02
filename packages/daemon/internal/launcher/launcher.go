@@ -105,7 +105,6 @@ type Config struct {
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher
-	workspaceReadLaunch                                  workspaceReadLauncher
 	gitLock                                              gitLockConfig
 	peerProc, ptraceScopeFile                            string
 	launcherExecutable                                   func() (string, error)
@@ -472,9 +471,14 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 		TaskWorktrees: m.namespaced, SendsReports: true,
+=======
+		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
+		ResumesBySession: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms,
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -554,6 +558,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.agentSecretsToken(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
 			continue
@@ -563,6 +568,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		case shimwire.LauncherAdmission:
 			admissions.take(command)
 			continue
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
 		}

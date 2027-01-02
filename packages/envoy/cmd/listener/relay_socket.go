@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,7 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	"github.com/sjawhar/envoy/internal/sessionpath"
+=======
+	"github.com/sjawhar/envoy/listenerwire"
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -34,7 +39,7 @@ const (
 	relaySocketMaxPerSession       = 4
 	relaySocketMaxPerCaller        = 16
 	relaySocketMaxPerListener      = 256
-	relaySocketMaxSubscriptions    = 1
+	relaySocketMaxSubscriptions    = 2
 	relaySocketPendingMsgs         = 2 * relayEdgeInFlight
 	relaySocketPendingBytes        = relayEdgeInFlight * relayFrameMaxBytes
 	relaySocketReplicaPendingBytes = 256 << 20
@@ -395,14 +400,18 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		return
 	}
 	sid := *frame.SID
-	subject := bus.DeliverSubject(socket.session)
-	if frame.Subject != subject {
+	subject := frame.Subject
+	task := subject == listenerwire.TaskSubjectPrefix+socket.session
+	if subject != bus.DeliverSubject(socket.session) && !task {
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
 	socket.subsMu.Lock()
 	_, held := socket.subs[sid]
 	full := len(socket.subs) >= relaySocketMaxSubscriptions
+	for _, existing := range socket.subs {
+		full = full || existing.Subject == subject
+	}
 	socket.subsMu.Unlock()
 	switch {
 	case held:
@@ -413,7 +422,25 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		return
 	}
 	conn := socket.sockets.client.Connection()
-	sub, err := conn.Subscribe(subject, func(msg *nats.Msg) { socket.forward(sid, msg) })
+	sub, err := conn.Subscribe(subject, func(msg *nats.Msg) {
+		if task {
+			var wake listenerwire.TaskWake
+			hash, ok := "", false
+			if msg.Reply == "" && json.Unmarshal(msg.Data, &wake) == nil {
+				hash, ok = strings.CutPrefix(wake.TaskID, taskIDPrefix)
+			}
+			if _, valid := taskHex(hash); ok && valid {
+				opaque, _ := json.Marshal(wake)
+				if err := socket.write(relayMsgFrame{
+					Op: "msg", SID: sid, Subject: msg.Subject, Headers: nats.Header{}, Data: base64.StdEncoding.EncodeToString(opaque),
+				}); err != nil {
+					socket.end(0, "")
+				}
+			}
+			return
+		}
+		socket.forward(sid, msg)
+	})
 	if err != nil {
 		socket.endNATS("subscribe", err)
 		return

@@ -359,7 +359,11 @@ func TestTheControllersPauseAndResumeSetAndClearTheFlag(t *testing.T) {
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestTheOperatorsPauseAndResumeAreRecordedAsTheOperators(t *testing.T) {
+=======
+func TestTheOperatorsActsStayReadableWithoutWakingARegisteredController(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
@@ -373,8 +377,19 @@ func TestTheOperatorsPauseAndResumeAreRecordedAsTheOperators(t *testing.T) {
 	if _, _, err := r.svc.Resume(ctx, operator); err != nil {
 		t.Fatalf("resume as the operator: %v", err)
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	if by, ended := actors(t, r.st, pause.ID); by != operator || ended != operator {
 		t.Fatalf("project_pauses says pause %d was made by %+v and ended by %+v, want the operator both times", pause.ID, by, ended)
+=======
+	if by, endedBy := actors(t, r.st, pause.ID); by != operator || endedBy != operator {
+		t.Fatalf("pause %d was made by %+v and ended by %+v, want the operator both times", pause.ID, by, endedBy)
+	}
+	if pause.Reason != reason || ended.ID != pause.ID || ended.EndedAt.Sub(pause.Since) != 20*time.Minute {
+		t.Fatalf("pause and resume = %+v and %+v, want the same pause, its reason, and a 20-minute interval", pause, ended)
+	}
+	if _, notices := controllerNotices(t, r.st); len(notices) != 0 {
+		t.Fatalf("operator pause and resume queued %+v for the registered controller, want none", notices)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 }
 
@@ -711,9 +726,16 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	line := paused[0]
 	claims, listed := line["claims"].([]any)
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "operator" || line["by_session"] != "" ||
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		line["reason"] != reason || line["stops"] != float64(0) || !listed || len(claims) != 0 {
 		t.Fatalf("pause line = %v, want pause %d by the operator for %q with zero stops",
 			line, pause.ID, reason)
+=======
+		line["reason"] != reason || line["stops"] != float64(3) ||
+		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) {
+		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop",
+			line, pause.ID, reason, implementer, tester)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 
 	resumed := lines(t, r.log, "pause: the project is resumed")

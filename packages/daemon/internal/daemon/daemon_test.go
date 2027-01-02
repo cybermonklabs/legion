@@ -2423,7 +2423,12 @@ func workflowDispatch(t *testing.T, project string) string {
 		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+=======
+		case servedRanOutQuestion(t, w, r):
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)

@@ -306,9 +306,14 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
 			},
+=======
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted,
+				Reason: "The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park LEGION-208."}},
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
@@ -349,6 +354,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
 				}
 			}
+			requireNoControllerWorkerDeath(t, pool, tc.key)
 
 			var gotPhase phase.Phase
 			var heldFrom *string

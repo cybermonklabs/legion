@@ -281,10 +281,15 @@ func (f *failingSlotsStore) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot
 	return f.Store.Slots(ctx, tx)
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestATriageRootIsNotRecordedWhileItsKeyIsHeld(t *testing.T) {
+=======
+func TestATriageRootWhoseKeyIsHeldQueuesNoControllerNotice(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	registerController(t, pool)
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Title: "triage root", Status: "triage", Rank: "A", HandedOver: true, LastSeq: 5},

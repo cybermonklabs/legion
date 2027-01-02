@@ -237,7 +237,11 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	answer.Instance = claims.Instance
+=======
+	answer.AgentEnrolled = claims.AgentEnrolled || answer.SandboxUID != ""
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if prior := claims.PriorRegistration; prior != nil && legacyAccount != "" &&
 		answer.ClientID == oauthwire.ExchangeClientID && answer.ProjectScope == oauthwire.ProjectScopePerson &&

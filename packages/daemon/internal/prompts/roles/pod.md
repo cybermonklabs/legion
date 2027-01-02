@@ -18,7 +18,7 @@
 
 - **Parallel work.** Run independent work in parallel unless coordination costs more than serial work. Continue without waiting on unrelated work. Resolve conflicts agents created. Record why you chose the resolution.
 
-- **Only pushed or recorded work outlives the pod.** Push before ending your turn unless a required check, your role's instructions or your task holds the push. Use `mktemp -d` under `$TMPDIR`. Release does not stop the task.
+- **Keep work across pod replacement.** Push before ending your turn unless a required check, your role's instructions or your task holds the push. Put durable records in Dispatch and use `mktemp -d` under `$TMPDIR` for scratch files. A pod's ephemeral disk goes with it. An issue using a retained volume can remount that volume when its pod is recreated. Release keeps the task for the next eligible start.
 
 - **Comments and guides.** Read the final diff for restatements, history and TODOs in comments and guides. Remove those lines. Keep reasons and constraints the code cannot show.
 
@@ -59,7 +59,10 @@
   Before removing the original unpublished changes you want to keep, compare them with the verified, recorded recovery commit and confirm it fully preserves them.
   For a Jujutsu change with no bookmark or descendants, use `jj -R <original-workspace> abandon -r <original-commit>` after checking that exact commit.
   Leave mixed, inherited or uncertain work in place and report it to the architect, who decides.
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   No close or pod update reads the workspace or keeps the pod for unpushed work.
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
 
 - **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.

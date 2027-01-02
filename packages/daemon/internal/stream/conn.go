@@ -129,18 +129,15 @@ type Conn struct {
 
 	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
-	mu                sync.Mutex
-	pending           map[string]pendingRequest
-	acked             *ackedPrompt
-	sent              map[string]struct{}
-	unanswered        map[string]string
-	closed            bool
-	done              chan struct{}
-	workspaceUnread   error
-	workspaceAsking   chan struct{}
-	workspaceAnswered bool
-	codelessAt        time.Time
-	codelessUnlogged  int
+	mu               sync.Mutex
+	pending          map[string]pendingRequest
+	acked            *ackedPrompt
+	sent             map[string]struct{}
+	unanswered       map[string]string
+	closed           bool
+	done             chan struct{}
+	codelessAt       time.Time
+	codelessUnlogged int
 
 	negotiation chan struct{}
 	negotiated  bool
@@ -164,18 +161,17 @@ type ackedPrompt struct {
 
 func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
 	return &Conn{
-		claim:           token,
-		nc:              nc,
-		writer:          shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout}),
-		rpcTimeout:      rpcTimeout,
-		log:             log,
-		events:          events,
-		pending:         map[string]pendingRequest{},
-		sent:            map[string]struct{}{},
-		unanswered:      map[string]string{},
-		done:            make(chan struct{}),
-		workspaceAsking: make(chan struct{}, 1),
-		negotiation:     make(chan struct{}, 1),
+		claim:       token,
+		nc:          nc,
+		writer:      shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout}),
+		rpcTimeout:  rpcTimeout,
+		log:         log,
+		events:      events,
+		pending:     map[string]pendingRequest{},
+		sent:        map[string]struct{}{},
+		unanswered:  map[string]string{},
+		done:        make(chan struct{}),
+		negotiation: make(chan struct{}, 1),
 	}
 }
 
@@ -330,6 +326,7 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	release, err := c.takeWorkspaceRead(ctx)
 	if err != nil {
@@ -398,6 +395,8 @@ func (c *Conn) takeWorkspaceRead(ctx context.Context) (release func(), err error
 	return func() { <-c.workspaceAsking }, nil
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error {
 	id := rand.Text()
 	frame := shimwire.AgentSecretsEnrollment{ID: id, EnrollmentID: enrollmentID}
@@ -701,10 +700,6 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 	case shimwire.AgentSecretsEnrollmentResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.AgentSecretsTokenResult:
-		c.answerShim(frame.ID, frame)
-	case shimwire.ReadUnpushedResult:
-		c.answerShim(frame.ID, frame)
-	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
 		observedAt := time.Now()

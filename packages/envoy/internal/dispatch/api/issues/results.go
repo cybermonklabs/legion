@@ -469,7 +469,7 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 		var project string
 		var private bool
 		err := pool.QueryRow(ctx, `
-			select `+resultCheckIndexSQL+`, coalesce(approved.version, 0), `+resultLatestStoredSQL+`,
+			select `+resultCheckIndexSQL+`, coalesce(approved.version, 0), `+core.ResultLatestStoredSQL+`,
 			       i.project_key, p.visibility = 'private'
 			from artifacts a
 			left join `+resultCheckIndexJoinSQL+`
@@ -647,6 +647,14 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	at := query.Get("at")
+	verification := query["verification"]
+	if len(verification) > 1 || len(verification) == 1 && verification[0] != "approved" {
+		core.WriteError(w, r, apicode.InvalidQuery, "verification must be approved")
+		return
+	}
+	if core.RefuseParameterAtCut(w, r, "verification", "a read at a cut cannot select today's standing approved Verification") {
+		return
+	}
 	standing, check := query["results"], query["check"]
 	if len(standing) > 1 || (len(standing) == 1 && standing[0] != "standing") ||
 		len(check) > 1 || (len(check) == 1 && check[0] == "") ||
@@ -659,10 +667,18 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760:packages/envoy/internal/dispatch/api/issues/results.go
 	exclude := query["exclude"]
 	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
 		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
 		return
+=======
+	view := core.ResultsView{
+		Standing:      len(standing) == 1,
+		NoComparisons: len(comparisons) == 1,
+		Check:         query.Get("check"),
+		ApprovedOnly:  len(verification) == 1,
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb:packages/envoy/internal/dispatch/api/results.go
 	}
 	view := checkkit.ResultsView{
 		Standing:       len(standing) == 1,

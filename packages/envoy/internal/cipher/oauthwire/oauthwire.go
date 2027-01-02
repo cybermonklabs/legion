@@ -426,11 +426,16 @@ type Introspection struct {
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
 	PersonPod bool `json:"person_pod,omitempty"`
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	// SessionHeldByAnother is whether the session name is held now by an identity that acts for
 	// another person than Person. It is absent where the token names no person or no session, where
 	// the name's holder acts for no person the broker knows, and where the holder is the token's own
 	// principal or the machine its person signed in on. An older broker's answer omits it.
 	SessionHeldByAnother bool `json:"session_held_by_another,omitempty"`
+=======
+	// AgentEnrolled attests to the session's registered pod, pane or sandbox at issuance.
+	AgentEnrolled bool `json:"agent_enrolled,omitempty"`
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`

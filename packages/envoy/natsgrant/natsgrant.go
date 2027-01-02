@@ -162,6 +162,10 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	grant.Subscribe = append(grant.Subscribe, bus.ControllerDeliveryReplyPrefix+"*", bus.EdgeControllerClaimPrefix+"*.* "+bus.EdgeControllerClaimQueue,
 		bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue)
+	grant.Publish = append(grant.Publish, listenerwire.TaskSubjectPrefix+"*", jsAPI+"STREAM.INFO."+kvStream+bus.TaskClaimsBucket, jsAPI+"STREAM.CREATE."+kvStream+bus.TaskClaimsBucket)
+	grant.Publish = append(grant.Publish, KVRecordStore(bus.TaskClaimsBucket)...)
+	grant.Publish = append(grant.Publish, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+"*."+bus.ListenerSpelling(machineID)+".*")
 	return built(grant)
 }
 
@@ -411,7 +415,12 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	listener := Listener(machineID, nil)
+=======
+	listener := Listener(machineID)
+	taskWrites := kvSubjects + bus.TaskClaimsBucket + "."
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
@@ -419,17 +428,40 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 			entry == jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream,
 			entry == bus.ControllerDeliveryServicePrefix+"*", entry == bus.EdgeControllerClaimReplyPrefix+">",
 			entry == bus.ControllerFeedIntakeAnswerPrefix+">":
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+		case entry == bus.DispatchSessionAccessSubject:
+			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
+		case strings.HasPrefix(entry, listenerwire.TaskOfferPrefix), strings.HasPrefix(entry, listenerwire.TaskOfferReplyPrefix),
+			strings.HasPrefix(entry, taskWrites):
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
 			publish = append(publish, entry)
 		}
 	}
+	subscribe := []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>",
+		bus.EdgeSessionAccessReplyPrefix(machineID) + ">",
+		bus.EdgeControllerClaimReplyPrefix + bus.ListenerSpelling(machineID) + ".*",
+		bus.ControllerFeedIntakeAnswerPrefix + bus.ListenerSpelling(machineID) + ".*",
+		listenerwire.TaskSubjectPrefix + "*"}
+	for _, project := range projects {
+		offers := listenerwire.TaskOfferPrefix + project + ".*"
+		reply := listenerwire.TaskOfferReplyPrefix + project + "."
+		publish = append(publish, offers, reply+"*.*", taskWrites+project+".*")
+		subscribe = append(subscribe, offers, reply+bus.ListenerSpelling(machineID)+".*")
+	}
 	return built(Permissions{
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		Publish: publish,
 		Subscribe: []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>",
 			bus.EdgeControllerClaimReplyPrefix + bus.ListenerSpelling(machineID) + ".*",
 			bus.ControllerFeedIntakeAnswerPrefix + bus.ListenerSpelling(machineID) + ".*"},
+=======
+		Publish:     publish,
+		Subscribe:   subscribe,
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -735,6 +767,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	})
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 // DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
@@ -817,6 +850,17 @@ func viewers(sessionID string) Permissions {
 func session(sessionID string, grant Permissions) Permissions {
 	grant.Subscribe = append([]string{bus.DeliverSubject(sessionID)}, grant.Subscribe...)
 	return built(grant)
+=======
+func session(sessionID, replies string) Permissions {
+	return built(Permissions{
+		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{
+			bus.DeliverSubject(sessionID),
+			contracts.AgentStreamControlSubject(sessionID),
+			listenerwire.TaskSubjectPrefix + sessionID,
+		},
+	})
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 func SessionPattern() Permissions {

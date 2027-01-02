@@ -135,7 +135,11 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestMemoryGuardAControllerKillReportedTwiceIsAppliedOnceAndToldToNobody(t *testing.T) {
+=======
+func TestMemoryGuardAControllerKillIsRecordedOnceWithoutWakingTheController(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -175,7 +179,14 @@ func TestMemoryGuardAControllerKillReportedTwiceIsAppliedOnceAndToldToNobody(t *
 		t.Fatalf("run the outbox: %v", err)
 	}
 	if published := publisher.publishes(); len(published) != 0 {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		t.Fatalf("published %+v, want nothing: the controller gets no notice of a memory guard kill", published)
+=======
+		t.Fatalf("published %+v, want the controller's automatic copy consumed", published)
+	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("outbox holds %d rows after the memory guard fact was processed, want none", rows)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 }
 

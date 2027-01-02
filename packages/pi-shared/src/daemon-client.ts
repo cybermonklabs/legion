@@ -18,7 +18,6 @@ import {
   LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
-  LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGrantRequest,
   LegionGrantResponse,
@@ -53,7 +52,6 @@ import {
   type LegionRegistration,
   LegionRootCloseRequest,
   LegionSignOffRequest,
-  LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
   LegionTaskTakeRequest,
@@ -189,12 +187,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionIntakeDiscardResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly escalate: (
-    input: z.input<typeof LegionEscalateRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly stallStopped: (
-    input: z.input<typeof LegionStallStoppedRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
@@ -819,10 +811,6 @@ export function createLegionDaemonClient(
       ),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
-    escalate: (input) =>
-      post("/legion/v1/escalations", LegionEscalateRequest, LegionEmptyResponse, input),
-    stallStopped: (input) =>
-      post("/legion/v1/stall/stopped", LegionStallStoppedRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
     reportDefect: (input) =>

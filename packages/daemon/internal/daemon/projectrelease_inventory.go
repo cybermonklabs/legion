@@ -38,11 +38,17 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 			others = append(others, i)
 			continue
 		}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		pods = append(pods, &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue]})
+=======
+		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue]}
+		pods = append(pods, pod)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	return pods, others
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	var running []supervise.ClaimView
 	for _, c := range claims {
@@ -53,6 +59,8 @@ func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	return running
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func inTurn(claims []supervise.ClaimView) bool {
 	return slices.ContainsFunc(claims, func(c supervise.ClaimView) bool { return c.State == supervise.StateWorking })
 }

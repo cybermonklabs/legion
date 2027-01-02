@@ -1396,10 +1396,14 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	m.endCauseFailedStart(m.claim.LastStartFailure)
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}
 	if checkoutUnavailable {
 		m.claim.State = StateQueued
+=======
+		return m.failLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	return errors.Join(err, m.persist(ctx))
 }
@@ -2877,8 +2881,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.credentialSince = time.Time{}
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		if spent {
 			return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+=======
+		if m.launchExhausted(starting, spent) {
+			return m.failLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		}
 		if until, full := m.launchFailuresFull(); full {
 			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
@@ -3185,7 +3194,9 @@ func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, an
 	return errors.Join(stopped, m.persist(starting))
 }
 
-const credentialWaitBound = launchFailureWindow
+// credentialWaitBound is how long a launch waits for its GitHub token before the claim fails. It is its own hour, not
+// launchFailureWindow, so a change to the window that forgives launch failures does not change this wait.
+const credentialWaitBound = time.Hour
 
 func (m *Machine) credentialWaitEnds() bool {
 	return !m.claim.Start.Obligation.Valid() && !m.deps.Clock.Now().Before(m.credentialSince.Add(credentialWaitBound))
@@ -3687,10 +3698,15 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if Charges(o) {
 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	spent := m.chargeDeath(o)
 	m.processLost(o)
 	if spent {
 		return m.exhaust(ctx, failureCause(o), "deaths with work outstanding ran out")
+=======
+	if m.chargeDeath(o) {
+		return m.fail(ctx, failureCause(o), DeathsRanOut)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	if Charges(o) {
 		m.claim.PendingCause = ""
@@ -3705,6 +3721,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
 		if Charges(o) && slices.Contains(unready, m.claim.State) {
 			// Its start failed, so it counts, and the next one waits, as after each other failed start.
@@ -3715,6 +3732,10 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
+=======
+		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
+			return m.persistFailedClaim(ctx, CauseDied, DeathsRanOut)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		}
 	}
 	return m.queueEndedTaskProcess(ctx)
@@ -3894,6 +3915,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	return m.endClaim(ctx, StateFailed, cause, why)
 }
 
@@ -3903,6 +3925,12 @@ func (m *Machine) exhaust(ctx context.Context, cause FailureCause, why string) e
 
 func (m *Machine) endClaim(ctx context.Context, state ClaimState, cause FailureCause, why string) error {
 	why = storetext.FarSideError(why)
+=======
+	why = storetext.FarSideError(m.restartFailureRanOut(why))
+	if BudgetRanOut(why) && !m.claim.endsOnBudget() {
+		return m.holdPastBudget(ctx, cause, why)
+	}
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
 	if loc != nil {

@@ -217,7 +217,112 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	if err := c.request(ctx, http.MethodGet, IssueRowPath(key), nil, &response); err != nil {
 		return Issue{}, err
 	}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	return response.issue(), nil
+=======
+	return response.issue(), path, nil
+}
+
+func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue, string, error) {
+	if reader, ok := client.(*HTTPClient); ok {
+		return reader.issueRowWithPath(ctx, key)
+	}
+	issue, err := client.IssueRow(ctx, key)
+	return issue, "", err
+}
+
+func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
+	var response struct {
+		Children *[]IssueChild `json:"children"`
+	}
+	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
+	if err != nil {
+		return nil, err
+	}
+	if response.Children == nil {
+		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
+	}
+	return *response.Children, nil
+}
+
+const (
+	issueRowFallback      = "Dispatch does not serve the issue row read; reading the issue's whole detail"
+	issueChildrenFallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
+)
+
+func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
+	escaped := url.PathEscape(key)
+	path := reads[0].path(escaped)
+	for _, next := range reads[1:] {
+		err := c.request(ctx, http.MethodGet, path, nil, into)
+		if !issueReadNotServed(err) {
+			return path, err
+		}
+		nextPath := next.path(escaped)
+		c.log.Warn(fallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
+		path = nextPath
+	}
+	return path, c.request(ctx, http.MethodGet, path, nil, into)
+}
+
+type issueRead struct{ route, query string }
+
+func (r issueRead) path(escaped string) string { return r.route + escaped + r.query }
+
+var issueReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
+	{route: "/api/v2/issues/"},
+	{route: "/api/v1/issues/", query: "?referenced_by_count=none"},
+}
+
+var childrenReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
+	{route: "/api/v2/issues/", query: "?include=children"},
+	{route: "/api/v1/issues/", query: "?referenced_by_count=none"},
+}
+
+func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
+	return c.issueResults(ctx, key, nil)
+}
+
+func (c *HTTPClient) ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error) {
+	return c.issueResults(ctx, key, url.Values{"verification": {"approved"}})
+}
+
+func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
+	if commit == "" {
+		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
+	}
+	return c.issueResults(ctx, key, url.Values{"at": {commit}})
+}
+
+func (c *HTTPClient) issueResults(ctx context.Context, key string, params url.Values) (IssueResults, error) {
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	var response IssueResults
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return IssueResults{}, err
+	}
+	if response.Issue != key {
+		return IssueResults{}, fmt.Errorf("read the results of %s: Dispatch answered the results of %q", key, response.Issue)
+	}
+	return response, nil
+}
+
+func issueReadNotServed(err error) bool {
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	switch {
+	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
+		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
+		return false
+	}
+	return true
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {

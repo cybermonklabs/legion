@@ -615,6 +615,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseBody(w, status, message)
 			return
 		}
+		if request.Delivery != nil {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "send does not accept a delivery field", "delivery")
+			return
+		}
 		body = request.MessageBody
 		if searchRoute && (body.Source != "dispatch" || request.ControllerDelivery != contracts.ControllerDeliverySearch || !request.SearchIntake) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the Search send route requires source dispatch, controller_delivery search, and search_intake true",
@@ -947,7 +951,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 				return original, err
 			}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+=======
+			if item.Role == "" && brokerWakeCaller(r) && brokerReceipt(item) {
+				return d.client.PublishSessionOnlyAck(ctx, item, body.IdempotencyKey != "")
+			}
+			if body.IdempotencyKey != "" {
+				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+			}
+			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		}
 		duplicate := false
 		if repeat != nil && repeat.unread != nil {
@@ -3710,6 +3724,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusal.SessionNotBound, http.StatusForbidden, unbound, "session_id")
 			return
 		}
+		if !bindTaskRegistration(w, r, &body) {
+			return
+		}
 		d.initRegistrationMemory(machineID)
 		accepted := false
 		if d.consumers != nil {
@@ -4479,6 +4496,9 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(searchSendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskSendPath, sendTaskHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskClaimPath, taskRecipientHandler(d, false))
+	v1.HandleFunc(listenerwire.TaskReceiptPath, taskRecipientHandler(d, true))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

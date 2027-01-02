@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,9 +20,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func agentEndFrame(t *testing.T, size int) []byte {
@@ -1099,79 +1098,6 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 			paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
 		})
 	})
-
-	for _, tc := range []struct {
-		name   string
-		answer func(id, reason string) shimwire.Frame
-	}{
-		{"the shim refuses an unpushed-work read", func(id, reason string) shimwire.Frame {
-			return shimwire.ReadUnpushedResult{ID: id, Error: reason}
-		}},
-		{"the harness refuses a forwarded unpushed-work read", func(id, reason string) shimwire.Frame {
-			return shimwire.Response{ID: id, Command: shimwire.TypeReadUnpushed, Error: reason}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			paneBubble(t, func(t *testing.T, h *harness) {
-				p := h.connect(testToken)
-				conn := h.conn()
-				wrote := mark + strings.Repeat("Q", 1<<20)
-				result := async(func() error {
-					_, err := conn.ReadUnpushed(context.Background(), runtime.UnpushedRead{Issue: "ACME-1"}, 3*time.Second)
-					return err
-				})
-				request := p.expect(shimwire.TypeReadUnpushed).(shimwire.ReadUnpushed)
-				p.sendChunked("unpushed-refused-1", mustJSON(t, tc.answer(request.ID, wrote)))
-				err := awaitResult(t, result)
-				var refused *RefusedError
-				if !errors.As(err, &refused) || refused.Command != shimwire.TypeReadUnpushed || refused.Outcome != "" {
-					t.Fatalf("ReadUnpushed = %v, want a read-unpushed refusal carrying no turn outcome", err)
-				}
-				paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
-				paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
-			})
-		})
-	}
-
-	t.Run("a refusal of a workspace read the shim cut to its two ends", func(t *testing.T) {
-		t.Parallel()
-		lock := filepath.Join(t.TempDir(), "index.lock")
-		if err := os.WriteFile(lock, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		failure := "error: cannot lock ref 'refs/heads/main': Unable to create '" + lock + "': File exists."
-		note := workspace.StaleGitLockNote(failure, time.Now())
-		const lastSentence = "If the lock is still there after that time, tell the issue's architect."
-		reason := shimwire.CutAnswerError("Command failed (exit 1): jj git fetch\n" + mark + strings.Repeat("Q", 1<<20) + "\n" + failure + "\n" + note)
-		if !strings.HasSuffix(note, lastSentence) || !strings.HasSuffix(reason, lastSentence) || !strings.Contains(reason, " bytes cut] ") {
-			t.Fatalf("test setup: the shim's answer is %d bytes ending %q, want one the shim cut, ending in the note's last sentence %q",
-				len(reason), reason[max(0, len(reason)-120):], lastSentence)
-		}
-		paneBubble(t, func(t *testing.T, h *harness) {
-			p := h.connect(testToken)
-			conn := h.conn()
-
-			result := async(func() error {
-				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
-				return err
-			})
-			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-			p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: reason})
-			err := awaitResult(t, result)
-
-			var refused *RefusedError
-			if !errors.As(err, &refused) || refused.Command != shimwire.TypeWorkspaceWork {
-				t.Fatalf("WorkspaceWork = %v, want a RefusedError of %s carrying the shim's words", err, shimwire.TypeWorkspaceWork)
-			}
-			for _, said := range []string{refused.Reason, err.Error()} {
-				if !strings.Contains(said, reason) || !strings.Contains(said, mark) || !strings.HasSuffix(said, lastSentence) || strings.Count(said, "Q") > paneuser.LineKept {
-					t.Errorf("the refusal says %d bytes whose middle reads %q, want the shim's answer as it cut it, %d bytes whose middle reads %q, at most %d of them of what the pane wrote, ending in the note's last sentence %q",
-						len(said), middleOf(said), len(reason), middleOf(reason), paneuser.LineKept, lastSentence)
-				}
-			}
-		})
-	})
 }
 
 func paneBubble(t *testing.T, test func(t *testing.T, h *harness)) {
@@ -1185,7 +1111,7 @@ func TestARefusalTheShimCutKeepsTheShimsCount(t *testing.T) {
 	t.Parallel()
 	const start = "Command failed (exit 1): jj log\n"
 	reason := start + strings.Repeat("Q", 10026-len(start))
-	answered := shimwire.CutAnswerError(reason)
+	answered := redact.Ends(reason, 4<<10)
 	if len(answered) >= len(reason) {
 		t.Fatalf("test setup: the shim answered %d bytes of a reason of %d, want them cut", len(answered), len(reason))
 	}
@@ -1193,15 +1119,6 @@ func TestARefusalTheShimCutKeepsTheShimsCount(t *testing.T) {
 		name string
 		ask  func(t *testing.T, p *peer, conn *Conn) error
 	}{
-		{"a refusal of a workspace read", func(t *testing.T, p *peer, conn *Conn) error {
-			result := async(func() error {
-				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
-				return err
-			})
-			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-			p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: answered})
-			return awaitResult(t, result)
-		}},
 		{"a refusal of a token read", func(t *testing.T, p *peer, conn *Conn) error {
 			result := async(func() error {
 				_, err := conn.AgentSecretsToken(context.Background())
@@ -1424,6 +1341,7 @@ func cutOnTheLine(t *testing.T, line, mark, fill string, wrote int) {
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestAnUnansweredWorkspaceReadEndsAtItsBudgetAndTheRPCTimeout(t *testing.T) {
 	const timeout, rpcTimeout = 200 * time.Millisecond, 150 * time.Millisecond
 	h := startListener(t, harnessOptions{rpcTimeout: rpcTimeout})
@@ -1541,6 +1459,8 @@ func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func TestAgentSecretsEnrollmentIsAnsweredByTheShim(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -1631,6 +1551,7 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func refusalFrame(err error) string {
 	var refusal interface{ RefusalFrame() string }
 	if errors.As(err, &refusal) {
@@ -2047,6 +1968,8 @@ func TestWorkspaceWorkSendsTheMergedHeads(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func (h *harness) connectCounting() *peer {
 	h.t.Helper()
 	return h.connectWith(shimwire.Hello2{BootToken: testToken, ModelTotals: true})

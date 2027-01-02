@@ -225,7 +225,8 @@ func TestAStaleGenerationIsFenced(t *testing.T) {
 	}
 }
 
-func TestReadyResetsTheLaunchBudget(t *testing.T) {
+// Ready keeps the claim's launch failures: a failure after ready counts unless the run stayed up for an hour.
+func TestReadyKeepsTheLaunchFailureCount(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.launch()
@@ -238,9 +239,9 @@ func TestReadyResetsTheLaunchBudget(t *testing.T) {
 	h.ready()
 
 	h.wantState(StateReady)
-	h.wantBudgets(Budgets{})
-	if got := h.store.load(testToken).Budgets; got != (Budgets{}) {
-		t.Errorf("stored budgets %+v, want the reset persisted", got)
+	h.wantBudgets(Budgets{LaunchFailures: 1})
+	if got := h.store.load(testToken).Budgets; got != (Budgets{LaunchFailures: 1}) {
+		t.Errorf("stored budgets %+v, want the launch failure kept", got)
 	}
 }
 

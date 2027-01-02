@@ -27,10 +27,8 @@ import { connect } from "@nats-io/transport-node";
 import {
   type ControllerFixture,
   type DaemonController,
-  type FixtureArgs,
   newHold,
   PROJECT,
-  START_MESSAGE,
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
@@ -39,7 +37,7 @@ import { prebuiltProgram } from "./prebuilt";
 const { setup } = ompNatsGuard();
 
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
-const PEER_SESSION = "ses-peer-agent";
+const FIXTURE_SESSION = "ses-dispatch-fixture";
 
 function useControllerDispatchServer(): () => Promise<string> {
   const server = prebuiltProgram("LEGION_TEST_DISPATCH_SERVER");
@@ -54,24 +52,18 @@ interface DispatchFixture extends ControllerFixture {
 
 function createDispatchFixture(fixture: DispatchFixture) {
   return {
-    dispatchListener: (nats: string) => dispatchListener(fixture, nats),
-    startCaseDispatch: (directories: DispatchCliDirectories, base: string) =>
-      startCaseDispatch(fixture, directories, base),
-    startDispatchController: (...args: FixtureArgs<Parameters<typeof startDispatchController>>) =>
-      startDispatchController(fixture, ...args),
+    startDispatchController: (
+      directories: DispatchCliDirectories,
+      options?: Parameters<typeof startDispatchController>[2]
+    ) => startDispatchController(fixture, directories, options),
   };
 }
 
 interface DispatchListener {
   readonly route: NonNullable<StandinHooks["listener"]>;
-  relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
-  readonly sends: readonly {
-    readonly target: string;
-    readonly envelope: Record<string, unknown>;
-  }[];
+  relay(sid: string, envelope: Record<string, unknown>): Promise<unknown>;
   fault(): Error | undefined;
   hold(sid: string): void;
-  resume(sid: string): void;
   held(sid: string): readonly StoredFrame[];
   deliverUntilSettled(
     sid: string,
@@ -82,7 +74,6 @@ interface DispatchListener {
     }
   ): SettlingFrame;
   readonly handovers: readonly Handover[];
-  redeliverHandoversWhen(ready: () => Promise<unknown>): void;
 }
 
 interface StoredFrame {
@@ -101,8 +92,6 @@ interface Handover {
   readonly to: string;
   readonly copy: SettlingFrame;
 }
-
-const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
 function oneLineSummary(text: string): string {
   const line =
@@ -124,12 +113,10 @@ async function dispatchListener(
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
   const registrations = new Map<string, Record<string, unknown>>();
-  const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
   const kept = new Map<string, StoredFrame[]>();
   const successors = new Map<string, string[]>();
   const handovers: Handover[] = [];
-  let handoverReady: (() => Promise<unknown>) | undefined;
   let sequence = 0;
   let behind: Promise<unknown> = Promise.resolve();
   let relayFault: Error | undefined;
@@ -265,12 +252,7 @@ async function dispatchListener(
             handovers.push({
               from: replaced,
               to: claimant,
-              copy: deliverUntilSettled(claimant, handedOver(frame, claimant), {
-                deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
-                before: async (delivery) => {
-                  if (delivery > 1) await handoverReady?.();
-                },
-              }),
+              copy: deliverUntilSettled(claimant, handedOver(frame, claimant), { deliveries: 1 }),
             });
           }
         }, 0);
@@ -329,7 +311,6 @@ async function dispatchListener(
       ...(typeof body.urgency === "string" ? { urgency: body.urgency } : {}),
       ...(body.expects_reply === undefined ? {} : { expects_reply: body.expects_reply }),
     };
-    sends.push({ target, envelope });
     const storedAt = new Date().toISOString();
     if (holding.has(target)) {
       sequence += 1;
@@ -347,21 +328,13 @@ async function dispatchListener(
   return {
     route,
     relay,
-    sends,
     fault: () => relayFault,
     hold: (sid) => {
       holding.add(sid);
     },
-    resume: (sid) => {
-      holding.delete(sid);
-      kept.delete(sid);
-    },
     held: (sid) => kept.get(sid) ?? [],
     deliverUntilSettled,
     handovers,
-    redeliverHandoversWhen: (ready) => {
-      handoverReady = ready;
-    },
   };
 }
 
@@ -370,7 +343,7 @@ interface DispatchController {
   readonly live: DispatchCliLive;
   readonly listener: DispatchListener;
   readonly controller: string;
-  readonly taken: number;
+  readonly dispatchURL: string;
 }
 
 function forwardToStack(upstream: string, request: globalThis.Request): Promise<Response> {
@@ -400,6 +373,7 @@ async function startDispatchController(
   options: {
     readonly register?: NonNullable<StandinHooks["register"]>;
     readonly dispatchURL?: (stack: string) => Promise<string>;
+    readonly beforeReady?: (controller: DispatchController) => Promise<void>;
   } = {}
 ): Promise<DispatchController> {
   const { cleanup, person } = fixture;
@@ -410,7 +384,7 @@ async function startDispatchController(
   };
   const live = dispatchCliLive({
     stack: () => stack,
-    session: PEER_SESSION,
+    session: FIXTURE_SESSION,
     person,
     spec: "",
     directories,
@@ -438,7 +412,7 @@ async function startDispatchController(
           name: "Legion controller messaging",
         });
         return {
-          LEGION_ROLE_PROFILE: "rebuilt",
+          ENVOY_ASK_NUDGE: "off",
           DISPATCH_URL:
             options.dispatchURL === undefined
               ? running().url
@@ -450,22 +424,13 @@ async function startDispatchController(
   );
   await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
   const controller = await session.until("the controller role's claim", () => sid);
-  ready.release();
-  await session.state();
-  session.deliver(START_MESSAGE);
-  const start = await session.nextTurn("the start turn's model request");
-  start.reply("Start procedure done.");
-  await session.until("the start turn to settle", async () =>
-    (await session.state()).isSettled ? true : undefined
-  );
-  return { session, live, listener, controller, taken: session.turns.length };
+  const started = { session, live, listener, controller, dispatchURL: running().url };
+  try {
+    await options.beforeReady?.(started);
+  } finally {
+    ready.release();
+  }
+  return started;
 }
 
-export {
-  createDispatchFixture,
-  DISPATCH_PROJECT,
-  forwardToStack,
-  PEER_SESSION,
-  RELAY_FAILURES_BEFORE_NOTICE,
-  useControllerDispatchServer,
-};
+export { createDispatchFixture, DISPATCH_PROJECT, forwardToStack, useControllerDispatchServer };

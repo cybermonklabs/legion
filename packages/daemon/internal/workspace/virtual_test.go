@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -956,35 +955,8 @@ func TestNoGitDirInVirtualWorkspace(t *testing.T) {
 	}
 }
 
-func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
+func TestAVirtualWorkspaceStartsOnOriginAndItsClonesGitHoldsItsChange(t *testing.T) {
 	t.Parallel()
-	jj, err := exec.LookPath("jj")
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func(t *testing.T, dir string) (string, bool, []string) {
-		t.Helper()
-		runIn := func(at string, args ...string) (string, error) {
-			command := exec.Command(args[0], args[1:]...)
-			command.Dir = at
-			command.Env = setupEnvironment()
-			var stderr bytes.Buffer
-			command.Stderr = &stderr
-			out, err := command.Output()
-			if err != nil {
-				return "", errors.New(stderr.String())
-			}
-			return strings.TrimSpace(string(out)), nil
-		}
-		if err := SnapshotTaskWorkingCopies(runIn, jj, dir, "WIDGETS-42", nil); err != nil {
-			t.Fatal(err)
-		}
-		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, t.TempDir(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return head, changed, work
-	}
 	moved := func(r *virtualRig) string {
 		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
 		r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
@@ -1002,13 +974,14 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 		return behind
 	}
 	for _, tc := range []struct {
-		name string
-		rig  func(*testing.T) *virtualRig
-		seed func(*virtualRig) string
+		name   string
+		rig    func(*testing.T) *virtualRig
+		seed   func(*virtualRig) string
+		branch string
 	}{
-		{"a new issue on a default branch of one commit", newVirtualRig, nil},
-		{"a new issue on a default branch of several commits", newVirtualRig, moved},
-		{"an issue branch with commits of its own", newVirtualRig, branched},
+		{"a new issue on a default branch of one commit", newVirtualRig, nil, "main"},
+		{"a new issue on a default branch of several commits", newVirtualRig, moved, "main"},
+		{"an issue branch with commits of its own", newVirtualRig, branched, "legion/WIDGETS-42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1019,24 +992,9 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 				behind = tc.seed(r)
 			}
 			working := r.provision()
-			derived, err := layoutWorkspace(working.Dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(working.Clone, derived.Clone); err != nil {
-				t.Fatal(err)
-			}
-			if head, changed, work := read(t, working.Dir); changed || len(work) != 0 {
-				t.Fatalf("control: the read of a virtual workspace with no change found %s changed=%v, work %v", head, changed, work)
-			}
+			requireStartsAt(t, working, r.history.git("rev-parse", tc.branch), "the virtual workspace")
 			runSetup(t, working.Dir, "jj", "describe", "-m", "work not pushed", "-R", working.Dir)
-			at := commitOf(t, working.Dir, "@")
-			if head, _, work := read(t, working.Dir); head != at || !slices.Contains(work, at) {
-				t.Fatalf("the read found head %s and work %v, want %s, the virtual workspace's unpushed change", head, work, at)
-			}
+			requireOneCommitPastOrigin(t, working.Clone, commitOf(t, working.Dir, "@"), "the virtual workspace's change")
 			if behind == "" {
 				return
 			}

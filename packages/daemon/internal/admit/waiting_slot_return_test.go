@@ -36,6 +36,25 @@ func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventI
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
+	t.Helper()
+	var free bool
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		read, err := admission.tickRead(ctx, tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(ctx, tx)
+		})
+		if err != nil || read.slots == nil {
+			t.Fatalf("read whether a slot stands free: %v, %v", err, read.unread)
+		}
+		free = read.slots.InUse < read.slots.Cap
+	})
+	return free
+}
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	line := waitingLine(t, pool, testProject, nil)
@@ -153,7 +172,11 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	t.Run("a waiting issue gives back its row and the controller is not told", func(t *testing.T) {
+=======
+	t.Run("the slot a waiting issue freed is readable without a controller notice", func(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		const (
 			waiter  = "LEGION-40"
 			atWork  = "LEGION-41"
@@ -173,6 +196,12 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row while it waits, want none", waiter)
 		}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+		if !slotFreeNow(t, pool, admission) {
+			t.Fatalf("a slot stands free = false, want true: the waiting issue is no taker for the row it gave back, so the capacity it freed is the project's")
+		}
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		assertControllerNotices(t, pool, nil)
 	})
 

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -442,13 +443,6 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 	}
 }
 
-func parkedAskRoot() record.Issue {
-	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
-	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
-}
-
 func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDecision {
 	t.Helper()
 	var kept *record.ParkedDecision
@@ -481,16 +475,29 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedAt(t, pool, parkedAskRoot(), phase.Done)
+			root := askRoot()
+			root.Status, root.DispatchStatus, root.HandedOver = "todo", "todo", true
+			seedAt(t, pool, root, phase.Admitted)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
 			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			if _, err := pool.Exec(context.Background(), `with start as (insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"architect"}', 0, now(), '') returning id)
 				update parked_decisions set claimed_by = (select id from start) where issue = 'LEGION-208'`); err != nil {
 				t.Fatalf("claim the kept resolution: %v", err)
+=======
+			resolution := keptDecision(t, pool, ref)
+			if resolution == nil || resolution.Decision != record.DecisionAskResolved {
+				t.Fatalf("the kept decision = %+v, want the resolution kept while the root waits for a slot", resolution)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				start := record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, Tree: root.Key, Task: "Read the resolution on " + ref}
+				kept := record.KeptDecisions{Decisions: []record.DecisionMark{resolution.Mark()}}
+				return EnqueueNaming(t.Context(), tx, record.NewStore(), root.Key, root.Key, start, &kept, at(8).At)
+			})
 			newer := keptDecision(t, pool, ref)
 			if newer == nil || newer.Decision != record.DecisionAskResolved || newer.ClaimedBy == 0 {
 				t.Fatalf("the kept decision before the late fact = %+v, want the claimed resolution", newer)
@@ -501,8 +508,13 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			if got := keptDecision(t, pool, ref); got == nil || got.Decision != newer.Decision || !got.At.Equal(newer.At) || got.ClaimedBy != newer.ClaimedBy {
 				t.Fatalf("the kept decision after the late %T = %+v, want the newer %+v as it stood, claimed", tc.late, got, *newer)
 			}
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			if got := outboxStrings(t, pool, "select payload->>'kind' from outbox where kind = 'controller_notice' and issue like $1 || '%' order by id", "LEGION"); len(got) != 0 {
 				t.Fatalf("the controller notices = %q, want none: a kept decision waits for its tree", got)
+=======
+			if got := parkedDecisionRefs(t, pool); len(got) != 0 {
+				t.Fatalf("the controller decision copies for a root waiting for a slot = %q, want none", got)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			}
 		})
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/subjectforms"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -33,8 +34,9 @@ const (
 )
 
 const (
-	giveUpLine        = "intake: a message was given up"
-	giveUpErrorInFull = "intake: a given-up message's error in full; the record and the give-up line keep its start"
+	giveUpLine             = "intake: a message was given up"
+	giveUpErrorInFull      = "intake: a given-up message's error in full; the record and the give-up line keep its start"
+	droppedFailedEventLine = "intake: a failed event that names no Legion issue was dropped"
 )
 
 func nakDelay(delivered uint64, spec ConsumerSpec) time.Duration {
@@ -228,22 +230,37 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 
 func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error, attributes []any) (bool, error) {
 	now := r.spec.Clock.Now()
-	givenUp := false
+	failing := r.intakeMessage(message, metadata, "", "")
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, r.intakeMessage(message, metadata, "", ""), int(metadata.NumDelivered), decodeErr.Error(), now)
+		owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decodedMessage{})
 		if err != nil {
 			return err
 		}
-		if !recorded {
-			givenUp = true
-			return nil
+		if unowned {
+			return r.dropFailedEvent(ctx, tx, message, metadata, failing, decodeErr.Error(), attributes...)
 		}
-		return r.recordGiveUp(ctx, tx, metadata, given, decodeErr.Error(), attributes...)
+		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, failing, int(metadata.NumDelivered), decodeErr.Error(), now)
+		if err != nil || !recorded {
+			return err
+		}
+		return r.recordGiveUp(ctx, tx, metadata, given, owner, now, decodeErr.Error(), attributes...)
 	})
-	if givenUp {
-		return true, nil
-	}
 	return err == nil, err
+}
+
+func (r consumerRun) dropFailedEvent(ctx context.Context, tx pgx.Tx, message jetstream.Msg, metadata *jetstream.MsgMetadata, failing record.IntakeMessage, why string, attributes ...any) error {
+	if r.mayHaveFailed(metadata) {
+		if _, err := record.NewStore().ClearIntakeFailure(ctx, tx, failing.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt); err != nil {
+			return err
+		}
+	}
+	pg.OnCommit(ctx, func() {
+		r.remade.forget(failing.Consumer, failing.StreamSeq)
+		logMessage(r.spec.Logger, slog.LevelWarn, droppedFailedEventLine, message, append([]any{
+			"event_id", failing.EventID, "delivered", metadata.NumDelivered, "error", why,
+		}, attributes...)...)
+	})
+	return nil
 }
 
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
@@ -251,9 +268,10 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	delivered := metadata.NumDelivered
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	now := spec.Clock.Now()
+	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
+		failure, err := record.NewStore().NoteRedelivery(ctx, tx, failing, int(delivered), now)
 		if err != nil {
 			return err
 		}
@@ -262,7 +280,11 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			givenUp = true
 		case uint64(failure.EndedDelivery) < delivered-1 && giveUpDue(delivered-1, failure.FirstFailedAt, now, spec):
 			givingUp = true
-			return r.giveUpOpen(ctx, tx, metadata, failure.ID, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
+			owner, _, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
+			if err != nil {
+				return err
+			}
+			return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
 		}
 		return nil
 	})
@@ -319,10 +341,23 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	if outcome.settled {
 		note = record.NewStore().NoteOpenFailure
 	}
-	var givenUp, givingUp bool
+	var givenUp, givingUp, dropping bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		failure, err := note(ctx, tx, failing, int(delivered), lastError, now)
 		if err != nil || !failure.OnRecord() {
+=======
+		owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
+		if err != nil {
+			return err
+		}
+		if unowned && outcome.dropUnowned {
+			dropping = true
+			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
+		}
+		failure, noted, err := note(ctx, tx)
+		if err != nil || !noted {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 			return err
 		}
 		var reason record.IntakeGiveUpReason
@@ -338,13 +373,13 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return nil
 		}
 		givingUp = true
-		return r.giveUpOpen(ctx, tx, metadata, failure.ID, reason, lastError, now)
+		return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, reason, lastError, now)
 	})
 	switch {
 	case givenUp:
 		return true, nil
 	case err == nil:
-		return givingUp, nil
+		return givingUp || dropping, nil
 	case givingUp && !stopping:
 		return false, errors.Join(err, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := note(ctx, tx, failing, int(delivered), lastError, now)
@@ -354,7 +389,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	return false, err
 }
 
-func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
+func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, owner failedEventOwner, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
 	given, gaveUp, err := record.NewStore().GiveUpIntakeMessage(ctx, tx, r.spec.Project, id, reason, lastError, now)
 	if err != nil {
 		return err
@@ -362,7 +397,7 @@ func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstr
 	if !gaveUp {
 		return fmt.Errorf("intake record %d was no open failure to give up", id)
 	}
-	return r.recordGiveUp(ctx, tx, metadata, given, lastError)
+	return r.recordGiveUp(ctx, tx, metadata, given, owner, now, lastError)
 }
 
 func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, step string, err error) {
@@ -370,8 +405,11 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 		"step", step, "event_id", decoded.EventID, "error", err)
 }
 
-func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
+func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, owner failedEventOwner, now time.Time, whole string, attributes ...any) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
+		return err
+	}
+	if err := queueGiveUpNotice(ctx, tx, r.spec, given, owner, now); err != nil {
 		return err
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
@@ -380,6 +418,7 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	return nil
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
 	if spec.WakeOutbox != nil {
 		var noticed []string
@@ -395,7 +434,31 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 				}
 			})
 		}
+=======
+func queueGiveUpNotice(ctx context.Context, tx pgx.Tx, spec ConsumerSpec, given record.IntakeFailure, owner failedEventOwner, now time.Time) error {
+	if owner.issue == "" {
+		return nil
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
+	reason := fmt.Sprintf("Legion could not process this event and stopped retrying it. Read the failure with `legion intake`.\n\n"+
+		"Record %d, consumer %s, subject %s, stream sequence %d, event ID %q, deliveries %d, reason %s.",
+		given.ID, given.Consumer, storetext.Text(given.Subject), given.StreamSeq, given.EventID, given.Deliveries, given.GiveUpReason)
+	row, err := record.NewOutboxRow(owner.issue, record.Notice{
+		Kind: record.EventGivenUpNotice, Role: owner.role, Claim: owner.claim, Reason: reason,
+	}, now)
+	if err != nil {
+		return err
+	}
+	if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
+		return err
+	}
+	if spec.WakeOutbox != nil {
+		pg.OnCommit(ctx, func() { spec.WakeOutbox(owner.issue, record.OutboxKindNotice) })
+	}
+	return nil
+}
+
+func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
 	if spec.DispatchGivenUp == nil {
 		return
 	}
@@ -540,14 +603,45 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedAt time.Time, floor uint64) error {
 	spec := s.spec
 	now := spec.Clock.Now()
+	project, err := claim.ProjectToken(spec.Project)
+	if err != nil {
+		return err
+	}
 	return store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, err := record.NewStore().SweepPassedFailures(ctx, tx, spec.Project, passed, listedAt, now)
 		if err != nil {
 			return err
 		}
-		wakeOnGiveUps(ctx, spec, given)
+		kept := given[:0]
+		for _, failure := range given {
+			if failure.Subject == legionWakeSubject || failure.Consumer == handoffConsumerName(project) {
+				failure.Payload, err = record.ReadIntakeFailurePayload(ctx, tx, failure)
+				if err != nil {
+					return err
+				}
+			}
+			owner, unowned, err := ownerOfFailedEvent(ctx, tx, failure.IntakeMessage, decodedMessage{})
+			if err != nil {
+				return err
+			}
+			if unowned {
+				if err := record.DropSweptIntakeFailure(ctx, tx, failure); err != nil {
+					return err
+				}
+				pg.OnCommit(ctx, func() {
+					spec.Logger.Warn(droppedFailedEventLine, "consumer", failure.Consumer, "subject", storetext.Text(failure.Subject),
+						"stream_seq", failure.StreamSeq, "event_id", failure.EventID, "ack_floor", floor)
+				})
+				continue
+			}
+			if err := queueGiveUpNotice(ctx, tx, spec, failure, owner, now); err != nil {
+				return err
+			}
+			kept = append(kept, failure)
+		}
+		wakeOnGiveUps(ctx, spec, kept)
 		pg.OnCommit(ctx, func() {
-			for _, failure := range given {
+			for _, failure := range kept {
 				logGiveUp(spec.Logger, failure, uint64(failure.Deliveries), failure.LastError, "ack_floor", floor)
 			}
 		})

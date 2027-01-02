@@ -141,7 +141,14 @@
       "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
       "envoy.dispatch.controller-delivery.*",
       "envoy.dispatch.edge-controller-claim-reply.>",
-      "envoy.controller-feed.intake-answers.>"
+      "envoy.controller-feed.intake-answers.>",
+      "envoy.task.v1.*",
+      "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks",
+      "$JS.API.STREAM.CREATE.KV_envoy_exact_session_tasks",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks",
+      "$KV.envoy_exact_session_tasks.>",
+      "envoy.task-offer.v1.>",
+      "envoy.task-offer-reply.v1.>"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -169,7 +176,9 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>",
       "envoy.dispatch.controller-delivery-reply.*",
       "envoy.dispatch.edge-controller-claim.*.* dispatch-edge-controller-claim",
-      "envoy.controller-feed.intake.*.* controller-feed-intake"
+      "envoy.controller-feed.intake.*.* controller-feed-intake",
+      "envoy.task-offer.v1.>",
+      "envoy.task-offer-reply.v1.*.__MACHINE_ID__.*"
     ],
     "deny": [
       "notifications.ci.>"

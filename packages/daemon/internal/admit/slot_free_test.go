@@ -14,7 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestAReleasedSlotIsGivenBackWithoutTellingTheController(t *testing.T) {
+=======
+func TestAReleasedSlotRemainsFreeWithoutWakingTheController(t *testing.T) {
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	t.Parallel()
 	t.Run("a finished tree", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -70,6 +74,20 @@ func TestAReleasedSlotIsGivenBackWithoutTellingTheController(t *testing.T) {
 	})
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+=======
+func TestAnIssueRenameLeavesItsSlotAndQueuesNoControllerNotice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+
+	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ACTIVE", Index: 0, AdmittedAt: fixedNow}})
+	assertControllerNotices(t, pool, nil)
+}
+
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	t.Helper()
 	var got []effect

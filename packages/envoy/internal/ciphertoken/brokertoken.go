@@ -100,6 +100,7 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	NotHeldUntil      time.Time
 	ApproveOnly       bool
 	Delegated         bool
@@ -128,6 +129,22 @@ type Caller struct {
 	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
 	// the broker again (RecheckCurrent) before it decides by it.
 	SessionHeldByAnother bool
+=======
+	NotHeldUntil  time.Time
+	ApproveOnly   bool
+	Delegated     bool
+	ActingSession string
+	DeploysOnly   bool
+	Approve       bool
+	Cut           time.Time
+	LegionStatus  bool
+	IssueCreate   bool
+	StoredPath    string
+	PathProblem   string
+	PathInstall   string
+	ListDiffers   string
+	AgentEnrolled bool
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

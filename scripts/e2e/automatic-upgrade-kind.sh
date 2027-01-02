@@ -24,6 +24,7 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
   [replace-unsafe]=the-task-stays-in-its-pod-on-the-first-image
   [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
   [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
@@ -33,6 +34,11 @@ declare -A control_reason=(
   [replace-unsafe]="the original issue pod is absent or changed:"
   [discard-task]="the daemon lists a different session after the upgrade:"
   [discard-work]="the resumed task's workspace does not hold unpushed work "
+=======
+  [replace-unsafe]=part1-the-task-stays-in-its-pod-on-the-first-image
+  [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
+  [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)

@@ -210,8 +210,16 @@ func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
 func TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+=======
+	seedGiveUpIssue(t, pool)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec.GiveUpDeliveries, spec.GiveUpAfter = 2, time.Nanosecond
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
@@ -294,7 +302,11 @@ func TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer(t *testing.T) {
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", 20*time.Millisecond)
 	pool := migratedPool(t)
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	recordCaptureIssue(t, pool, "CAPTURE-3")
+=======
+	seedGiveUpIssue(t, pool)
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)

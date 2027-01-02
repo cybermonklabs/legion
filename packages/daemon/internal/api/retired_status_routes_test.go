@@ -53,9 +53,15 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 	}{
 		// Each body is one the route took before its retirement: a live grant of the role the route
 		// asked for, on an issue of this project, so a route still served would write.
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, []string{"dispatch issue-update"}},
 		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, []string{"dispatch issue-update --issue <child> --labels-add legion --status todo", ownResume, "escalate"}},
 		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, []string{ownResume, "escalate"}},
+=======
+		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, "dispatch issue-update"},
+		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, "dispatch issue-update --issue <child> --status todo"},
+		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, "Open a Dispatch ask"},
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	} {
 		t.Run(retired.path, func(t *testing.T) {
 			response := h.request(http.MethodPost, retired.path, retired.body, nil)
@@ -127,6 +133,7 @@ func TestStatusRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
 	}
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func TestTaskStopRemovalKeepsEarlierContractRequests(t *testing.T) {
 	const route = "POST /legion/v1/tasks/stop"
 	if _, exists := pluginRequests()[route]; exists {
@@ -416,3 +423,27 @@ func (d *taskStopDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return response.Result(), nil
 }
+=======
+func TestArchitectRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
+	t.Parallel()
+	if rewritingFixtures() {
+		t.Skip("the fixtures are being rewritten")
+	}
+	composed := buildRecords(t)
+	version := entryNumber(escalationAndStallRoutesRemovedContract)
+	at := slices.IndexFunc(composed, func(record contractRecords) bool { return record.Contract == version })
+	if at < 1 {
+		t.Fatalf("contract %d and its preceding entry are not in the fixture records", version)
+	}
+	before, after := composed[at-1], composed[at]
+	for _, route := range []string{"POST /legion/v1/escalations", "POST /legion/v1/stall/stopped"} {
+		matches := func(request requestShape) bool { return request.Route == route }
+		if !slices.ContainsFunc(before.Requests, matches) {
+			t.Errorf("contract %d lost the historical request for %s", before.Contract, route)
+		}
+		if slices.ContainsFunc(after.Requests, matches) {
+			t.Errorf("contract %d still lists a request for %s", after.Contract, route)
+		}
+	}
+}
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb

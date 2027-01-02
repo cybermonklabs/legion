@@ -222,8 +222,11 @@ var refusalRows = []refusalRow{
 	{name: "a phase-ended message", kind: record.OutboxKindPhaseEnded, queue: queuePhaseEnded},
 	{name: "the review round cap's prompt", kind: record.OutboxKindCapPrompt, queue: queueCapPrompt},
 	{name: "an architect's notice", kind: record.OutboxKindNotice, queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	{name: "the notice of a closed child's failed check", kind: record.OutboxKindNotice, queue: queueClosedChildNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a controller's notice", kind: record.OutboxKindControllerNotice, queue: queueControllerNotice},
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	{name: "a role message", kind: record.OutboxKindRoleMessage, queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a merge-conflict notice", kind: record.OutboxKindRoleMessage, queue: queueConflictNotice, heldMessage: true},
@@ -257,6 +260,7 @@ func queueWorkingArchitectsNotice(t *testing.T, listener *listenerStandIn) (*out
 	return runner, id, topic
 }
 
+<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func queueClosedChildNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	r := newClosedReholdRig(t)
@@ -267,6 +271,8 @@ func queueClosedChildNotice(t *testing.T, listener *listenerStandIn) (*outbox, i
 	return r.runner, r.noticeRowID(t), topic
 }
 
+=======
+>>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 func runRowAt(t *testing.T, runner *outbox, id int64, after time.Duration) {
 	t.Helper()
 	at := runner.now().Add(after)
