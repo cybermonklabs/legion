@@ -61,9 +61,10 @@ type schemaFunction struct {
 // applied, every trigger on public.issues, public.graph_tuples and public.priority_members, and
 // the functions each trigger's function calls, followed through each body until no new one appears.
 // A trigger keeps priority_members where it is on the table itself, whose rows it can change
-// through new, or its function runs priority_members_mark_exclusive, or a function it reaches
-// writes the table, and the functions those triggers reach are held to
-// priorityMembersKeepingFunctions exactly, so a new one fails here by name. Each is held to
+// through new, or its function runs priority_members_mark_exclusive or its like on graph_tuples,
+// graph_priority_members_exclusive, or a function it reaches writes the table, and the functions
+// those triggers reach are held to priorityMembersKeepingFunctions exactly, so a new one fails here
+// by name. Each is held to
 // security definer, to proconfig exactly keepingFunctionSearchPath, to granting EXECUTE to no
 // PUBLIC, and to naming each table of the schema it reads or writes with the schema. Then it reads
 // both forms of the priorities read (readPriorities) and holds that no statement either form sends,
@@ -150,7 +151,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 	var keepers []string
 	for _, tg := range triggers {
 		closure := reached(tg.function)
-		keeps := tg.table == "priority_members" || tg.function == "priority_members_mark_exclusive" || slices.ContainsFunc(closure, func(name string) bool {
+		keeps := tg.table == "priority_members" || tg.function == "priority_members_mark_exclusive" || tg.function == "graph_priority_members_exclusive" || slices.ContainsFunc(closure, func(name string) bool {
 			return slices.ContainsFunc(functions[name], func(f schemaFunction) bool { return keepingFunctionWrite.MatchString(f.body) })
 		})
 		if !keeps {
