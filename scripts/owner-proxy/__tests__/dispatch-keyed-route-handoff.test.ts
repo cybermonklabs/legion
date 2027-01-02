@@ -6,7 +6,9 @@ import {
   type DispatchCreateAttempt,
   recoverDispatchCreate,
   savedDispatchCreateAttempts,
+  supersedeDispatchCreate,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-attempt.ts";
+import { replacementDispatchCreateKey } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-journal.ts";
 import { matchesDispatchCreateActor } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-outcome.ts";
 import { requireDispatchKeySession } from "../../../skills/owner-proxy/scripts/lib/dispatch-key-credential.ts";
 import {
@@ -319,12 +321,21 @@ test.each([1, 23, 24])("a loginless key aged %i hours is never replayed", async 
   }
 });
 
-test("a different login cannot replay a recorded key", async () => {
+test("a different login can read the saved receipt but cannot replay its key", async () => {
   await seedPrevious();
   const transport = watchPosts(() => created);
-  await expect(
-    recover({ ...transport, readReceipt: absent, login: "other-login" })
-  ).rejects.toThrow(/login/);
+  const reads: Transmission[] = [];
+  expect(
+    await recover({
+      ...transport,
+      login: "other-login",
+      async readReceipt(attempt) {
+        reads.push(transmission(attempt));
+        return "";
+      },
+    })
+  ).toMatchObject({ status: "unknown", committed: false });
+  expect(reads).toEqual([priorTransmission]);
   expect(transport.sent).toEqual([]);
 });
 
@@ -458,27 +469,30 @@ test("independent sessions with the same login and logical ID have distinct dura
   }
 });
 
-test("a fresh final 422 KEY_REUSED remains a typed refusal", async () => {
-  const transport = watchPosts(() => keyReused);
-  const reads: DispatchCreateAttempt[] = [];
-  const options = {
-    ...transport,
-    async readReceipt(attempt: DispatchCreateAttempt) {
-      reads.push(attempt);
-      return "comment-9";
-    },
-  };
-  for (let wake = 0; wake < 2; wake++) {
-    await expect(recover(options)).rejects.toMatchObject({
-      name: "DispatchCreateRefused",
-      code: "KEY_REUSED",
-    });
+test.each(["", "comment-9"])(
+  "a first native 422 after beforeSpawn consults history for %j",
+  async (receipt) => {
+    const transport = watchPosts(() => keyReused);
+    const reads: Transmission[] = [];
+    const options = {
+      ...transport,
+      async readReceipt(attempt: DispatchCreateAttempt) {
+        reads.push(transmission(attempt));
+        expect(attempt.started).toBe(true);
+        return receipt;
+      },
+    };
+    const outcome = await recover(options);
+    expect(outcome).toMatchObject(receipt ? { status: "sent", receipt } : { status: "pending" });
+    expect(reads).toEqual(transport.sent);
+    expect(transport.sent).toEqual([
+      { endpoint: finalPath, key: uuidKey, body: proposed, actor: currentActor },
+    ]);
+    const saved = (await savedDispatchCreateAttempts(finalPath, undefined, store))?.get(key);
+    expect(saved).toMatchObject({ keyHeld: true });
+    expect(saved?.refusal).toBeUndefined();
   }
-  expect(transport.sent).toEqual([
-    { endpoint: finalPath, key: uuidKey, body: proposed, actor: currentActor },
-  ]);
-  expect(reads).toEqual([]);
-});
+);
 
 test("a handoff body cannot change the issue named by the saved POST address", async () => {
   await seedPrevious({ endpoint: "/api/v1/issues/LAB-8/comments" });
@@ -708,7 +722,10 @@ test.each(["present", "absent"])(
         expect(attempt.body).toEqual(body);
         await attempt.beforeSpawn();
         posts++;
-        return { kind: "readback_required" } as const;
+        return {
+          kind: "readback_required",
+          command: { code: 1, stdout: "", stderr: "", timedOut: false },
+        } as const;
       },
       async readReceipt() {
         return null;
@@ -838,4 +855,431 @@ test("a proved user receipt only matches its recorded session without a token", 
       originalActor
     )
   ).toBe(false);
+});
+
+test.each([
+  { age: hour, receipt: "edit-9", status: "sent", replace: false },
+  { age: 24 * hour, receipt: "", status: "sent", replace: true },
+  { age: 24 * hour, receipt: null, status: "unknown", replace: false },
+])(
+  "another login reads an interrupted edit before deciding whether to replace it ($status/$replace)",
+  async ({ age, receipt, status, replace }) => {
+    const path = "/api/v2/artifacts/00000000-0000-4000-8000-000000000009/edits";
+    const body = {
+      ops: [{ op: "replace", quote: "old", with: "new" }],
+      precondition: { document: `sha256:${"a".repeat(64)}` },
+    };
+    process.env.OMP_SESSION_ID = originalActor;
+    const interrupted = watchPosts(() => {
+      throw new Error("response lost");
+    });
+    await expect(
+      recoverDispatchCreate(
+        path,
+        key,
+        body,
+        {
+          ...interrupted,
+          login,
+          verifySession,
+          readReceipt: absent,
+        },
+        store
+      )
+    ).rejects.toThrow("response lost");
+    const rows = (await Bun.file(journal).text())
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    for (const row of rows) {
+      if (row.type === "dispatch_create_started") row.at = Date.now() - age;
+    }
+    await writeFile(journal, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+
+    process.env.OMP_SESSION_ID = currentActor;
+    const retry = watchPosts(() => ({ ...created, status: 200 }));
+    const reads: Transmission[] = [];
+    const verified: string[] = [];
+    const changed = { ...body, precondition: { document: `sha256:${"b".repeat(64)}` } };
+    const outcome = await recoverDispatchCreate(
+      path,
+      key,
+      changed,
+      {
+        ...retry,
+        login: "other-login",
+        directReceipt,
+        async verifySession(session) {
+          verified.push(session);
+        },
+        async readReceipt(attempt) {
+          reads.push(transmission(attempt));
+          return receipt;
+        },
+      },
+      store
+    );
+    expect(outcome).toMatchObject({ status });
+    expect(reads).toEqual(interrupted.sent);
+    expect(verified).toEqual(replace ? [currentActor] : []);
+    if (replace) {
+      expect(retry.sent).toEqual([{ endpoint: path, key: uuidKey, body, actor: currentActor }]);
+      expect(retry.sent[0]?.key).not.toBe(interrupted.sent[0]?.key);
+    } else {
+      expect(retry.sent).toEqual([]);
+    }
+  }
+);
+
+test("an approval request on the final path waits for authoritative history before repeating", async () => {
+  const path = "/api/v2/artifacts/00000000-0000-4000-8000-000000000009/approval-requests";
+  const body = { summary: "Review the recorded version." };
+  const first = watchPosts(() => inFlight);
+  expect(
+    await recoverDispatchCreate(
+      path,
+      key,
+      body,
+      {
+        ...first,
+        login,
+        verifySession,
+        readReceipt: absent,
+      },
+      store
+    )
+  ).toMatchObject({ status: "pending" });
+  expect(first.sent).toEqual([{ endpoint: path, key: uuidKey, body, actor: currentActor }]);
+  const again = watchPosts(() => created);
+  expect(
+    await recoverDispatchCreate(
+      path,
+      key,
+      { summary: "A later proposal." },
+      {
+        ...again,
+        login,
+        verifySession,
+        readReceipt: async () => null,
+      },
+      store
+    )
+  ).toMatchObject({ status: "unknown", committed: false });
+  expect(again.sent).toEqual([]);
+  expect(
+    await recoverDispatchCreate(
+      path,
+      key,
+      body,
+      {
+        ...again,
+        login,
+        verifySession,
+        readReceipt: absent,
+        directReceipt,
+      },
+      store
+    )
+  ).toMatchObject({ status: "sent", endpoint: path });
+  expect(again.sent).toEqual(first.sent);
+});
+
+test("an explicitly declared legacy approval route requires another history read before the final send", async () => {
+  const path = "/api/v1/artifacts/00000000-0000-4000-8000-000000000009/approval-requests";
+  const endpoint = "/api/v2/artifacts/00000000-0000-4000-8000-000000000009/approval-requests";
+  const body = { summary: "Review the recorded version." };
+  await seedPrevious({ path, body });
+  const transport = watchPosts((attempt) => (attempt.endpoint === path ? routeEnded : created));
+  const reads: string[] = [];
+  expect(
+    await recoverDispatchCreate(
+      endpoint,
+      key,
+      body,
+      {
+        ...transport,
+        login,
+        verifySession,
+        directReceipt,
+        cutover: { previousPaths: [path], finalBody: () => body },
+        async readReceipt(attempt) {
+          reads.push(attempt.endpoint);
+          return "";
+        },
+      },
+      store
+    )
+  ).toMatchObject({ status: "sent", endpoint });
+  const sent = { endpoint: path, key, body, actor: originalActor };
+  expect(transport.sent).toEqual([sent, { ...sent, endpoint }]);
+  expect(reads).toEqual([path, endpoint]);
+});
+
+test.each(["", null])(
+  "successful unkeyed upload with receipt %j stays committed and unknown",
+  async (receipt) => {
+    const path = "/api/v2/artifacts?project=LAB";
+    const body = { name: "ledger.md", content: "# Saved ledger\n" };
+    let posts = 0;
+    const options = {
+      keyed: false as const,
+      login,
+      verifySession,
+      async postUnkeyedArtifact(attempt: Omit<DispatchCreateAttempt, "key">) {
+        await attempt.beforeSpawn();
+        posts++;
+        return {
+          kind: "readback_required",
+          command: { code: 0, stdout: "Uploaded.", stderr: "", timedOut: false },
+        } as const;
+      },
+      async readReceipt() {
+        return receipt;
+      },
+    };
+    for (let wake = 0; wake < 2; wake++) {
+      expect(await recoverDispatchCreate(path, key, body, options, store)).toMatchObject({
+        status: "unknown",
+        committed: true,
+      });
+    }
+    expect(posts).toBe(1);
+  }
+);
+
+test.each([
+  {
+    route: "edits",
+    body: {
+      ops: [{ op: "replace", quote: "old", with: "new" }],
+      precondition: { document: `sha256:${"a".repeat(64)}` },
+    },
+  },
+  { route: "approval-requests", body: { summary: "Approve the recorded version." } },
+])(
+  "successful session CLI $route still requires a matching final receipt",
+  async ({ route, body }) => {
+    const path = `/api/v2/artifacts/00000000-0000-4000-8000-000000000009/${route}`;
+    let posts = 0;
+    const options = {
+      keyed: false as const,
+      login,
+      verifySession,
+      async postUnkeyedArtifact(attempt: Omit<DispatchCreateAttempt, "key">) {
+        expect(Object.hasOwn(attempt, "key")).toBe(false);
+        expect(attempt.body).toEqual(body);
+        await attempt.beforeSpawn();
+        posts++;
+        return {
+          kind: "readback_required",
+          command: { code: 0, stdout: "", stderr: "", timedOut: false },
+        } as const;
+      },
+    };
+    expect(
+      await recoverDispatchCreate(
+        path,
+        key,
+        body,
+        {
+          ...options,
+          readReceipt: async () => null,
+        },
+        store
+      )
+    ).toMatchObject({ status: "unknown", committed: false });
+    expect(
+      await recoverDispatchCreate(
+        path,
+        key,
+        body,
+        {
+          ...options,
+          readReceipt: async () => "recorded-receipt",
+        },
+        store
+      )
+    ).toMatchObject({ status: "sent", receipt: "recorded-receipt" });
+    expect(posts).toBe(1);
+  }
+);
+
+test("a saved v1 approval can only POST through an explicitly declared final cutover", async () => {
+  const path = "/api/v1/artifacts/00000000-0000-4000-8000-000000000009/approval-requests";
+  const body = { summary: "Review the recorded version." };
+  await seedPrevious({ path, body });
+  const transport = watchPosts(() => created);
+  expect(
+    await recoverDispatchCreate(
+      path,
+      key,
+      body,
+      {
+        ...transport,
+        login,
+        verifySession,
+        readReceipt: absent,
+      },
+      store
+    )
+  ).toMatchObject({ status: "pending" });
+  expect(transport.sent).toEqual([]);
+});
+
+const oldNotice = { path: finalPath, logicalKey: key, previousPaths: [previousPath] };
+const newNotice = {
+  path: finalPath,
+  logicalKey: "fixture:new-notice",
+  body: { issue: "LAB-10", body: "Notice for the next issue" },
+  login: "next-login",
+  session: currentActor,
+};
+const successor = { path: newNotice.path, logicalKey: newNotice.logicalKey };
+
+test("expired notice supersession survives a restart before the verified successor POST", async () => {
+  await seedPrevious({ age: 24 * hour });
+  const reads: Transmission[] = [];
+  const prepared = await supersedeDispatchCreate(
+    oldNotice,
+    newNotice,
+    async (attempt) => {
+      reads.push(transmission(attempt));
+      return "";
+    },
+    store
+  );
+  expect(prepared).toEqual({ status: "prepared", next: successor });
+  expect(reads).toEqual([priorTransmission]);
+  const rows = (await Bun.file(journal).text())
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(rows.map((row) => row.type)).toEqual([
+    "dispatch_create_attempt",
+    "dispatch_create_started",
+    "dispatch_create_superseded",
+  ]);
+  expect(
+    await supersedeDispatchCreate(
+      oldNotice,
+      newNotice,
+      async () => {
+        throw new Error("an identical retry must use the durable transition");
+      },
+      store
+    )
+  ).toEqual(prepared);
+  const old = await savedDispatchCreateAttempts(finalPath, oldNotice, store);
+  expect(old?.get(key)?.supersededBy).toEqual(successor);
+  const next = (await savedDispatchCreateAttempts(finalPath, undefined, store))?.get(
+    newNotice.logicalKey
+  );
+  expect(next).toMatchObject({
+    login: newNotice.login,
+    request: { body: newNotice.body, session: currentActor, requestKey: uuidKey },
+  });
+  expect(next?.firstPostAt).toBeUndefined();
+  const transport = watchPosts(() => created);
+  expect(await recover({ ...transport, readReceipt: absent })).toEqual({
+    status: "superseded",
+    next: successor,
+  });
+  expect(
+    await recoverDispatchCreate(
+      previousPath,
+      key,
+      previousBody,
+      {
+        ...transport,
+        login,
+        readReceipt: absent,
+      },
+      store
+    )
+  ).toEqual({ status: "superseded", next: successor });
+  await expect(
+    recoverDispatchCreate(
+      finalPath,
+      newNotice.logicalKey,
+      newNotice.body,
+      {
+        ...transport,
+        login,
+        verifySession,
+        readReceipt: absent,
+      },
+      store
+    )
+  ).rejects.toThrow(/login/);
+  expect(transport.sent).toEqual([]);
+  expect(
+    await recoverDispatchCreate(
+      finalPath,
+      newNotice.logicalKey,
+      { ...newNotice.body, body: "Config changed" },
+      {
+        ...transport,
+        login: newNotice.login,
+        verifySession,
+        readReceipt: absent,
+        directReceipt,
+      },
+      store
+    )
+  ).toMatchObject({ status: "sent", endpoint: finalPath });
+  expect(transport.sent).toMatchObject([
+    {
+      endpoint: finalPath,
+      key: next?.request?.requestKey,
+      body: newNotice.body,
+      actor: currentActor,
+    },
+  ]);
+});
+
+test.each([
+  { age: 23 * hour, receipt: "", reason: /24 hours/ },
+  { age: 24 * hour, receipt: null, reason: /history/ },
+  { age: 24 * hour, receipt: "found-notice", reason: undefined },
+])(
+  "notice supersession uses the expired original receipt lookup ($receipt)",
+  async ({ age, receipt, reason }) => {
+    await seedPrevious({ age });
+    const before = await Bun.file(journal).text();
+    const transition = supersedeDispatchCreate(
+      oldNotice,
+      newNotice,
+      async (attempt) => {
+        expect(transmission(attempt)).toEqual(priorTransmission);
+        return receipt;
+      },
+      store
+    );
+    if (reason) {
+      await expect(transition).rejects.toThrow(reason);
+      expect(await Bun.file(journal).text()).toBe(before);
+    } else {
+      expect(await transition).toEqual({ status: "sent", receipt, endpoint: previousPath });
+      expect(
+        (await savedDispatchCreateAttempts(finalPath, oldNotice, store))?.get(key)?.confirmed
+      ).toBe(true);
+    }
+    expect(
+      (await savedDispatchCreateAttempts(finalPath, undefined, store))?.has(newNotice.logicalKey)
+    ).not.toBe(true);
+  }
+);
+
+test("a notice successor cannot reuse the original notice's next replacement identity", async () => {
+  await seedPrevious({ age: 24 * hour });
+  const before = await Bun.file(journal).text();
+  await expect(
+    supersedeDispatchCreate(
+      oldNotice,
+      { ...newNotice, logicalKey: replacementDispatchCreateKey(finalPath, key) },
+      absent,
+      store
+    )
+  ).rejects.toThrow(/supersession/);
+  expect(await Bun.file(journal).text()).toBe(before);
 });

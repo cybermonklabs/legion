@@ -2,14 +2,22 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { artifactPostDestination } from "./dispatch-artifact-route.ts";
+import {
+  artifactPostDestination,
+  type SessionArtifactOwner,
+  sessionArtifactMutation,
+} from "./dispatch-artifact-route.ts";
 import {
   dispatchKeyCredentialFingerprint,
   dispatchKeyCredentialPath,
   dispatchOwnSessionEnv,
   isolatedReportOrigin,
 } from "./dispatch-key-credential.ts";
-import { captureCommand, DispatchDestinationRefused } from "./dispatch-keyed-command.ts";
+import {
+  captureCommand,
+  DispatchDestinationRefused,
+  type KeyedCommandResult,
+} from "./dispatch-keyed-command.ts";
 import {
   decodeDispatchKeyedPostAnswer,
   type DispatchKeyedPost,
@@ -39,11 +47,17 @@ export interface SessionDispatchArtifactOptions
   mode: "session";
   origin: string;
   ledgerOnly?: boolean;
+  owner?: SessionArtifactOwner;
+}
+
+export interface SessionDispatchArtifactAnswer {
+  kind: "readback_required";
+  command: KeyedCommandResult;
 }
 
 export type SessionDispatchArtifactPost = (
   request: Omit<DispatchKeyedPostRequest, "key">
-) => Promise<{ kind: "readback_required" }>;
+) => Promise<SessionDispatchArtifactAnswer>;
 
 const workerPath = fileURLToPath(import.meta.url);
 const modes = ["visible", "ledger", "legacy", "legacy-ledger"] as const;
@@ -169,16 +183,9 @@ export function sessionDispatchArtifactPost(
   const { ledgerOnly, beforeSpawn, timeoutMs, cwd, runtime } = options;
   return async ({ path, body, login, beforeSpawn: recordStart }) => {
     const raw = typeof body === "string" ? body : JSON.stringify(body);
-    if (!path.startsWith("/api/v2/artifacts?") || !artifactPostDestination(path, raw, ledgerOnly))
-      throw new Error("Unsupported Dispatch session artifact upload");
-    const params = new URLSearchParams(path.slice(path.indexOf("?") + 1));
-    const issue = params.get("issue");
-    const scope = issue ?? params.get("project");
-    if (!scope || params.size !== 1)
-      throw new Error("Dispatch session artifact uploads require an issue or project");
-
-    const upload = asObject(parseBody(raw));
-    const savedActor = asObject(upload?.actor);
+    const input = asObject(parseBody(raw));
+    if (!input) throw new Error("Unsupported Dispatch session artifact body");
+    const savedActor = asObject(input.actor);
     const savedIdentity = login ? asObject(parseBody(login)) : null;
     if (
       savedIdentity?.kind !== "agent" ||
@@ -196,42 +203,58 @@ export function sessionDispatchArtifactPost(
     if (ledgerOnly) env.OWNER_PROXY_SESSION_ARTIFACT_LEDGER = "1";
 
     runtime.checkDeadline();
-    const directory = await mkdtemp(join(tmpdir(), "op-artifact-"));
-    try {
-      const file = join(directory, "content.md");
-      await writeFile(file, stringField(upload, "content"), { mode: 0o600, flag: "wx" });
-      const command = [
-        "dispatch",
-        "artifact",
-        issue ? "--issue" : "--project",
-        scope,
-        "--name",
-        stringField(upload, "name"),
-        "--path",
-        file,
-      ];
-      if (typeof upload?.summary === "string") command.push("--summary", upload.summary);
-      if (upload?.precondition !== undefined)
-        command.push("--force", "--precondition-json", JSON.stringify(upload.precondition));
-
+    const send = async (
+      command: string[],
+      stdin?: string
+    ): Promise<SessionDispatchArtifactAnswer> => {
       let attested = false;
       const result = await captureCommand(command, {
         runtime,
         cwd,
         timeoutMs,
         env,
+        stdin,
         beforeSpawn: async () => {
           await beforeSpawn?.();
-          await recordStart?.();
           if ((await readDispatchProxyLogin({ runtime, cwd, timeoutMs, env })) !== login)
             throw new Error("Dispatch session artifact credential differs from the saved identity");
+          await recordStart?.();
           attested = true;
         },
       });
       if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
       if (!attested)
-        throw new Error("Dispatch session artifact upload stopped before it could send");
-      return { kind: "readback_required" };
+        throw new Error("Dispatch session artifact command stopped before it could send");
+      return { kind: "readback_required", command: result };
+    };
+    const mutation = !ledgerOnly && sessionArtifactMutation(path, input, options.owner);
+    if (mutation) return send(mutation.command, mutation.stdin);
+    if (!path.startsWith("/api/v2/artifacts?") || !artifactPostDestination(path, raw, ledgerOnly))
+      throw new Error("Unsupported Dispatch session artifact route or body");
+    const params = new URLSearchParams(path.slice(path.indexOf("?") + 1));
+    const issue = params.get("issue");
+    const scope = issue ?? params.get("project");
+    if (!scope || params.size !== 1)
+      throw new Error("Dispatch session artifact uploads require an issue or project");
+
+    const directory = await mkdtemp(join(tmpdir(), "op-artifact-"));
+    try {
+      const file = join(directory, "content.md");
+      await writeFile(file, stringField(input, "content"), { mode: 0o600, flag: "wx" });
+      const command = [
+        "dispatch",
+        "artifact",
+        issue ? "--issue" : "--project",
+        scope,
+        "--name",
+        stringField(input, "name"),
+        "--path",
+        file,
+      ];
+      if (typeof input.summary === "string") command.push("--summary", input.summary);
+      if (input.precondition !== undefined)
+        command.push("--force", "--precondition-json", JSON.stringify(input.precondition));
+      return await send(command);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

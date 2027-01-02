@@ -9,6 +9,7 @@ import {
   type BrokerDispatchArtifactOptions,
   brokerDispatchArtifactPost,
   readDispatchArtifactLogin,
+  type SessionDispatchArtifactOptions,
   sessionDispatchArtifactPost,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-artifact.ts";
 import {
@@ -35,6 +36,7 @@ const bearer = "local-artifact-fixture";
 const issue = "/api/v2/artifacts?issue=LAB-4";
 const artifactId = "8d4d61db-841c-4b01-919a-ee4bbbfacf32";
 const edits = `/api/v2/artifacts/${artifactId}/edits`;
+const approvalRequests = `/api/v2/artifacts/${artifactId}/approval-requests`;
 const project = "/api/v2/artifacts?project=LAB";
 const key = "owner-proxy:Saved.Key_7";
 const raw =
@@ -92,7 +94,15 @@ if (command === "proxy") {
   if (nameFlag !== "--name" || pathFlag !== "--path") process.exit(92);
   await log({ scopeFlag, scope, name, path, tail, content: await readFile(path, "utf8"),
     mode: (await stat(path)).mode & 0o777, ledger: process.env.OWNER_PROXY_SESSION_ARTIFACT_LEDGER ?? null });
-  process.exitCode = 2;
+  if (process.env.OWNER_PROXY_SESSION_ARTIFACT_LEDGER === "1") {
+    console.log("Fixture document created");
+  } else {
+    console.error("Fixture ambiguous session outcome");
+    process.exitCode = 2;
+  }
+} else if (command === "doc-edit" || command === "request-approval") {
+  await log({ command, args, stdin: await Bun.stdin.text() });
+  console.log(command === "doc-edit" ? "Fixture edit accepted" : "Fixture request stands");
 } else process.exit(93);
 `;
 
@@ -475,7 +485,14 @@ test("the pure classifier recognizes each documented owner and rejects ambiguous
   }
 });
 
-test("session uploads recheck the scoped session and pass saved file bytes to the unkeyed CLI", async () => {
+async function sessionFixture(
+  check: (
+    options: SessionDispatchArtifactOptions,
+    calls: HttpCall[],
+    trace: string,
+    identity: string
+  ) => Promise<void>
+) {
   await fixture({}, async (options, calls, trace) => {
     const directory = options.cwd as string;
     const identity = join(directory, "session-identity.json");
@@ -487,7 +504,7 @@ test("session uploads recheck the scoped session and pass saved file bytes to th
       '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_DISPATCH" "$@"\n',
       { mode: 0o700 }
     );
-    const session = {
+    const session: SessionDispatchArtifactOptions = {
       ...options,
       mode: "session" as const,
       env: {
@@ -497,6 +514,12 @@ test("session uploads recheck the scoped session and pass saved file bytes to th
         FIXTURE_IDENTITY: identity,
       },
     };
+    await check(session, calls, trace, identity);
+  });
+}
+
+test("session uploads recheck the scoped session and pass saved file bytes to the unkeyed CLI", async () => {
+  await sessionFixture(async (session, calls, trace, identity) => {
     const login = await readDispatchArtifactLogin(session);
     const content = '# Saved Révision\n\n```example\nattr="two" other="one"\n```\n';
     const body = {
@@ -510,11 +533,29 @@ test("session uploads recheck the scoped session and pass saved file bytes to th
     await expect(
       post({ path: issue, login, body: { ...body, actor: { kind: "session", id: "different" } } })
     ).rejects.toThrow();
-    await expect(post({ path: issue, login, body })).resolves.toEqual({
-      kind: "readback_required",
-    });
+    const forwarded = await post({ path: issue, login, body });
     await writeFile(identity, JSON.stringify({ ...scope, session: "new-session" }));
-    await expect(post({ path: issue, login, body })).rejects.toThrow();
+    let durableStarts = 0;
+    await expect(
+      post({
+        path: issue,
+        login,
+        body,
+        beforeSpawn: async () => {
+          durableStarts++;
+        },
+      })
+    ).rejects.toThrow();
+    expect(durableStarts).toBe(0);
+    expect(forwarded).toEqual({
+      kind: "readback_required",
+      command: {
+        code: 2,
+        stdout: "",
+        stderr: "Fixture ambiguous session outcome\n",
+        timedOut: false,
+      },
+    });
     await writeFile(identity, JSON.stringify(scope));
     const ledger = {
       name: "owner-proxy-record-2026-11-10.md",
@@ -542,6 +583,7 @@ test("session uploads recheck the scoped session and pass saved file bytes to th
     }
     await expect(ledgerPost({ path: project, login, body: ledger })).resolves.toEqual({
       kind: "readback_required",
+      command: { code: 0, stdout: "Fixture document created\n", stderr: "", timedOut: false },
     });
     const lines = (await readFile(trace, "utf8"))
       .trimEnd()
@@ -584,3 +626,113 @@ test("session uploads recheck the scoped session and pass saved file bytes to th
     expect(calls).toEqual([]);
   });
 }, 15_000);
+
+test("session document edits use the owner, the saved operations and the saved token", async () => {
+  await sessionFixture(async (session, calls, trace) => {
+    const login = await readDispatchArtifactLogin(session);
+    const ops = [{ op: "insert", after: "anchor", markdown: "Saved révision\n" }];
+    const body = {
+      ops,
+      precondition: { document: "sha256:previous-edit-token" },
+      summary: "Describe the insertion",
+      delete_count: 0,
+      actor: { kind: "session", id: "broker-session" },
+    };
+    const edit = { path: edits, login, body };
+    await expect(sessionDispatchArtifactPost(session)(edit)).rejects.toThrow();
+    const owned = { ...session, owner: { project: "LAB" } };
+    const post = sessionDispatchArtifactPost(owned);
+    await expect(post({ ...edit, body: { ...body, precondition: undefined } })).rejects.toThrow();
+    await expect(post({ ...edit, path: `${edits}?extra=true` })).rejects.toThrow();
+    await expect(
+      sessionDispatchArtifactPost({ ...owned, ledgerOnly: true })(edit)
+    ).rejects.toThrow();
+    const result = await post({
+      ...edit,
+      beforeSpawn: () => appendFile(trace, '{"recorded":"edit"}\n'),
+    });
+    expect(result).toEqual({
+      kind: "readback_required",
+      command: { code: 0, stdout: "Fixture edit accepted\n", stderr: "", timedOut: false },
+    });
+    expect(
+      (await readFile(trace, "utf8"))
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual([
+      { method: "GET", path: "/api/v2/me" },
+      { method: "GET", path: "/api/v2/me" },
+      { recorded: "edit" },
+      {
+        command: "doc-edit",
+        args: [
+          "--project",
+          "LAB",
+          "--artifact",
+          artifactId,
+          "--ops-json-file",
+          "-",
+          "--precondition-json",
+          '{"document":"sha256:previous-edit-token"}',
+          "--summary",
+          "Describe the insertion",
+          "--delete-count",
+          "0",
+        ],
+        stdin: '[{"op":"insert","after":"anchor","markdown":"Saved révision\\n"}]',
+      },
+    ]);
+    expect(calls).toEqual([]);
+  });
+}, 10_000);
+
+test("session approval sends only the owned document and summary under the saved session", async () => {
+  await sessionFixture(async (session, calls, trace, identity) => {
+    const login = await readDispatchArtifactLogin(session);
+    const summary = "🌱".repeat(500);
+    const actor = { kind: "session", id: "broker-session" };
+    const approval = { path: approvalRequests, login, body: { summary, actor } };
+    const post = sessionDispatchArtifactPost({ ...session, owner: { issue: "LAB-4" } });
+    await expect(sessionDispatchArtifactPost(session)(approval)).rejects.toThrow();
+    for (const invalid of [
+      { summary: " \n\t", actor },
+      { summary: `${summary}x`, actor },
+      { summary, actor: { ...actor, id: "different" } },
+      { summary, actor, include_verification: true },
+    ]) {
+      await expect(post({ ...approval, body: invalid })).rejects.toThrow();
+    }
+    expect(
+      artifactPostDestination(approvalRequests, JSON.stringify(approval.body))
+    ).toBeUndefined();
+    const result = await post(approval);
+    expect(result).toEqual({
+      kind: "readback_required",
+      command: { code: 0, stdout: "Fixture request stands\n", stderr: "", timedOut: false },
+    });
+    await writeFile(identity, JSON.stringify({ ...scope, session: "changed-session" }));
+    await expect(
+      post({
+        ...approval,
+        beforeSpawn: () => appendFile(trace, '{"recorded":"approval"}\n'),
+      })
+    ).rejects.toThrow();
+    expect(
+      (await readFile(trace, "utf8"))
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual([
+      { method: "GET", path: "/api/v2/me" },
+      { method: "GET", path: "/api/v2/me" },
+      {
+        command: "request-approval",
+        args: ["--issue", "LAB-4", "--artifact", artifactId, "--summary", summary],
+        stdin: "",
+      },
+      { method: "GET", path: "/api/v2/me" },
+    ]);
+    expect(calls).toEqual([]);
+  });
+}, 10_000);

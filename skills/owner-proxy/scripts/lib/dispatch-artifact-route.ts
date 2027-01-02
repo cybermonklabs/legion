@@ -3,12 +3,14 @@ import { asObject } from "./json.ts";
 const localOrigin = "http://dispatch";
 const uploadPath = "/api/v2/artifacts";
 const legacyUploadPath = /^\/api\/v[12]\/(issues|projects)\/([A-Z][A-Z0-9]*(?:-\d+)?)\/artifacts$/;
-const editPath =
-  /^\/api\/v([12])\/artifacts\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/edits$/;
+const artifactIdRoute =
+  /^\/api\/v([12])\/artifacts\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/(edits|approval-requests)$/;
 const issueKey = /^[A-Z][A-Z0-9]*-\d+$/;
 const projectKey = /^[A-Z][A-Z0-9]*$/;
 const uploadMembers = ["name", "content", "summary", "actor", "precondition"];
 const editMembers = ["ops", "summary", "actor", "precondition", "delete_count"];
+
+export type SessionArtifactOwner = { issue: string } | { project: string };
 
 function validId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !/[\s\p{Cc}]/u.test(value);
@@ -121,9 +123,15 @@ export function artifactPostDestination(
     return;
   }
   if (!input) return;
-  const [, apiVersion, artifact] = editPath.exec(path) ?? [];
+  const [, apiVersion, artifact, operation] = artifactIdRoute.exec(path) ?? [];
   if (artifact) {
-    if (ledgerOnly || (apiVersion === "1" && !allowLegacy) || !validEdit(input)) return;
+    if (
+      operation !== "edits" ||
+      ledgerOnly ||
+      (apiVersion === "1" && !allowLegacy) ||
+      !validEdit(input)
+    )
+      return;
     return `dispatch://artifact/${artifact}`;
   }
   const owner = uploadOwner(path, url, allowLegacy);
@@ -142,4 +150,51 @@ export function artifactPostDestination(
   return owner.scope === "agent"
     ? `dispatch://agent/${encodeURIComponent(owner.id)}`
     : `dispatch://${owner.id}`;
+}
+
+export function sessionArtifactMutation(
+  path: string,
+  body: Record<string, unknown>,
+  owner: SessionArtifactOwner | undefined
+): { command: string[]; stdin?: string } | undefined {
+  const match = artifactIdRoute.exec(path);
+  if (!match || match[0] !== path || match[1] !== "2" || !owner) return;
+  const [, , id, operation] = match;
+  if (!id) return;
+  const scopes = Object.entries(owner);
+  const [scope, target] = scopes[0] ?? [];
+  if (scopes.length !== 1 || !validId(target)) return;
+  const ownerFlag =
+    scope === "issue" && issueKey.test(target)
+      ? "--issue"
+      : scope === "project" && projectKey.test(target)
+        ? "--project"
+        : undefined;
+  if (!ownerFlag) return;
+  const destination = [ownerFlag, target, "--artifact", id];
+  const { summary } = body;
+  if (operation === "approval-requests") {
+    if (
+      !validMetadata(body, ["summary", "actor"]) ||
+      typeof summary !== "string" ||
+      !summary.trim() ||
+      summary.length > 1_000
+    )
+      return;
+    return { command: ["dispatch", "request-approval", ...destination, "--summary", summary] };
+  }
+  if (!validEdit(body)) return;
+  const command = [
+    "dispatch",
+    "doc-edit",
+    ...destination,
+    "--ops-json-file",
+    "-",
+    "--precondition-json",
+    JSON.stringify(body.precondition),
+  ];
+  if (typeof summary === "string") command.push("--summary", summary);
+  if (typeof body.delete_count === "number")
+    command.push("--delete-count", String(body.delete_count));
+  return { command, stdin: JSON.stringify(body.ops) };
 }

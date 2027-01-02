@@ -6,7 +6,6 @@ import {
   dispatchKeyCredentialFingerprint,
   dispatchKeyCredentialPath,
   dispatchOwnSessionEnv,
-  isolatedReportOrigin,
   requireDispatchKeySession,
 } from "./dispatch-key-credential.ts";
 import {
@@ -238,23 +237,9 @@ export function proxyDispatchKeyedPost({
   };
 }
 
-async function verifySocket(socket: string, readingLogin: boolean) {
-  const origin = process.env.DISPATCH_URL && URL.parse(process.env.DISPATCH_URL);
-  const readingHttps =
-    readingLogin &&
-    origin &&
-    origin.protocol === "https:" &&
-    !origin.username &&
-    !origin.password &&
-    origin.pathname === "/" &&
-    !origin.search &&
-    !origin.hash;
-  if (
-    (!readingHttps && !isolatedReportOrigin()) ||
-    !isAbsolute(socket) ||
-    socket !== process.env.DISPATCH_PROXY_SOCKET
-  )
-    throw new Error("Dispatch keyed process requires its attested proxy socket");
+async function verifySocket(socket: string) {
+  if (!isAbsolute(socket) || socket !== process.env.DISPATCH_PROXY_SOCKET)
+    throw new Error("Dispatch keyed process requires its own proxy socket");
   const [parent, file] = await Promise.all([lstat(dirname(socket)), lstat(socket)]);
   const uid = process.getuid?.();
   if (
@@ -329,7 +314,7 @@ if (import.meta.main) {
     const timeout = Number(timeoutArgument);
     if (!socket || extra.length || !Number.isSafeInteger(timeout) || timeout <= 0)
       throw new Error("Invalid Dispatch keyed proxy worker arguments");
-    await verifySocket(socket, mode === "login");
+    await verifySocket(socket);
     const signal = AbortSignal.timeout(timeout);
     if (mode === "login" && path === undefined) {
       process.stdout.write(`${JSON.stringify(await socketLogin(socket, signal))}\n`);

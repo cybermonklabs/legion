@@ -3,7 +3,12 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { collectProcess } from "../../../skills/owner-proxy/scripts/lib/command-process.ts";
 import { dispatchKeyedRuntime } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import {
+  createDispatchKeyedRuntime,
+  type KeyedCommandRuntime,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-command.ts";
 import {
   classifyDispatchKeyedPost,
   type DispatchKeyedPost,
@@ -37,7 +42,7 @@ if (command !== "proxy" || flag !== "--socket" || separator !== "--" || socketAg
     runtime !== process.execPath || worker !== process.env.FIXTURE_WORKER ||
     (mode === "login" ? args.length !== 0 : mode !== "post" || args.length !== 3) ||
     process.env.DISPATCH_TOKEN || process.env.DISPATCH_BROKER_TOKEN_FILE || process.env.DISPATCH_PROXY_SOCKET ||
-    process.env.DISPATCH_URL !== ${JSON.stringify(origin)} || process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(90);
+    process.env.DISPATCH_URL !== process.env.FIXTURE_ORIGIN || process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(90);
 await writeFile(process.env.FIXTURE_SOCKET_LOG, socket);
 const status = Number(process.env.FIXTURE_STATUS);
 const server = Bun.serve({
@@ -76,6 +81,8 @@ interface FixtureOptions {
   mode?: "lost" | "stall";
   legacyPaths?: readonly string[];
   attested?: boolean;
+  dispatchOrigin?: string;
+  runtime?: KeyedCommandRuntime;
 }
 
 interface Fixture {
@@ -101,19 +108,20 @@ async function fixture(options: FixtureOptions, check: (fixture: Fixture) => Pro
       { mode: 0o700 }
     );
     const proxyOptions = {
-      runtime: dispatchKeyedRuntime,
+      runtime: options.runtime ?? dispatchKeyedRuntime,
       timeoutMs: options.mode === "stall" ? 1_500 : 4_000,
       cwd: directory,
       legacyPaths: options.legacyPaths,
       beforeSpawn: () => appendFile(hooks, "factory\n"),
       env: {
         PATH: `${directory}:${process.env.PATH}`,
-        DISPATCH_URL: origin,
+        DISPATCH_URL: options.dispatchOrigin ?? origin,
         DISPATCH_PROXY_SOCKET: "/untrusted/ambient.sock",
         DISPATCH_TOKEN: "ambient-fixture-token",
         DISPATCH_BROKER_TOKEN_FILE: "/untrusted/ambient-token",
         OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation,
         FIXTURE_BUN: process.execPath,
+        FIXTURE_ORIGIN: options.dispatchOrigin ?? origin,
         FIXTURE_WORKER: workerSource,
         FIXTURE_PROXY: join(directory, "fake-proxy.ts"),
         FIXTURE_STATUS: String(options.status ?? 201),
@@ -263,6 +271,25 @@ test("the visible-write gate refuses an unattested proxy before running the dura
     );
     expect(existsSync(hooks)).toBe(false);
     expect(existsSync(socketLog)).toBe(false);
+  });
+});
+
+test("the admitted HTTPS proxy forwards a keyed comment through its private socket", async () => {
+  const dispatchOrigin = "https://dispatch-fixture.invalid";
+  const runtime = createDispatchKeyedRuntime({
+    collectProcess,
+    checkDeadline() {},
+    remainingMs: () => 4_000,
+    async withVisibleWrite(destination, run, env) {
+      expect(destination).toBe("dispatch://LAB-4");
+      expect(env.DISPATCH_URL).toBe(dispatchOrigin);
+      return run();
+    },
+  });
+  await fixture({ attested: false, dispatchOrigin, runtime }, async ({ post, requests }) => {
+    expect(await post({ path: comments, key, body: raw })).toMatchObject({ status: 201 });
+    const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+    expect(sent.map((line) => JSON.parse(line).path)).toEqual(["/api/v2/me", comments]);
   });
 });
 

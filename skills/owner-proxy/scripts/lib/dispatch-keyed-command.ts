@@ -180,6 +180,14 @@ function artifactAdmission(
   if (destination) return ledger ? {} : { destination };
 }
 
+function validArtifactOwner(flag: string | undefined, target: string | undefined): boolean {
+  return (
+    !!target &&
+    ((flag === "--issue" && issueKey.test(target)) ||
+      (flag === "--project" && /^[A-Z][A-Z0-9]*$/.test(target)))
+  );
+}
+
 function sessionArtifactAdmission(
   cmd: readonly string[],
   env: Environment,
@@ -191,8 +199,7 @@ function sessionArtifactAdmission(
     command !== "artifact" ||
     stdin !== undefined ||
     env.DISPATCH_TOKEN_BROKER !== "1" ||
-    (scope !== "--issue" && scope !== "--project") ||
-    !(scope === "--issue" ? issueKey : /^[A-Z][A-Z0-9]*$/).test(target ?? "") ||
+    !validArtifactOwner(scope, target) ||
     nameFlag !== "--name" ||
     !name ||
     !/^[^/\\\p{Cc}]+\.(?:md|markdown)$/iu.test(name) ||
@@ -245,6 +252,62 @@ function sessionArtifactAdmission(
   return { destination: `dispatch://${target}` };
 }
 
+function sessionArtifactMutationAdmission(
+  cmd: readonly string[],
+  env: Environment,
+  stdin?: string
+): Admission | undefined {
+  const [bin, command, scope, target, artifactFlag, id, ...args] = cmd;
+  if (
+    bin !== "dispatch" ||
+    env.DISPATCH_TOKEN_BROKER !== "1" ||
+    env.OWNER_PROXY_SESSION_ARTIFACT_LEDGER === "1" ||
+    !validArtifactOwner(scope, target) ||
+    artifactFlag !== "--artifact" ||
+    !id ||
+    !objectId.test(id)
+  )
+    return;
+  const destination = `dispatch://artifact/${id}`;
+  if (command === "request-approval") {
+    const [summaryFlag, summary] = args;
+    if (
+      stdin === undefined &&
+      args.length === 2 &&
+      summaryFlag === "--summary" &&
+      summary &&
+      summary.trim() &&
+      summary.length <= 1_000
+    )
+      return { destination };
+    return;
+  }
+  if (command !== "doc-edit" || stdin === undefined) return;
+  const [opsFlag, code, preconditionFlag, token, ...rest] = args;
+  if (
+    opsFlag !== "--ops-json-file" ||
+    code !== "-" ||
+    preconditionFlag !== "--precondition-json" ||
+    !token
+  )
+    return;
+  const summary = rest[0] === "--summary" ? rest[1] : undefined;
+  const remaining = summary === undefined ? rest : rest.slice(2);
+  const [countFlag, count] = remaining;
+  if (
+    remaining.length &&
+    (remaining.length !== 2 || countFlag !== "--delete-count" || !count || !/^\d+$/.test(count))
+  )
+    return;
+  const body = JSON.stringify({
+    ops: JSON.parse(stdin),
+    precondition: JSON.parse(token),
+    summary,
+    delete_count: count === undefined ? undefined : Number(count),
+  });
+  if (artifactPostDestination(`/api/v2/artifacts/${id}/edits`, body)) return { destination };
+}
+
 export function createDispatchKeyedRuntime({
   collectProcess,
   withVisibleWrite,
@@ -264,7 +327,8 @@ export function createDispatchKeyedRuntime({
         const admission =
           proxyAdmission(cmd, configured.stdin) ??
           artifactAdmission(cmd, env, configured.stdin) ??
-          sessionArtifactAdmission(cmd, env, configured.stdin);
+          sessionArtifactAdmission(cmd, env, configured.stdin) ??
+          sessionArtifactMutationAdmission(cmd, env, configured.stdin);
         if (!admission) throw new Error("Unsupported Dispatch keyed command");
         const spawn = async () => {
           checkDeadline();
