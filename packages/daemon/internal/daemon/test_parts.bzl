@@ -188,6 +188,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for name, test in [
         ("lost_reply", "TestComposedTaskCustodyLostReplyLive"),
         ("no_confirmation", "TestComposedTaskCustodyNoConfirmationLive"),
+        ("other_project", "TestComposedTaskCustodyOtherProjectLive"),
         ("released_job", "TestComposedTaskCustodyReleasedJobLive"),
         ("stale_boundary", "TestComposedTaskCustodyStaleBoundaryLive"),
         ("stale_report", "TestComposedTaskCustodyStaleReportLive"),
