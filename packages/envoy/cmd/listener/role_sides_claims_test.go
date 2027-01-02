@@ -544,6 +544,18 @@ func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
 				if after.Holder == nil || after.Holder.Session != sidesOther || after.HolderEpoch != successor.HolderEpoch {
 					t.Errorf("the late renewal changed the successor's lease: %+v", after)
 				}
+				old := session.SessionEntry{SessionID: sidesHolder, ClientInstanceID: clearProcess, MachineID: "test-machine"}
+				if err := r.deps.presence.write(t.Context(), old, clearProcess, r.deps.clk().Now().Add(listenerSendRequestBudget)); err != nil {
+					t.Fatalf("restore the former process's presence after takeover: %v", err)
+				}
+				if clearPresenceRevision(t, kv, sidesHolder, clearProcess) == 0 {
+					t.Fatal("the former process has no presence, so the send cannot test stale presence")
+				}
+				delivery := r.daemonSends(t, sidesRole, map[string]any{"keep": false})
+				requireStatus(t, delivery, http.StatusOK, "send to the role with both presences standing")
+				if !strings.Contains(delivery.Body.String(), fmt.Sprintf(`"holder":%q`, sidesOther)) || r.mailOf(t, sidesRole) != 1 {
+					t.Errorf("the send answered %s and stored %d copies, want the successor %q and one copy", delivery.Body, r.mailOf(t, sidesRole), sidesOther)
+				}
 				return
 			}
 			requireStatus(t, claim(otherToken, sidesOther, clearOtherProcess, ""), http.StatusConflict, "refuse a contender while the original process renews")

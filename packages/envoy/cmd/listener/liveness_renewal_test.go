@@ -351,6 +351,47 @@ func TestLivenessRenewalRequiresTheRegisteredProcess(t *testing.T) {
 	}
 }
 
+func TestLivenessRenewalRefusesRevokedRegistrationScope(t *testing.T) {
+	const role = "PRIV.clear-reviewer"
+	r := newClearRenewRig(t, storelessListener{})
+	broad := r.owner.token(r.accessCase, clearHolder, "INFRA", "PRIV")
+	narrow := r.owner.token(r.accessCase, clearHolder, "INFRA")
+	send := func(token, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.owner.call(t, r.accessCase, token, http.MethodPost, path, body)
+	}
+	register := `{"session_id":"` + clearHolder + `","client_instance_id":"` + clearProcess +
+		`","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"confirmed"}}`
+	requireStatus(t, send(broad, subscribeRoute, register), http.StatusOK, "register with the public and private projects")
+	claim := `{"session_id":"` + clearHolder + `","client_instance_id":"` + clearProcess + `","role":"` + role + `","soft":true}`
+	requireStatus(t, send(broad, "/v1/roles/set", claim), http.StatusOK, "take the private role under the broader token")
+	held := epochLeaderClaim(t, r.rig.deps.registry, role)
+	sessions := r.rig.deps.sessions
+	before, found, err := sessions.ReadEntry(t.Context(), clearHolder)
+	if err != nil || !found || !reflect.DeepEqual(before.Projects, []string{"INFRA", "PRIV"}) ||
+		held.HolderSessionID != clearHolder || held.HolderEpoch() == 0 {
+		t.Fatalf("the original registration and private claim were not stored: %+v, %+v (found %t, %v)", before, held, found, err)
+	}
+	present := r.presence(clearProcess)
+	r.advance(session.GoneHorizon - time.Minute)
+	answer := send(narrow, clearRenewPath, clearRenewBody(t, clearHolder, clearProcess, role, held.HolderEpoch()))
+	if answer.Code != http.StatusForbidden {
+		t.Errorf("renewal with a revoked registered project: status %d (%s), want 403", answer.Code, answer.Body.String())
+	}
+	after, found, err := sessions.ReadEntry(t.Context(), clearHolder)
+	if err != nil || !found || after.UpdatedAt != before.UpdatedAt || !reflect.DeepEqual(after.Projects, before.Projects) ||
+		epochLeaderClaim(t, r.rig.deps.registry, role).Revision != held.Revision || r.presence(clearProcess) != present {
+		t.Errorf("refused renewal changed the entry, private claim, or presence: entry %+v (found %t, %v), prior entry %+v", after, found, err, before)
+	}
+	r.advance(2 * time.Minute)
+	if reaped := sessions.ReapSessions(t.Context(), session.SessionReaper{Known: r.rig.deps.known}); reaped != 1 {
+		t.Errorf("the session reaper removed %d entries, want the expired registration", reaped)
+	}
+	if _, found, err := sessions.ReadEntry(t.Context(), clearHolder); err != nil || found {
+		t.Errorf("read the expired registration after the reap: found %t, %v", found, err)
+	}
+}
+
 func TestLivenessRenewalRequiresAuthorityAfterDelete(t *testing.T) {
 	listener := storelessListener{}
 	r := newClearRenewRig(t, listener)

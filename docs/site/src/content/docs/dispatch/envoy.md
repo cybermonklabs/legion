@@ -1476,6 +1476,8 @@ a session measures its age at the current time throughout. So during that time
 `POST /v1/sessions/renew` accepts the `session_id`, exact `client_instance_id`, and an optional `holder_epochs` map from role names to epochs.
 It accepts the registration proof and the same presence fields as a registration.
 The request must prove authority over the recorded session.
+For a stored registration, a broker token must still admit every project in the registration.
+If it has lost a project, the listener returns `403` and the session can register again with its current scope.
 An accepted renewal answers `204` and requests no relay, creates or changes no consumer, and writes no interests.
 The listener updates an existing session's last-seen time and renews only claims held by that process at their stated epochs.
 An outdated epoch on a claim of that process is reported in a `409` response with `role_refusals`.
@@ -1484,6 +1486,8 @@ After a DELETE removes the session entry, renewal can still keep an existing leg
 Role lookup can still report that legacy holder as lapsed.
 A successor that names the old session as its predecessor can claim the role after the DELETE.
 For a role the role service serves, the listener writes presence after DELETE only if the service reports that the same session, process, and epoch still hold the role.
+If takeover lands between that holder read and the presence write, the write can refresh the former process's presence.
+The former process can then appear live for one live window.
 
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
 hold the role can release a role claim.

@@ -147,6 +147,11 @@ func renewalAuthorized(r *http.Request, entry session.SessionEntry, found bool, 
 	if found && entry.BrokerToken != bound {
 		return false
 	}
+	if found && bound && slices.ContainsFunc(entry.Projects, func(project string) bool {
+		return !slices.Contains(caller.Projects, project)
+	}) {
+		return false
+	}
 	if !recorded {
 		return found && bound && entry.NamesKey(caller.KeyThumbprint)
 	}

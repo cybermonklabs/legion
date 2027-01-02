@@ -437,6 +437,10 @@ The six share one module, which pins their dependency versions, and one image; t
   The listener decides everything else about a send that it is handed as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
+  After the listener deletes a registration, a renewal reads the exact role holder before refreshing that process's presence.
+  A takeover between the read and the presence write can make the former process appear live for one live window.
+  The lease and presence are separate keys in separate buckets without a shared transaction, so a conditional presence write cannot detect the lease change.
+  Delivery and lease cleanup take the current holder from the lease and read presence only for that holder's process.
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 

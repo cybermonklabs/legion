@@ -652,6 +652,7 @@
 ["TestLivenessRenewalKeepsRoleThroughClear"]	270
 ["TestLivenessRenewalLeavesHandedBackClaimAlone"]	270
 ["TestLivenessRenewalMakesNoDeliveryChanges"]	270
+["TestLivenessRenewalRefusesRevokedRegistrationScope"]	270
 ["TestLivenessRenewalRefusesStaleEpochAndAdoptsNoClaim"]	270
 ["TestLivenessRenewalRequiresAuthorityAfterDelete"]	270
 ["TestLivenessRenewalRequiresTheRegisteredProcess"]	270
