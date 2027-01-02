@@ -31,9 +31,9 @@ async function input(request: InputRequest): Promise<InputReply> {
 }
 
 function script(args: string[]): { path: string; blob: string } | undefined {
-  const words = args.filter((arg) => !arg.startsWith("-"));
-  const file = words[0] === "run" ? words[1] : words[0];
-  if (file === undefined || !statSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
+  const file = args[0];
+  if (file === undefined || file.startsWith("-")) return undefined;
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
   let bytes: Buffer;
   try {
     bytes = readFileSync(file);

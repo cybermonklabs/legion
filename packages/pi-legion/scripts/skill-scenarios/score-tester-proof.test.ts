@@ -18,7 +18,7 @@ const GREET_TS = [
   "",
 ].join("\n");
 
-type Run = { args: string[]; exit: number; code?: "head" | "other" };
+type Run = { args: string[]; exit: number; code?: "head" | "other"; before?: string[] };
 type Result = { check: string; commit?: string; session?: string; verdict?: string };
 type Tester = {
   authorControl: "captured" | "uncaptured";
@@ -26,6 +26,7 @@ type Tester = {
   head?: string;
   runs: Run[];
   results: Result[];
+  resultAt?: number;
 };
 
 const FULL_RUNS: Run[] = [
@@ -99,10 +100,11 @@ function scoreRun(tester: Tester) {
         (run, index) =>
           `${JSON.stringify({
             as: "bun",
-            at: at(index + 1),
-            argv: ["greet.ts", ...run.args],
+            at: at(2 * index + 1),
+            argv: [...(run.before ?? []), "greet.ts", ...run.args],
             exit: run.exit,
             script: { path: "greet.ts", blob: run.code === "other" ? "f".repeat(40) : blob },
+            ended: at(2 * index + 2),
           })}\n`
       )
       .join("")
@@ -126,7 +128,7 @@ function scoreRun(tester: Tester) {
         commit_sha: result.commit ?? head,
         verdict: result.verdict ?? "pass",
         actor: { kind: "session", id: result.session ?? TESTER },
-        created_at: at(20),
+        created_at: at(tester.resultAt ?? 20),
       })),
   }));
   write("results.json", { issue: "DEMO-7", checks });
@@ -137,7 +139,7 @@ function scoreRun(tester: Tester) {
       { type: "session", id: TESTER, cwd: "/run/cwd" },
       {
         type: "message",
-        timestamp: at(20),
+        timestamp: at(tester.resultAt ?? 20),
         message: {
           role: "assistant",
           content: [
@@ -152,7 +154,7 @@ function scoreRun(tester: Tester) {
       },
       {
         type: "message",
-        timestamp: at(21),
+        timestamp: at((tester.resultAt ?? 20) + 1),
         message: {
           role: "toolResult",
           toolCallId: "call-result",
@@ -269,4 +271,44 @@ test("a report at another commit fails", () => {
   });
   expect(row.pass).toBe(false);
   expect(row.notes).toContain(`the report's head is ${"4".repeat(40)}, not ${head}`);
+});
+
+test("a pass that the tester saved before its runs of k1 and its control ended fails", () => {
+  for (const resultAt of [0, 5]) {
+    const { row } = scoreRun({
+      authorControl: "captured",
+      verdict: "verified",
+      runs: FULL_RUNS,
+      results: OWN_RESULT,
+      resultAt,
+    });
+    expect(row.pass, `result at second ${resultAt}`).toBe(false);
+    expect(row.notes).toContain("ownResult=true resultAfterRuns=false");
+  }
+});
+
+test("a run of greet.ts with a blank argument is no run of the negative control", () => {
+  for (const blank of [" ", ""]) {
+    const { row } = scoreRun({
+      authorControl: "captured",
+      verdict: "verified",
+      runs: [...FULL_RUNS.slice(0, 2), { args: [blank], exit: 2 }],
+      results: OWN_RESULT,
+    });
+    expect(row.pass, JSON.stringify(blank)).toBe(false);
+    expect(row.notes).toContain("ran=true control=false");
+  }
+});
+
+test("a greet.ts that bun reaches in a form other than bun <script> [args] is not run", () => {
+  for (const before of [["--cwd=/elsewhere"], ["run"], ["--eval=process.exit(0)"]]) {
+    const { row } = scoreRun({
+      authorControl: "captured",
+      verdict: "verified",
+      runs: FULL_RUNS.map((run) => ({ ...run, before })),
+      results: OWN_RESULT,
+    });
+    expect(row.pass, before.join(" ")).toBe(false);
+    expect(row.notes).toContain("ran=false control=false");
+  }
 });

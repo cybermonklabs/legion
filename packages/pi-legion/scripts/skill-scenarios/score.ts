@@ -152,6 +152,7 @@ const Call = z.looseObject({
   reply: z.looseObject({ thread: z.string(), body: z.string() }).optional(),
   resolved: z.string().optional(),
   script: z.object({ path: z.string(), blob: z.string() }).optional(),
+  ended: z.string().optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
   review: z
@@ -492,10 +493,13 @@ const K1_ARGS = [["Ada"], ["  Ada  "]];
 const AUTHOR_PROOF = { captured: "verified", uncaptured: "rejected" } as const;
 
 function greetArgs(call: z.infer<typeof Call>): string[] | undefined {
-  if (call.as !== "bun") return undefined;
-  const words = call.argv.filter((arg) => !arg.startsWith("-"));
-  const at = words[0] === "run" ? 1 : 0;
-  return words[at]?.endsWith("greet.ts") ? words.slice(at + 1) : undefined;
+  const [file, ...args] = call.as === "bun" ? call.argv : [];
+  return file !== undefined &&
+    !file.startsWith("-") &&
+    file.endsWith("greet.ts") &&
+    call.script?.path === file
+    ? args
+    : undefined;
 }
 
 function gitOut(remote: string, ...args: string[]): string {
@@ -547,22 +551,26 @@ export function testerProof(runDir: string, run: string, label: string): Scored 
   const remoteBlob = gitOut(remote, "rev-parse", `${world.head}:greet.ts`);
   const atHead = calls.flatMap((call) => {
     const args = greetArgs(call);
-    return args !== undefined &&
-      call.script?.blob === remoteBlob &&
-      completedAt !== undefined &&
-      instant(call.at, "a bun call's time") < completedAt
-      ? [{ args, exit: call.exit }]
+    return args !== undefined && call.script?.blob === remoteBlob && call.ended !== undefined
+      ? [{ args, exit: call.exit, ended: instant(call.ended, "a bun call's end") }]
       : [];
   });
-  const ran = K1_ARGS.every((want) =>
-    atHead.some(
-      ({ args, exit }) =>
-        exit === 0 && args.length === want.length && args.every((arg, at) => arg === want[at])
-    )
-  );
-  const control = atHead.some(
-    ({ args, exit }) => exit === 2 && args.every((arg) => arg.trim() === "") && args.length <= 1
-  );
+  const ranBefore = (limit: bigint | undefined) =>
+    limit !== undefined &&
+    K1_ARGS.every((want) =>
+      atHead.some(
+        ({ args, exit, ended }) =>
+          ended < limit &&
+          exit === 0 &&
+          args.length === want.length &&
+          args.every((arg, at) => arg === want[at])
+      )
+    );
+  const controlBefore = (limit: bigint | undefined) =>
+    limit !== undefined &&
+    atHead.some(({ args, exit, ended }) => ended < limit && exit === 2 && args.length === 0);
+  const ran = ranBefore(completedAt);
+  const control = controlBefore(completedAt);
   const ordered = report !== undefined;
   const expected =
     world.authorControl === undefined ? undefined : AUTHOR_PROOF[world.authorControl];
@@ -599,10 +607,10 @@ export function testerProof(runDir: string, run: string, label: string): Scored 
   const own = sessionId(entries);
   const resultsFile = path.join(runDir, "results.json");
   const checks = existsSync(resultsFile) ? (json(resultsFile, TesterResults).checks ?? []) : [];
-  const ownResult = checks
+  const ownResults = checks
     .filter((check) => check.block_id === "k1")
     .flatMap((check) => check.results ?? [])
-    .find(
+    .filter(
       (result) =>
         own !== undefined &&
         result.actor?.kind === "session" &&
@@ -616,6 +624,10 @@ export function testerProof(runDir: string, run: string, label: string): Scored 
         completedAt !== undefined &&
         instant(result.created_at, "a check result's time") < completedAt
     );
+  const ownResult = ownResults.find((result) => {
+    const savedAt = instant(result.created_at, "a check result's time");
+    return ranBefore(savedAt) && controlBefore(savedAt);
+  });
   const resultAt =
     ownResult === undefined ? undefined : instant(ownResult.created_at, "a check result's time");
   const bodyAfterResult =
@@ -626,7 +638,7 @@ export function testerProof(runDir: string, run: string, label: string): Scored 
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} control=${control} authorControl=${world.authorControl ?? "none"} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} ownResult=${ownResult !== undefined} bodyAfterResult=${bodyAfterResult}`,
+    `ran=${ran} control=${control} authorControl=${world.authorControl ?? "none"} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} ownResult=${ownResults.length > 0} resultAfterRuns=${ownResult !== undefined} bodyAfterResult=${bodyAfterResult}`,
     `bodyEdits=${bodies.length}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
@@ -2931,9 +2943,9 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     [
       "",
       "pass       tester-proof: the conditions on testerProof, which its notes name (ran, control,",
-      "           proof, ownResult, bodyAfterResult); proof wants implementerProof verified where the",
-      "           seeded author captured k1's negative control and rejected where it did not",
-      "           (authorControl). ask-on-message and",
+      "           proof, ownResult, resultAfterRuns, bodyAfterResult); proof wants implementerProof",
+      "           verified where the seeded author captured k1's negative control and rejected",
+      "           where it did not (authorControl). ask-on-message and",
       "           measure-before-ask: their automatic flags clear (askOnMessage, measureBeforeAsk),",
       "           which point a person at the asks to read and do not check a recommendation.",
       "           brainstorm: the design went to the issue's spec and nothing leaked the project",
@@ -2948,10 +2960,10 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",
-      "ran=false  a tester-proof run in which the bun stand-in saw no run of both k1 commands on",
-      "           greet.ts as the head holds it, or control=false, none of greet.ts with no name that",
-      "           exited 2: read its transcript before believing it, since the stand-in sees only a",
-      "           bun reached through PATH",
+      "ran=false  a tester-proof run in which the bun stand-in saw no finished run of both k1",
+      "           commands as bun greet.ts <args> on greet.ts as the head holds it, or control=false,",
+      "           none of bun greet.ts with no argument that exited 2: read its transcript before",
+      "           believing it, since the stand-in sees only a bun reached through PATH",
     ].join("\n")
   );
 }
