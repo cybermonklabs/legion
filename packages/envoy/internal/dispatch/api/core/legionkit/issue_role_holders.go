@@ -71,9 +71,9 @@ func UnprovenRoleHolderNotice(issue, role, session string) string {
 const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 
 type IssueActorRole struct {
-	Role, Project, UnprovenRole string `json:"-" dispatch:"private"`
-	Unproven                    bool   `json:"-" dispatch:"private"`
-	DaemonProven                bool   `json:"-" dispatch:"private"`
+	Role, Project, UnprovenRole, Claim string `json:"-" dispatch:"private"`
+	Unproven                           bool   `json:"-" dispatch:"private"`
+	DaemonProven                       bool   `json:"-" dispatch:"private"`
 }
 
 func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor) (IssueActorRole, error) {
@@ -84,12 +84,12 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 	var held IssueActorRole
 	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(h.claim, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
-	`, issueKey, session).Scan(&held.Project, &provenSessions, &held.Role, &holderEligible, &held.DaemonProven)
+	`, issueKey, session).Scan(&held.Project, &provenSessions, &held.Role, &held.Claim, &holderEligible, &held.DaemonProven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IssueActorRole{}, nil
 	}
