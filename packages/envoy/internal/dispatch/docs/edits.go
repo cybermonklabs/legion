@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -1399,23 +1400,20 @@ func refuseRepeatedWrittenBlockID(before pmdoc.ValidDocument, spliced, fragment 
 }
 
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	blocks := pmdoc.NodesMade(valid.Node(), next)
-	if !valid.HoldsOnce(at.Node.ID()) {
-		next = next.Clone()
-		blocks = writtenBlockOrder(next)
-	}
-	trimSplitEdges(splitHalves(valid.Node(), next, blocks, at, r, fragment), r, removed)
-	carryReplacedBlockIDs(valid, blocks, at, r, fragment)
-	valid.NodeReads().Forget(blocks)
+	made := pmdoc.NodesMade(valid.Node(), next)
+	blocks := slices.DeleteFunc(slices.Clone(made), isNoBlock)
+	trimSplitEdges(splitHalves(valid, next, blocks, at, r, fragment), r, removed)
+	carryReplacedBlockIDs(valid, next, blocks, at, r, fragment)
+	valid.NodeReads().Forget(made)
 	return settleAccepted(valid, next, found, with, kept)
 }
 
-func splitHalves(before, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
+func splitHalves(before pmdoc.ValidDocument, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
 	if held := at.Node.ID(); held != "" {
 		return heldHalves(blocks, held, at, r, fragment)
 	}
 	half := func(position int) *pmdoc.Node {
-		block, ok := pmdoc.ContainingTextblock(next, position)
+		block, ok := before.ChangedTextblock(next, position)
 		if !ok || block.Node.Type != at.Node.Type || block.Node.ID() != "" {
 			return nil
 		}
@@ -1430,7 +1428,7 @@ func splitHalves(before, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.Textbl
 		halves = append(halves, first)
 	}
 	if r.To < at.Content.To {
-		last := half(at.Content.To + pmdoc.Size(next) - pmdoc.Size(before))
+		last := half(at.Content.To + before.Growth(next))
 		if last == nil {
 			return nil
 		}
@@ -1473,13 +1471,16 @@ func heldHalves(blocks []*pmdoc.Node, held string, at pmdoc.TextblockAt, r pmdoc
 func writtenBlockOrder(tree *pmdoc.Node) []*pmdoc.Node {
 	var blocks []*pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
-			return true
+		if !isNoBlock(node) {
+			blocks = append(blocks, node)
 		}
-		blocks = append(blocks, node)
 		return true
 	})
 	return blocks
+}
+
+func isNoBlock(node *pmdoc.Node) bool {
+	return node.Type == "doc" || node.Type == "text" || isInlineLeaf(node)
 }
 
 func blockIndexUnderID(blocks []*pmdoc.Node, id string) int {
@@ -1546,7 +1547,7 @@ func trimTextStart(textblock *pmdoc.Node, units int) {
 	textblock.Children = children
 }
 
-func carryReplacedBlockIDs(before pmdoc.ValidDocument, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) {
+func carryReplacedBlockIDs(before pmdoc.ValidDocument, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) {
 	held := at.Node.ID()
 	if held == "" {
 		return
@@ -1560,7 +1561,7 @@ func carryReplacedBlockIDs(before pmdoc.ValidDocument, blocks []*pmdoc.Node, at 
 	if at.Node.Type != "paragraph" || len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
 		return
 	}
-	if blockIndexUnderID(blocks, held) >= 0 {
+	if blockIndexUnderID(blocks, held) >= 0 || !before.HoldsOnce(held) && blockIndexUnderID(writtenBlockOrder(next), held) >= 0 {
 		return
 	}
 	if written := firstBlock(blocks, fragment.Children[0].ID(), "paragraph"); written != nil {
@@ -1601,19 +1602,20 @@ func typedBlockHolder(at pmdoc.TextblockAt) *pmdoc.Node {
 func holdsWrittenBlocks(before pmdoc.ValidDocument, next, holder, fragment *pmdoc.Node) bool {
 	if before.HoldsOnce(holder.ID()) {
 		held := firstBlock(pmdoc.NodesMade(before.Node(), next), holder.ID(), holder.Type)
-		if held != nil && nameEach(pmdoc.NodesMade(holder, held), fragment) {
+		if held != nil && nameEach(slices.Values(pmdoc.NodesMade(holder, held)), fragment) {
 			return true
 		}
 	}
 	held := blockWithID(next, holder.ID(), holder.Type)
-	return held != nil && nameEach(writtenBlockOrder(held), fragment)
+	return held != nil && nameEach(slices.Values(writtenBlockOrder(held)), fragment)
 }
 
-func nameEach(blocks []*pmdoc.Node, fragment *pmdoc.Node) bool {
-	return !slices.ContainsFunc(fragment.Children, func(written *pmdoc.Node) bool {
-		id := written.ID()
-		return id != "" && blockIndexUnderID(blocks, id) < 0
-	})
+func nameEach(blocks iter.Seq[*pmdoc.Node], fragment *pmdoc.Node) bool {
+	named := map[string]bool{"": true}
+	for block := range blocks {
+		named[block.ID()] = true
+	}
+	return !slices.ContainsFunc(fragment.Children, func(written *pmdoc.Node) bool { return !named[written.ID()] })
 }
 
 func firstBlock(blocks []*pmdoc.Node, id, nodeType string) *pmdoc.Node {

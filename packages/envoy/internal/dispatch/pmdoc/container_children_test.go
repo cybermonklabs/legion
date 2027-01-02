@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
@@ -397,5 +398,20 @@ func TestAContainerIsReadWholeWhereAChildHasNoID(t *testing.T) {
 	}
 	if reading := before.ReadChanges(after, before.RunsTo(edited), nil); !reading.Known() || reading != after.Layout.reading {
 		t.Errorf("the changed blocks say %+v of the document, the whole document %+v", reading, after.Layout.reading)
+	}
+}
+
+func TestAContainerIsReadWholeWhereAnUnreadChildHoldsLinesOfHTML(t *testing.T) {
+	t.Parallel()
+	before := parsedDoc(t, ":::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n:::\n").Children[0]
+	wide := "<i>\n\n" + strings.Repeat("| a ", 200) + "|\n" + strings.Repeat("| - ", 200) + "|" + strings.Repeat("\n| x |", 60)
+	before.Children[4].Children = append(before.Children[4].Children, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(wide)}}})
+	after := cloneNode(before)
+	after.Children[1].Children[0].Text = "Changed."
+	if whole := ReadBackBlock(after); !errors.Is(whole.Read, ErrTablePadding) {
+		t.Fatalf("the whole container reads back as %+v, want %v", whole, ErrTablePadding)
+	}
+	if _, read := ReadBackBlockPair(before, after, &NodeReads{}, ReadBackBlock); !errors.Is(read.Read, ErrTablePadding) {
+		t.Errorf("the changed children answer %+v, want %v", read, ErrTablePadding)
 	}
 }
