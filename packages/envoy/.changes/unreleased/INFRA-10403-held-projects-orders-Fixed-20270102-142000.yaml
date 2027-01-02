@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While another write holds four or more projects for a long time, the delivery orders of all other
+  projects come on time again. Before, the publisher waited at the held projects, and the order of
+  every other project waited until one of them was free.
+time: 2027-01-02T14:20:00Z
+custom:
+    Issue: INFRA-10403

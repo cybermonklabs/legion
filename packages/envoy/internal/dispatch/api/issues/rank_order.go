@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ const (
 	rankOrderPlaces  = 4
 	rankOrderRest    = time.Second
 	rankOrderGiveWay = 200 * time.Millisecond
+	rankOrderWait    = 2 * time.Second
 	rankOrderLook    = 5 * time.Second
 	rankOrderRead    = 5 * time.Second
 )
@@ -32,9 +34,11 @@ type rankOrderTurn struct {
 // RunRankOrders does what the rows of delivery_rank_order_wakes ask for, until ctx ends, and returns
 // once no project is at work. A project has one goroutine at a time, so writes that come while its
 // order is read cost one more read, and one that failed waits rankOrderRest without holding a place.
-// It also looks for waiting projects every rankOrderLook, because a notice is lost where the
-// connection that listens for it died without an error. Only the holder of the outbox's publisher hold
-// runs it.
+// A turn also fails where another write holds the project for rankOrderWait. The projects whose last
+// turn failed come after the others, the one that failed first before the rest, so held projects do not
+// keep the places from a project that is free. It also looks for waiting projects every rankOrderLook,
+// because a notice is lost where the connection that listens for it died without an error. Only the
+// holder of the outbox's publisher hold runs it.
 //
 // A row is one of three kinds, and a turn of a project does them in this order:
 //   - A writer below 0 switched the visibility of the project. Each project with an issue that a
@@ -71,6 +75,7 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 	defer look.Stop()
 	const everyProject = ""
 	taken, running := map[string]bool{}, 0
+	var failed []string
 	for {
 		select {
 		case <-ctx.Done():
@@ -82,19 +87,25 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 			delete(taken, project)
 		case turn := <-ended:
 			running--
+			failed = slices.DeleteFunc(failed, func(project string) bool { return project == turn.project })
 			if turn.err == nil {
 				delete(taken, turn.project)
 				break
 			}
+			failed = append(failed, turn.project)
 			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "dispatch: publish the delivery order of a project", "project", turn.project, "error", turn.err)
+				level := slog.LevelError
+				if errors.Is(turn.err, store.ErrStepWaited) {
+					level = slog.LevelWarn
+				}
+				slog.Log(ctx, level, "dispatch: publish the delivery order of a project", "project", turn.project, "error", turn.err)
 			}
 			rest(turn.project)
 		}
 		if running == rankOrderPlaces || taken[everyProject] {
 			continue
 		}
-		waiting, err := s.projectsAwaitingRankOrder(ctx)
+		waiting, err := s.projectsAwaitingRankOrder(ctx, failed)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.ErrorContext(ctx, "dispatch: read the projects whose delivery order waits to be published", "error", err)
@@ -123,11 +134,11 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 	}
 }
 
-func (s *Server) projectsAwaitingRankOrder(ctx context.Context) ([]string, error) {
+func (s *Server) projectsAwaitingRankOrder(ctx context.Context, last []string) ([]string, error) {
 	ctx, cancel := s.Clock().WithTimeout(ctx, rankOrderRead)
 	defer cancel()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select project_key from delivery_rank_order_wakes
-		where advanced or writer <= 0 group by project_key order by min(writer), project_key`)
+		where advanced or writer <= 0 group by project_key order by array_position($1::text[], project_key) nulls first, min(writer), project_key`, last)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +260,7 @@ func (s *Server) appendRankOrderEvent(ctx context.Context, project string, take 
 	var published model.Event
 	var exists bool
 	if err := s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "project-order", Subject: project, GiveWay: rankOrderGiveWay,
+		Name: "project-order", Subject: project, GiveWay: rankOrderGiveWay, Wait: rankOrderWait,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 				return err

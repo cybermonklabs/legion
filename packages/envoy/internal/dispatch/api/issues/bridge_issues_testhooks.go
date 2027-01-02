@@ -3,6 +3,7 @@
 package issues
 
 import (
+	"errors"
 	"net/http"
 
 	apicontext "context"
@@ -116,12 +117,12 @@ var ServerPublishOwedRereadForTest = (*Server).publishOwedReread
 
 func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
 	for {
-		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx))
+		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx), nil)
 		if err != nil || len(waiting) == 0 {
 			return err
 		}
 		for _, project := range waiting {
-			if err := s.serveRankOrder(ctx, project); err != nil {
+			if err := s.serveRankOrder(ctx, project); err != nil && !errors.Is(err, store.ErrStepWaited) {
 				return err
 			}
 		}

@@ -67,7 +67,8 @@ The publisher of the projects' delivery orders runs in the process that has the 
 The rows in `delivery_rank_order_wakes` are the work that waits: each commit that adds one wakes it, and a new holder reads them at once.
 It also looks at them every five seconds, because a notice is lost where the connection that listens for it died without an error.
 It works on at most four projects at once.
-It ends the read of an order after five seconds, and a project whose turn failed comes again after one second.
+It ends the read of an order after five seconds, and gives up the turn of a project that another write holds for two seconds.
+A project whose turn failed comes again after one second, behind the projects whose last turn did not fail, so held projects do not hold up the orders of the others.
 No process has the publisher hold while NATS cannot be reached, so the orders wait until then and the next holder publishes them.
 While a server of a version before this publisher runs beside it, that server can take a project's rows and publish nothing, where the order is the one of the last event.
 
