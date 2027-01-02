@@ -35,14 +35,6 @@ var closedToRequestsLater = []string{
 	"deploys", "branch_commits", "project_repository_ids", "workflow_merge_inclusions", "pull_request_link_reads",
 }
 
-func closeToRequests(t *testing.T, database *store.Store, tables ...string) {
-	t.Helper()
-	for _, table := range tables {
-		apitest.SeedExec(t, database, "close "+table+" to requests",
-			`revoke all on public.`+table+` from public, `+store.RequestRole+`, `+store.OpenRole)
-	}
-}
-
 type writtenTree map[string]string
 
 var hiddenInWrittenTree = []string{
@@ -235,7 +227,7 @@ func (tree writtenTree) sequences(t *testing.T, database *store.Store) map[strin
 // same and name none of these issues.
 func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing.T) {
 	t.Parallel()
-	const limited = "dave@example.com"
+	const full, limited, servedToFullMembersOnly = "erin@example.com", "dave@example.com", "POST /api/v2/issues/{key}/status-writes"
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
@@ -243,15 +235,12 @@ func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing
 		ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject},
 	})
 	states := []string{"row security is off and nobody is limited", "row security is off and a member is limited", "row security is on"}
-	writers := map[string]string{
-		states[0]: "erin@example.com", states[1]: "erin@example.com", states[2]: limited,
-	}
 	trees := map[string][2]writtenTree{}
 	for _, state := range states {
 		trees[state] = [2]writtenTree{plantWrittenTree(t, rig), plantWrittenTree(t, rig)}
 	}
 	rig.MakePrivate(t)
-	closeToRequests(t, rig.Database, closedToRequestsLater...)
+	testserver.CloseToRequests(t, rig.Database, closedToRequestsLater...)
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	onRequests := testserver.MovedToRequests(t, rig.Served, rig.Handler, &roles, issueWriteRoutes...)
 
@@ -259,8 +248,11 @@ func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing
 		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.BrokerTestProject)
 	}
 	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
-		writer := writers[state.Name]
 		for _, write := range issueWrites() {
+			writer := full
+			if state.Name == states[2] && write.route != servedToFullMembersOnly {
+				writer = limited
+			}
 			what := fmt.Sprintf("while %s, %s by %s", state.Name, write.what, writer)
 			method, pattern, _ := strings.Cut(write.route, " ")
 			send := func(handler http.Handler, tree writtenTree) string {

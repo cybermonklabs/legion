@@ -48,6 +48,15 @@ func TestAChildsWholeHistoryDecidesItsManagersTodoOnTheRequestPool(t *testing.T)
 			testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 			return child
 		}, http.StatusForbidden},
+		{"a child that a person paused before the architect parked it", func() string {
+			child := rig.Issue(t, nil, root, "in_progress")
+			testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
+			testserver.SetChildStatusAsPerson(t, rig, child, "in_progress")
+			if answer, code := patch(architect, child, "backlog"); code != http.StatusOK {
+				t.Fatalf("the architect parks %s: %d %s", child, code, answer)
+			}
+			return child
+		}, http.StatusForbidden},
 		{"a child that the architect parked", func() string {
 			child := rig.Issue(t, nil, root, "in_progress")
 			if answer, code := patch(architect, child, "backlog"); code != http.StatusOK {

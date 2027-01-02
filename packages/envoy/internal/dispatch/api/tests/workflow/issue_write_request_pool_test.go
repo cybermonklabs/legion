@@ -18,15 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func onRequestPoolWithHiddenTasks(t *testing.T, rig *testserver.RouteTour, rowSecurity bool, write func()) {
+func onRequestPoolWithClosedTasks(t *testing.T, rig *testserver.RouteTour, rowSecurity bool, write func()) {
 	t.Helper()
 	role := store.OpenRole
 	if rowSecurity {
 		role = store.RequestRole
 		storetest.TurnRowSecurityOn(t, rig.Database)
 	}
-	storetest.HideFromRequests(t, rig.Database, "workflow_task_slots", "true")
-	storetest.HideFromRequests(t, rig.Database, "workflow_task_attempts", "true")
+	testserver.CloseToRequests(t, rig.Database, "workflow_task_slots", "workflow_task_attempts")
 	api.ServerDepsForTest(rig.Served).Requests = storetest.RequestAsReleased(t, rig.Database)
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
@@ -38,8 +37,8 @@ func onRequestPoolWithHiddenTasks(t *testing.T, rig *testserver.RouteTour, rowSe
 }
 
 // TestAReopeningOnTheRequestPoolStartsTheFixThatItsTaskOwes fails a check of a task while its issue is closed, and a person
-// reopens the issue, or the closed child below it, with the route on the request pool. The fix starts, though a request finds
-// no stored task.
+// reopens the issue, or the closed child below it, with the route on the request pool. The fix starts, though no request
+// may read a stored task.
 func TestAReopeningOnTheRequestPoolStartsTheFixThatItsTaskOwes(t *testing.T) {
 	t.Parallel()
 	for _, state := range []struct {
@@ -69,7 +68,7 @@ func TestAReopeningOnTheRequestPoolStartsTheFixThatItsTaskOwes(t *testing.T) {
 			m.publish("no", "fail", "failure")
 			m.requireFailedCheck(t)
 			m.requireNoFix(t, "while the issue is closed")
-			onRequestPoolWithHiddenTasks(t, m.RouteTour, state.rowSecurity, func() {
+			onRequestPoolWithClosedTasks(t, m.RouteTour, state.rowSecurity, func() {
 				if state.above {
 					m.reopenChildUnderTheRule(t, child)
 				} else {
@@ -83,7 +82,7 @@ func TestAReopeningOnTheRequestPoolStartsTheFixThatItsTaskOwes(t *testing.T) {
 }
 
 // TestAFoldOnTheRequestPoolRevokesTheAttemptOfItsTask folds an issue whose task runs, with the route on the request pool. The
-// attempt is revoked, though a request finds no stored task.
+// attempt is revoked, though no request may read a stored task.
 func TestAFoldOnTheRequestPoolRevokesTheAttemptOfItsTask(t *testing.T) {
 	t.Parallel()
 	for name, rowSecurity := range map[string]bool{"with row security off": false, "with row security on": true} {
@@ -107,7 +106,7 @@ func TestAFoldOnTheRequestPoolRevokesTheAttemptOfItsTask(t *testing.T) {
 				t.Fatalf("the attempt %s is revoked before the fold", attempt)
 			}
 			architect := rig.Worker(t, "session-cancelling-architect")
-			onRequestPoolWithHiddenTasks(t, rig.RouteTour, rowSecurity, func() {
+			onRequestPoolWithClosedTasks(t, rig.RouteTour, rowSecurity, func() {
 				apitest.WantStatus(t, "the parent's architect folds the issue", rig.Call(t, http.MethodPatch, "", architect, map[string]any{
 					"status": "done", "folded_into": parent.Issue.Key, "fold_reason": "The parent carries the remaining work.",
 					"expected_sequence": apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key),
@@ -121,7 +120,7 @@ func TestAFoldOnTheRequestPoolRevokesTheAttemptOfItsTask(t *testing.T) {
 }
 
 // TestARepositoryAndAGateOnTheRequestPoolMoveTheTasksOfTheIssue: the issue's new repository starts its running task again, and
-// its new design gate makes the task wait, though a request finds no stored task.
+// its new design gate makes the task wait, though no request may read a stored task.
 func TestARepositoryAndAGateOnTheRequestPoolMoveTheTasksOfTheIssue(t *testing.T) {
 	t.Parallel()
 	const before, after = "acme/widgets", "acme/gadgets"
@@ -138,19 +137,20 @@ func TestARepositoryAndAGateOnTheRequestPoolMoveTheTasksOfTheIssue(t *testing.T)
 			person := testserver.TourPerson("alice")
 			write(person, "give the issue a repository", map[string]any{"repo": before})
 			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 			rig.Take(t, "work", uuid.NewString())
+			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 			attempts := func() int64 {
 				t.Helper()
 				return apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_attempts where issue_key = $1`, rig.Issue.Key)
 			}
+			source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "work-scope.md", "# Scope\n\nThe cited work.\n").Artifact.ID
 			attemptsBefore, revisionBefore := attempts(), rig.Revision(t, "work")
 			var revisionBetween int64
-			onRequestPoolWithHiddenTasks(t, rig.RouteTour, rowSecurity, func() {
+			onRequestPoolWithClosedTasks(t, rig.RouteTour, rowSecurity, func() {
 				write(person, "give the issue another repository", map[string]any{"repo": after})
 				revisionBetween = apitest.CountRows(t, rig.Database, `select readiness_revision from workflow_task_slots where issue_key = $1 and task_id = 'work'`, rig.Issue.Key)
 				write(rig.Daemon, "publish the issue's gate", map[string]any{
-					"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
+					"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source, "holds": true}},
 				})
 			})
 			if got := attempts(); got != attemptsBefore+1 {
@@ -162,6 +162,27 @@ func TestARepositoryAndAGateOnTheRequestPoolMoveTheTasksOfTheIssue(t *testing.T)
 			if got := rig.Revision(t, "work"); got <= revisionBetween {
 				t.Errorf("the gate leaves the task's readiness at revision %d, want it above %d", got, revisionBetween)
 			}
+		})
+	}
+}
+
+// TestTheDaemonOnTheRequestPoolLeavesTheDisplayOfATaskIssueToItsArchitect: whether the issue runs tasks decides the daemon's
+// move to testing, and no request may read a stored task.
+func TestTheDaemonOnTheRequestPoolLeavesTheDisplayOfATaskIssueToItsArchitect(t *testing.T) {
+	t.Parallel()
+	for name, rowSecurity := range map[string]bool{"with row security off": false, "with row security on": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			rig.Take(t, "work", uuid.NewString())
+			requireRefused := func() {
+				t.Helper()
+				apitest.RequireRefused(t, rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{"status": "testing"}),
+					http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", "only the issue architect's proven session can move it to testing")
+			}
+			requireRefused()
+			onRequestPoolWithClosedTasks(t, rig.RouteTour, rowSecurity, requireRefused)
 		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -131,6 +132,16 @@ func MovedToRequests(t *testing.T, served *api.ServerForTest, rest http.Handler,
 		})
 	}
 	return mux
+}
+
+// CloseToRequests takes every right on the tables from the roles of requests, so a statement that reads or writes one of them
+// fails unless it runs as the tables' owner.
+func CloseToRequests(t testing.TB, database *store.Store, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		apitest.SeedExec(t, database, "close "+table+" to requests",
+			`revoke all on public.`+table+` from public, `+store.RequestRole+`, `+store.OpenRole)
+	}
 }
 
 // RoutesUnderViewer mounts the named routes of served with the handlers of answering, whose request pools need the viewer
