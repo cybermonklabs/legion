@@ -14,12 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -219,18 +219,12 @@ const (
 		values ($1, 'role:reviewer', 1, 'steer', 'pending')
 	`
 	movePendingCommentAttempt = `update comment_deliveries set session_id = coalesce(session_id, 's1') where comment_id = $1`
-	seedPendingMessageAttempt = `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', '', 'pending')
-	`
-	movePendingMessageAttempt = `update message_deliveries set session_id = coalesce(nullif(session_id, ''), 's1') where message_id = $1`
 )
 
 // A delete settles each send of its post still pending from what its read found of it, and an
-// attempt's own sender moves a pending row holding no owner lock: a comment's pins the session
-// its send resolved to (recordCommentIntentResolution), a message's the session its renewed
-// try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
-// read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
+// attempt's own sender moves a pending row holding no owner lock: it pins the session its send
+// resolved to (recordCommentIntentResolution). The settle therefore holds each row it settles to
+// that read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
 // unresolved comment attempt's null session and resolve error included. One whose session moved
 // after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
@@ -272,38 +266,11 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
-				return api.CommentPostAttemptsReadForTest(pending)
+				return conversations.CommentAttemptsReadForTest(pending)
 			},
-			none:  api.CommentPostAttemptsReadForTest(nil),
+			none:  conversations.CommentAttemptsReadForTest(nil),
 			move:  movePendingCommentAttempt,
 			state: `select state from comment_deliveries where comment_id = $1`,
-		},
-		{
-			name: "message",
-			open: func(t *testing.T) string {
-				message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "a message a send waits on")
-				exec(t, seedPendingMessageAttempt, message.ID)
-				return message.ID
-			},
-			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
-				t.Helper()
-				rows, err := database.Pool.Query(ctx, `
-					select `+conversationkit.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
-				`, id)
-				if err != nil {
-					t.Fatalf("read the pending attempts of message %s: %v", id, err)
-				}
-				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.MessageDelivery, error) {
-					return conversationkit.ScanMessageDeliveryForTest(row)
-				})
-				if err != nil {
-					t.Fatalf("read the pending attempts of message %s: %v", id, err)
-				}
-				return api.MessagePostAttemptsReadForTest(pending)
-			},
-			none:  api.MessagePostAttemptsReadForTest(nil),
-			move:  movePendingMessageAttempt,
-			state: `select state from message_deliveries where message_id = $1`,
 		},
 	}
 	for _, kind := range kinds {
@@ -370,17 +337,17 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 // its settle behind it; the write commits, and the settle meets a row its read did not find. The
 // delete answers 409 DELETE_CONTENDED with Retry-After: 1 and writes nothing - the body stands,
 // no deleted_at, no kept body, the attempt still pending - and the same delete sent again reads
-// the attempt as it stands then and answers 200.
+// the attempt as it stands then and answers 200. An issue message is a comment, so its delete
+// through the message route meets the same refusal.
 func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that moves under its delete", "before")
 	for _, kind := range []struct {
-		name                          string
-		open                          func(t *testing.T) string
-		route, posts, attempts, owner string
-		move                          string
+		name  string
+		open  func(t *testing.T) string
+		route string
 	}{
 		{
 			name: "comment",
@@ -392,21 +359,19 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 				}
 				return comment.ID
 			},
-			route: "/api/v2/comments/", posts: "comments", attempts: "comment_deliveries", owner: "comment_id",
-			move: movePendingCommentAttempt,
+			route: "/api/v2/comments/",
 		},
 		{
 			name: "message",
 			open: func(t *testing.T) string {
 				t.Helper()
 				message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message whose send moves"}, "alice")
-				if _, err := database.Pool.Exec(ctx, seedPendingMessageAttempt, message.ID); err != nil {
+				if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, message.ID); err != nil {
 					t.Fatalf("seed the pending attempt of message %s: %v", message.ID, err)
 				}
 				return message.ID
 			},
-			route: "/api/v2/messages/", posts: "messages", attempts: "message_deliveries", owner: "message_id",
-			move: movePendingMessageAttempt,
+			route: "/api/v2/messages/",
 		},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
@@ -416,7 +381,7 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 				t.Fatalf("begin the sender's transaction: %v", err)
 			}
 			defer holder.Rollback(ctx)
-			if _, err := holder.Exec(ctx, kind.move, id); err != nil {
+			if _, err := holder.Exec(ctx, movePendingCommentAttempt, id); err != nil {
 				t.Fatalf("move the pending attempt as its sender does: %v", err)
 			}
 
@@ -446,9 +411,9 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 			var kept int
 			if err := database.Pool.QueryRow(ctx, `
 				select p.body, p.deleted_at is not null,
-				       (select count(*) from post_body_history h where h.`+kind.owner+` = p.id),
-				       (select state from `+kind.attempts+` d where d.`+kind.owner+` = p.id)
-				from `+kind.posts+` p where p.id = $1
+				       (select count(*) from post_body_history h where h.comment_id = p.id),
+				       (select state from comment_deliveries d where d.comment_id = p.id)
+				from comments p where p.id = $1
 			`, id).Scan(&body, &markedDeleted, &kept, &state); err != nil {
 				t.Fatalf("read the post after the refused delete: %v", err)
 			}

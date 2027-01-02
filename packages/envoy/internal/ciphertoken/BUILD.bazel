@@ -57,6 +57,7 @@ go_test(
         "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
+        "first_side_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "heldtoken_test.go",

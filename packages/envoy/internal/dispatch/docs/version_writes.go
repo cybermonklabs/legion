@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -271,12 +272,22 @@ func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, i
 	return runs, nil
 }
 
-const storeReadingStatement = `
-	insert into document_version_totals (artifact_id, doc_update_version, history_generation, text_sha256, schema_digest, renderer_version, elements, nodes, cells)
-	values ($1, $2, ` + historyGenerationSQL + `, $3, $4, $5, $6, $7, $8)
+const (
+	insertReadingStatement = `
+	insert into document_version_totals (artifact_id, doc_update_version, text_sha256, schema_digest, renderer_version, elements, nodes, cells, history_generation)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, `
+	replaceReadingStatement = `)
 	on conflict (artifact_id) do update set doc_update_version = excluded.doc_update_version, history_generation = excluded.history_generation,
 		text_sha256 = excluded.text_sha256, schema_digest = excluded.schema_digest, renderer_version = excluded.renderer_version,
 		elements = excluded.elements, nodes = excluded.nodes, cells = excluded.cells`
+	storeReadingStatement     = insertReadingStatement + historyGenerationSQL + replaceReadingStatement
+	storeLateReadingStatement = insertReadingStatement + `$9` + replaceReadingStatement + `
+	where (document_version_totals.history_generation, document_version_totals.doc_update_version) < (excluded.history_generation, excluded.doc_update_version)`
+)
+
+const readingStandsStatement = `
+	select exists (select from document_version_totals
+		where artifact_id = $1 and (history_generation, doc_update_version) >= ($2, $3))`
 
 const moveReadingStatement = `
 	update document_version_totals set doc_update_version = $2
@@ -339,6 +350,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		With:          RenderStampHead,
 		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
 		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
+		Returning:     "search is not null",
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer, stamp.otherTree},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
@@ -350,7 +362,17 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	}
 	return version, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
-		b.Queue("write document version", statement, args...)
+		b.Queue("write document version", statement, args...).QueryRow(func(row pgx.Row) error {
+			var madeWords bool
+			if err := row.Scan(&madeWords); err != nil {
+				return err
+			}
+			if madeWords {
+				slog.Info("dispatch: a save made the search words of its version itself, because too many document versions wait for theirs",
+					"artifact", artifactID, "version", number, "bytes", size)
+			}
+			return nil
+		})
 		restore()
 		return nil
 	}, nil

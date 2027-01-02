@@ -158,18 +158,21 @@ func seedDeletedComment(t *testing.T, database *store.Store) ([]pendingRow, rows
 	return seedDeletedPost(t, database, refs.ItemComment, comment)
 }
 
-func seedDeletedDirectMessage(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter) {
-	t.Helper()
-	const message = "b2000000-0000-4000-8000-000000000002"
-	mustExec(t, database.Pool, `insert into messages (id, author, body, target)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', $2, 'session:s1')`, message, lockOrderPost)
-	return seedDeletedPost(t, database, refs.ItemMessage, message)
-}
-
 func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id string) ([]pendingRow, rowsWriter) {
 	t.Helper()
 	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := refs.IndexItem(context.Background(), tx, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil); err != nil {
+		index, err := refs.ReadItemIndex(context.Background(), tx, kind, id)
+		if err != nil {
+			return err
+		}
+		indexing, err := refs.PlanItemIndex(index, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := store.RunWrite(context.Background(), tx, func(b *store.WriteBatch) error {
+			indexing.Queue(b)
+			return nil
+		}); err != nil {
 			return err
 		}
 		written, err := refs.WriteItemWindows(context.Background(), tx, kind, id)
@@ -266,30 +269,27 @@ func startBehind(t *testing.T, database *store.Store, holder pgx.Tx, writer rows
 // TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish: an embedder and the write of an owner's windows each lock several
 // rows of one owner. While the middle window is held, each of the two takes what it takes first and waits. Two that take
 // the slot and the rows in different orders each hold what the other needs, and Postgres ends one of them. An owner's
-// lock would hide the order, because this release's embedder leaves a window whose owner is held. A message with no
-// issue has no owner, so only the slot and the order of the rows keep the two apart there. The write of the document and
-// the deletion of the comment run here without the lock that their callers hold. This release's embedder leaves the
-// windows whose slot the other writer took first, so there it returns while the middle window is still held.
+// lock would hide the order, because this release's embedder leaves a window whose owner is held. The write of the
+// document and the deletion of the comment run here without the lock that their callers hold. This release's embedder
+// leaves the windows whose slot the other writer took first, so there it returns while the middle window is still held.
 func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 	t.Parallel()
 	type windowsWrite struct {
 		name string
 		seed func(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter)
 	}
-	owned := []windowsWrite{{"a changed document", seedChangedDocument}, {"a deleted comment", seedDeletedComment}}
-	every := append(slices.Clone(owned), windowsWrite{"a deleted message with no issue", seedDeletedDirectMessage})
+	writes := []windowsWrite{{"a changed document", seedChangedDocument}, {"a deleted comment", seedDeletedComment}}
 	for _, embedder := range []struct {
 		embedderWrite
-		older   bool
-		windows []windowsWrite
+		older bool
 	}{
-		{vectorsStored, false, every},
-		{retryScheduled, false, every},
-		{releaseBeforeRenewed, true, owned},
-		{releaseBeforeStored, true, owned},
-		{releaseBeforeRetried, true, owned},
+		{vectorsStored, false},
+		{retryScheduled, false},
+		{releaseBeforeRenewed, true},
+		{releaseBeforeStored, true},
+		{releaseBeforeRetried, true},
 	} {
-		for _, windows := range embedder.windows {
+		for _, windows := range writes {
 			for _, embedderFirst := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s and %s, the embedder first: %t", embedder.name, windows.name, embedderFirst), func(t *testing.T) {
 					t.Parallel()

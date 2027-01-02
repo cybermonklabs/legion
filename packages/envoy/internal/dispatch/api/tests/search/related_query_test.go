@@ -46,6 +46,7 @@ func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 		{"an issue that is left out", "", `{"title":"Zymurgy ledger","exclude_issue":" ` + target + ` "}`, []string{second}},
 		{"issues that are left out", "", `{"title":"Zymurgy ledger","exclude_issues":["` + target + `"," "]}`, []string{second}},
 		{"no member", "", `{}`, nil},
+		{"null for each member, which is none", "", `{"title":null,"text":"Zymurgy ledger","exclude_issue":null,"exclude_issues":null,"keywords_only":null}`, []string{target, second}},
 		{"a member that it does not have", "", `{"title":"Zymurgy ledger","limit":1}`, []string{target, second}},
 		{"a member in another case, which it does not have", "", `{"Title":"Zymurgy ledger"}`, nil},
 		{"a title of the most characters", "", `{"title":"` + strings.Repeat("a", contracts.IssueTitleMax) + `"}`, nil},
@@ -82,7 +83,6 @@ func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 		{"a body that is no JSON", path, `{"title":`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
 		{"a body that is a list", path, `[]`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
 		{"a title that is a number", path, `{"title":1}`, "", http.StatusBadRequest, "INVALID_INPUT", "title"},
-		{"a title that is null", path, `{"title":null}`, "", http.StatusBadRequest, "INVALID_INPUT", "title"},
 		{"a title two times", path, `{"title":"Zymurgy","title":"ledger"}`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
 		{"a title with a NUL", path, `{"title":"a\u0000"}`, "", http.StatusBadRequest, "INVALID_INPUT", ""},
 		{"a title over the most characters", path, `{"title":"` + strings.Repeat("a", contracts.IssueTitleMax+1) + `"}`, "", http.StatusBadRequest, "CAP_EXCEEDED", ""},
@@ -98,12 +98,12 @@ func TestTheRelatedSearchReadsItsQueryAndItsBody(t *testing.T) {
 				test.contentType = "application/json"
 			}
 			response := send(t, test.target, test.body, test.contentType)
-			var refusal struct{ Code, Error, Input string }
+			var refusal struct{ Code, Error string }
 			if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
 				t.Fatalf("status=%d body=%s: %v", response.Code, response.Body, err)
 			}
-			if response.Code != test.status || refusal.Code != test.code || refusal.Input != test.input || refusal.Error == "" {
-				t.Errorf("status=%d body=%s, want %d %s of the input %q", response.Code, response.Body, test.status, test.code, test.input)
+			if response.Code != test.status || refusal.Code != test.code || refusal.Error == "" || !strings.Contains(refusal.Error, test.input) {
+				t.Errorf("status=%d body=%s, want %d %s that names %q", response.Code, response.Body, test.status, test.code, test.input)
 			}
 		})
 	}

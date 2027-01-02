@@ -300,7 +300,7 @@ async function executeWrite(
         ],
       });
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/edits" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/edits" && method === "POST") {
       return response(withAdvice({ applied: 1, version: null, token: "sha256:edited" }, advice));
     }
     if (target.pathname === "/api/v2/issues/DSP-42" && method === "PATCH") {
@@ -1571,7 +1571,7 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
           return response(withAdvice({ artifact: plan, version: { number: 2 } }, staled));
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-43/edits" && method === "POST") {
+        if (target.pathname === "/api/v2/artifacts/artifact-43/edits" && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
@@ -1724,7 +1724,7 @@ describe("a document write that superseded a person's approval", () => {
         ) {
           return response(withAdvice({ artifact: document, version: { number: 2 } }, staled));
         }
-        if (target.pathname === `/api/v1/artifacts/${document.id}/edits` && method === "POST") {
+        if (target.pathname === `/api/v2/artifacts/${document.id}/edits` && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );

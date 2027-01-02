@@ -37,6 +37,10 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
+func timedRoutes() []accesslog.TimedRoute {
+	return routes.TimedRoutes(app.DeclaredRoutes(), app.DryRunRoutes())
+}
+
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
 	warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", "access")})
@@ -272,7 +276,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = state.httpServer(handler, accesslog.NewObserver(met, mountedMethods()))
+		state.server = state.httpServer(handler, accesslog.NewObserver(met, timedRoutes()))
 		var err error
 		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
@@ -323,7 +327,7 @@ func (state *startupState) serve() {
 	})
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
-		state.observer.Mount(mountedMethods())
+		state.observer.Mount(timedRoutes())
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			cancel()
 			waitForJob(state.embeddingStopped)

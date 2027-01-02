@@ -43,7 +43,7 @@ func (h relatedHandlers) run(ctx context.Context, in *relatedsearches.RunInput) 
 	}
 	request, _ := routing.RequestOf(ctx)
 	suggestions, err := s.related(ctx, viewer.(model.Viewer), in.Project, in.Body,
-		slices.Contains(in.Include, relatedsearches.OtherProjects), request.Headers.Get(texttrees.Header) == "1")
+		slices.Contains(in.Include, relatedsearches.OtherProjects), texttrees.WantedBy(request.Headers))
 	if err != nil {
 		return nil, err
 	}

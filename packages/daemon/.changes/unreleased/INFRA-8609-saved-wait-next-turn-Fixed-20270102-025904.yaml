@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The launcher no longer sends a saved wait after the agent that saved it has worked in a later turn.
+  It gives the daemon the end of the turn that saved the wait at once, so a wait that Dispatch still takes late ends as interrupted.
+  Before, the launcher sent such a wait again until Dispatch answered, and held that end back. A compaction and a command that the program answers itself still end no wait.
+time: 2027-01-02T02:59:04Z
+custom:
+    Issue: INFRA-8609

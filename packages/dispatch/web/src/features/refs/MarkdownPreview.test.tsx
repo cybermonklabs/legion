@@ -85,38 +85,65 @@ afterEach(() => {
   cleanup();
 });
 
-test("only the preview with a session author converts the message's UTC timestamp", async () => {
-  const utc = "2026-03-08T06:30:00Z";
-  const markdown = `**Start** at ${utc}.`;
-  const selector = `time[datetime="${utc}"]`;
-  const identity = {
-    document: undefined,
-    id: "message-1",
-    issue: undefined,
-    kind: "message",
-  } as const;
-  const session = renderPreview({
-    lines: 1,
-    markdown,
-    source: { ...identity, authorKind: "session" },
+for (const kind of ["comment", "message"] as const) {
+  test(`only the preview with a session author converts the UTC timestamp of a ${kind}`, async () => {
+    const utc = "2026-03-08T06:30:00Z";
+    const markdown = `**Start** at ${utc}.`;
+    const selector = `time[datetime="${utc}"]`;
+    const identity = {
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind,
+    } as const;
+    const session = renderPreview({
+      lines: 1,
+      markdown,
+      source: { ...identity, authorKind: "session" },
+    });
+    const unknown = renderPreview({
+      lines: 1,
+      markdown,
+      source: { ...identity, authorKind: undefined },
+    });
+    try {
+      await waitFor(() => {
+        const time = session.preview().querySelector(selector);
+        expect(time?.textContent).toBeTruthy();
+        expect(time?.textContent).not.toBe(utc);
+        expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
+        expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
+        expect(unknown.preview().querySelector(selector)).toBeNull();
+      });
+    } finally {
+      session.view.unmount();
+      unknown.view.unmount();
+    }
   });
-  const unknown = renderPreview({
-    lines: 1,
-    markdown,
-    source: { ...identity, authorKind: undefined },
+}
+
+test("an agent's preview converts a UTC timestamp in plain words and keeps the blocks before it in one run of text", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const { preview, view } = renderPreview({
+    lines: 3,
+    markdown: `- one\n- two\n\nBuilt at ${utc}.`,
+    source: {
+      authorKind: "session",
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind: "comment",
+    },
   });
   try {
-    await waitFor(() => {
-      const time = session.preview().querySelector(selector);
-      expect(time?.textContent).toBeTruthy();
-      expect(time?.textContent).not.toBe(utc);
-      expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
-      expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
-      expect(unknown.preview().querySelector(selector)).toBeNull();
-    });
+    await waitFor(() =>
+      expect(preview().querySelector(`time[datetime="${utc}"]`)?.textContent).toBeTruthy()
+    );
+    expect(preview().firstChild?.textContent).toBe("one two ");
+    expect(words(preview())).toMatch(/^one two Built at .+\.$/);
+    expect(words(preview())).not.toContain(utc);
   } finally {
-    session.view.unmount();
-    unknown.view.unmount();
+    view.unmount();
   }
 });
 
