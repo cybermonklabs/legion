@@ -12,13 +12,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -57,6 +61,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 			w.log.Warn(uncountedRunGapLine, "issue", issue, "task", gap.Task, "step", gap.Place, "reason", gap.Reason)
 		}
 		if err != nil {
+			return err
+		}
+		if err := w.keepUnplannedChildWait(ctx, issue, stage, &input); err != nil {
 			return err
 		}
 		body, err := json.Marshal(input)
@@ -302,8 +309,10 @@ func existingLegacyReport(ctx context.Context, client dispatch.RunReports, issue
 type legacyTaskWorkflow struct {
 	store.LegacyTaskSource
 	Issue struct {
-		Repo       string `json:"repo"`
-		GitHubRepo string `json:"github_repo"`
+		Repo                 string   `json:"repo"`
+		GitHubRepo           string   `json:"github_repo"`
+		ChildrenWaitOwner    string   `json:"children_wait_owner"`
+		ChildrenWaitChildren []string `json:"children_wait_children"`
 	} `json:"issue"`
 	PersonWait   *dispatch.TaskImportPersonWait `json:"person_wait"`
 	PlanVersions []struct {
@@ -549,10 +558,129 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 	}
 	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
+	source.keepChildrenWait(stage.ID, generation, all, &input)
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
+}
+
+func (s legacyTaskWorkflow) keepChildrenWait(id string, generation int64, all []legacyTaskDefinition, input *dispatch.TaskWorkflowImport) {
+	owner := s.Issue.ChildrenWaitOwner
+	if owner == "" || len(s.Issue.ChildrenWaitChildren) == 0 {
+		return
+	}
+	held := make(map[string]bool)
+	for _, task := range all {
+		if task.Generation == generation && task.LegacyTask == owner {
+			held[task.ID] = true
+		}
+	}
+	for _, closed := range slices.Concat(input.Stopped, input.CompletedWithoutCommit) {
+		delete(held, closed)
+	}
+	for _, attempt := range input.Attempts {
+		if attempt.Current {
+			delete(held, attempt.Task)
+		}
+	}
+	if len(held) == 0 {
+		return
+	}
+	var bound []string
+	for _, child := range s.Issue.ChildrenWaitChildren {
+		binding := importedChildBinding(id, child)
+		if child == "" || slices.Contains(bound, binding.ID) {
+			continue
+		}
+		bound = append(bound, binding.ID)
+		input.Plan.Tasks = append(input.Plan.Tasks, binding)
+	}
+	for i := range input.Plan.Tasks {
+		if task := &input.Plan.Tasks[i]; held[task.ID] {
+			task.Needs = slices.Concat(task.Needs, bound)
+		}
+	}
+}
+
+func importedChildBinding(id, child string) dispatch.TaskImportPlanTask {
+	return dispatch.TaskImportPlanTask{WorkflowTask: dispatch.WorkflowTask{
+		ID: "converted-" + importUUID(id, "child/"+child), Role: "implementer", Type: "implementation", Needs: []string{},
+		ChildIssue: child, Merges: new(false),
+	}}
+}
+
+func (w *workflowRuntime) keepUnplannedChildWait(ctx context.Context, issue string, stage store.TaskWorkflowImportStage, input *dispatch.TaskWorkflowImport) error {
+	if input.Plan != nil || len(input.Attempts) != 0 || len(w.taskDefaults) == 0 {
+		return nil
+	}
+	type held struct {
+		children []string
+		group    string
+	}
+	read, err := store.ReadOnly(ctx, w.pool, "read the open children that hold an unplanned parent", func(ctx context.Context, tx pgx.Tx) (held, error) {
+		parent, err := w.records.Issue(ctx, tx, issue)
+		if err != nil || parent == nil || parent.Phase != phase.Admitted || parent.StoppedBy != "" || !record.InWorkflow(*parent) {
+			return held{}, err
+		}
+		mirrored, err := w.records.DispatchChildren(ctx, tx, []string{issue})
+		if err != nil || len(mirrored[issue]) == 0 {
+			return held{}, err
+		}
+		waits, err := record.OpenChildWaits(ctx, tx, w.records, w.dispatchProject, []record.Issue{*parent},
+			map[string][]record.DispatchIssueRow{issue: mirrored[issue]}, nil)
+		if err != nil || len(waits[issue].Open) == 0 {
+			return held{}, err
+		}
+		rows, err := w.records.AssignmentsFor(ctx, tx, []string{issue})
+		if err != nil {
+			return held{}, err
+		}
+		found := held{group: defaultPlanGroup(experiment.GroupOf(rows[issue]))}
+		for _, child := range waits[issue].Open {
+			found.children = append(found.children, child.Key)
+		}
+		return found, nil
+	})
+	if err != nil || len(read.children) == 0 {
+		return err
+	}
+	reader, ok := w.dispatch.(dispatch.TaskWaitClient)
+	if !ok {
+		return nil
+	}
+	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
+	if dispatch.Missing(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the workflow of %s before its import: %w", issue, err)
+	}
+	if snapshot.Plan != nil {
+		return nil
+	}
+	ownerAlone := read.group == string(config.PlanGroupOwnerAlone)
+	graph := taskgraph.DefaultGraph(w.taskDefaults, ownerAlone, snapshot.OpeningPullRequest != nil)
+	if config.DefaultTaskAttestationError(graph) != nil && !ownerAlone {
+		return nil
+	}
+	plan := dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{
+		ID: importUUID(stage.ID, "plan"), Generation: max(stage.Generation, 1), Source: "default", Group: read.group,
+	}}
+	var bound []string
+	for _, child := range read.children {
+		binding := importedChildBinding(stage.ID, child)
+		bound = append(bound, binding.ID)
+		plan.Tasks = append(plan.Tasks, binding)
+	}
+	for _, task := range defaultPlanTasks(graph, snapshot.OpeningPullRequest) {
+		if len(task.Needs) == 0 {
+			task.Needs = slices.Clone(bound)
+		}
+		plan.Tasks = append(plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task})
+	}
+	input.Plan = &plan
+	return nil
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {

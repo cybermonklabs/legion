@@ -4756,11 +4756,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		if err != nil {
 			return basis{}, err
 		}
-		assigned := experiment.GroupOf(rows[issue])
-		read := basis{group: assigned.Plan}
-		if read.group == string(config.PlanGroupOwnerAlone) && !assigned.OwnerAlone() {
-			read.group = ""
-		}
+		read := basis{group: defaultPlanGroup(experiment.GroupOf(rows[issue]))}
 		if attempt == "" {
 			return read, nil
 		}
@@ -4787,7 +4783,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	if err != nil || !allowed {
 		return err
 	}
-	group := cmp.Or(selected.group, string(config.PlanGroupOwner))
+	group := selected.group
 	ownerAlone := group == string(config.PlanGroupOwnerAlone)
 	graph := taskgraph.DefaultGraph(defaults, ownerAlone, snapshot.OpeningPullRequest != nil)
 	if err := config.DefaultTaskAttestationError(graph); !ownerAlone && err != nil {
@@ -4797,19 +4793,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 			return w.queuePlanChoiceOnce(ctx, tx, issue, "task-default-plan-refused", key, reason)
 		})
 	}
-	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
-	for _, task := range graph {
-		definition := dispatch.WorkflowTask{
-			ID: task.ID, Role: task.Role.Name, Type: task.Role.Type, Agent: task.Role.Agent, Model: task.Role.Model,
-			Needs: append([]string{}, task.Needs...), Attests: task.Attests,
-		}
-		if task.MergeOpeningPull {
-			definition.Repository = snapshot.OpeningPullRequest.Repository
-			definition.PullRequest = snapshot.OpeningPullRequest.Number
-			definition.Merges = new(true)
-		}
-		tasks = append(tasks, definition)
-	}
+	tasks := defaultPlanTasks(graph, snapshot.OpeningPullRequest)
 	var passesOver *int
 	marker := ""
 	if passing {
@@ -4842,6 +4826,31 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, planPassingOverSource, marker)
 		return err
 	})
+}
+
+func defaultPlanGroup(assigned record.Assignment) string {
+	group := assigned.Plan
+	if group == string(config.PlanGroupOwnerAlone) && !assigned.OwnerAlone() {
+		group = ""
+	}
+	return cmp.Or(group, string(config.PlanGroupOwner))
+}
+
+func defaultPlanTasks(graph []taskgraph.Task, opening *report.ResultPullRequest) []dispatch.WorkflowTask {
+	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
+	for _, task := range graph {
+		definition := dispatch.WorkflowTask{
+			ID: task.ID, Role: task.Role.Name, Type: task.Role.Type, Agent: task.Role.Agent, Model: task.Role.Model,
+			Needs: append([]string{}, task.Needs...), Attests: task.Attests,
+		}
+		if task.MergeOpeningPull {
+			definition.Repository = opening.Repository
+			definition.PullRequest = opening.Number
+			definition.Merges = new(true)
+		}
+		tasks = append(tasks, definition)
+	}
+	return tasks
 }
 
 const (
