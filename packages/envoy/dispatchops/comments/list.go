@@ -48,7 +48,6 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		List:   routing.ListBounds{Default: routing.DefaultListLimit, Max: largestPage, Counts: true},
 		Orders: ListPaging.Orders(),
 		Refusals: slices.Concat(resource.ListRefusals, ListPaging.Refusals(), []apicode.Refusal{
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 		}),
 	},
