@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -258,10 +259,13 @@ func TestTheChartPagesItsRowsAndKeepsTheScopeFigures(t *testing.T) {
 	}
 }
 
-func TestTheChartCountsASessionOfUnknownTimeAsRunningAndNotAsWork(t *testing.T) {
+func TestTheChartCountsNoSessionWhoseRecentTimeIsAllUnknownOrWaitingAsAtWorkNow(t *testing.T) {
 	t.Parallel()
 	_, read := seedExample(t)
-	rows := append(exampleRows(), hourRow("HRS-3", "s5", "reviewer", "", 9, map[string]int64{"unknown_tool_kind": 900_000}))
+	rows := append(exampleRows(),
+		hourRow("HRS-3", "s5", "reviewer", "", 9, map[string]int64{"unknown_tool_kind": 900_000}),
+		hourRow("HRS-3", "s6", "reviewer", "", 9, map[string]int64{"message_wait": 900_000}),
+		hourRow("HRS-3", "s7", "tester", "", 9, map[string]int64{"tool_work": 60_000, "unknown_async": 840_000}))
 	page, err := Reader(&fakeStore{rows: rows})(context.Background(), read)
 	if err != nil {
 		t.Fatal(err)
@@ -275,19 +279,20 @@ func TestTheChartCountsASessionOfUnknownTimeAsRunningAndNotAsWork(t *testing.T) 
 	if hours == nil {
 		t.Fatalf("no row for HRS-3 in %s", show(page.Items))
 	}
-	wantNow := activity.HoursNow{Agents: 2, Roles: []activity.RoleNow{{Role: "implementer", Agents: 1}, {Role: "reviewer", Agents: 1}}}
+	wantNow := activity.HoursNow{Agents: 2, Roles: []activity.RoleNow{{Role: "implementer", Agents: 1}, {Role: "tester", Agents: 1}}}
 	if hours.Now == nil || !reflect.DeepEqual(*hours.Now, wantNow) {
-		t.Errorf("HRS-3 has %s running now, want %s: s5's only time in the hour at 09:00 is unknown, and it still runs",
-			show(hours.Now), show(wantNow))
+		t.Errorf("HRS-3 has %s at work now, want %s: s5's only time in the hour at 09:00 is unknown and s6's is waiting, so "+
+			"neither is known to work, and s7 has a minute of work beside its unknown time", show(hours.Now), show(wantNow))
 	}
-	if hours.LastWorkAt == nil || !hours.LastWorkAt.Equal(chartAt(9, 0)) {
-		t.Errorf("HRS-3's last work ends at %s, want %s: an hour of unknown time alone is not work", show(hours.LastWorkAt),
-			show(chartAt(9, 0)))
+	if page.Hours.Scope.Now == nil || page.Hours.Scope.Now.Agents != 4 {
+		t.Errorf("the scope has %s at work now, want 4: s1, s2 and s3 of the example and s7", show(page.Hours.Scope.Now))
 	}
-	if hours.Agents[7] == nil || *hours.Agents[7] != 0 || hours.UnknownAgents[7] == nil || *hours.UnknownAgents[7] != 0.25 ||
-		*hours.AgentHours != 1 || *hours.UnknownHours != 0.25 {
-		t.Errorf("HRS-3's hours %s, want 0 agents at work and 0.25 of unknown time at 09:00, 1 agent hour of work and 0.25 "+
-			"of unknown", show(hours))
+	if hours.LastWorkAt == nil || !hours.LastWorkAt.Equal(chartAt(10, 0)) {
+		t.Errorf("HRS-3's last work ends at %s, want %s: s7's minute of work in the hour at 09:00", show(hours.LastWorkAt),
+			show(chartAt(10, 0)))
+	}
+	if hours.UnknownAgents[7] == nil || *hours.UnknownAgents[7] != 0.48 || hours.WaitingAgents[7] == nil || *hours.WaitingAgents[7] != 0.25 {
+		t.Errorf("HRS-3's hours %s, want 0.48 of unknown time and 0.25 of waiting at 09:00, counted in their own parts", show(hours))
 	}
 }
 
@@ -298,9 +303,10 @@ func TestTheChartStatesWhyNoAgentFigureIsKnown(t *testing.T) {
 		store     activity.HoursStore
 		telemetry string
 		reason    string
+		missing   int
 	}{
-		{"no store", nil, activity.TelemetryNotConfigured, activity.ReasonNotConfigured},
-		{"a refusal", &fakeStore{rows: exampleRows(), err: errors.New("code 241")}, activity.TelemetryFailed, activity.ReasonStoreRefused},
+		{"no store", nil, activity.TelemetryNotConfigured, activity.ReasonNotConfigured, 0},
+		{"a refusal", &fakeStore{rows: exampleRows(), err: errors.New("code 241")}, activity.TelemetryFailed, activity.ReasonStoreRefused, 9},
 	} {
 		page, err := Reader(c.store)(context.Background(), read)
 		if err != nil {
@@ -324,6 +330,13 @@ func TestTheChartStatesWhyNoAgentFigureIsKnown(t *testing.T) {
 		}
 		if len(page.Items) != 2 || page.Items[0].Key != "HRS-1" || len(page.Items[0].Hours.Marks) != 2 {
 			t.Errorf("%s: rows %s, want the open HRS-1 and HRS-2 with HRS-1's two marks", c.name, show(page.Items))
+		}
+		if page.Total != nil || page.TotalUnknown == nil || page.TotalUnknown.Reason != c.reason {
+			t.Errorf("%s: total %v beside %s, want null beside %s: the done HRS-3 had agents in the window and is not listed",
+				c.name, show(page.Total), show(page.TotalUnknown), c.reason)
+		}
+		if len(page.Hours.MissingHours) != c.missing || (c.missing > 0 && !page.Hours.MissingHours[0].Equal(chartAt(2, 0))) {
+			t.Errorf("%s: missing hours %v, want %d from %s", c.name, page.Hours.MissingHours, c.missing, chartAt(2, 0))
 		}
 	}
 }
@@ -509,7 +522,7 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 	}
 }
 
-func TestTheChartThatTheStoreRefusesInEachHourSaysSoAndDrawsNoHour(t *testing.T) {
+func TestTheChartThatTheStoreRefusesInEachHourSaysSoAndNamesEachHourMissing(t *testing.T) {
 	t.Parallel()
 	_, read := seedExample(t)
 	fake := &fakeStore{rows: exampleRows(), tooLarge: func(activity.Window) bool { return true }}
@@ -520,10 +533,18 @@ func TestTheChartThatTheStoreRefusesInEachHourSaysSoAndDrawsNoHour(t *testing.T)
 	if len(fake.reads) != 2*9-1 {
 		t.Errorf("the store was read %d times, want %d: 9 hours halved down to each hour alone", len(fake.reads), 2*9-1)
 	}
+	every := make([]time.Time, 9)
+	for i := range every {
+		every[i] = chartAt(2+i, 0)
+	}
 	if page.Telemetry.State != activity.TelemetryFailed || page.Hours.Scope.Unknown == nil ||
-		page.Hours.Scope.Unknown.Reason != activity.ReasonStoreRefused || page.Hours.Scope.Agents != nil || len(page.Hours.MissingHours) != 0 {
-		t.Errorf("telemetry %s and hours %s, want failed, store_refused, no agents list and no missing hour listed",
+		page.Hours.Scope.Unknown.Reason != activity.ReasonStoreRefused || page.Hours.Scope.Agents != nil ||
+		!reflect.DeepEqual(page.Hours.MissingHours, every) {
+		t.Errorf("telemetry %s and hours %s, want failed, store_refused, no agents list and each of the 9 hours missing",
 			show(page.Telemetry), show(page.Hours))
+	}
+	if page.Total != nil || page.TotalUnknown == nil || page.TotalUnknown.Reason != activity.ReasonStoreRefused {
+		t.Errorf("total %s beside %s, want null beside store_refused", show(page.Total), show(page.TotalUnknown))
 	}
 	if page.Hours.Coverage != activity.CoverageListedSessions {
 		t.Errorf("coverage %q, want %q in every answer", page.Hours.Coverage, activity.CoverageListedSessions)
@@ -531,6 +552,73 @@ func TestTheChartThatTheStoreRefusesInEachHourSaysSoAndDrawsNoHour(t *testing.T)
 	for _, item := range page.Items {
 		if item.Hours.Unknown == nil || item.Hours.Unknown.Reason != activity.ReasonStoreRefused || item.Hours.Agents != nil {
 			t.Errorf("%s's hours %s, want store_refused and no agents list", item.Key, show(item.Hours))
+		}
+	}
+}
+
+func TestTheChartSaysItsTotalIsNotKnownWhileAMissingHourMayHoldADoneIssue(t *testing.T) {
+	t.Parallel()
+	_, read := seedExample(t)
+	rows := append(exampleRows(), hourRow("HRS-4", "s6", "implementer", "", 8, map[string]int64{"model": 1_800_000}))
+	refuseEight := func(window activity.Window) bool {
+		from := window.From.Truncate(time.Hour)
+		return window.To.Sub(from) > 2*time.Hour || from.Equal(chartAt(8, 0))
+	}
+	keys := func(page activity.Page[activity.IssueRow]) []string {
+		var out []string
+		for _, item := range page.Items {
+			out = append(out, item.Key)
+		}
+		return out
+	}
+	whole, err := Reader(&fakeStore{rows: rows})(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(whole); !slices.Contains(got, "HRS-4") || whole.Total == nil || *whole.Total != 4 || whole.TotalUnknown != nil {
+		t.Fatalf("control: with every hour given the rows are %v of total %s beside %s, want the done HRS-4 listed and "+
+			"an exact total 4", got, show(whole.Total), show(whole.TotalUnknown))
+	}
+	page, err := Reader(&fakeStore{rows: rows, tooLarge: refuseEight})(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(page); slices.Contains(got, "HRS-4") || len(page.Hours.MissingHours) != 1 {
+		t.Fatalf("with the hour at 08:00 missing the rows are %v and the missing hours %v, want HRS-4 not listed and one "+
+			"hour missing", got, page.Hours.MissingHours)
+	}
+	want := activity.NewUnknown(activity.ReasonHoursMissing,
+		"1 hour is missing, so a done issue whose agent data lies only in it may be missing from the rows")
+	if page.Total != nil || !reflect.DeepEqual(page.TotalUnknown, want) {
+		t.Errorf("total %s beside %s, want null beside %s: HRS-4's agents worked only in the missing hour",
+			show(page.Total), show(page.TotalUnknown), show(want))
+	}
+}
+
+func TestTheChartKeepsAnExactTotalWhileNoDoneIssueCanBeMissing(t *testing.T) {
+	t.Parallel()
+	_, read := seedExample(t)
+	openOnly := activity.Scope{Project: "HRS", Issues: []string{"HRS-1", "HRS-2"}, Visible: read.Scope.Visible, Viewer: read.Scope.Viewer}
+	read.Scope = openOnly
+	read.Recheck = func(context.Context) (activity.Scope, error) { return openOnly, nil }
+	for _, c := range []struct {
+		name  string
+		store activity.HoursStore
+	}{
+		{"no store", nil},
+		{"a refusal", &fakeStore{rows: exampleRows(), err: errors.New("code 241")}},
+		{"the hour at 08:00 missing", &fakeStore{rows: exampleRows(), tooLarge: func(window activity.Window) bool {
+			from := window.From.Truncate(time.Hour)
+			return window.To.Sub(from) > 2*time.Hour || from.Equal(chartAt(8, 0))
+		}}},
+	} {
+		page, err := Reader(c.store)(context.Background(), read)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if page.Total == nil || *page.Total != 2 || page.TotalUnknown != nil || len(page.Items) != 2 {
+			t.Errorf("%s: %d rows of total %s beside %s, want an exact total 2: every issue of the scope is open and listed",
+				c.name, len(page.Items), show(page.Total), show(page.TotalUnknown))
 		}
 	}
 }

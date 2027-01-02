@@ -25,9 +25,6 @@
     "telemetry": {
       "$ref": "#/components/schemas/Telemetry"
     },
-    "timeline": {
-      "$ref": "#/components/schemas/TimelinePage"
-    },
     "total": {
       "type": [
         "null",

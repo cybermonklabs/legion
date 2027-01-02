@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The Activity chart (`view=hours`) no longer gives an exact `total` while an issue may be missing:
+  when the scope holds a done issue that is not listed, `total` is null beside `total_unknown` while
+  an hour is missing or no agent figure is known. A store that refuses the read, or lacks the view,
+  now names every hour of the chart in `hours.missing_hours`. A session whose recent time is all
+  waiting or of unknown state no longer counts as at work now. The unused Timeline part of
+  `GET /api/v2/activity` is removed. `root` takes the issues that are in the tree now, also for a
+  past window, and the route says so.
+time: 2027-01-02T13:48:11Z

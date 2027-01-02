@@ -253,11 +253,14 @@ const sessionEventsQuery = `
 	select e.issue_key, e.id, e.type, e.created_at, c.body, k.question, e.payload ->> 'status',
 		nullif(e.payload ->> 'id', ''), nullif(e.payload ->> 'ask_id', '')
 	from events e
-	left join comments c on e.type = 'comment.created'
-		and c.id = nullif(e.payload ->> 'id', '')::uuid and c.deleted_at is null
+	cross join lateral (
+		select case when e.type = 'comment.created' then nullif(e.payload ->> 'id', '')::uuid end as comment_id,
+			case when e.type like 'ask.%' then coalesce(nullif(e.payload ->> 'ask_id', ''), nullif(e.payload ->> 'id', ''))::uuid end as ask_id
+		offset 0
+	) named
+	left join comments c on c.id = named.comment_id and c.deleted_at is null
 		and c.direct_session_id is null and ` + "%ITEM_C%" + `
-	left join asks k on e.type like 'ask.%'
-		and k.id = coalesce(nullif(e.payload ->> 'ask_id', ''), nullif(e.payload ->> 'id', ''))::uuid
+	left join asks k on k.id = named.ask_id
 		and ` + "%ITEM_K%" + `
 	where e.issue_key = any($1::text[]) and e.created_at >= $2 and e.created_at < $3 and e.created_at <= $4
 		and ((e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = $6)

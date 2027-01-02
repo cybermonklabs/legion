@@ -33,9 +33,6 @@
       ],
       "type": "string"
     },
-    "timeline": {
-      "$ref": "#/components/schemas/TimelineRow"
-    },
     "title": {
       "type": "string"
     }

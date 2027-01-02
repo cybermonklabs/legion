@@ -96,8 +96,13 @@ func TestTheChartSaysNoAgentFigureIsKnownWhileTheStoreLacksItsViewAndTheListRead
 				t.Errorf("%s answers telemetry %+v and %s, want failed and every figure of the scope null beside store_refused",
 					path, page.Telemetry, response.Body.String())
 			}
-			if page.Total == nil || *page.Total != 2 || len(page.Items) != 2 {
-				t.Fatalf("%s answers %d rows of total %v, want both open issues of SEEN", path, len(page.Items), page.Total)
+			if page.Total == nil || *page.Total != 2 || page.TotalUnknown != nil || len(page.Items) != 2 {
+				t.Fatalf("%s answers %d rows of total %v beside %+v, want both open issues of SEEN and an exact total 2: "+
+					"SEEN has no done issue that could be missing", path, len(page.Items), page.Total, page.TotalUnknown)
+			}
+			if len(page.Hours.MissingHours) != page.Hours.Count || !page.Hours.MissingHours[0].Equal(page.Hours.FirstHour) {
+				t.Errorf("%s names %d of the chart's %d hours in missing_hours, want every hour from %s", path,
+					len(page.Hours.MissingHours), page.Hours.Count, page.Hours.FirstHour)
 			}
 			for _, row := range page.Items {
 				if row.Hours == nil || row.Hours.Unknown == nil || row.Hours.Unknown.Reason != activity.ReasonStoreRefused ||

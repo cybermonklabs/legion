@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The open-issues page finds an issue's parent, and an agent's page finds the comment and the
+  question of each event, by their keys also under the row policies: each key is computed first,
+  so PostgreSQL searches the index with it and does not read every issue, comment or ask.
+time: 2027-01-02T14:38:58Z

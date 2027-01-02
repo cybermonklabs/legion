@@ -1,6 +1,6 @@
 // Package activityhours answers GET /api/v2/activity with by=issue and view=hours: for each issue
 // of the scope, the agents at once in each whole UTC hour of the window, their peak, the agent
-// hours, the agents running now by role, and the events the chart's strip draws; and the same agent
+// hours, the agents at work now by role, and the events the chart's strip draws; and the same agent
 // figures for the whole scope, each session counted once.
 //
 // The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
@@ -8,9 +8,12 @@
 // reads. A part whose answer passes the store's limit on result rows (activity.ErrHoursTooLarge) is
 // read again in halves, down to one hour, the later half first, with at most 48 reads in all; an
 // hour the store does not give is null in every agents list and listed in missing_hours, and the
-// other figures count the hours the store gave. Any other refusal, such as the limit on bytes read,
-// makes each agent figure null beside store_refused. The store gives only the issues that had
-// agents, and the reader keeps those of the scope, counting each part as it comes.
+// other figures count the hours the store gave. Any other refusal, such as the limit on bytes read
+// or a store that lacks the view, makes each agent figure null beside store_refused and lists every
+// hour of the chart in missing_hours. While an hour is missing, or while no agent figure is known,
+// the total of the rows is null beside total_unknown when the scope holds a done issue that is not
+// listed: its agent data may lie only in a missing hour. The store gives only the issues that had agents, and the reader keeps
+// those of the scope, counting each part as it comes.
 //
 // A session counts on an issue through a span tie of the store, or through a claim of the issue
 // that the session held in Dispatch (issue.claimed up to the issue's next claim change). The reader
@@ -28,11 +31,11 @@
 // proportion to the part of the hour that the union of the session's ties and claims covers there,
 // the whole hour for a span tie. The agents at work at once in an hour are the work time of the
 // hour (activity.GroupWork) divided by the hour; the waiting and unknown parts (activity.GroupWaiting,
-// activity.GroupUnknown) are divided the same way and never count as work, and a session with time
-// of unknown state in the last hours still counts as running now. The hour that holds the request's
-// clock is divided by its part before that clock. An issue with no hour row has each agent figure
-// null beside the reason no_agent_data, never 0, or hours_missing while hours are missing. The
-// issues, their states and the marks come from Dispatch's own PostgreSQL.
+// activity.GroupUnknown) are divided the same way and never count as work, and a session whose time
+// in the last hours is all waiting or of unknown state is not at work now. The hour that holds the
+// request's clock is divided by its part before that clock. An issue with no hour row has each agent
+// figure null beside the reason no_agent_data, never 0, or hours_missing while hours are missing.
+// The issues, their states and the marks come from Dispatch's own PostgreSQL.
 package activityhours
 
 import (
@@ -209,7 +212,7 @@ func (t *tally) settle(c chart) {
 		t.waiting[key.index] += waiting
 		t.unknown[key.index] += unknown
 		t.roles[spent.role] += work
-		if work+unknown > 0 && c.isNow(key.index) {
+		if work > 0 && c.isNow(key.index) {
 			if s, seen := t.sessions[key.session]; !seen || (s.role == "" && !s.subagent) {
 				t.sessions[key.session] = session{role: spent.role, subagent: spent.agent != ""}
 			}
@@ -394,6 +397,13 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 	var unknown *activity.Unknown
 	counted := newTallies(c)
 	missingHours := []time.Time{}
+	refusedAll := func(note string) {
+		telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
+		unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
+		for index := range c.count {
+			missingHours = append(missingHours, c.start(index))
+		}
+	}
 	switch {
 	case store == nil:
 		note := "The deployment sets no telemetry reader, so no agent figure is known."
@@ -418,15 +428,11 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 		var refused *storeRefusal
 		switch {
 		case errors.As(err, &refused):
-			note := "The store refused the read of the hour rows: " + refused.err.Error()
-			telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
-			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
+			refusedAll("The store refused the read of the hour rows: " + refused.err.Error())
 		case err != nil:
 			return activity.Page[activity.IssueRow]{}, err
 		case len(answer.missing) == c.count:
-			note := "The store gave no hour of the chart: " + answer.refusal.Error()
-			telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
-			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
+			refusedAll("The store gave no hour of the chart: " + answer.refusal.Error())
 		default:
 			counted = answer.counted
 			if len(answer.missing) > 0 {
@@ -462,7 +468,7 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 	if scope.unknown == nil {
 		totals.AgentHoursByRole = counted.scope.roleHours()
 	}
-	return activity.Page[activity.IssueRow]{
+	result := activity.Page[activity.IssueRow]{
 		Items:     page(items, read.Request.Limit, read.Request.Offset),
 		Total:     &total,
 		Limit:     read.Request.Limit,
@@ -479,7 +485,37 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 			Coverage:     activity.CoverageListedSessions,
 			Scope:        totals,
 		},
-	}, nil
+	}
+	if c.count > 0 && doneLeftOut(issues, counted) {
+		if u := totalUnknown(unknown, len(missingHours)); u != nil {
+			result.Total, result.TotalUnknown = nil, u
+		}
+	}
+	return result, nil
+}
+
+func doneLeftOut(issues []issueFacts, counted tallies) bool {
+	for _, issue := range issues {
+		if t := counted.issues[issue.key]; !open(issue.state) && (t == nil || !t.held) {
+			return true
+		}
+	}
+	return false
+}
+
+func totalUnknown(unknown *activity.Unknown, missing int) *activity.Unknown {
+	switch {
+	case unknown != nil:
+		return activity.NewUnknown(unknown.Reason,
+			"no agent figure is known, so a done issue with agent data in the window may be missing from the rows")
+	case missing == 1:
+		return activity.NewUnknown(activity.ReasonHoursMissing,
+			"1 hour is missing, so a done issue whose agent data lies only in it may be missing from the rows")
+	case missing > 1:
+		return activity.NewUnknown(activity.ReasonHoursMissing, fmt.Sprintf(
+			"%d hours are missing, so a done issue whose agent data lies only in them may be missing from the rows", missing))
+	}
+	return nil
 }
 
 func open(state string) bool {

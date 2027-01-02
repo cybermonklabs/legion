@@ -24,8 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that member. from and to are RFC 3339 " +
 			"times, both required: the window is half-open, from included and to excluded, from before to and at most " +
 			activity.MaxWindowText + " long, and a window that breaks one of these is 400 INVALID_INPUT naming the member. " +
-			"root=<issue key> takes the issue's tree with the issue itself as the scope, and no root every issue of " +
-			"the project. state and view each select the rows, and a request names at most one of the two. " +
+			"root=<issue key> takes as the scope the issue itself and the issues that are in its tree now, also for a " +
+			"window in the past, and no root every issue of the project. state and view each select the rows, and a request names at most one of the two. " +
 			"A project the caller does not read is 404 PROJECT_NOT_FOUND, also when the caller stops reading it during " +
 			"the read, with no row of it; a root that is no issue of the project, or one the caller may not see, is " +
 			"404 ISSUE_NOT_FOUND with the same words. " +
@@ -50,9 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"agent hours, the same per hour and in hours for the waiting part (message_wait, parked, poll_loop) and " +
 			"the unknown part (unknown_tool_kind, unknown_async, unknown_input and any state the reader does not " +
 			"name), which a page draws as its own band and never counts as work; stalled, interrupted, " +
-			"outside_classifier and no_spans count in no part; the end of the last hour with work, the agents running " +
-			"(with work or unknown time) in the hours that touch the last " +
-			fmt.Sprintf("%g hours", activity.HoursNowSpan.Hours()) + " before the cut by role, and the merges, closes " +
+			"outside_classifier and no_spans count in no part; the end of the last hour with work, the agents at work " +
+			"now (with work time in the hours that touch the last " +
+			fmt.Sprintf("%g hours", activity.HoursNowSpan.Hours()) + " before the cut; waiting or unknown time alone is not work) by role, and the merges, closes " +
 			"and asks of the issue in the window as marks. hours.scope gives the same agent figures for the whole " +
 			"scope, each session counted once, with the agent hours of each role. The agent figures come from the " +
 			"event store. A session counts on an issue through a span tie of the store, or through a claim of the " +
@@ -64,7 +64,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"halves like a part the store refuses for its size, never with a part of its claims, and one hour with " +
 			"more is named in hours.missing_hours. An issue with no agent data there has each of them null beside the reason no_agent_data, " +
 			"and a private project, a store the deployment lacks or a store that refused a read makes every one " +
-			"null beside its reason. A part of the window whose answer passes the store's limit on result rows is " +
+			"null beside its reason; a store that refused a read (such as a store that lacks the view), or gave no " +
+			"hour of the chart, also names every hour of the chart in hours.missing_hours. A part of the window whose answer passes the store's limit on result rows is " +
 			"read again in halves, down to one hour, with at most 48 store reads in all, the newest hours first; an " +
 			"hour the store does not give is null in each agents list and named in hours.missing_hours, now is null " +
 			"when such an hour touches its span, last_work_at when one comes after it, an issue with no hour row in " +
@@ -84,7 +85,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"cannot give, for a private project, a store that refuses, a session the viewer may not see or a window " +
 			"before the store's complete rows, is null beside the reason. include=sessions is 404 NOT_FOUND. " +
 			"limit 1 to 200 (default 50) and offset page the rows in the page's order; total counts every row of the " +
-			"scope, and is null beside total_unknown when an issue may be missing.",
+			"scope, and is null beside total_unknown when an issue may be missing: with view=hours, when the scope " +
+			"holds a done issue that is not listed while any hour is named in hours.missing_hours (its agent data may " +
+			"lie only in that hour) or while no agent figure is known (not_configured, private_project or " +
+			"store_refused).",
 		Handler:  (&server{Server: s}).readActivity,
 		Query:    activityQuery{},
 		List:     routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit},

@@ -47,8 +47,9 @@ type Scope struct {
 // the root's tree reaches an issue of a project the viewer does not read, ErrRootNotFound when the
 // selector's root is no issue of the project, and else the selected issue keys that the viewer may
 // read, in key order. The tree of a root holds the issues of the project under it through issues of
-// the project. It reads in q, so a caller that reads rows in a snapshot resolves the scope in the
-// same snapshot.
+// the project, as the parents stand now: a window in the past takes the issues that are in the tree
+// now, never the tree as it stood then. It reads in q, so a caller that reads rows in a snapshot
+// resolves the scope in the same snapshot.
 func Resolve(ctx context.Context, q Querier, viewer model.Viewer, project string, selector Selector) (Scope, error) {
 	if !viewer.Reads(project) {
 		return Scope{}, ErrOutOfReach
