@@ -30,7 +30,7 @@ import {
   stepAfterOutlineMove,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
-import { hasFrozenTables } from "./table-frame-protection";
+import { acceptsSharedUndoItems } from "./table-frame-protection";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
 import { transferOf, withTransfer } from "./transfers";
 
@@ -208,7 +208,6 @@ export function clearSharedUndo(view: EditorView): void {
 }
 
 function runSharedUndo(view: EditorView, action: UndoAction): boolean {
-  if (hasFrozenTables(view)) return true;
   const manager = sharedManagerOf(view);
   if (!manager) return false;
   runWithSavedCaret(view, manager, action);
@@ -316,7 +315,7 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
 export class EditorUndoManager extends Y.UndoManager {
   constructor(
     private readonly view: EditorView,
-    fragment: Y.XmlFragment
+    private readonly fragment: Y.XmlFragment
   ) {
     super(fragment, {
       trackedOrigins: new Set([ySyncPluginKey]),
@@ -327,6 +326,11 @@ export class EditorUndoManager extends Y.UndoManager {
     });
     liveUndoManagers.set(view, this);
   }
+
+  override acceptsUndoItems = (
+    deletions: readonly Y.Item[],
+    restorations: ReadonlySet<Y.Item>
+  ): boolean => acceptsSharedUndoItems(this.view, this.fragment, deletions, restorations);
 
   closeStep(): void {
     super.stopCapturing();
@@ -370,6 +374,10 @@ export class EditorUndoManager extends Y.UndoManager {
           } finally {
             this.redoStack = stack;
           }
+        }
+        if (one.length !== 0) {
+          stack.push(item);
+          break;
         }
         if (result) {
           publishStacks(this.view);

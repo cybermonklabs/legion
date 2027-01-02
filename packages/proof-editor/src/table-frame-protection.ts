@@ -1,10 +1,11 @@
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
-import { blockIdOf } from "./editor/schema/block-ids";
+import * as Y from "yjs";
+import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 
 interface ProtectedTable {
   readonly projected: HTMLTableSectionElement;
@@ -148,8 +149,69 @@ export class TableProtection {
   }
 }
 
-export function hasFrozenTables(view: EditorView): boolean {
-  return (protections.get(view)?.frozen.size ?? 0) > 0;
+function sharedTableAt(fragment: Y.XmlFragment, pos: ResolvedPos): Y.XmlElement | null {
+  let parent = fragment;
+  for (let depth = 0; depth <= pos.depth; depth++) {
+    const child = parent.get(pos.index(depth));
+    if (!(child instanceof Y.XmlElement)) return null;
+    parent = child;
+  }
+  return parent instanceof Y.XmlElement && parent.nodeName === "table" ? parent : null;
+}
+
+function restoresInsideTable(
+  item: Y.Item,
+  table: Y.XmlElement,
+  store: Y.Doc["store"],
+  restorations: ReadonlySet<Y.Item>
+): boolean {
+  if (item.redone !== null) return false;
+  let parent = item.parent;
+  while (parent instanceof Y.AbstractType && parent._item !== null) {
+    let current = parent._item;
+    while (current.redone !== null) {
+      const redone = Y.getItem(store, current.redone);
+      if (!(redone instanceof Y.Item)) return false;
+      current = redone;
+    }
+    if (current === table._item) return true;
+    if (current.deleted && !restorations.has(current)) return false;
+    parent = current.parent;
+  }
+  return false;
+}
+
+export function acceptsSharedUndoItems(
+  view: EditorView,
+  fragment: Y.XmlFragment,
+  deletions: readonly Y.Item[],
+  restorations: ReadonlySet<Y.Item>
+): boolean {
+  const frozen = protections.get(view)?.frozen;
+  if (frozen === undefined || frozen.size === 0) return true;
+  if (deletions.length === 0 && restorations.size === 0) return true;
+  const store = fragment.doc?.store;
+  if (store === undefined) return false;
+  for (const frame of frozen) {
+    const pos = frame.getPos();
+    if (pos === undefined) continue;
+    const table = sharedTableAt(fragment, view.state.doc.resolve(pos));
+    const id = blockIdOf(frame.node);
+    if (!table?._item || (id !== null && table.getAttribute(BLOCK_ID_ATTR) !== id)) return false;
+    for (const item of deletions) {
+      if (
+        item === table._item ||
+        Y.isParentOf(table, item) ||
+        (item.content instanceof Y.ContentType && Y.isParentOf(item.content.type, table._item))
+      ) {
+        return false;
+      }
+    }
+    for (const item of restorations) {
+      if (restoresInsideTable(item, table, store, restorations)) return false;
+    }
+  }
+  return true;
 }
 
 export function frozenTableSelection(view: EditorView): boolean {

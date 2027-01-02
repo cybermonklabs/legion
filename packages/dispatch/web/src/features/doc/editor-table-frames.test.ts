@@ -1014,3 +1014,189 @@ test("the frame revision stays through a node update and changes when the editor
     await rebuilt.cleanUp();
   }
 });
+
+function sharedText(element: unknown): string {
+  if (element instanceof Y.XmlText) return element.toString();
+  if (!(element instanceof Y.XmlElement)) throw new Error("Expected shared document text");
+  return element.toArray().map(sharedText).join("");
+}
+
+function sharedRows(table: Y.XmlElement): string[][] {
+  return table.toArray().map((row) => (row as Y.XmlElement).toArray().map(sharedText));
+}
+
+function projectedItems(frame: HTMLElement): (string | null | undefined)[] {
+  return Array.from(
+    frame.querySelectorAll("[data-markdown-table-projected] tr"),
+    (row) => row.querySelector("td")?.textContent
+  );
+}
+
+test.each(["sorted", "searched", "filtered", "paged"] as const)(
+  "shared Undo and Redo outside a %s table preserve its data and view",
+  async (mode) => {
+    const markdown = mode === "paged" ? LONG_TABLE : TABLE;
+    const { cleanUp, documentModel, editor, frames } = await mountTables(`${markdown}\n\nNotes.`);
+    const reader = userEvent.setup();
+    const peer = new Y.Doc();
+    try {
+      const [frame] = frames;
+      const controls = within(frame);
+      const { view } = editor;
+      const fragment = documentModel.getXmlFragment("prosemirror");
+      const table = fragment.get(0) as Y.XmlElement;
+      const paragraph = fragment.get(1) as Y.XmlElement;
+      const originalTable = view.state.doc.child(0);
+      const rows =
+        mode === "paged"
+          ? [
+              ["Milestone", "Status"],
+              ...Array.from({ length: 144 }, (_, index) => [`Checkpoint ${index + 1}`, "Pending"]),
+            ]
+          : [
+              ["Item", "Status"],
+              ["10", "Hold"],
+              ["9", "Ready"],
+            ];
+      let projected: string[];
+      switch (mode) {
+        case "sorted":
+          await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+          await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+          projected = ["9", "10"];
+          break;
+        case "searched": {
+          await reader.click(controls.getByRole("button", { name: "Search and filter" }));
+          const search = await controls.findByRole("searchbox", { name: "Search this table" });
+          await reader.type(search, "ready");
+          projected = ["9"];
+          break;
+        }
+        case "filtered":
+          await reader.click(controls.getByRole("button", { name: "Search and filter" }));
+          await reader.click(controls.getByRole("button", { name: "Filter Status" }));
+          await reader.click(await within(document.body).findByRole("option", { name: /^Hold/ }));
+          await reader.keyboard("{Escape}");
+          projected = ["10"];
+          break;
+        case "paged":
+          await controls.findByText("Page 1 of 3");
+          await reader.click(controls.getByRole("button", { name: /Next/ }));
+          await controls.findByText("Page 2 of 3");
+          projected = Array.from({ length: 50 }, (_, index) => `Checkpoint ${index + 51}`);
+          break;
+      }
+      const assertTable = () => {
+        expect(view.state.doc.child(0).eq(originalTable)).toBe(true);
+        expect(sharedRows(table)).toEqual(rows);
+        expect(projectedItems(frame)).toEqual(projected);
+      };
+      await waitFor(assertTable);
+
+      const end = view.state.doc.content.size - 1;
+      caretAt(view, end);
+      act(() => view.dispatch(view.state.tr.insertText(" Local.")));
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(documentModel));
+      const peerParagraph = peer.getXmlFragment("prosemirror").get(1) as Y.XmlElement;
+      (peerParagraph.get(0) as Y.XmlText).insert(0, "Peer: ");
+      act(() => Y.applyUpdate(documentModel, Y.encodeStateAsUpdate(peer)));
+      expect(sharedText(paragraph)).toBe("Peer: Notes. Local.");
+      expect(view.state.doc.lastChild?.textContent).toBe("Peer: Notes. Local.");
+
+      caretAt(view, mode === "sorted" ? cellAt(view, 1, 0) + 2 : view.state.doc.content.size - 1);
+      press(view, { ctrlKey: true, key: "z" });
+      const undone = sharedText(paragraph);
+      const undoneInEditor = view.state.doc.lastChild?.textContent;
+      assertTable();
+
+      press(view, { ctrlKey: true, shiftKey: true, key: "z" });
+      const redone = sharedText(paragraph);
+      const redoneInEditor = view.state.doc.lastChild?.textContent;
+      assertTable();
+      expect([undone, undoneInEditor, redone, redoneInEditor]).toEqual([
+        "Peer: Notes.",
+        "Peer: Notes.",
+        "Peer: Notes. Local.",
+        "Peer: Notes. Local.",
+      ]);
+    } finally {
+      peer.destroy();
+      await cleanUp();
+    }
+  }
+);
+
+test("shared Undo and Redo refuse a frozen table edit and keep it available after clearing the sort", async () => {
+  const { cleanUp, documentModel, editor, frames } = await mountTables(`${TABLE}\n\nNotes.`);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    const sort = async () => {
+      await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+      await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+    };
+    const clearSort = async () => {
+      await reader.click(controls.getByRole("button", { name: "Sorted by Item, A to Z" }));
+      await controls.findByRole("button", { name: "Sort by Item" });
+    };
+    const { view } = editor;
+    const table = documentModel.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+    caretAt(view, cellAt(view, 1, 1) + 2);
+    act(() => view.dispatch(view.state.tr.insertText("On ")));
+    const firstStatus = () => sharedRows(table)[1][1];
+    expect(firstStatus()).toBe("On Hold");
+
+    await sort();
+    caretAt(view, view.state.doc.content.size - 1);
+    press(view, { ctrlKey: true, key: "z" });
+    expect(firstStatus()).toBe("On Hold");
+    expect(projectedItems(frame)).toEqual(["9", "10"]);
+    await clearSort();
+    press(view, { ctrlKey: true, key: "z" });
+    expect(firstStatus()).toBe("Hold");
+
+    await sort();
+    caretAt(view, view.state.doc.content.size - 1);
+    press(view, { ctrlKey: true, shiftKey: true, key: "z" });
+    expect(firstStatus()).toBe("Hold");
+    expect(projectedItems(frame)).toEqual(["9", "10"]);
+    await clearSort();
+    press(view, { ctrlKey: true, shiftKey: true, key: "z" });
+    expect(firstStatus()).toBe("On Hold");
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("shared Undo preserves a single edit across the paragraph and frozen table until the sort clears", async () => {
+  const { cleanUp, documentModel, editor, frames } = await mountTables(`${TABLE}\n\nNotes.`);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    const { view } = editor;
+    const fragment = documentModel.getXmlFragment("prosemirror");
+    const table = fragment.get(0) as Y.XmlElement;
+    const paragraph = fragment.get(1) as Y.XmlElement;
+    const end = view.state.doc.content.size - 1;
+    const statusStart = cellAt(view, 1, 1) + 2;
+    act(() =>
+      view.dispatch(view.state.tr.insertText(" Local.", end).insertText("On ", statusStart))
+    );
+    expect([sharedRows(table)[1][1], sharedText(paragraph)]).toEqual(["On Hold", "Notes. Local."]);
+
+    await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+    const sort = await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+    caretAt(view, view.state.doc.content.size - 1);
+    press(view, { ctrlKey: true, key: "z" });
+    expect([sharedRows(table)[1][1], sharedText(paragraph)]).toEqual(["On Hold", "Notes. Local."]);
+
+    await reader.click(sort);
+    await controls.findByRole("button", { name: "Sort by Item" });
+    press(view, { ctrlKey: true, key: "z" });
+    expect([sharedRows(table)[1][1], sharedText(paragraph)]).toEqual(["Hold", "Notes."]);
+  } finally {
+    await cleanUp();
+  }
+});
