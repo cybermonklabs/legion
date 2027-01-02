@@ -121,13 +121,12 @@ func analyzePackage(args []string) error {
 		files = append(files, file)
 	}
 
-	report := bufio.NewWriter(nil)
 	outFile, err := os.Create(*out)
 	if err != nil {
 		return err
 	}
 	defer outFile.Close()
-	report.Reset(outFile)
+	report := bufio.NewWriter(outFile)
 	if len(files) == 0 {
 		return report.Flush()
 	}
