@@ -123,7 +123,7 @@ func (s *Server) admitIssueInBody(ctx context.Context, headers http.Header, call
 	if err != nil {
 		return err
 	}
-	tie := core.ProjectOfCaller(headers, caller)
+	tie := core.TieOf(caller)
 	switch {
 	case tie.Tied():
 		apiaccess.HoldListedProject(ctx, caller.Credential, viewer, tie.Key())

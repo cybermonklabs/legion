@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package humaserve_test
 
 import (
@@ -32,9 +34,8 @@ func mount(t *testing.T, server *core.Server, layers layersOf, operations []rout
 		Chain: func(facts routing.OperationFacts) func(http.Handler) http.Handler {
 			return func(next http.Handler) http.Handler { return layers(facts, next) }
 		},
-		Request:   func(r *http.Request) *routing.Request { return humaserve.NewRequest(server, r, own...) },
-		Needs:     func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
-		TestHooks: true,
+		Request: func(r *http.Request) *routing.Request { return humaserve.NewRequest(server, r, own...) },
+		Needs:   func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
 	}, operations); err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +107,6 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 		scratchops.CreatePaint.Ref(): {
 			written("a typed write", red, http.StatusCreated, created),
 			written("a typed write that its handler refuses", scratchops.NewPaint{}, http.StatusBadRequest, unnamed),
-		},
-		scratchops.CreateVarnish.Ref(): {
-			written("a generated write", red, http.StatusCreated, created),
-			written("a generated write that its handler refuses", scratchops.NewPaint{}, http.StatusBadRequest, unnamed),
 		},
 		scratchops.ReadPalette.Ref(): {
 			{why: "JSON bytes", name: "dusk", status: http.StatusOK,
@@ -193,7 +190,7 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 		if !served {
 			t.Errorf("%s %s is mounted, and RouteAt serves it at no such version", facts.Huma.Method, facts.Huma.Path)
 		}
-		return versioned(facts, humaserve.Handler(route, facts, next))
+		return versioned(facts, humaserve.Handler(route, next))
 	}, bindings)
 	rows := http.NewServeMux()
 	each := sentToEachForm()
@@ -210,7 +207,7 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 				t.Fatalf("%s %s is not served at version %d", facts.Ref.Method, facts.Ref.Path, version)
 			}
 			rows.Handle(registered.Method+" "+registered.Path, atVersion(version, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				form.Row(w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
+				form.Row(server, w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
 			})))
 			for _, sent := range each[facts.Ref] {
 				answer := func(handler http.Handler) *httptest.ResponseRecorder {

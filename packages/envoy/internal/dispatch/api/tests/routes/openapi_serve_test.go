@@ -581,21 +581,19 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			publicRead := func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodGet && route.Caller.Kind == routing.CallerNone
 			}
-			visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(served).TestHooks.Enabled, publicRead)
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, publicRead)
 			var reads []cachedPublicRead
-			table := testserver.ServedRoutes(served)
-			for _, route := range core.RoutesAndEntries(table) {
+			for _, route := range testserver.ServedRoutes(served) {
 				if !publicRead(route) {
 					continue
 				}
-				path := testserver.AtPublicAddress(t, table, route, route.Pattern, nil).Target
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
-					first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
+					first := apitest.DispatchRequest(t, handler, http.MethodGet, route.Pattern, nil, "")
 					if first.Code != http.StatusOK || first.Header().Get(callerheadertest.Header) != "" {
 						t.Fatalf("anonymous read answered %d with caller %q", first.Code, first.Header().Get(callerheadertest.Header))
 					}
 					if tag := first.Header().Get("ETag"); tag != "" {
-						request := httptest.NewRequest(http.MethodGet, path, nil)
+						request := httptest.NewRequest(http.MethodGet, route.Pattern, nil)
 						request.Header.Set("If-None-Match", tag)
 						again := httptest.NewRecorder()
 						handler.ServeHTTP(again, request)
@@ -605,7 +603,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 						}
 					}
 				})
-				read := cachedPublicRead{route: route, path: path}
+				read := cachedPublicRead{route: route, path: route.Pattern}
 				request := httptest.NewRequest(http.MethodGet, read.path, nil)
 				request.Header = apitest.WithBearer(token)
 				first, origin := readThroughPrivateCache(handler, &read.held, request)

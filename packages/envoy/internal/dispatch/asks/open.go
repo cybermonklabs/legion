@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,6 +28,7 @@ type New struct {
 
 	Author         model.Actor
 	Kind, Question string
+	Attachments    *model.AskAttachments
 	Options        []model.AskOption
 	Multiple       bool
 	Urgency        string
@@ -95,7 +97,8 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	ask := Ask{
 		ID: new.ID, IssueKey: new.IssueKey, ArtifactID: new.ArtifactID, Author: new.Author, Kind: new.Kind,
 		Question: new.Question, Options: new.Options, Multiple: new.Multiple, Urgency: new.Urgency,
-		Anchor: new.Anchor, Approval: new.Approval, AskedOf: new.AskedOf, State: StateOpen, CreatedAt: new.At,
+		Attachments: new.Attachments,
+		Anchor:      new.Anchor, Approval: new.Approval, AskedOf: new.AskedOf, State: StateOpen, CreatedAt: new.At,
 	}
 	if ask.Options == nil {
 		ask.Options = []model.AskOption{}
@@ -167,9 +170,10 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		graphstore.QueueNodes(b, node)
 		b.Queue("open ask "+ask.ID, `
 			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency,
-				anchor, kind, approval, created_at, asked_of, node_kind, node_address, turn)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-		`, append(row, nodeKind, nodeAddress, openingTurn(new))...)
+				anchor, kind, approval, created_at, asked_of, node_kind, node_address, turn,
+				attached_ref, attached_ref_at, attached_pictures, attached_pictures_at, attached_question_sha256)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+		`, slices.Concat(row, []any{nodeKind, nodeAddress, openingTurn(new)}, attachedColumns(ask.Question, ask.Attachments))...)
 		return nil
 	}); err != nil {
 		return Ask{}, nil, err

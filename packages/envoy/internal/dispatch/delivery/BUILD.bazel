@@ -345,6 +345,7 @@ go_test(
         "owed_deliveries_test.go",
         "owner_wait_window_test.go",
         "parent_pull_request_history_repo_test.go",
+        "parent_pull_requests_hooks_test.go",
         "parent_pull_requests_owed_test.go",
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -79,12 +78,9 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 	return nil
 }
 
-// SweepSend sends path, an address of route, with an empty body to the address where table serves
-// route (AtPublicAddress).
-func (rig *PrivateProjectRig) SweepSend(t *testing.T, token string, table []core.ApiRouteForTest, route core.ApiRouteForTest, path string) apitest.SweepAnswer {
+func (rig *PrivateProjectRig) SweepSend(t *testing.T, token, method, path string) apitest.SweepAnswer {
 	t.Helper()
-	asked := AtPublicAddress(t, table, route, path, map[string]any{})
-	response := rig.Send(t, token, asked.Method, asked.Target, asked.Body)
+	response := rig.Send(t, token, method, path, map[string]any{})
 	code := ""
 	if response.Code >= http.StatusBadRequest {
 		var body struct {

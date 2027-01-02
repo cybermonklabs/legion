@@ -1,8 +1,8 @@
+import { type CodeRange, codeRanges, leadingMarkLength } from "@legion/contracts/code-ranges";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import { type CodeRange, codeRanges, leadingMarkLength } from "./code-ranges";
 import { type InlineLink, inlineLinks } from "./party-references";
 import { buildDispatchReference, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";

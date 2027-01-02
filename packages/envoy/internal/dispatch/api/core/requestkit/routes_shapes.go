@@ -20,7 +20,7 @@ func ShapelessRoutes(routes []core.ApiRoute) []string {
 			}
 		case shape.Status == 0:
 			shapeless = append(shapeless, name+": no shape (its Shape column names no success status)")
-		case shape.Params != nil || shape.Request != nil || shape.Multipart || shape.OptionalRequest || shape.OpaqueRequest != "":
+		case shape.Params != nil || shape.Request != nil || shape.Multipart || shape.OptionalRequest:
 			shapeless = append(shapeless, name+": its Shape column declares a request; a routeRow declares it in its Query and Body columns")
 		}
 	}
