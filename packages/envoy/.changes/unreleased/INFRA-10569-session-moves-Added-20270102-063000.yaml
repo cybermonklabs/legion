@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A session move has one address under `/api/internal`, `/api/internal/session-moves/{session_id}`, for the two programs that make it.
+  `PUT` reserves the move, with the session's own box sign-in token, as `POST /api/v2/session-moves` does.
+  `PATCH` writes that the session moved, as the session watch: `"state": "consumed"` for a reserved move, as `POST /api/v2/session-moves/consume` does, and `"state": "assigned"` for a move that nobody reserved, as `POST /api/v2/session-moves/assign` does.
+  The path names the session, so the body holds no `session_id`. Input that does not fit is refused `400 INVALID_INPUT`, a missing `registration_proof` included.
+  The three addresses under `/api/v2` still answer as before. A move that one address wrote is the same move at the other.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10569
