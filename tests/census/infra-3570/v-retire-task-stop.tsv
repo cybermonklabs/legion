@@ -12,3 +12,4 @@ acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//package
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/daemon:daemon_test_shard_61	TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch	-	treatment	-	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/daemon:daemon_test_shard_61	TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch	launcher_stop_is_unavailable	control_case	3	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_3	TestRetiredTaskStopLeavesNativeAttemptRunning	-	control	1	tests/census/infra-3570/faults/v-retire-task-stop/1.patch
+acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_3	TestRetiredTaskStopLeavesNativeAttemptRunning	-	control	2	tests/census/infra-3570/faults/v-retire-task-stop/2.patch

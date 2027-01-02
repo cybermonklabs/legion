@@ -1,0 +1,14 @@
+Fault: Work a reviewer alone attests is refused, so review-only work needs a tester too.
+Expect: select the default with the named checker: status=400
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..c821a030e7b1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -415,2 +415,7 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
+ 		}
++		if attested[task.ID] && w.NeedsIndependentPass(task) && !slices.ContainsFunc(selected.Tasks, func(other PlanTask) bool {
++			return other.Testing() && slices.Contains(other.Attests, task.ID)
++		}) {
++			return refusal(ErrPlanInput, "no task tests %s. Add a tester whose attests names %s.", task.ID, task.ID)
++		}
+ 		launched, recorded := prior.launchedTask(task.TaskKey())
