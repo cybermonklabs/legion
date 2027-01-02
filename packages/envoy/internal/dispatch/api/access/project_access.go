@@ -40,11 +40,10 @@ func (s *Server) accessRecord(r *http.Request, viewer model.Viewer) (model.Proje
 	if s.AdminReaches(r, viewer, key) {
 		reads = *model.ServerViewer
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return model.ProjectAccess{}, err
 	}
-	record, err := access.ReadProject(r.Context(), pool, key, access.VisibilityArgument(reads))
+	record, err := access.ReadProject(r.Context(), s.StoreOf(r.Context()).Pool, key, access.VisibilityArgument(reads))
 	if err == nil && viewer.Restricted {
 		record = limitedAccessRecord(record, viewer.Person)
 	}
@@ -208,12 +207,15 @@ func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 	if !ok {
 		return model.Actor{}, false
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
+	var owner *string
+	err := store.AsOwnerIn(r.Context(), s.StoreOf(r.Context()).Pool, store.OwnerManagesProjectAccess, func(q store.Queryer) (err error) {
+		owner, err = access.ReadOwner(r.Context(), q, r.PathValue("key"))
+		return err
+	})
 	return by, s.mayChangeAccess(w, r, by, owner, err)
 }
 
@@ -239,10 +241,12 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
 	ctx, key := r.Context(), r.PathValue("key")
 	var owner *string
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		owner = nil
-		owner, err = access.LockForAccessWrite(ctx, tx, key, "", removed)
-		return err
+		return store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) (err error) {
+			owner, err = access.LockForAccessWrite(ctx, tx, key, "", removed)
+			return err
+		})
 	})
 	if err != nil {
 		s.writeAccessError(w, r, err)
@@ -252,8 +256,12 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	if !s.mayChangeAccess(w, r, by, owner, err) {
 		return model.ProjectAccess{}, false
 	}
-	answer, appended, err := write(ctx, tx, key)
-	if err != nil {
+	var answer model.ProjectAccess
+	var appended []model.Event
+	if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) (err error) {
+		answer, appended, err = write(ctx, tx, key)
+		return err
+	}); err != nil {
 		s.writeAccessError(w, r, err)
 		return model.ProjectAccess{}, false
 	}
