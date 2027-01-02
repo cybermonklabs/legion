@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -76,7 +75,7 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 			storeOne()
 			assertChanges("settling blank text", 1)
 			var blank bool
-			if err := db.Pool.QueryRow(t.Context(), `select embedded_hash=content_hash and embedding is null from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
+			if err := db.Pool.QueryRow(t.Context(), `select num_nonnulls(embedded_hash, model, embedded_at, embedding) = 0 from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
 				t.Fatalf("blank settlement: %t, %v", blank, err)
 			}
 			for _, text := range []string{"After the blank", "Final text"} {
@@ -111,14 +110,11 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 				t.Fatalf("read pending result: %v, %v", rows, err)
 			}
 			kinds, ids, hashes := itemKeys(rows)
-			statement := storeQueuedVector
-			if !tc.preserveWriteTime {
-				statement = strings.ReplaceAll(statement, ", pending_since", "")
-				statement = strings.ReplaceAll(statement, ", q.pending_since", "")
-				statement = strings.ReplaceAll(statement, " = excluded.pending_since", "")
-			}
 			write := func(q querier) {
-				mustExec(t, q, statement, kinds, ids, hashes, []string{embed.Literal(oneVector())}, configuredIdentity, false)
+				mustExec(t, q, storeQueuedVector, kinds, ids, hashes, []string{embed.Literal(oneVector())}, configuredIdentity, false)
+				if !tc.preserveWriteTime {
+					mustExec(t, q, `update embeddings set pending_since = now() where kind = any($1) and id = any($2)`, kinds, ids)
+				}
 				mustExec(t, q, deleteStoredQueueRows, kinds, ids, hashes)
 			}
 			if !tc.replica {

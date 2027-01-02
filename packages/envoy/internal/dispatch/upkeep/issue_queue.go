@@ -5,7 +5,6 @@ import "time"
 type IssueQueueStart struct {
 	QueuedHash *string
 	StoredHash *string
-	VectorHash *string
 }
 
 type IssueTextMark struct {
@@ -33,7 +32,7 @@ func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *strin
 		previous = *start.StoredHash
 	}
 	enqueue := func(hash *string, mark *IssueTextMark) {
-		satisfied := start.VectorHash != nil && *start.VectorHash == *hash
+		satisfied := start.StoredHash != nil && *start.StoredHash == *hash
 		outcome := "repair"
 		if mark != nil {
 			outcome = "queued"

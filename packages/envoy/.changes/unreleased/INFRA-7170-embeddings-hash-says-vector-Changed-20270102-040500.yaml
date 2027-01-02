@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The worker, the coverage counts and the repairs of search vectors no longer read the column
+  `embeddings.embedding`. They ask `embedded_hash` whether a text has a vector, and store and copy
+  vectors through database functions. A later release drops that column, which holds a second copy
+  of every vector. The migration also deletes the last rows of whole documents and comments that
+  releases of the past embedded, which no search reads.
+time: 2027-01-02T04:05:00Z
+custom:
+  Issue: INFRA-7170

@@ -222,7 +222,7 @@ const (
 const meaningVectorCopyOfOwner = `v.kind = $1 and v.owner_id = case when $1 in ('issue', 'document_block') then $2 else split_part($2, '/', 2) end
 	and case when $1 = 'issue' then v.id else split_part(v.id, '#', 1) end = $2`
 
-const meaningVectorSourceHasVector = `e.embedding is not null and e.model is not null`
+const meaningVectorSourceHasVector = `e.embedded_hash is not null and e.model is not null`
 
 func inMeaningVectorRepairTx(ctx context.Context, pool *Pool, do func(pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -292,14 +292,7 @@ func (repairs meaningVectorOwnerRepairs) find(ctx context.Context, repair *meani
 }
 
 func (repair *meaningVectorOwnerRepair) compare(ctx context.Context, tx pgx.Tx, page []string) (differ []string, err error) {
-	err = tx.QueryRow(ctx, `select coalesce(array_agg(page.id order by page.id), '{}')
-		from public.meaning_vectors_owner($1, $3) o cross join unnest($2::text[]) page(id)
-		cross join lateral (select e.model, e.embedding from public.embeddings e
-			where e.kind = $1 and e.id = page.id and `+meaningVectorSourceHasVector+` limit 1) e
-		left join lateral (select v.model, v.embedding, v.owner_id, v.author_kind from public.meaning_vectors v
-			where v.project_key = o.project_key and v.kind = $1 and v.id = page.id limit 1) v on true
-		where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from (e.model, e.embedding::public.halfvec(1536), o.owner_id, o.author_kind)`,
-		repair.kind, page, repair.owner).Scan(&differ)
+	err = tx.QueryRow(ctx, `select public.meaning_vectors_owner_differing($1, $2, $3)`, repair.kind, repair.owner, page).Scan(&differ)
 	return differ, err
 }
 
@@ -376,14 +369,7 @@ func (repair *meaningVectorOwnerRepair) deleteStale(ctx context.Context, tx pgx.
 }
 
 func (repair *meaningVectorOwnerRepair) write(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
-		from public.embeddings e cross join public.meaning_vectors_owner($1, $3) o
-		where e.kind = $1 and e.id = $2 and `+meaningVectorSourceHasVector+`
-		on conflict (project_key, kind, id) do update
-		set model = excluded.model, embedding = excluded.embedding, owner_id = excluded.owner_id, author_kind = excluded.author_kind
-		where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind)`,
-		repair.kind, id, repair.owner)
+	_, err := tx.Exec(ctx, `select public.meaning_vectors_owner_copy($1, $2, $3)`, repair.kind, repair.owner, id)
 	return err
 }
 

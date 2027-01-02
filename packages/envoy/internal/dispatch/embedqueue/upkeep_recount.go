@@ -357,12 +357,12 @@ func settleQueuedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey
 			project_key = q.project_key, pending_since = q.pending_since
 		from embedding_queue q, unnest($1::text[], $2::text[]) k(kind, id)
 		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
-		and e.embedding is not null and e.embedded_hash = q.content_hash
+		and e.embedded_hash = q.content_hash
 		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`,
 		`delete from embedding_queue q using embeddings e,
 		unnest($1::text[], $2::text[]) k(kind, id)
 		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
-		and e.embedding is not null and e.embedded_hash = q.content_hash`,
+		and e.embedded_hash = q.content_hash`,
 		upkeep.RefreshWindowAges,
 	} {
 		if _, err := tx.Exec(ctx, statement, kinds, ids); err != nil {

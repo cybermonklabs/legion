@@ -48,9 +48,9 @@ var foreignRows = func() string {
 	}
 	return `
 	select coalesce(
-	       ` + probe("embeddings", "embedding is not null", "model < $1", "model") + `,
-	       ` + probe("embeddings", "embedding is not null", "model > $1", "model desc") + `,
-	       ` + probe("embeddings", "embedding is not null", "model is null", "model") + `,
+	       ` + probe("embeddings", "embedded_hash is not null", "model < $1", "model") + `,
+	       ` + probe("embeddings", "embedded_hash is not null", "model > $1", "model desc") + `,
+	       ` + probe("embeddings", "embedded_hash is not null", "model is null", "model") + `,
 	       ` + probe("embedding_queue", "dead", "dead_model < $1", "dead_model") + `,
 	       ` + probe("embedding_queue", "dead", "dead_model > $1", "dead_model desc") + `,
 	       ` + probe("embedding_queue", "dead", "dead_model is null", "dead_model") + `,
@@ -58,7 +58,7 @@ var foreignRows = func() string {
 }()
 
 const foreignRowsLeft = `
-	select (select count(*) from embeddings where kind = any($1) and embedding is not null and model is distinct from $2),
+	select (select count(*) from embeddings where kind = any($1) and embedded_hash is not null and model is distinct from $2),
 	       (select count(*) from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2)`
 
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)

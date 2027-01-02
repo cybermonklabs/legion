@@ -21,7 +21,7 @@ const foreignRowsOracle = `
 	)`
 
 const (
-	vectorModelIndex = "embeddings_vector_model"
+	vectorModelIndex = "embeddings_embedded_model"
 	deadModelIndex   = "embedding_queue_dead_model"
 )
 
