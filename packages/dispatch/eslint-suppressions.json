@@ -802,7 +802,7 @@
   },
   "packages/dispatch/web/src/features/inbox/ComposeDialog.tsx": {
     "react-hooks/refs": {
-      "count": 6
+      "count": 5
     }
   },
   "packages/dispatch/web/src/features/inbox/DefinePopover.tsx": {
