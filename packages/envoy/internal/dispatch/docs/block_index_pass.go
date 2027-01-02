@@ -35,6 +35,8 @@ const (
 	overtakenReadsBeforeLock = 3
 	// lockedBatchTime is what that read and the batch after it are to take together.
 	lockedBatchTime = 2500 * time.Millisecond
+	// manyTimesOvertaken is after how many overtaken reads, and after as many again each time, the log names a pass.
+	manyTimesOvertaken = 20
 	// manyListedBlocks is how many blocks of refs.IssueTreeBlockTypes a document may hold before a pass
 	// logs it. The last batch writes all that changed of them in one hold of the owner's lock, which
 	// 1,600 of them fill.
@@ -112,7 +114,8 @@ type batchResult struct {
 	// overtaken says that a version newer than the one the pass read stands.
 	overtaken bool
 	writes    int
-	event     model.Event // to publish after the commit; its ID is 0 where the batch needs none
+	held      time.Duration // from the lock to the end of the commit
+	event     model.Event   // to publish after the commit; its ID is 0 where the batch needs none
 	// owedSince is since when the index was owed, for the last batch of a document that a version left
 	// unindexed, or of a large one.
 	owedSince time.Time
@@ -136,10 +139,14 @@ type blockPassState struct {
 	// least half full.
 	lockedReads int
 	batches     int
-	// size is that of a batch, where one ended at the limit of its lock.
+	// timesOvertaken is how many reads of this pass a newer version overtook.
+	timesOvertaken int
+	// size is that of a batch, where one ended at the limit of its lock or one under the lock was short.
 	size int
-	ages refs.TextAges
-	used time.Time
+	// stopped says that a batch ended at the limit of its lock.
+	stopped bool
+	ages    refs.TextAges
+	used    time.Time
 }
 
 func (p *blockPasses) update(artifactID string, change func(*blockPassState)) {
@@ -258,7 +265,7 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 		}
 		if (result.overtaken || result.outcome == batchOvertaken) && !counted {
 			counted = true
-			s.blockPasses.update(artifactID, func(state *blockPassState) { state.overtaken++ })
+			s.noteOvertaken(artifactID)
 		}
 		if result.outcome == batchGone {
 			s.blockPasses.forget(artifactID)
@@ -315,6 +322,7 @@ func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, se
 			state.overtaken = 0
 			if result.outcome == batchWritten {
 				state.lockedReads++
+				state.size = s.sizeAfterLockedBatch(state.size, result)
 			}
 		}
 	})
@@ -335,7 +343,30 @@ func (s *Service) batchSize(artifactID string) int {
 
 func (s *Service) halveBatches(artifactID string) {
 	size := max(1, s.batchSize(artifactID)/2)
-	s.blockPasses.update(artifactID, func(state *blockPassState) { state.size = size })
+	s.blockPasses.update(artifactID, func(state *blockPassState) { state.size, state.stopped = size, true })
+}
+
+// sizeAfterLockedBatch doubles a batch that was short and at least half full. Edits that overtake a pass make
+// new work between two of its batches, and where that is as much as a batch writes, the pass would never end.
+func (s *Service) sizeAfterLockedBatch(size int, batch batchResult) int {
+	now := cmp.Or(size, s.blockBatchSize)
+	if batch.held >= lockedBatchTime/4 || 2*batch.writes < now {
+		return size
+	}
+	return 2 * now
+}
+
+func (s *Service) noteOvertaken(artifactID string) {
+	var now blockPassState
+	s.blockPasses.update(artifactID, func(state *blockPassState) {
+		state.overtaken++
+		state.timesOvertaken++
+		now = *state
+	})
+	if now.timesOvertaken%manyTimesOvertaken == 0 {
+		s.log().Warn("dispatch: edits keep overtaking the block index of a document", "artifact", artifactID,
+			"times", now.timesOvertaken, "batches", now.batches, "batch_size", cmp.Or(now.size, s.blockBatchSize))
+	}
 }
 
 // lockedBatchShare is the most that a batch writes after a read under the lock that took read.
@@ -369,6 +400,7 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 				result = batchResult{outcome: batchGone}
 				return fenced.Rollback(ctx)
 			}
+			began := time.Now()
 			result, err = write(ctx, withLedger(withWholeVersionBound(ctx), ledger), fenced, owner, s.batchSize(artifactID))
 			result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
 			if err != nil {
@@ -377,7 +409,9 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 			if !result.wrote() {
 				return fenced.Rollback(ctx)
 			}
-			return fenced.Commit(ctx)
+			err = fenced.Commit(ctx)
+			result.held = time.Since(began)
+			return err
 		},
 		// An early batch or an overtaken read between two ends at the limit does not say that the
 		// rest of the index fits in it.
@@ -491,7 +525,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 		return batchResult{}, err
 	}
 	indexing, next, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{
-		Size: size, Most: most, Newest: newest, Alone: s.blockPasses.of(artifactID).size != 0,
+		Size: size, Most: most, Newest: newest, Alone: s.blockPasses.of(artifactID).stopped,
 	})
 	switch {
 	case errors.Is(err, refs.ErrTextAgesMoved):

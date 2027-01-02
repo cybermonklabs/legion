@@ -561,6 +561,7 @@ go_test(
         "block_index_timed_limit_test.go",
         "block_index_timed_size_test.go",
         "block_index_timed_test.go",
+        "block_index_timed_typing_test.go",
         "block_index_unchanged_document_test.go",
         "block_index_version_text_test.go",
         "block_index_writers_hooks_test.go",

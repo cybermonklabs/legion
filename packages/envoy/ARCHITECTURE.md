@@ -5567,6 +5567,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
   A last batch that still has writes of an earlier one stays under the time limit, and once a batch of the document was stopped there, earlier batches take all that they may before the last one comes.
+  Edits that keep overtaking a pass can make as much work between two batches as one batch writes, so a batch after a read under the lock writes twice as much as the one before while that kept the lock for less than 0.6 s.
   A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.

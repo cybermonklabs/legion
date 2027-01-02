@@ -87,6 +87,8 @@ var lockRows = []lockRow{
 
 // TestMeasureLockHolds fills the block index's tables with LOCK_HOLDS_COPIES copies of one document of 2,100
 // blocks, then measures how long the server's own steps hold the lock of a document's issue.
+// LOCK_HOLDS_DATABASE takes the place of the copies: it names a database of the same server that holds its rows
+// already, and that the test writes to.
 // LOCK_HOLDS_ROWS names the rows to run (every row but the probes when it is not set),
 // LOCK_HOLDS_REPEAT how often each runs (3 when it is not set) and LOCK_HOLDS_PLAN_TASKS how many
 // plan tasks a change replaces (1,600 when it is not set).
@@ -140,7 +142,8 @@ var stepsStopped = func(*testing.T, *Service) (count func() int) { return func()
 func lockHoldsAsked(t *testing.T) (copies int, rows []lockRow, repeats int) {
 	t.Helper()
 	asked, set := os.LookupEnv("LOCK_HOLDS_COPIES")
-	if !set {
+	_, filled := os.LookupEnv("LOCK_HOLDS_DATABASE")
+	if !set && !filled {
 		t.Skip("LOCK_HOLDS_COPIES is not set: this measurement runs by hand, on a server of its own")
 	}
 	atLeastOne := func(name, value string) int {
@@ -150,7 +153,10 @@ func lockHoldsAsked(t *testing.T) (copies int, rows []lockRow, repeats int) {
 		}
 		return number
 	}
-	copies, repeats = atLeastOne("LOCK_HOLDS_COPIES", asked), lockHoldRepeats
+	repeats = lockHoldRepeats
+	if !filled {
+		copies = atLeastOne("LOCK_HOLDS_COPIES", asked)
+	}
 	if value, set := os.LookupEnv("LOCK_HOLDS_REPEAT"); set {
 		repeats = atLeastOne("LOCK_HOLDS_REPEAT", value)
 	}
@@ -256,6 +262,9 @@ func say(format string, args ...any) { fmt.Fprintf(os.Stdout, "LOCK "+format+"\n
 func openLockHolds(t *testing.T, copies int, rows []lockRow) *lockHolds {
 	t.Helper()
 	h := &lockHolds{database: storetest.Open(t)}
+	if copies == 0 {
+		h.database = storetest.Reopened(t, h.database, func(config *pgxpool.Config) { config.ConnConfig.Database = os.Getenv("LOCK_HOLDS_DATABASE") })
+	}
 	h.service = blockIndexServiceOn(t, storetest.SecondProcess(t, h.database))
 	h.stopped = stepsStopped(t, h.service)
 	if err := h.database.Pool.QueryRow(context.Background(), `select hashtext($1)`,
@@ -273,7 +282,9 @@ func openLockHolds(t *testing.T, copies int, rows []lockRow) *lockHolds {
 			from generate_series($1::int, $2::int) n`, firstCitedIssue, firstCitedIssue+cited-1)
 	}
 	h.quiet(t, h.service)
-	h.fill(t, copies)
+	if copies > 0 {
+		h.fill(t, copies)
+	}
 	h.deadlocksCounted = h.deadlocks(t)
 	return h
 }
@@ -1051,9 +1062,14 @@ func (h *lockHolds) citingBlocksBesideAnAgent(t *testing.T, run int) {
 // rows a pass writes.
 func (h *lockHolds) passBesideAWriter(t *testing.T, made lockMeasurement, document string, within, pause time.Duration, next nextEdit, stores storeVersion) {
 	t.Helper()
+	h.passBeside(t, made, document, within, h.writer(h.service, document, pause, next, stores))
+}
+
+func (h *lockHolds) passBeside(t *testing.T, made lockMeasurement, document string, within time.Duration, beside besides) {
+	t.Helper()
 	version := h.newest(t, document)
 	h.keepIndex(t, document, "before")
-	measured := h.measure(t, made, within, h.writer(h.service, document, pause, next, stores), h.pass(h.service, document, version))
+	measured := h.measure(t, made, within, beside, h.pass(h.service, document, version))
 	for _, edit := range measured.writer {
 		if edit.err != nil {
 			t.Errorf("%s: the writer stopped at an edit that failed: %v", measured.name(), edit.err)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -33,6 +34,7 @@ type playTurn struct {
 	came      int
 	tries     int
 	waited    int
+	limit     int
 	asleep    bool
 	triedFor  map[*playTurn]int
 	clock     int
@@ -47,6 +49,8 @@ type playCall struct {
 const (
 	playPartial = 5
 	playRound   = 10
+	waking      = 1
+	shortWork   = 2
 )
 
 func newQueuePlay(t testing.TB, seed uint64) *queuePlay {
@@ -87,6 +91,10 @@ func (p *queuePlay) come(step bool, calls string, works int) {
 		turn.calls = append(turn.calls, call)
 	}
 	p.oneTryOfEachTurn += turn.oneTry()
+	for _, other := range p.turns {
+		other.limit += turn.onceBeforeAnother()
+	}
+	p.startWait(turn)
 	p.turns = append(p.turns, turn)
 	p.note("%s comes", turn.name)
 	p.open(turn)
@@ -140,6 +148,9 @@ func (p *queuePlay) attempt(turn *playTurn, roundEnded bool) {
 func (p *queuePlay) open(turn *playTurn) {
 	for ; turn.at < len(turn.calls); turn.at++ {
 		if p.pauses && p.rng.IntN(3) == 0 {
+			for _, other := range p.turns {
+				other.limit++
+			}
 			return
 		}
 		call := turn.calls[turn.at]
@@ -161,7 +172,7 @@ func (p *queuePlay) open(turn *playTurn) {
 	p.note("%s has its turn", turn.name)
 	p.queue.grant(turn.turn)
 	if turn.works == 0 {
-		turn.works = 1 + p.rng.IntN(2)
+		turn.works = 1 + p.rng.IntN(shortWork)
 	}
 	turn.ticks = turn.works
 }
@@ -231,7 +242,10 @@ func (p *queuePlay) tick() {
 	held := p.heldUpElsewhere()
 	for _, turn := range p.turns {
 		if turn.waited++; turn.state != turnWaiting || held[turn] {
-			turn.waited = 0
+			p.startWait(turn)
+		}
+		if turn.waited > turn.limit {
+			p.fail("%s waited %d ticks with its locks free, want %d at most: each other turn once before it", turn.name, turn.waited, turn.limit)
 		}
 		if turn.step {
 			p.stepWaited = max(p.stepWaited, turn.waited)
@@ -257,14 +271,14 @@ func (turn *playTurn) meets(other *playTurn) bool {
 
 func (p *queuePlay) heldUpElsewhere() map[*playTurn]bool {
 	held := map[*playTurn]bool{}
-	for _, turn := range p.turns {
+	for _, turn := range slices.SortedFunc(slices.Values(p.turns), func(a, b *playTurn) int { return cmp.Compare(a.number, b.number) }) {
 		for lock := range p.kept {
 			held[turn] = held[turn] || turn.needs(lock)
 		}
 		for _, other := range p.turns {
 			held[turn] = held[turn] || other != turn && slices.ContainsFunc(other.order, turn.needs) &&
-				(other.state == turnWorking && other.works > 2 || other.state == turnInLine && (!other.step || len(other.known) == 1) ||
-					other.waiting() && !other.step && other.number < turn.number && held[other])
+				(other.state == turnWorking && other.works > shortWork || other.state == turnInLine && (!other.step || len(other.known) == 1) ||
+					other.waiting() && (turn.step || !other.step) && other.number < turn.number && held[other])
 		}
 	}
 	return held
@@ -282,7 +296,6 @@ func (p *queuePlay) writesBehind(step *playTurn) []*playTurn {
 }
 
 func (p *queuePlay) runClocks() {
-	const waking = 1
 	for _, write := range p.turns {
 		if write.step || write.state != turnWaiting || p.stopsTheClock(write) {
 			continue
@@ -292,6 +305,26 @@ func (p *queuePlay) runClocks() {
 			p.fail("%s waited %d ticks that no write before it, no work and no busy lock explains, want one try of each other turn and one waking at most, %d", write.name, write.clock, limit)
 		}
 	}
+}
+
+// startWait counts from now on how long turn waits, and lets each other turn go before it once.
+func (p *queuePlay) startWait(turn *playTurn) {
+	turn.waited, turn.limit = 0, waking
+	for _, other := range p.turns {
+		if other != turn {
+			turn.limit += other.onceBeforeAnother()
+		}
+	}
+}
+
+// onceBeforeAnother is how long a turn whose locks are free keeps one behind it waiting: it is woken, works for
+// shortWork and ends in the tick after that. A step of several locks can stand at one of them first.
+func (turn *playTurn) onceBeforeAnother() int {
+	ticks := waking + shortWork + 1
+	if turn.step {
+		ticks += playPartial + 1
+	}
+	return ticks
 }
 
 func (turn *playTurn) oneTry() int {
@@ -376,6 +409,7 @@ func TestAWriteOfAFreeLockWaitsForOneTryOfAStepAtMost(t *testing.T) {
 		{name: "a turn works under the other lock of the step", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {3, write, "x"}, {5, write, "x"}}, works: 9, waits: 4},
 		{name: "a turn works under the second lock that the step asks for", turns: []comes{{0, write, "w"}, {1, step, "x,w"}, {3, write, "x"}, {5, write, "x"}}, works: 9, waits: 5},
 		{name: "a step waits behind a step that waits for work", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {2, step, "yx"}, {4, write, "y"}}, works: 9, waits: 4},
+		{name: "a step waits behind a step that waited one round for work", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {14, step, "yx"}}, works: 40, waits: 5, steps: 45},
 		{name: "two steps share a busy lock", turns: []comes{{0, step, "r,p'"}, {1, step, "x,p'"}, {7, step, "xr"}, {10, write, "x"}}, kept: "pr", freed: map[int]rune{4: 'r'}, waits: 12, tries: 1},
 		{name: "a write that found its row busy keeps the locks of a step", turns: []comes{{0, step, "xp"}, {4, write, "y,x,R"}}, kept: "pR", freed: map[int]rune{30: 'p'}, waits: 6, tries: 1, steps: 40},
 		{name: "a step of two locks under steady writes", turns: []comes{{4, step, "x,y"}}, steady: "xy", waits: 18, tries: 1, steps: 40},
@@ -473,9 +507,6 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 			p.tick()
 			p.runClocks()
 		}
-		if p.mostWaited > 30 || p.stepWaited > 30 {
-			p.fail("seed %d: with its locks free, a write waited %d ticks and a step %d, want 30 at most for each", seed, p.mostWaited, p.stepWaited)
-		}
 		clear(p.kept)
 		for range 200 {
 			p.tick()
@@ -483,6 +514,46 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 		if left := len(p.queue.turns) + len(p.queue.byLock) + p.queue.places; left > 0 {
 			p.fail("seed %d: %d turns are left once every lock is free", seed, len(p.turns))
 		}
+	}
+}
+
+func TestTheNextClaimOfATurnInLineWakesTheOneBehindWhoItHoldsUp(t *testing.T) {
+	t.Parallel()
+	queue, first, second, third := newTurnQueue(TurnLimits{Places: 8}), playLock('q'), playLock('r'), playLock('p')
+	alone, shared := turnExclusive, turnShared
+	come := func(step bool, lock turnLock, mode turnMode) (*turn, bool) {
+		turn := queue.join(nil, 0, nil)
+		turn.step = step
+		return turn, queue.claim(turn, []turnLock{lock}, mode, true, 0)
+	}
+	inLine, _ := come(false, first, alone)
+	queue.noteFound(inLine, first)
+	queue.giveBack(inLine)
+	if !queue.claimKnown(inLine, true) {
+		t.Fatal("the write may not stand in line")
+	}
+	works, _ := come(false, third, alone)
+	queue.grant(works)
+	waits, _ := come(true, second, alone)
+	if queue.claim(waits, []turnLock{third}, shared, true, 0) {
+		t.Fatal("the step has the lock of the write at work")
+	}
+	queue.giveBack(waits)
+	queue.endRound(waits)
+	behind, mayGo := come(true, second, shared)
+	if mayGo {
+		t.Fatal("a step goes past one that waited a round for work")
+	}
+	queue.giveBack(behind)
+	if len(behind.wake) > 0 {
+		t.Fatal("the step behind is awake already")
+	}
+	queue.noteGotAllLocks(inLine)
+	if !queue.claim(inLine, []turnLock{second}, shared, true, 0) {
+		t.Fatal("the write in line does not get its next lock")
+	}
+	if !queue.order().mayGo(behind) || len(behind.wake) == 0 {
+		t.Errorf("the step that shares the write's new lock may go: %t, woken %d times, want it to go and one wake", queue.order().mayGo(behind), len(behind.wake))
 	}
 }
 

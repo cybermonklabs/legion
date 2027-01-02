@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,11 +83,12 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
 		return err
 	}
 	ctx = store.WithBackgroundPass(ctx)
-	reopened, failed := 0, 0
+	reopened := 0
+	var failed []string
 	for _, repair := range repairs {
 		written, err := s.repairParentStatus(ctx, repair)
 		if err != nil {
-			failed++
+			failed = append(failed, repair.key)
 			s.Log().Error("dispatch: the parent status repair could not reopen an issue; the next run tries it again",
 				"issue", repair.key, "open", repair.open, "error", err)
 			continue
@@ -96,9 +98,9 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
 		}
 		reopened += len(written.ReopenedAbove)
 	}
-	s.Log().Info("dispatch: parent status repair finished", "reopened", reopened, "failed", failed)
-	if failed > 0 {
-		return fmt.Errorf("parent status repair could not reopen %d issues", failed)
+	s.Log().Info("dispatch: parent status repair finished", "reopened", reopened, "failed", len(failed))
+	if len(failed) > 0 {
+		return fmt.Errorf("parent status repair could not reopen %s; the release can run again, and then tries again", strings.Join(failed, ", "))
 	}
 	return nil
 }
@@ -120,6 +122,9 @@ func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepa
 }
 
 func lostToAnotherWrite(attempt *store.Attempt, err error) bool {
+	if _, stopped := errors.AsType[*store.HoldEndedError](err); stopped {
+		return true
+	}
 	if refusal, refused := errors.AsType[*apicode.Refused](err); refused {
 		return refusal.Code == apicode.WriteConflict
 	}

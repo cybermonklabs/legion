@@ -504,7 +504,7 @@ func TestAPassThatWritesLittleOutsideTheLockReadsUnderItMoreOften(t *testing.T) 
 			t.Parallel()
 			ctx := context.Background()
 			database, writer := batchService(t)
-			d := newBatchedDocument(t, database, writer, "little-outside", strings.Repeat("A paragraph.\n\n", 60))
+			d := newBatchedDocument(t, database, writer, "little-outside", strings.Repeat("A paragraph.\n\n", 120))
 			passing, loads, statements, _ := passingService(t, database)
 			d.watch(passing)
 			passing.blockBatchSize = 4

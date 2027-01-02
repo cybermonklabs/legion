@@ -1159,6 +1159,56 @@ func TestAPassReadsWithoutTheLockAgainAfterItFailedUnderIt(t *testing.T) {
 	d.requireIndexed(t, "after the failed run")
 }
 
+func TestABatchUnderTheLockGrowsWhileItIsShort(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "grows", strings.Repeat("A paragraph.\n\n", 200))
+	passing, _, _, logs := passingService(t, database)
+	d.watch(passing)
+	passing.blockBatchSize = 8
+	var held time.Duration
+	written := 0
+	passing.afterBlockIndexWrite = func(_ string, writes int, _ bool) error {
+		written = writes
+		time.Sleep(held)
+		return nil
+	}
+	lockedBatch := func(most int) {
+		t.Helper()
+		passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+		if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) {
+			t.Fatalf("the run of one batch answered %v, want more to do", err)
+		}
+		if written > most || 2*written <= most {
+			t.Fatalf("a batch of %d wrote %d rows and links, want more than half of that and no more", most, written)
+		}
+	}
+	lockedBatch(8)
+	lockedBatch(16)
+	held = lockedBatchTime / 4
+	lockedBatch(32)
+	lockedBatch(32)
+	if state := passing.blockPasses.of(d.id); state.stopped {
+		t.Fatal("a batch that grew counts as one that was stopped at the limit: the last batch would have none")
+	}
+	if size := passing.sizeAfterLockedBatch(32, batchResult{writes: 15}); size != 32 {
+		t.Fatalf("a batch of 32 that wrote 15 rows is followed by one of %d, want 32: its size did not limit it", size)
+	}
+	passing.halveBatches(d.id)
+	held = 0
+	lockedBatch(16)
+
+	for range manyTimesOvertaken {
+		passing.noteOvertaken(d.id)
+	}
+	if named := linesHolding(logs.String(), "edits keep overtaking the block index"); strings.Count(named, d.id) != 1 || !strings.Contains(named, "batches=5") {
+		t.Fatalf("after %d overtaken reads the log names the pass in %q, want one line with its 5 batches", manyTimesOvertaken, named)
+	}
+	passing.blockPasses.forget(d.id)
+	d.requirePass(ctx, t, "after the batches")
+}
+
 func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
