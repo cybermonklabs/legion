@@ -124,7 +124,7 @@ func TestProjectReleaseHoldsAPodWhileTheLauncherSaysThatItsIdleAgentRunsAJob(t *
 				t.Fatal(err)
 			}
 			rel := releaseOver(t, sup, issue, tc.bound, func(r *projectReleaser) {
-				r.agentRuns, r.taskEnds = idleLauncherRuns(agent), &taskEnds{}
+				r.agentRuns, r.taskEnds = idleLauncherRuns(agent), &taskEnds{issues: map[string][]taskEnd{issue: nil}}
 				r.pods.(*releasePods).launcherSays(tc.says, tc.err)
 			})
 			if tc.held {
