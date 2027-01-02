@@ -114,6 +114,7 @@ a {
   --app-warning-line: var(--color-warning-line);
   --app-attention-text: var(--color-attention-text);
   --app-attention-tint: var(--color-attention-tint);
+  --app-ink-muted: var(--color-ink-muted);
   --app-ink-muted-strong: var(--color-ink-muted-strong);
   --app-surface-muted-strong: var(--color-surface-muted-strong);
   --app-badge-danger-ink: var(--color-badge-danger-ink);
@@ -220,6 +221,26 @@ a {
   --color-primary: var(--color-icon-rail-accent);
   --color-on-primary: var(--color-icon-rail);
   --color-link: var(--color-icon-rail-accent);
+}
+
+[data-list-row] {
+  --color-block-meta-ink: var(--color-ink-muted-strong);
+  --color-ink-muted: var(--color-ink-muted-strong);
+}
+
+[data-list-row] .prose {
+  --tw-prose-counters: var(--color-ink-muted-strong);
+}
+
+[data-list-row] [role="listbox"] {
+  --color-ink-muted: var(--app-ink-muted);
+  --color-surface-hover: var(--app-surface-hover);
+}
+
+@media (hover: hover) {
+  [data-list-row]:hover {
+    --color-surface-hover: var(--color-surface-muted-strong);
+  }
 }
 
 html[data-issue-page-drawn] {

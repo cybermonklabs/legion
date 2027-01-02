@@ -216,6 +216,42 @@ user (system Unknown writer)
   text: Typed.`)
 }
 
+func TestANoteAndTheMessageThatItWentWithAreTwoRows(t *testing.T) {
+	t.Parallel()
+	sent := func(message int, words, writer, delivery string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"own-%d","content":{"type":"text","text":%q},"_meta":{"dev.theorem.legion/actingFor":%q,"dev.theorem.legion/deliveryId":%q}}`,
+			message, words, writer, delivery)
+	}
+	const ana = "person:ana@example.com"
+	for name, tc := range map[string]struct{ writer, delivery, want string }{
+		"a note of Legion":     {"legion", "n", "user (message n0) (system Legion)"},
+		"a note of no writer":  {"", "", "user (system Unknown writer)"},
+		"a note of the writer": {ana, "n", "user (message n0) (user ana@example.com)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			both := func(i int) {
+				delivery := tc.delivery
+				if delivery != "" {
+					delivery += fmt.Sprint(i)
+				}
+				l.load(sent(i, "Your job ended.", tc.writer, delivery), sent(i, "Go on.", ana, fmt.Sprint("d", i, "@2")), sent(i, "Do it all.", ana, fmt.Sprint("d", i, "@2")))
+			}
+			both(0)
+			newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+` + tc.want + `
+  text: Your job ended.
+user (message d0) (user ana@example.com)
+  text: Go on.
+  text: Do it all.`)
+			for i := range 9 {
+				both(i + 1)
+			}
+			partsOfSizesGiveTheWhole(t, l, partSize{2, 400}, partSize{3, 900})
+		})
+	}
+}
+
 func TestATurnThatFailedSaysSo(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -555,7 +591,11 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		person("d1", "Background job Read finished after 1.0s: Read"),
 		told("n2", "Background job Read finished after 1.0s: Read\nSo says the note."),
 		told("n3", "Background job Lint-2 was cancelled: Lint"),
-		told("n4", "Background job build-1 finished after 3d2h: make"),
+		// The rest of a note stays on its event; a person's message under the same ID is a message of its own.
+		told("n4", "Background job Nap finished after 2.0s: nap"),
+		told("n4", "More."),
+		person("n4", "Go on."),
+		told("n5", "Background job build-1 finished after 3d2h: make"),
 		said("m1", "Done."),
 	)
 	v.waitFor("the reply after the lines", page, func() bool { return strings.Contains(page.text(), "Done.") })
@@ -584,6 +624,12 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		if !strings.Contains(page.text(), want) {
 			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
 		}
+	}
+	if strings.Contains(page.text(), "Unknown writer)\n  text: More.") || !strings.Contains(page.text(), "More.") {
+		t.Errorf("the rest of a job's note is not on its event:\n%s", page.text())
+	}
+	if want := "user (message n4) (user ana@example.com)\n  text: Go on."; !strings.Contains(page.text(), want) || strings.Count(page.text(), "Go on.") != 1 {
+		t.Errorf("the person's message is not a row of its own:\n%s", page.text())
 	}
 	for id := range page.rows {
 		if strings.HasPrefix(id, "e:") && !strings.HasPrefix(id, "e:omp:") {

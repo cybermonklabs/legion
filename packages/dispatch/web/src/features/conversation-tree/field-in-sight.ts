@@ -6,9 +6,13 @@ import {
   unmagnifiedHeight,
   useKeyboardFrame,
 } from "../../hooks/useKeyboardFit";
+import { moveTheBox, nearestScroll, placingRoom, whatScrolls } from "../../lib/readers-place";
+import {
+  movesTheReader,
+  theReaderIsScrolling,
+  watchTheReadersScroll,
+} from "../../lib/readers-scroll";
 import { caretLine } from "../../lib/textarea-edit";
-import { moveTheBox, nearestScroll, placingRoom, whatScrolls } from "../doc/readers-place";
-import { movesTheReader, theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 
 type Span = Pick<DOMRect, "bottom" | "top">;
 

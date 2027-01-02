@@ -22,11 +22,13 @@ import (
 // the child's own pull request only after both inputs report.
 // g runs while f waits. h waits through f3's protected merge until the child's verified close,
 // and then starts in a worktree whose launch placement is the protected head that holds f3's
-// joined head and both input changes.
+// joined head and both input changes. A second child works on all the while. No architect of the
+// tree is sent a notice that asks nothing of it.
 func composedNestedJoin(t *testing.T) {
 	f := newComposedOutside(t, "nested-join")
 	parent := f.issue(f.home, "Parent whose task runs in its child", "backlog", "")
 	child := f.issue(f.home, "Child that joins two inputs", "backlog", parent.Key)
+	sibling := f.issue(f.home, "Child that works on beside the join", "backlog", parent.Key)
 	listener := f.deliveryListener()
 
 	first := f.gitHome.Commit(t, "nested-f1", map[string]string{"f1.txt": "input of f1\n"}, "Produce f1")
@@ -61,10 +63,14 @@ func composedNestedJoin(t *testing.T) {
 	secondReview["attests"] = []string{"f2"}
 	f.ownerPlan("child-plan", child.Key, f.document(child.Key, "f1", "f2", "f3", "f3-check", "f1-review", "f2-review"), 1,
 		composedOutsideTask("f1"), composedOutsideTask("f2"), join, check, firstReview, secondReview)
+	f.ownerPlan("sibling-plan", sibling.Key, f.document(sibling.Key, "s"), 1, composedOutsideTask("s"))
 
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, parent)
 	f.admitPlannedChild(f.home, child)
+	f.admitPlannedChild(f.home, sibling)
+	beside := f.worker(f.home, sibling.Key, claim.RoleImplementer)
+	f.assertStart(beside, sibling.Key, f.workflow("sibling-start", sibling.Key).slot(t, "s"))
 	independent := f.worker(f.home, parent.Key, claim.RoleImplementer)
 	f.assertStart(independent, parent.Key, f.workflow("parent-independent-start", parent.Key).slot(t, "g"))
 
@@ -167,7 +173,22 @@ func composedNestedJoin(t *testing.T) {
 		"parent": parent.Key, "child": child.Key, "f1": first, "f2": second, "join": joined,
 		"protected_head": landed.Merge, "h_placement": placement, "verified_close": evidence,
 	})
-	f.finish([]composedWorkerStart{independent.start, one.start, two.start, firstReviewer.start, secondReviewer.start, joiner.start, checkStart, consumer.start}, receipts)
+	receipts = append(receipts, f.report(beside, report.Facts{Summary: "The other child's work is ready", Body: `{}`,
+		Commit: f.gitHome.Commit(t, "nested-s", map[string]string{"s.txt": "work of s\n"}, "Produce s")}))
+	architect := string(f.home.roleToken(parent.Key, claim.RoleArchitect))
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool { return f.architectMessages()[architect]["child-closed"] != 0 }) {
+		t.Error("the parent's architect was not told that its child closed")
+	}
+	messages := f.architectMessages()
+	composedCapture(t, "nested-join-architect-messages.json", messages)
+	for architect, sent := range messages {
+		for _, kind := range []string{"pr-merged", "carried-gate-opened", "child-status", "held", "worker-silent"} {
+			if sent[kind] != 0 {
+				t.Errorf("%s was sent %d %s, which ask nothing of it: %v", architect, sent[kind], kind, sent)
+			}
+		}
+	}
+	f.finish([]composedWorkerStart{independent.start, beside.start, one.start, two.start, firstReviewer.start, secondReviewer.start, joiner.start, checkStart, consumer.start}, receipts)
 }
 
 // assertChildWaiting fails if task of issue has left its wait while child is still open. It reads

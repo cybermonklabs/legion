@@ -47,9 +47,10 @@ A row can name a list that `Entries` does not give: then `Take` looks for it at 
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
 If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
 A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
-It does the same for a session whose record is gone, as after a loss of the session records.
+It does the same for a session whose record is gone, as after a loss of the session records, and for one whose record names only lists under a log that nothing names any more, as after two recoveries in a row.
 Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
 Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice, or to the lowest mark of a session that is behind where that is lower.
+While a slice has yet to start after a recovery, it goes back to the log's start, since that slice can go back further than its place.
 After that it reads only the sessions that the duty names in `open`, but it still reads all while that lowest place lies below the log's end at the comparison (`log_last`).
 A session that came back leads nowhere by its newest entry, so the comparison leaves no name for it, and mail from before its return still goes by its handover.
 A duty whose record cannot be read counts as one that has not compared them.
@@ -349,7 +350,8 @@ This value is a hash of the value before it and of the mailboxes' identity, so e
 `Take` writes it before the mailboxes' value and reads the two keys in the other order, so nobody sees the mailboxes' new value without it.
 Before that, `Take` looks whether the log lost messages too.
 It did where a note of it stands, and where the log no longer holds the same message at `loss.log.through`, at a number of one of the eight places, or at one that the newest 100 copies name.
-Each of these numbers is compared by itself, and a message that has ended by its age is no sign.
+Those copies are looked for among the newest 4,000 entries of the mailboxes.
+Each of these numbers is compared by itself where it was stored under the log's present identity, and a message that has ended by its age is no sign.
 Then `Take` leaves a note and draws neither value until the log has its own new identity, since a new value would end the note.
 
 ## A recovery
@@ -360,6 +362,7 @@ The slice goes on from the lowest of its own place, the log's proven number and 
 If it was behind when the mailboxes lost their end, it goes back further, since the lost copies were of messages from long before that time.
 Its newest 100 copies in the mailboxes' proven part say so: where the one of the highest log number was stored more than `LossMargin` after its message, the slice starts with that message, since another session can have lost a copy of it.
 A copy of an unknown log counts there as one of the log's first message.
+Only the newest 4,000 entries of that part are looked through for them.
 A slice without a copy there, or with an up-to-date one, keeps the other three numbers, so one with little mail does not read a day of the log again.
 One place write stores that point under the new identities, before any copy.
 A row's copy numbers are read anew from the mailbox, and a mark's position goes through `look.Ancestry.Owed`.

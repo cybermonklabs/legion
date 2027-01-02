@@ -3,6 +3,7 @@ package acphub_test
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -183,6 +184,29 @@ func TestASavedMessageComesAgainWithWhatIsKnownOfIt(t *testing.T) {
 	}
 }
 
+func TestALineOfTheSavedConversationKeepsTheTimeThatTheProgramGivesIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const saved = 1798609014204
+		r := newRig(t)
+		sent := func(kind string) json.RawMessage {
+			return fmt.Appendf(nil, `{"sessionId":%q,"_meta":{%q:%d},"update":{"sessionUpdate":%q,"messageId":"its-7","content":{"type":"text","text":"Use main."}}}`,
+				session, legionacp.KeyAt, saved, kind)
+		}
+		r.hub.Update(sent("agent_message_chunk"))
+		r.hub.Again(sent("user_message_chunk"), acphub.Message{ID: "m-81", Actor: ana}, time.Time{})
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
+		r.hub.Update(sent("agent_message_chunk"))
+		c, _ := r.join("watch")
+		var got []int64
+		for _, each := range call[legionacp.SessionHistoryResult[line]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 3}).Updates {
+			got = append(got, each.Meta.At)
+		}
+		if want := []int64{saved, saved, time.Now().UnixMilli()}; !slices.Equal(got, want) {
+			t.Fatalf("the lines have the times %d, want %d: the program's own for each line from before the session was open", got, want)
+		}
+	})
+}
+
 func TestTheLineOfAMessageNamesItsWriter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
@@ -289,4 +313,41 @@ func TestTheLinesOfAShellCommand(t *testing.T) {
 			t.Errorf("a join says that a command still holds: %s", now.Meta.State)
 		}
 	})
+}
+
+func TestWhoMayChangeASetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		person, access, writer string
+		code                   int
+	}{
+		"a person":                        {ana, "write", "", 0},
+		"a person in the name of another": {ana, "write", ben, -32602},
+		"a person who only watches":       {ana, "watch", "", legionacp.CodeNotAuthorized},
+		"a connection for many":           {"", "write", ben, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				c := r.joinAs(tc.person, tc.access)
+				meta := map[string]any{}
+				if tc.writer != "" {
+					meta[legionacp.KeyActingFor] = tc.writer
+				}
+				option := c.answer(c.ask(acp.AgentMethodSessionSetConfigOption, map[string]any{"sessionId": session, "configId": "model", "value": "opus", "_meta": meta}))
+				mode := c.answer(c.ask(acp.AgentMethodSessionSetMode, map[string]any{"sessionId": session, "modeId": "default", "_meta": meta}))
+				if tc.code != 0 {
+					if option.Error == nil || option.Error.Code != tc.code || mode.Error == nil || mode.Error.Code != tc.code || len(r.agent.changes) != 0 {
+						t.Fatalf("the errors are %v and %v and the changes %q, want the error %d", option.Error, mode.Error, r.agent.changes, tc.code)
+					}
+					return
+				}
+				if want := `{"configOptions":[{"currentValue":"opus","id":"model","name":"Model","options":[],"type":"select"}]}`; string(option.Result) != want || string(mode.Result) != "{}" {
+					t.Fatalf("the answers are %s (%v) and %s (%v), want %s and {}", option.Result, option.Error, mode.Result, mode.Error, want)
+				}
+				if want := []string{"model=opus", "mode default"}; !slices.Equal(r.agent.changes, want) {
+					t.Fatalf("the agent got the changes %q, want %q", r.agent.changes, want)
+				}
+			})
+		})
+	}
 }

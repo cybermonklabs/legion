@@ -38,9 +38,7 @@ type Kit interface {
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
-	// UnreadableBody is the refusal of a request body whose read failed with err. It logs why, which
-	// the refusal leaves unsaid.
-	UnreadableBody(r *http.Request, err error) error
+	ReadBody(r *http.Request) ([]byte, error)
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)

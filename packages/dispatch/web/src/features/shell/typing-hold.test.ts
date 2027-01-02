@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-
+import { appKeymap } from "../../hooks/keymap";
 import { sendMade } from "../../lib/key-send";
 import { beginRead, endRead, FIRST_LOAD_CAP_MS, READS_QUIET_MS } from "../../lib/read-observation";
-import { appKeymap } from "./keymap";
 import {
   DOCUMENT_PLACE,
   HELD_KEYS_LINE,
