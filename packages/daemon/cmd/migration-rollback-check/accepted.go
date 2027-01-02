@@ -172,7 +172,7 @@ func staleRecords(previousLabel, previousCommit, candidate string) (refusals, st
 			}
 			if got := sha256Hex(sql); got != record.fileSHA256 {
 				refusals = append(refusals, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s, and previous release %s lacks it: audit the migration at these bytes against that release and, if the audit accepts them, set the record's fileSHA256 to %s and list %s in its previous in %s",
-					record.version, record.path, candidate, got, record.fileSHA256, previousLabel, got, previousCommit, recordsFile))
+					record.version, record.path, candidate, got, record.fileSHA256, previousLabel, record.fileSHA256, previousCommit, recordsFile))
 			}
 		}
 		if released {
