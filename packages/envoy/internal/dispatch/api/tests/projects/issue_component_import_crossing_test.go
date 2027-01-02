@@ -78,7 +78,7 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 				return answered
 			}
 			imports := func() <-chan *httptest.ResponseRecorder {
-				return send(http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil)
+				return send(http.MethodPost, "/api/v2/projects/CORE/architecture-syncs", map[string]any{"repos": []string{"legion/arch"}})
 			}
 			creates := func() <-chan *httptest.ResponseRecorder {
 				return send(http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Linked beside an import", "force": true, "components": link})
@@ -128,8 +128,9 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 			if imported.Code != http.StatusOK {
 				t.Fatalf("the import beside a create: status=%d body=%s", imported.Code, imported.Body.String())
 			}
-			if source := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, imported); source.LastError != nil || source.LastCommit == nil || *source.LastCommit != apitest.ShaTwo {
-				t.Errorf("the import beside a create left the source at %+v, want %s and no error", source, apitest.ShaTwo)
+			sources := apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, imported).Items
+			if len(sources) != 1 || sources[0].LastError != nil || sources[0].LastCommit == nil || *sources[0].LastCommit != apitest.ShaTwo {
+				t.Errorf("the import beside a create left the sources at %s, want one at %s with no error", apitest.SourceStrings(sources), apitest.ShaTwo)
 			}
 			if daemon := treeComponent(t, readTree(t, handler), "daemon"); daemon.Title != "Daemon, imported again" || daemon.OwnTotal != 2 {
 				t.Errorf("the component is %+v, want its new title and both issues", daemon)
