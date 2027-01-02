@@ -2053,6 +2053,13 @@ changes between that read and the write can still be undone. A listener of a low
 generation, whose writes would drop the setting, leaves the stream as it is. A server that knows no
 fast batch reports no such setting, and the listener's writes carry none.
 
+A controller delivery permit is stored in single writes, each with its expected sequence. Its
+effect, the message it delivers, is stored only while the permit's seal is the last record of the
+permit's subject, so the effect carries the seal's sequence in
+`Nats-Expected-Last-Subject-Sequence` as 20 digits with leading zeros, for example
+`00000000000000000042`. The writer measures an effect against the server's max payload before it
+writes the seal, with a 20-digit sequence, so the stored effect is as large as the measured one.
+
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
 but the deletes: a session's consumer goes with its deregistration or with its record at the
