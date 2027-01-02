@@ -1,0 +1,23 @@
+{
+  "name": "token-files",
+  "hook": "no-native-ask",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "no-native-ask"
+  ],
+  "stdin": "{\"tool_name\":\"AskUserQuestion\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_BROKER_DPOP_KEY_FILE": "${ROOT}/k",
+    "DISPATCH_BROKER_TOKEN_FILE": "${ROOT}/t",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "6.4: the broker token files are taken (tokenFiles)",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

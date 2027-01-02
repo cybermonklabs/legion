@@ -1,0 +1,29 @@
+{
+  "name": "no-plugin-root",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "plugin/skills/dispatch-first/SKILL.md",
+      "text": "---\nname: x\n---\n\n# Dispatch first\n\nBody <&> \u2028 é \"q\" \\ \t\n"
+    }
+  ],
+  "stderrCrash": true,
+  "note": "6.3 row 6: unset",
+  "recorded": {
+    "stdout": "",
+    "stderr": "error: CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

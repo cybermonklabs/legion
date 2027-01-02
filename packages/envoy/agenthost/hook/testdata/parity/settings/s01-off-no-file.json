@@ -1,0 +1,23 @@
+{
+  "name": "s01-off-no-file",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S1: no envoy.json and no DISPATCH_URL: nothing about Dispatch is printed",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

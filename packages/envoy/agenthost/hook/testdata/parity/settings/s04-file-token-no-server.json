@@ -1,0 +1,29 @@
+{
+  "name": "s04-file-token-no-server",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"token\":\"t\"}}"
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S4: a token with no server names no Dispatch server",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

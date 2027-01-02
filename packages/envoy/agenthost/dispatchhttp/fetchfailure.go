@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
 
 var errnoNames = map[syscall.Errno]string{
@@ -47,53 +49,7 @@ func decodeText(body []byte) string {
 	if len(body) >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf {
 		body = body[3:]
 	}
-	if utf8.Valid(body) {
-		return string(body)
-	}
-	out := make([]byte, 0, len(body))
-	for at := 0; at < len(body); {
-		r, size := utf8.DecodeRune(body[at:])
-		if r != utf8.RuneError || size > 1 {
-			out = append(out, body[at:at+size]...)
-			at += size
-			continue
-		}
-		out = utf8.AppendRune(out, utf8.RuneError)
-		at += maximalSubpart(body[at:])
-	}
-	return string(out)
-}
-
-func maximalSubpart(b []byte) int {
-	lead := b[0]
-	var need int
-	lower, upper := byte(0x80), byte(0xbf)
-	switch {
-	case lead >= 0xc2 && lead <= 0xdf:
-		need = 1
-	case lead == 0xe0:
-		need, lower = 2, 0xa0
-	case lead >= 0xe1 && lead <= 0xec, lead == 0xee, lead == 0xef:
-		need = 2
-	case lead == 0xed:
-		need, upper = 2, 0x9f
-	case lead == 0xf0:
-		need, lower = 3, 0x90
-	case lead >= 0xf1 && lead <= 0xf3:
-		need = 3
-	case lead == 0xf4:
-		need, upper = 3, 0x8f
-	default:
-		return 1
-	}
-	at := 1
-	for ; at <= need && at < len(b); at++ {
-		if b[at] < lower || b[at] > upper {
-			break
-		}
-		lower, upper = 0x80, 0xbf
-	}
-	return at
+	return hookkit.DecodeUTF8(body)
 }
 
 func decodeURIComponentOr(text string) string {

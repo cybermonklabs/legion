@@ -1,0 +1,26 @@
+{
+  "name": "s22-relative-envoy-config-file",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "ENVOY_CONFIG_FILE": "rel.json"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "a relative ENVOY_CONFIG_FILE is an error",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ENVOY_CONFIG_FILE is rel.json, which is not an absolute path\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

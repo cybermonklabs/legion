@@ -1,0 +1,22 @@
+{
+  "name": "other-tool",
+  "hook": "no-native-ask",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "no-native-ask"
+  ],
+  "stdin": "{\"tool_name\":\"Bash\"}",
+  "env": {
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "6.4 row 2",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

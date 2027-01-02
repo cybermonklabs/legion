@@ -1,0 +1,24 @@
+{
+  "name": "checkout-file",
+  "hook": "no-native-ask",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "no-native-ask"
+  ],
+  "stdin": "{\"tool_name\":\"AskUserQuestion\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"${DISPATCH_URL}\",\"token\":\"repo-token-0001\"}}"
+    }
+  ],
+  "note": "6.4: the checkout's .envoy/envoy.json in the input cwd",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

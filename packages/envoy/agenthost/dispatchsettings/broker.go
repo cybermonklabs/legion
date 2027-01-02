@@ -3,6 +3,7 @@ package dispatchsettings
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -165,10 +166,12 @@ type brokerTokenCredential struct {
 	env     Env
 	session string
 	read    *readTrade
+	held    *hookkit.Held
+	stderr  io.Writer
 }
 
-func brokerCredential(env Env, session string, read *readTrade) (dispatchhttp.Credential, error) {
-	return &brokerTokenCredential{env: env, session: session, read: read}, nil
+func brokerCredential(env Env, session string, read *readTrade, held *hookkit.Held, stderr io.Writer) (dispatchhttp.Credential, error) {
+	return &brokerTokenCredential{env: env, session: session, read: read, held: held, stderr: stderr}, nil
 }
 
 func (b *brokerTokenCredential) Headers(ctx context.Context, method, url, session string) (http.Header, error) {
