@@ -46,6 +46,7 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/asks",
   "POST /api/v2/issues/{key}/asks",
   "POST /api/v2/artifacts/{id}/asks",
+  "PUT /api/v2/asks/{id}/state",
   "POST /api/v1/artifacts/{id}/comments",
   "POST /api/v1/agents/{session}/artifacts",
   "PATCH /api/v1/artifacts/{id}",
@@ -70,7 +71,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "DELETE /api/v1/issues/{key}/claim": "DELETE /api/v2/issues/{key}/claim",
   "POST /api/v1/issues/{key}/asks": "POST /api/v2/asks",
   "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
-  "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
+  "POST /api/v1/asks/{id}/resolve": "PATCH /api/v2/asks/{id}",
   "POST /api/v1/asks/{id}/answer": "POST /api/v2/answers",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
@@ -132,7 +133,8 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
   );
 });
 
-test("a change of an ask's state offers both commands that make one", () => {
+test("the route that rewords or closes an ask, and the one it replaces, offer both of their commands", () => {
+  expect(writeRoute("PATCH", "/api/v2/asks/ask-1")?.commands).toEqual(["edit-ask", "resolve-ask"]);
   expect(writeRoute("PUT", "/api/v2/asks/ask-1/state")?.commands).toEqual([
     "answer",
     "resolve-ask",

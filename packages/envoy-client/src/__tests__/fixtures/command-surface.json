@@ -3442,8 +3442,8 @@
       },
       "requests": [
         {
-          "method": "PUT",
-          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
+          "method": "PATCH",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

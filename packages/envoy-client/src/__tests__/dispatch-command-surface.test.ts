@@ -433,14 +433,14 @@ function answerFor(
     );
   }
   if (segments[2] === "asks" && segments.length >= 4) {
-    if (rest === "") return response(method === "GET" ? askReadAnswer(askReadBody()) : askBody());
-    if (rest === "state") {
-      const { state } = JSON.parse(String(body)) as { state: string };
-      return response({
-        ...askBody(),
-        state: "resolved",
-        resolution: { kind: state, reason: "A newer question supersedes this one.", actor },
-      });
+    if (rest === "") {
+      if (method === "GET") return response(askReadAnswer(askReadBody()));
+      const { reason, state } = JSON.parse(String(body)) as { reason?: string; state?: string };
+      return response(
+        state === undefined
+          ? askBody()
+          : { ...askBody(), state: "resolved", resolution: { kind: state, reason, actor } }
+      );
     }
     if (rest.startsWith("followers")) {
       return method === "PUT"

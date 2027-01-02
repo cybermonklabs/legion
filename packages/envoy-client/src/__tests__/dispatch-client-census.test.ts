@@ -25,7 +25,7 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 };
 const BODY_KEYED: readonly string[] = ["closeIssue"] satisfies ClientMethod[];
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const ANSWERED_PUTS: readonly string[] = ["claimIssue", "resolveAsk"] satisfies ClientMethod[];
+const ANSWERED_PUTS: readonly string[] = ["claimIssue"] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
   "claimIssue",
@@ -36,7 +36,6 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "reportHeldMessages",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",
-  "resolveAsk",
   "retractResult",
   "unfollowAsk",
   "writePersonWait",

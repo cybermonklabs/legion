@@ -176,7 +176,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "resolveAsk",
-    route: "PUT /api/v2/asks/{id}/state",
+    route: "PATCH /api/v2/asks/{id}",
     call: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "done", actor }),
   },
   {
