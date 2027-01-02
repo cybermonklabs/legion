@@ -10,11 +10,26 @@ reason (`missing`). Each test name of a script that a Bazel test runs names a te
 SCRIPT_PACKAGES, or has a `missing` row. A row whose test a selection runs again is no error.
 """
 
+import json
+import os
 import re
+import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
+from e2e.lib import driver_junit_test
+from proof_selection_graph import (
+    OWNER_PARTS,
+    Selection,
+    expand_entrypoints,
+    go_definitions,
+    script_selections,
+)
+from proof_selection_live import TARGETS, case_outcome, run_targets
+from proof_selection_report import ProofSelectionResult
+
+ROOT = Path(__file__).absolute().parents[1]
 DISPOSITIONS = ROOT / "scripts/proof-selection.tsv"
 KINDS = ("unrun", "bazel", "missing")
 
@@ -199,6 +214,124 @@ class ProofSelectionTest(unittest.TestCase):
                 unknown.append(name)
         self.assertEqual([], unknown, f"these rows of {DISPOSITIONS.name} name no live test or case")
 
+    def test_protected_proof_graph_runs_every_retained_case(self):
+        predecessor = json.loads(text(ROOT / "scripts/proof-selection-predecessor.json"))
+        self.assertEqual("49494c15a5b11c36e64c412eea1cc69702fb71e5", predecessor["merge"])
+        self.assertEqual("5bb99f0e17f1d5ca97141a264f845504e4ecf29d", predecessor["predecessor"])
+        protected = {Selection(*row[:-1]): row[-1] for row in predecessor["selections"]}
+        self.assertEqual(set(predecessor["entrypoints"]), {selection.target for selection in protected})
+
+        rules = json.loads(text(ROOT / "scripts/proof_selection_graph.json"))
+        entrypoints = expand_entrypoints(rules)
+        sources = {script: text(ROOT / script) for script, _, _ in entrypoints.values() if script}
+        candidate = script_selections(entrypoints, sources)
+        packages = {selection.package for selection in candidate if selection.package}
+        definitions = go_definitions(ROOT, packages)
+        unknown = [f"{selection.describe()} in {selection.package} via {selection.script}"
+                   for selection in sorted(candidate)
+                   if selection.test and selection.test not in definitions[selection.package]]
+        self.assertFalse(unknown, "Bazel proof selector has no definition in its driver package")
+
+        removals = {}
+        for line in text(ROOT / "scripts/proof-selection-removals.tsv").splitlines():
+            target, script, test, case, purpose, reason, replacement = line.split("\t")
+            key = (target, script, test, case)
+            self.assertNotIn(key, removals, "duplicate proof disposition")
+            self.assertTrue(purpose and reason and replacement, f"incomplete proof disposition for {key}")
+            removals[key] = replacement
+
+        removed = {(s.target, s.script, s.test, s.case): s for s in protected.keys() - candidate}
+        missing = [s.describe() for key, s in sorted(removed.items()) if key not in removals]
+        self.assertFalse(missing, "retained proof selection missing from its exact Bazel target")
+        self.assertEqual(set(removals), set(removed), "proof dispositions must account for actual deletions")
+        for key, replacement in removals.items():
+            if replacement == "-":
+                continue
+            original = removed[key]
+            for target in replacement.split(","):
+                self.assertTrue(any(s.target == target and s.package == original.package
+                                    and s.test == original.test for s in candidate),
+                                f"restored proof selection missing: {original.test} ({target})")
+
+        owner_file = definitions.get(PACKAGES[0], {}).get("TestOwnerStepsClientLive")
+        self.assertIsNotNone(owner_file, "restored owner proof has no driver definition")
+        parts = OWNER_PARTS.search(text(ROOT / owner_file))
+        self.assertIsNotNone(parts, "owner proof driver declares no parts")
+        driver_parts = set(re.findall(r'"([^"]+)"', parts[1]))
+        self.assertEqual(driver_parts, {s.case for s in candidate if s.test == "TestOwnerStepsClientLive"},
+                         "owner proof driver parts differ from selected Bazel parts")
+
+        with TemporaryDirectory() as scratch:
+            cases = Path(scratch)
+            (cases / "cases.txt").touch()
+            report = subprocess.run(
+                ["python3", "-B", str(ROOT / "scripts/e2e/lib/driver-junit.py"),
+                 str(cases), str(cases / "test.xml"), "0"],
+                check=False, capture_output=True, timeout=5,
+            )
+            self.assertEqual(report.returncode, 1, report.stderr)
+            self.assertIn(b"expected at least one case", report.stderr)
+            self.assertFalse((cases / "test.xml").exists())
+        for name in (
+            "test_does_not_publish_an_apparently_successful_partial_report",
+            "test_keeps_the_original_failure_when_the_last_child_left_no_xml",
+        ):
+            driver_junit_test.DriverReportTest(name).debug()
+        with TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            (work / "casecap").mkdir()
+            driver = work / "driver"
+            driver.write_text("#!/bin/sh\nprintf '%s\\n' '{\"complete\":true}' >\"$LEGION_GO_CASE_RECORD\"\n")
+            driver.chmod(0o755)
+            (work / "checker").symlink_to("/bin/true")
+            wrapper = subprocess.run(
+                ["bash", str(ROOT / "bazel/go/wrapper.sh"), str(driver), "-test.run=^TestDoesNotExist$"],
+                env=dict(os.environ, LEGION_GO_CASE_RUNFILES=scratch, LEGION_CASE_CAP_CHECK="checker",
+                         LEGION_CASE_CAPS="default", LEGION_CASE_CAP_TARGET="//fixture:go_test",
+                         TEST_UNDECLARED_OUTPUTS_DIR=scratch),
+                check=False, capture_output=True, text=True, timeout=5,
+            )
+            self.assertNotEqual(0, wrapper.returncode, "an unsharded run whose selector matched no test passed")
+            self.assertIn("no tests matched filter ^TestDoesNotExist$", wrapper.stderr)
+
+
+class ProofSelectionLiveTest(unittest.TestCase):
+    maxDiff = None
+
+    def test_retained_proof_runs_report_each_case(self):
+        predecessor = json.loads(text(ROOT / "scripts/proof-selection-predecessor.json"))
+        required = {s for row in predecessor["selections"] if (s := Selection(*row[:-1])).target in TARGETS
+                    and (row[-1] is not None or s.test == "TestTaskCopiesLive")}
+        rules = json.loads(text(ROOT / "scripts/proof_selection_graph.json"))
+        entries = expand_entrypoints(rules)
+        selections = script_selections(entries, {s: text(ROOT / s) for s, _, _ in entries.values() if s})
+        required.update(s for s in selections if s.target in TARGETS and s.test == "TestOwnerStepsClientLive")
+        self.assertEqual(TARGETS, {s.target for s in required}, "live proof selection does not cover all retained targets")
+        invocation = json.loads(text(Path(os.environ["PROOF_SELECTION_RUNS"])))
+        self.assertEqual(TARGETS, invocation.keys(), "Bazel did not supply every retained test executable")
+        with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as scratch:
+            results = run_targets(ROOT, Path(scratch), invocation)
+            failures = []
+            for selection in sorted(required):
+                _, log = results[selection.target]
+                if outcome := case_outcome(selection, log):
+                    failures.append(f"{selection.describe()}: {outcome}")
+                else:
+                    print(f"{selection.describe()}: named run passed")
+            self.assertFalse(failures, "retained cases without passing run events")
+            failed_targets = {label: status for label, (status, _) in results.items() if status}
+            self.assertEqual({}, failed_targets, "Bazel test launchers returned failure")
+
+
+def load_tests(loader, tests, pattern):
+    return loader.loadTestsFromTestCase(ProofSelectionTest)
+
+
+def main():
+    unittest.main(module=__name__, testRunner=unittest.TextTestRunner(
+        verbosity=2, resultclass=ProofSelectionResult,
+    ))
+
 
 if __name__ == "__main__":
-    unittest.main()
+    main()
