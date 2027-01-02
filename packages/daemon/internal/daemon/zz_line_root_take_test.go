@@ -57,11 +57,8 @@ func (k *lineTake) rootPrepare() {
 	if err := json.Unmarshal(text, &left); err != nil {
 		k.t.Fatal(err)
 	}
-	rt := &rootTake{key: left.Root, runs: left.RootRuns, paused: strings.HasSuffix(k.stands, "paused")}
+	rt := &rootTake{key: left.Root, runs: left.RootRuns, paused: strings.HasSuffix(k.stands, "paused"), plannerOK: strings.HasPrefix(k.stands, "rootplanned")}
 	for _, run := range rt.runs {
-		if run.Kind == "step" && run.Role == "planner" && run.Run == "ended" {
-			rt.plannerOK = true
-		}
 		k.note("ROOT old run of the root %s: %s %s %s of task %s, %s %s, session %s", rt.key, run.ID, run.Kind, run.Role, run.Task, run.Run, run.Result, run.Session)
 	}
 	for _, run := range k.runs {
@@ -167,24 +164,115 @@ func (k *lineTake) rootShow(when string) {
 	}
 }
 
-// rootStarts lists each start and each text that reached an agent of one of the root's steps from the place given.
+// rootStarts lists each start and each text from the place given that reached an agent of the root in one of the
+// roles: an old claim of the role, or any claim of the root's issue launched as that role (the new release names
+// its task claims legion-<project>-<issue>-task-<hash>), or a text on one of the root's attempts.
 func (k *lineTake) rootStarts(roles []claim.Role, launchFrom, promptFrom int) []string {
-	tokens := map[string]claim.Role{}
-	for _, role := range roles {
-		tokens[string(k.r.tokenOf(k.root.key, role))] = role
+	return k.startsOfIssue(k.root.key, roles, launchFrom, promptFrom)
+}
+
+func (k *lineTake) startsOfIssue(key string, roles []claim.Role, launchFrom, promptFrom int) []string {
+	prefix := strings.TrimSuffix(string(k.r.tokenOf(key, claim.RolePlanner)), string(claim.RolePlanner))
+	ofRole := func(token string, launched claim.Role) (claim.Role, bool) {
+		for _, role := range roles {
+			if token == string(k.r.tokenOf(key, role)) || strings.HasPrefix(token, prefix) && launched == role {
+				return role, true
+			}
+		}
+		return "", false
 	}
+	roleOf := map[string]claim.Role{}
 	var said []string
-	for _, l := range k.launches[min(launchFrom, len(k.launches)):] {
-		if role, found := tokens[string(l.spec.Claim)]; found {
-			said = append(said, fmt.Sprintf("start of the root's %s: %s", role, l))
+	for i, l := range k.launches {
+		role, found := ofRole(string(l.spec.Claim), l.spec.Role)
+		if found {
+			roleOf[string(l.spec.Claim)] = role
+		}
+		if found && i >= launchFrom {
+			said = append(said, fmt.Sprintf("start of %s's %s: %s", key, role, l))
+		}
+	}
+	attempts := map[string]bool{}
+	if view, err := k.client.WorkflowSnapshot(context.Background(), key); err == nil {
+		for _, a := range view.Attempts {
+			attempts[a.ID] = slices.Contains(roles, claim.Role(a.Definition.Role))
 		}
 	}
 	for _, p := range k.prompts[min(promptFrom, len(k.prompts)):] {
-		if role, found := tokens[p.token]; found {
-			said = append(said, fmt.Sprintf("text to the root's %s in %s at +%s, attempt %q: %.120q", role, p.session, tenths(p.at), p.attempt, p.text))
+		role, found := roleOf[p.token]
+		if !found {
+			role, found = ofRole(p.token, "")
+		}
+		if found || attempts[p.attempt] {
+			said = append(said, fmt.Sprintf("text to %s's %s %s in %s at +%s, attempt %q: %.120q", key, role, p.token, p.session, tenths(p.at), p.attempt, p.text))
 		}
 	}
 	return said
+}
+
+// stoppedRuns names the root's old runs that Dispatch's step records give as stopped.
+func (rt *rootTake) stoppedRuns() []string {
+	var ids []string
+	for _, run := range rt.runs {
+		if run.Result == "stopped" {
+			ids = append(ids, run.ID)
+		}
+	}
+	return ids
+}
+
+// rootFacts prints what decides whether a task of the root or the child is held stopped (task_reconcile.go's
+// taskIssueStopped: the daemon's stopped_by, a parked status, or no parent and no label in Dispatch's snapshot),
+// each task slot's close and release, and every Dispatch row that names a release of the child or the root.
+func (k *lineTake) rootFacts(when string) {
+	ctx := context.Background()
+	for _, key := range []string{k.root.key, k.r.key} {
+		if when != "before the boot" {
+			if view, err := k.client.WorkflowSnapshot(ctx, key); err != nil {
+				k.note("ROOT FACTS %s: the snapshot of %s is unread: %v", when, key, err)
+			} else {
+				parent := "nil"
+				if view.Parent != nil {
+					parent = fmt.Sprintf("%+v", *view.Parent)
+				}
+				k.note("ROOT FACTS %s: snapshot of %s: parent %s, labeled %t, status %q, open %t, %d task slots", when, key, parent, view.Labeled, view.Status, view.Open, len(view.Tasks))
+				for _, slot := range view.Tasks {
+					closed := "-"
+					if slot.ClosedAt != nil {
+						closed = slot.ClosedAt.UTC().Format(time.RFC3339Nano)
+					}
+					k.note("ROOT FACTS %s: slot of %s: key %s attempt %s closed %s release %q cancelled %t release required %t team %q", when, key, slot.Key, slot.Attempt, closed,
+						slot.ReleaseID, slot.Cancelled, slot.ReleaseRequired, slot.TeamRun)
+				}
+			}
+			for _, line := range k.rootRows(`select jsonb_build_object('key', key, 'parent', to_jsonb(i)->'parent', 'phase', to_jsonb(i)->'phase', 'status', to_jsonb(i)->'status',
+				'stopped_by', to_jsonb(i)->'stopped_by', 'released_for_wait_at', to_jsonb(i)->'released_for_wait_at', 'tree', to_jsonb(i)->'tree',
+				'generation', to_jsonb(i)->'generation')::text from issues i where key = $1`, key) {
+				k.note("ROOT FACTS %s: the daemon's issue row %s", when, line)
+			}
+		}
+		for _, line := range k.dispatchRows(`select e.seq || ' ' || e.type || ' at ' || e.created_at || ' by ' || coalesce(e.actor->>'id', e.actor::text, '-') || ': ' || left(e.payload::text, 400)
+			from events e where e.issue_key = $1 order by e.seq desc limit 6`, key) {
+			k.note("ROOT FACTS %s: Dispatch event of %s: %s", when, key, line)
+		}
+		for _, table := range k.dispatchRows(`select distinct table_name::text from information_schema.columns where table_schema = 'public' and column_name in ('release_id', 'released_by', 'release')`) {
+			for _, line := range k.dispatchRows(`select left(to_jsonb(t)::text, 900) from "`+table+`" t where to_jsonb(t)::text like '%' || $1 || '"%' limit 6`, key) {
+				k.note("ROOT FACTS %s: Dispatch row of %s in %s: %s", when, key, table, line)
+			}
+		}
+	}
+}
+
+func (k *lineTake) dispatchRows(query string, args ...any) []string {
+	rows, err := k.conn.Query(context.Background(), query, args...)
+	if err != nil {
+		return []string{"unread: " + err.Error()}
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return []string{"unread: " + err.Error()}
+	}
+	return lines
 }
 
 func generationOf(claimText string) string {
@@ -213,7 +301,7 @@ func (k *lineTake) rootWaits() {
 		var said []string
 		carried := err == nil
 		for _, run := range rt.runs {
-			if run.Kind != "step" || run.Role != "planner" || run.Run != "ended" {
+			if run.Kind != "step" || run.Role != "planner" || run.Run != "ended" || slices.Contains(k.root.stoppedRuns(), run.ID) {
 				continue
 			}
 			at := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == run.ID })
@@ -228,6 +316,7 @@ func (k *lineTake) rootWaits() {
 		}
 		k.check("root-finished-planner-carried", carried, "%q, %v", said, err)
 	}
+	k.rootFacts("just after the import")
 	before := k.childClaim()
 	k.note("ROOT the child's claim %s at the boot: %s", k.facts.Token, before)
 	k.rootShow("just after the import")
@@ -246,6 +335,7 @@ func (k *lineTake) rootWaits() {
 	started := k.watch(rootNextWaits, func() bool { return len(rt.reported) > 0 && nextStarted() })
 	k.note("ROOT the child's %s started after its report %t at +%s; launches %s", rt.next, started, tenths(k.since()), k.launchesFrom(0))
 	k.rootShow("after the child's report and its next step")
+	k.rootFacts("after the child's report and its next step")
 	attempt, found := k.attemptOf(rt.open.ID)
 	k.check("child-report-taken-once", len(rt.reported) == 1 && len(rt.refused) == 0 && found && attempt.Report != nil,
 		"taken %q, refused first %q; Dispatch's attempt %s found %t, reported %t", rt.reported, rt.refused, rt.open.ID, found, found && attempt.Report != nil)
