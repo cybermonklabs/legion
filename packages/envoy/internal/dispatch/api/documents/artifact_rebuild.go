@@ -94,7 +94,9 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		}
 		published = append(published, event)
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+		return core.WriteAnswer{Status: http.StatusOK, Body: report, Events: core.AppendedEvents(published...)}
+	})); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

@@ -199,7 +199,11 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer store.HoldTurn(tx)()
-	if err := commitUnderBound(ctx, tx); err != nil {
+	err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusNoContent, Events: []model.Event{event}})
+	if err == nil {
+		err = commitUnderBound(ctx, tx)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

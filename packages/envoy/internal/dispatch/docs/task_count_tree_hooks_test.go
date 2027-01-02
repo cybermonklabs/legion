@@ -24,7 +24,7 @@ func TestSeededTaskRunsDescribeTheStoredTextInsteadOfTheLiveTree(t *testing.T) {
 		t.Fatalf("encode the live tree: %v", err)
 	}
 	version, err := service.SeedStoredVersionForTest(context.Background(), artifactID,
-		":::plan_task{#stored-task}\nThe recorded task.\n:::\n", update, SeedCounted)
+		":::plan_task{#stored-task}\nThe recorded task.\n:::\n", update, SeedCounted, nil)
 	if err != nil {
 		t.Fatalf("seed the divergent stored text and live tree: %v", err)
 	}

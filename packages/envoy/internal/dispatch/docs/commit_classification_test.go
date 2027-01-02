@@ -1599,7 +1599,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("encode the seeded tree: %v", err)
 			}
 			from, touchesFrom := room.marks(t)
-			if _, err := room.service.SeedStoredVersionForTest(context.Background(), room.artifactID, classifiedProse, update, SeedCounted); err != nil {
+			if _, err := room.service.SeedStoredVersionForTest(context.Background(), room.artifactID, classifiedProse, update, SeedCounted, nil); err != nil {
 				t.Fatalf("seed the version and its tree: %v", err)
 			}
 			room.stream.awaitEntries(t, from+1)

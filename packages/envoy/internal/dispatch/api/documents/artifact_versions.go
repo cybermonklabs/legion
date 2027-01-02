@@ -284,12 +284,15 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	answer := core.VisibleArtifactVersion(r.Context(), artifact.Project, version)
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+		return core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{*event}}
+	})); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
-	routing.WriteJSON(w, http.StatusCreated, core.VisibleArtifactVersion(r.Context(), artifact.Project, version))
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func loadVersionRow(ctx context.Context, q core.Queryer, artifact model.Artifact, number int) (model.Version, error) {

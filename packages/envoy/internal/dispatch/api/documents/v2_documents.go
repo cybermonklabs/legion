@@ -252,21 +252,13 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	renamed, ok := s.renameArtifactTo(w, r, actor, input)
-	if !ok {
-		return
-	}
-	heads, err := documentkit.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, []string{renamed.ID})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, row)
+	s.renameArtifactTo(w, r, actor, input, func(tx pgx.Tx, renamed model.Artifact) (any, error) {
+		heads, err := documentkit.ReadArtifactHeads(r.Context(), tx, []string{renamed.ID})
+		if err != nil {
+			return nil, err
+		}
+		return s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
+	})
 }
 
 type ApprovalRequestV2 struct {
