@@ -866,8 +866,9 @@ async function copySaved(issue: string, who: string, role: string) {
   const pod = await needPod(issue);
   const [report] = savedIn(await filesOf(pod, findSaved)).reports;
   if (!report) throw new Error("no report is saved");
-  const dispatch = (await inPod(pod, "printenv", "DISPATCH_URL")).trim().replace(/\/$/, "");
-  const url = `${dispatch}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
+  const { dispatch_url: dispatch } = await settingsFile();
+  if (typeof dispatch !== "string") throw new Error("the daemon's settings have no dispatch_url");
+  const url = new URL(`/api/v2/issues/${issue}/runs/${report.attempt}/reports`, dispatch).href;
   const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
@@ -1648,11 +1649,12 @@ function withoutSecrets(settings: unknown): unknown {
   );
 }
 
-async function settingOfDaemon(): Promise<unknown> {
+async function settingsFile(): Promise<Record<string, unknown>> {
   const script = `${findConfig}; cat "$f"`;
   const text = await kubectl("exec", daemonName(), "--", "sh", "-c", script);
-  return withoutSecrets(Bun.YAML.parse(text));
+  return Bun.YAML.parse(text) as Record<string, unknown>;
 }
+const settingOfDaemon = async () => withoutSecrets(await settingsFile());
 
 function linesIn(log: string[]): Record<string, unknown>[] {
   return log.flatMap((line) => {
