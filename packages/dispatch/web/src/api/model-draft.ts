@@ -149,6 +149,7 @@ export function useModelDraft<T>(
 ): T | undefined {
   const key = path === null ? null : `${run ?? ""}\u0000${path}`;
   const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
+  if (key === null && held !== undefined) setHeld(undefined);
   const call = useEffectEvent((last: boolean) => readAgain?.(last));
   useEffect(() => {
     if (path === null || key === null) return undefined;
