@@ -196,7 +196,6 @@ func takeTheStoreOff(t *testing.T, database *store.Store) {
 		`delete from graph_tuples where from_kind = 'block'`,
 		`delete from graph_tuples where to_kind = 'block'`,
 		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null`,
-		`update block_refs set node_kind = null, node_address = null`,
 		`delete from graph_nodes where kind = 'block'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {

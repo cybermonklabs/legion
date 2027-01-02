@@ -1,4 +1,3 @@
-["TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed"]	900
 ["TestABareKeyLeavesALaterBlockMentionInItsOwnBlock"]	900
 ["TestABlockInsideATypedBlockKeepsItsChangedVersion"]	900
 ["TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling"]	900
@@ -28,7 +27,6 @@
 ["TestALinkInAnAskOptionStartsAtThatPart"]	900
 ["TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore"]	900
 ["TestAListWrittenWithTheOtherMarkerKeepsItsChangedVersion"]	900
-["TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple"]	900
 ["TestAMovedOwedRowStaysOwedAndIsNotIndexed"]	900
 ["TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved"]	900
 ["TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt"]	900
@@ -67,9 +65,7 @@
 ["TestAnAskOptionsLinkJoinsItsIssuesClosure"]	900
 ["TestAnAskWriteReadsItsQuestionsOnce"]	900
 ["TestAnItemBlocksLinkReachesItsItem"]	900
-["TestAnOlderBuildSkipsItemBlockRows"]	900
 ["TestAnOlderBuildsAnswerLeavesTheAskOwed"]	900
-["TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted"]	900
 ["TestAnOlderBuildsSettleLeavesTheTextOwedInTheResultFormsQueue"]	900
 ["TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue"]	900
 ["TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestoresTheEdge"]	900
@@ -80,7 +76,6 @@
 ["TestAskNodeKeepsTheDocumentAnUpperCaseOrBracedAnchorNames"]	900
 ["TestAskPartsAreTheQuestionEachOptionAndTheAnswer"]	900
 ["TestBacklinkCountStatementReadsEveryArmThroughAnIndex"]	900
-["TestBacklinkCountsReadArmByArmAgreeWithTheView"]	900
 ["TestBacklinkCountsRefuseANodeKindWithNoDeclaredArms"]	900
 ["TestBlockNumberReadsAMintedID"]	900
 ["TestBlockTextsReadsEachBlockAsTheOneItemReadsDo"]	900
@@ -93,7 +88,6 @@
 ["TestDocumentsOwedWindowsListsTheDocumentsWhoseWindowsDoNotStand"]	900
 ["TestDocumentsOwedWindowsReadsThePartialIndex"]	900
 ["TestDroppingAnAskOptionKeepsItsPartRemoved"]	900
-["TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid"]	900
 ["TestEdgesKeepTheirExcerptSourcesOffTheWire"]	900
 ["TestEveryNodeKindAnswersAVisibilityPredicate"]	900
 ["TestEveryTargetAtTheGrammarsBoundIsStoredWhole"]	900
@@ -168,7 +162,6 @@
 ["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900
 ["TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTheClosureAnswersTheLensACitedDocumentMovedTo"]	900
-["TestTheClosureAnswersWhatMainsStatementDid"]	900
 ["TestTheClosureProbesDocumentBlocksThroughItsNodeIndex"]	900
 ["TestTheCommentScopeStatementAgreesWithTheWalk"]	900
 ["TestTheDrainSortsEachQueueByItsTablesID"]	900
@@ -176,7 +169,6 @@
 ["TestTheFormsQueueDrainReindexesWithThisBuildsGrammar"]	900
 ["TestTheFormsQueueListsPastACursor"]	900
 ["TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase"]	900
-["TestTheGraphTriggersMarkEachColumnAndKindTheCountReads"]	900
 ["TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow"]	900
 ["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900
 ["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900
@@ -195,11 +187,9 @@
 ["TestTheReconciliationIndexesAnAskOwedItsParts"]	900
 ["TestTheReferencesReadAnswersALinkFromADocumentReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTheReferencesReadAnswersALinkIntoAnIssueReservedForItsAuthorToThatAuthorAlone"]	900
-["TestTheReferencesReadAnswersMainsDepthOneMembers"]	900
 ["TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent"]	900
 ["TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers"]	900
 ["TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce"]	900
-["TestTheReferencesReadOutStatementHidesMentionsHeldByABlock"]	900
 ["TestTheReferencesReadReadsOnlyTheIssuesOwnLinks"]	900
 ["TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes"]	900
 ["TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock"]	900

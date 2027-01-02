@@ -89,7 +89,7 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 		{"DISPATCH_SERVED_ORIGINS", "b.example.test"},
 		{"DISPATCH_FORMER_ORIGINS", "https://old.example.test/issues"},
 	} {
-		if _, err := database.Pool.Exec(ctx, `delete from refs`); err != nil {
+		if _, err := database.Pool.Exec(ctx, `delete from text_links`); err != nil {
 			t.Fatalf("empty the index: %v", err)
 		}
 		code, output := rebuild(map[string]string{refused.setting: refused.value})
@@ -97,7 +97,7 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 			t.Errorf("rebuild-refs with %s=%q exited %d: %q; want 1, naming %s", refused.setting, refused.value, code, output, refused.setting)
 		}
 		var edges int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from refs`).Scan(&edges); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from text_links`).Scan(&edges); err != nil {
 			t.Fatal(err)
 		}
 		if edges != 0 {
@@ -109,7 +109,7 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 func citedIssues(t *testing.T, database *store.Store, kind, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_id from refs where from_kind = $1 and from_id = $2 and to_kind = 'issue' order by to_id
+		select distinct to_id from text_links where from_kind = $1 and from_id = $2::uuid and to_kind = 'issue' order by to_id
 	`, kind, id)
 	if err != nil {
 		t.Fatalf("read the references of %s %s: %v", kind, id, err)

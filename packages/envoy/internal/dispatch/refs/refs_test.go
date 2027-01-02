@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,21 +81,13 @@ func createReferenceComment(t *testing.T, tx pgx.Tx, issueKey string) string {
 	return id
 }
 
-const replacedComment = "c1000000-0000-4000-8000-000000000001"
-
 func insertReference(t *testing.T, tx pgx.Tx, fromKind, fromID, toKind, toID string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)
-	`, fromKind, fromID, toKind, toID); err != nil {
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ($1, $2::uuid, '', 'mentions', $3, $4, now())
+	`, fromKind, fromID, graphstore.StoredLinkKind(toKind), toID); err != nil {
 		t.Fatalf("insert reference %s/%s -> %s/%s: %v", fromKind, fromID, toKind, toID, err)
-	}
-}
-
-func stateTheLinks(t testing.TB, tx pgx.Tx) {
-	t.Helper()
-	if _, err := tx.Exec(context.Background(), `set constraints text_links_follow_insert, text_links_follow_update, text_links_follow_delete immediate`); err != nil {
-		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
 	}
 }
 
@@ -108,8 +101,9 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 
+	const comment = "00000000-0000-4000-8000-0000000000c1"
 	body := "see dispatch://CORE/artifact/design-notes and dispatch://OPS-2/artifact/spec and https://example.com"
-	if _, err := replaceRefs(ctx, tx, "comment", replacedComment, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("replace references: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -117,8 +111,8 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 	}
 
 	rows, err := database.Pool.Query(ctx, `
-		select to_kind, to_id from refs where from_kind = 'comment' and from_id = '`+replacedComment+`' order by to_id
-	`)
+		select to_kind, to_id from text_links where from_kind = 'comment' and from_id = $1::uuid order by to_id
+	`, comment)
 	if err != nil {
 		t.Fatalf("read replacement references: %v", err)
 	}
@@ -156,14 +150,14 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 		t.Fatalf("begin clear transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := replaceRefs(ctx, tx, "comment", replacedComment, text.Refs(text.ExtractAt("", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(text.ExtractAt("", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("clear references: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit cleared references: %v", err)
 	}
 	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from refs where from_kind = 'comment' and from_id = '`+replacedComment+`'`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from text_links where from_kind = 'comment' and from_id = $1::uuid`, comment).Scan(&count); err != nil {
 		t.Fatalf("count cleared references: %v", err)
 	}
 	if count != 0 {
@@ -210,11 +204,11 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 				t.Fatalf("write the reference at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 			}
 			var fromComment, fromBlock int
-			if err := tx.QueryRow(ctx, `select length(to_id) from refs where to_kind = 'block'`).Scan(&fromComment); err != nil || fromComment != text.MaxTargetBytes {
-				t.Fatalf("refs.to_id is %d bytes (%v), want %d", fromComment, err, text.MaxTargetBytes)
+			if err := tx.QueryRow(ctx, `select length(to_id) from text_links where from_kind = 'comment' and to_kind = 'block'`).Scan(&fromComment); err != nil || fromComment != text.MaxTargetBytes {
+				t.Fatalf("to_id of the comment's link is %d bytes (%v), want %d", fromComment, err, text.MaxTargetBytes)
 			}
-			if err := tx.QueryRow(ctx, `select length(to_id) from block_refs where block_id = $1 and to_kind = 'block'`, citingBlock).Scan(&fromBlock); err != nil || fromBlock != text.MaxTargetBytes {
-				t.Fatalf("block_refs.to_id is %d bytes (%v), want %d", fromBlock, err, text.MaxTargetBytes)
+			if err := tx.QueryRow(ctx, `select length(to_id) from text_links where from_kind = 'artifact' and block_id = $1 and to_kind = 'block'`, citingBlock).Scan(&fromBlock); err != nil || fromBlock != text.MaxTargetBytes {
+				t.Fatalf("to_id of the block's link is %d bytes (%v), want %d", fromBlock, err, text.MaxTargetBytes)
 			}
 		})
 	}
@@ -275,23 +269,28 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "ACME")
 	citer, _ := createReferenceArtifact(t, tx, "", "ACME", "citer")
+	requireStored := func(what, blockID string) {
+		t.Helper()
+		var count, shortest, longest int
+		if err := tx.QueryRow(ctx, `
+			select count(*), coalesce(min(length(to_id)), 0), coalesce(max(length(to_id)), 0) from text_links where block_id = $1
+		`, blockID).Scan(&count, &shortest, &longest); err != nil {
+			t.Fatal(err)
+		}
+		if count != len(references) || shortest != text.MaxTargetBytes || longest != text.MaxTargetBytes {
+			t.Fatalf("text_links holds %d links of %s of %d to %d bytes, want %d of %d", count, what, shortest, longest, len(references), text.MaxTargetBytes)
+		}
+	}
 	if _, err := replaceRefs(ctx, tx, "artifact", citer, text.Refs(text.ExtractAt(markdown, text.NewOrigins(server))), nil, true); err != nil {
 		t.Fatalf("write the references at the bound from a document: %v", err)
 	}
+	requireStored("the whole text", "")
 	citingBlock := random(t, text.MaxBlockIDBytes)
 	blocks := []pmdoc.BlockOffset{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("write the references at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 	}
-	for _, table := range []string{"refs", "block_refs"} {
-		var count, shortest, longest int
-		if err := tx.QueryRow(ctx, `select count(*), coalesce(min(length(to_id)), 0), coalesce(max(length(to_id)), 0) from `+table).Scan(&count, &shortest, &longest); err != nil {
-			t.Fatal(err)
-		}
-		if count != len(references) || shortest != text.MaxTargetBytes || longest != text.MaxTargetBytes {
-			t.Fatalf("%s holds %d edges of %d to %d bytes, want %d of %d", table, count, shortest, longest, len(references), text.MaxTargetBytes)
-		}
-	}
+	requireStored("the block", citingBlock)
 }
 
 func TestEveryTargetIDIsTheNodeIDTheGraphStores(t *testing.T) {
@@ -354,11 +353,15 @@ func TestEveryTargetIDIsTheNodeIDTheGraphStores(t *testing.T) {
 				t.Fatalf("write the reference: %v", err)
 			}
 			var stored []string
-			if err := tx.QueryRow(ctx, `select coalesce(array_agg(to_kind || ' ' || to_id), '{}') from refs where from_kind = 'comment' and from_id = $1`, from).Scan(&stored); err != nil {
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(to_kind || ' ' || to_id), '{}') from text_links where from_kind = 'comment' and from_id = $1::uuid`, from).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
-			if want := test.kind + " " + test.node; len(stored) != 1 || stored[0] != want {
-				t.Fatalf("refs stores %q, want only %q", stored, want)
+			want := test.kind + " " + test.node
+			if test.kind == ItemComment.BlockKind() {
+				want = "block " + test.node
+			}
+			if len(stored) != 1 || stored[0] != want {
+				t.Fatalf("text_links stores %q, want only %q", stored, want)
 			}
 		})
 	}
@@ -375,8 +378,8 @@ type provenanceRow struct {
 func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string) []provenanceRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_kind, to_id, kind, source_seq, created_at from refs
-		where from_kind = $1 and from_id = $2 order by to_kind, to_id
+		select to_kind, to_id, kind, source_seq, created_at from text_links
+		where from_kind = $1 and from_id = $2::uuid order by to_kind, to_id
 	`, fromKind, fromID)
 	if err != nil {
 		t.Fatalf("read provenance: %v", err)
@@ -446,14 +449,16 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	replaceAndStamp(t, database, "comment", replacedComment, "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", 7, nil)
-	first := readProvenance(t, database, "comment", replacedComment)
+	const comment = "00000000-0000-4000-8000-0000000000c1"
+	const firstEvent, secondEvent = 1, 2
+	replaceAndStamp(t, database, "comment", comment, "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", firstEvent, nil)
+	first := readProvenance(t, database, "comment", comment)
 	if len(first) != 2 {
 		t.Fatalf("first write stored %#v; want two deduplicated edges", first)
 	}
 	for _, row := range first {
-		if row.Kind != "mentions" || row.SourceSeq == nil || *row.SourceSeq != 7 {
-			t.Fatalf("first write provenance = %#v; want mentions stamped with event 7", row)
+		if row.Kind != "mentions" || row.SourceSeq == nil || *row.SourceSeq != firstEvent {
+			t.Fatalf("first write provenance = %#v; want mentions stamped with event %d", row, firstEvent)
 		}
 	}
 	survivor := first[0]
@@ -462,17 +467,17 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	}
 
 	at := survivor.CreatedAt.Add(time.Second)
-	replaceAndStamp(t, database, "comment", replacedComment, "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
-	second := readProvenance(t, database, "comment", replacedComment)
+	replaceAndStamp(t, database, "comment", comment, "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", secondEvent, &at)
+	second := readProvenance(t, database, "comment", comment)
 	if len(second) != 2 {
 		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
 	}
 	kept, added := second[1], second[0]
-	if kept.ToKind != "ask" || kept.ToID != "keep" || !kept.CreatedAt.Equal(survivor.CreatedAt) || kept.SourceSeq == nil || *kept.SourceSeq != 7 {
-		t.Fatalf("surviving edge = %#v; want created_at %v and source_seq 7 preserved", kept, survivor.CreatedAt)
+	if kept.ToKind != "ask" || kept.ToID != "keep" || !kept.CreatedAt.Equal(survivor.CreatedAt) || kept.SourceSeq == nil || *kept.SourceSeq != firstEvent {
+		t.Fatalf("surviving edge = %#v; want created_at %v and source_seq %d preserved", kept, survivor.CreatedAt, firstEvent)
 	}
-	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || added.SourceSeq == nil || *added.SourceSeq != 9 || !added.CreatedAt.Equal(at) {
-		t.Fatalf("new edge = %#v; want artifact OPS-2/spec stamped with event 9 and created at %v, after the survivor's %v", added, at, survivor.CreatedAt)
+	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || added.SourceSeq == nil || *added.SourceSeq != secondEvent || !added.CreatedAt.Equal(at) {
+		t.Fatalf("new edge = %#v; want artifact OPS-2/spec stamped with event %d and created at %v, after the survivor's %v", added, secondEvent, at, survivor.CreatedAt)
 	}
 }
 
@@ -480,6 +485,8 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	const comment = "00000000-0000-4000-8000-0000000000c1"
+	const firstEvent, secondEvent = 1, 2
 	write := func(body string, eventID int64) time.Time {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -491,10 +498,10 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			t.Fatalf("read the write's now(): %v", err)
 		}
-		if _, err := replaceRefs(ctx, tx, "comment", replacedComment, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
+		if _, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 			t.Fatalf("replace references: %v", err)
 		}
-		if err := Stamp(ctx, tx, "comment", replacedComment, eventID); err != nil {
+		if err := Stamp(ctx, tx, "comment", comment, eventID); err != nil {
 			t.Fatalf("stamp references: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -502,13 +509,13 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 		}
 		return now
 	}
-	firstNow := write("see dispatch://CORE-1/ask/keep", 7)
-	first := readProvenance(t, database, "comment", replacedComment)
+	firstNow := write("see dispatch://CORE-1/ask/keep", firstEvent)
+	first := readProvenance(t, database, "comment", comment)
 	if len(first) != 1 || first[0].ToKind != "ask" || first[0].ToID != "keep" || !first[0].CreatedAt.Equal(firstNow) {
 		t.Fatalf("first write stored %#v; want ask/keep created at the write's now() %v", first, firstNow)
 	}
-	secondNow := write("now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9)
-	second := readProvenance(t, database, "comment", replacedComment)
+	secondNow := write("now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", secondEvent)
+	second := readProvenance(t, database, "comment", comment)
 	if len(second) != 2 {
 		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
 	}
@@ -529,15 +536,16 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-	insertReference(t, tx, "comment", replacedComment, "future", "x#y")
-	insertReference(t, tx, "comment", replacedComment, "issue", "CORE-9")
+	const comment = "00000000-0000-4000-8000-0000000000c1"
+	insertReference(t, tx, "comment", comment, "future", "x#y")
+	insertReference(t, tx, "comment", comment, "issue", "CORE-9")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	replaceAndStamp(t, database, "comment", replacedComment, "now see dispatch://CORE-1", 3, nil)
+	replaceAndStamp(t, database, "comment", comment, "now see dispatch://CORE-1", 1, nil)
 	var targets []string
-	for _, row := range readProvenance(t, database, "comment", replacedComment) {
+	for _, row := range readProvenance(t, database, "comment", comment) {
 		targets = append(targets, row.ToKind+"/"+row.ToID)
 	}
 	if want := []string{"future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
@@ -589,7 +597,6 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 		model.AskOption{Label: "gRPC"})
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
-	stateTheLinks(t, tx)
 
 	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
@@ -617,12 +624,20 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	commentID := createReferenceComment(t, tx, "CORE-1")
 	insertReference(t, tx, "comment", commentID, "issue", "CORE-1")
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
 	insertReference(t, tx, "comment", commentID, "future", "x#y")
-	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
-	stateTheLinks(t, tx)
+	execAll(t, tx, nil, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('future', 'x#y', 'future', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+	`, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'future', 'x#y', 'changed_by_run', 'issue', key, now(), '{"kind":"user","id":"alice"}', 0, true from issues
+	`)
+	var ties int
+	if err := tx.QueryRow(ctx, `select count(*) from graph_ties where from_kind = 'future' and to_kind = 'issue'`).Scan(&ties); err != nil || ties != 2 {
+		t.Fatalf("graph_ties answers %d edges of the unknown kind (%v), want one into each issue", ties, err)
+	}
 
-	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
+	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1"})
 	if err != nil {
 		t.Errorf("read CORE-1 backlinks: %v", err)
 	} else if len(incoming) != 1 || incoming[0].Kind != "mentions" || incoming[0].Direction != "in" || incoming[0].Node.Kind != "comment" || incoming[0].Node.ID != commentID {

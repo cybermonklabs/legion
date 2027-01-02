@@ -415,6 +415,11 @@ func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string
 	return ties
 }
 
+func shapedLinksOut(t *testing.T, q BatchQueryer, kind, id string) []string {
+	t.Helper()
+	return edgeStatementLines(t, context.Background(), q, model.ServerReader, Query{Direction: "out", Kind: kind, ID: id, Kinds: []string{graphstore.TupleShaped}})
+}
+
 func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -461,20 +466,6 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				if want := []string{"a1 -> " + specTarget.Kind + " " + specTarget.ID + " on " + kind + ":" + id}; !slices.Equal(shaped, want) {
 					t.Fatalf("%s: the shaped rows are %v, want %v", when, shaped, want)
 				}
-				rows, err := database.Pool.Query(ctx, `
-					select from_kind || ':' || from_id from graph_edges
-					where kind = $1 and to_kind = $2 and to_id = $3 order by 1
-				`, graphstore.TupleShaped, specTarget.Kind, specTarget.ID)
-				if err != nil {
-					t.Fatalf("%s: read the shaped edges graph_edges answers: %v", when, err)
-				}
-				edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
-				if err != nil {
-					t.Fatalf("%s: read the shaped edges graph_edges answers: %v", when, err)
-				}
-				if want := []string{kind + ":" + id}; !slices.Equal(edges, want) {
-					t.Errorf("%s: graph_edges answers the shaped edges %v into %s, want %v", when, edges, specTarget.ID, want)
-				}
 				read, err := Edges(ctx, database.Pool, model.ServerReader, Query{Direction: "in", Kind: specTarget.Kind, ID: specTarget.ID, Kinds: []string{graphstore.TupleShaped}})
 				if err != nil {
 					t.Fatalf("%s: read the edges into %s: %v", when, specTarget.ID, err)
@@ -485,10 +476,10 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				for _, node := range [...][2]string{{graphstore.KindAsk, ask}, {BlockNodeKind, document.address("a1")}} {
 					var want []string
 					if node[0] == kind && node[1] == id {
-						want = []string{graphstore.TupleShaped + " -> " + specTarget.Kind + " " + specTarget.ID}
+						want = []string{graphstore.TupleShaped + " " + specTarget.Kind + " " + specTarget.ID}
 					}
-					if ties := currentTies(t, database.Pool, node[0], node[1], graphstore.TupleShaped); !slices.Equal(ties, want) {
-						t.Errorf("%s: %s/%s states %v, want %v, as the row naming %s:%s holds", when, node[0], node[1], ties, want, kind, id)
+					if links := shapedLinksOut(t, database.Pool, node[0], node[1]); !slices.Equal(links, want) {
+						t.Errorf("%s: the read out of %s/%s answers %v, want %v, as the row naming %s:%s holds", when, node[0], node[1], links, want, kind, id)
 					}
 				}
 			}
@@ -529,8 +520,8 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + BlockNodeKind + ":" + document.address("a1")}; !slices.Equal(got, want) {
 		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: the decision's block, although its address is no node", got, want)
 	}
-	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
-		t.Fatalf("the ask's node states %v while its block is a decision, want no shaped tie", ties)
+	if links := shapedLinksOut(t, database.Pool, graphstore.KindAsk, ask); len(links) != 0 {
+		t.Fatalf("the read out of the ask answers %v while its block is a decision, want no shaped link", links)
 	}
 
 	second := document.writeVersion(t, 2, asked.markdown, alice)
@@ -538,8 +529,8 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + graphstore.KindAsk + ":" + ask}; !slices.Equal(got, want) {
 		t.Errorf("the retype's version left the shaped rows %v, want %v: the row named with the ask's node", got, want)
 	}
-	if ties, want := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped), []string{graphstore.TupleShaped + " -> " + to}; !slices.Equal(ties, want) {
-		t.Errorf("the ask's node states %v after the retype, want %v, as its row now names it", ties, want)
+	if links, want := shapedLinksOut(t, database.Pool, graphstore.KindAsk, ask), []string{graphstore.TupleShaped + " " + to}; !slices.Equal(links, want) {
+		t.Errorf("the read out of the ask answers %v after the retype, want %v, as its row now names it", links, want)
 	}
 }
 
@@ -595,8 +586,8 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 			if got := typedRowsOf(t, database.Pool, document.artifact); !slices.Equal(got, want) {
 				t.Errorf("the typed pass of version 2 left the typed rows %v, want %v", got, want)
 			}
-			if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
-				t.Errorf("the ask's node states %v after the version that removed its block, want no shaped tie", ties)
+			if links := shapedLinksOut(t, database.Pool, graphstore.KindAsk, ask); len(links) != 0 {
+				t.Errorf("the read out of the ask answers %v after the version that removed its block, want no shaped link", links)
 			}
 			if ties := currentTies(t, database.Pool, BlockNodeKind, document.address("d1"), typedKinds...); len(ties) != 0 {
 				t.Errorf("the removed decision's node states %v, want no tie of the typed kinds", ties)
@@ -686,45 +677,57 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	document := newParentDocument(t, database, "HOLD", "notes")
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	decisions := []struct {
-		id                    string
-		row, decided, current bool
-		undecided             bool
-	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", decided: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, undecided: true}}
+		id                          string
+		row, link, current, decided bool
+		reading                     bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d6", decided: true}, {id: "d5", row: true}, {id: "g5", current: true, reading: true}}
+	shaped := "shaped=\"dispatch://" + document.issue + "/artifact/notes#b-r1\""
 	var markdown strings.Builder
-	for _, decision := range decisions[:4] {
-		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
+	for _, decision := range decisions[:5] {
+		fmt.Fprintf(&markdown, ":::decision{#%s %s}\nWe chose %s.\n:::\n\n", decision.id, shaped, decision.id)
 	}
-	markdown.WriteString("::::decision{#d5}\nWe chose d5.\n\n:::reading{#g5}\nThe agent reads it as d5.\n:::\n::::\n\n")
+	markdown.WriteString("::::decision{#d5 " + shaped + "}\nWe chose d5.\n\n:::reading{#g5}\nThe agent reads it as d5.\n:::\n::::\n\n")
 	placed := renderTypedVersion(t, markdown.String())
 	first := document.writeVersion(t, 1, placed.markdown, alice)
 	indexWhole(t, database, document, 1, placed, first)
 	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
 		for _, decision := range decisions {
-			if !decision.row {
-				if taken, err := tx.Exec(ctx, `delete from document_blocks where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id); err != nil || taken.RowsAffected() == 0 {
-					return fmt.Errorf("delete the row of %s: %d rows, %w", decision.id, taken.RowsAffected(), err)
+			for _, fact := range []struct {
+				rows, where string
+				keeps       bool
+			}{
+				{"document_blocks", "artifact_id", decision.row},
+				{"text_links", "from_kind = 'artifact' and from_id", decision.link || decision.reading},
+			} {
+				if fact.keeps {
+					continue
+				}
+				taken, err := tx.Exec(ctx, `delete from `+fact.rows+` where `+fact.where+` = $1::uuid and block_id = $2`, document.artifact, decision.id)
+				if err != nil {
+					return err
+				}
+				if taken.RowsAffected() == 0 {
+					return fmt.Errorf("%s held no row of %s", fact.rows, decision.id)
 				}
 			}
-			if !decision.decided && !decision.undecided {
-				if taken, err := tx.Exec(ctx, `
-					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-					select from_kind, from_id, kind, to_kind, to_id, $2, who, 0, false from graph_tuples where from_kind = $3 and from_id = $1 and kind = $4
-				`, document.address(decision.id), first.at, BlockNodeKind, graphstore.TupleDecidedBy); err != nil || taken.RowsAffected() == 0 {
-					return fmt.Errorf("take back who decided %s: %d facts, %w", decision.id, taken.RowsAffected(), err)
-				}
+			var retractions []graphstore.Tuple
+			if !decision.current {
+				retractions = append(retractions, parentTuple(document.address(decision.id), "artifact", document.refKey, first.at, alice, false).Tuple)
 			}
-			if decision.current {
-				continue
+			if !decision.decided && !decision.reading {
+				retractions = append(retractions, graphstore.Tuple{
+					FromKind: BlockNodeKind, FromID: document.address(decision.id), Kind: graphstore.LinkDecidedBy,
+					ToKind: graphstore.KindPerson, ToID: alice.ID, At: first.at, Who: alice,
+				})
 			}
-			retraction := parentTuple(document.address(decision.id), "artifact", document.refKey, first.at, alice, false).Tuple
-			if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction}); err != nil {
+			if err := graphstore.Write(ctx, tx, nil, retractions); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 
-	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n"
+	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n\nSeven.\n"
 	second := document.writeVersion(t, 2, paragraphs, alice)
 	retyped, err := pmdoc.Parse(paragraphs)
 	if err != nil {
@@ -766,7 +769,7 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 				}
 			}
 			want := map[string]string{document.address("g5"): test.want(ReadingSupertag)}
-			for _, id := range []string{"d1", "d3", "d4", "d5"} {
+			for _, id := range []string{"d1", "d3", "d4", "d5", "d6"} {
 				want[document.address(id)] = test.want(DecisionSupertag)
 			}
 			if !reflect.DeepEqual(got, want) {

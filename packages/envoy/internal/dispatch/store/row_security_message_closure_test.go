@@ -177,11 +177,6 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			values ($1::uuid, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
 			`where name = 'item' and data ->> 'id' = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
 	}
-	for kind, id := range map[string]string{"message": closureMessage, "message_block": blockID} {
-		children = append(children, child{"message_block_refs", kind + " block reference",
-			`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1::uuid, $2, 'message-closure/' || $2, $2, $3)`,
-			`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{closureMessage, kind, id}})
-	}
 	for index, kind := range []string{"message", "message_block"} {
 		id := closureMessage
 		if kind == "message_block" {
@@ -204,6 +199,9 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 				values ('issue', 'ALPHA-2', 'user', 'carol', 'related', $1, $2, $3)`,
 				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, widened, []any{index + 1, kind, id}},
 		)
+		children = append(children, child{"message_block_refs", kind + " block reference",
+			`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1::uuid, $2, 'message-closure/' || $2, $2, $3)`,
+			`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{closureMessage, kind, id}})
 	}
 	children = append(children,
 		child{"graph_tuples", "live source tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)

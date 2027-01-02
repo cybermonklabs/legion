@@ -400,8 +400,8 @@ func TestALinkInAnAskOptionStartsAtThatPart(t *testing.T) {
 	}
 
 	rows, err := tx.Query(context.Background(), `
-		select block_id || ' ' || from_node || ' ' || kind || ' ' || to_kind || ':' || to_id
-		from ask_block_refs where ask_id = $1::uuid order by block_id
+		select block_id || ' ' || kind || ' ' || to_kind || ':' || to_id
+		from text_links where from_kind = 'ask' and from_id = $1::uuid order by block_id
 	`, ask.ID)
 	if err != nil {
 		t.Fatalf("read the ask's part mentions: %v", err)
@@ -410,7 +410,7 @@ func TestALinkInAnAskOptionStartsAtThatPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan the ask's part mentions: %v", err)
 	}
-	want := []string{"b2 ask/" + ask.ID + "#b2 mentions artifact:CORE-1/spec"}
+	want := []string{"b2 mentions artifact:CORE-1/spec"}
 	if !slices.Equal(links, want) {
 		t.Fatalf("the ask's part mentions = %v, want %v", links, want)
 	}
@@ -584,7 +584,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 func askPartTargets(t *testing.T, q store.Queryer, askID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select to_kind, to_id from ask_block_refs where ask_id = $1::uuid order by block_id
+		select to_kind, to_id from text_links where from_kind = 'ask' and from_id = $1::uuid and block_id <> '' order by block_id
 	`, askID)
 	if err != nil {
 		t.Fatalf("read the part mentions of ask %s: %v", askID, err)

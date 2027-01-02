@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -100,8 +101,7 @@ func seedManyBlocksAndFewLinks(t *testing.T, pool *store.Pool) manyBlocksAndFewL
 		issue.ownBlocks++
 	}
 
-	type linkingDocument struct{ id, refKey string }
-	var linkingDocuments []linkingDocument
+	var linkingDocuments []string
 	for index := range 160 {
 		own := index < 60
 		owner, project := issue.key, "CORE"
@@ -123,7 +123,7 @@ func seedManyBlocksAndFewLinks(t *testing.T, pool *store.Pool) manyBlocksAndFewL
 		if own {
 			issue.ownNodes++
 		} else {
-			linkingDocuments = append(linkingDocuments, linkingDocument{id, refKey})
+			linkingDocuments = append(linkingDocuments, id)
 		}
 	}
 
@@ -167,13 +167,13 @@ func seedManyBlocksAndFewLinks(t *testing.T, pool *store.Pool) manyBlocksAndFewL
 		targets := ownBlocks[kind]
 		for range linksIntoEachTarget {
 			comment := linkingComments[issue.links]
-			add("comment_block_refs", comment, "b1", itemBlockNodeID(ItemComment, comment, "b1"), kind, targets[issue.links*7919%len(targets)], "mentions")
+			add("text_links", "comment", comment, "b1", "mentions", graphstore.StoredLinkKind(kind), targets[issue.links*7919%len(targets)], at, nil)
 			issue.links++
 		}
 	}
 	for index, document := range linkingDocuments[:linksIntoEachTarget] {
 		targets := ownBlocks[BlockNodeKind]
-		add("block_refs", document.id, "b1", document.refKey+"#b1", BlockNodeKind, targets[index*7919%len(targets)], "mentions", 1, nil)
+		add("text_links", "artifact", document, "b1", "mentions", BlockNodeKind, targets[index*7919%len(targets)], at, 1)
 		issue.links++
 	}
 

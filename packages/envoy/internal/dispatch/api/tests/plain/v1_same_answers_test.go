@@ -370,8 +370,8 @@ func seedV1LargeSample(t *testing.T, w *routedrives.DriveWorld) (string, map[str
 		    select $1, '{"kind":"user","id":"alice"}', 'Reference source ' || n
 		    from generate_series(1, $2::int) n returning id
 		)
-		insert into refs (from_kind, from_id, to_kind, to_id, source_seq)
-		select 'comment', id::text, 'issue', $1, (select max(id) from events where issue_key = $1)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq)
+		select 'comment', id, '', 'mentions', 'issue', $1, now(), (select max(id) from events where issue_key = $1)
 		from sources`, root, v1CorpusSize-2); err != nil {
 		t.Fatalf("seed the largest references node: %v", err)
 	}

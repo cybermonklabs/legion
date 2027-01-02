@@ -35,14 +35,14 @@ type accessSource struct {
 
 // The reader's access rule (sourceReadable) answers every source kind that cites an issue. Each
 // links ACME-1 through the arm that makes it - a child issue, a document's mention, a document's
-// block, an ask's and a comment's mention, their blocks, and the store's part_of out
-// of a lens and a constraint of ACME - and is read through readEdgeRows with checkRead: a source
-// of ACME is kept for every reader of ACME and withheld from the zero viewer, which reads no
-// project; a source of PRIV is withheld from bob, who does not read PRIV, and kept for alice, who
-// does, and for carol, a restricted member who sees every project; an ask on a block of a document
-// of PRIV, which the ask's row names as its owner as the code writes one, follows PRIV. A kind
-// nodeRegistry resolves with no arm of sourceReadable fails by name, and so does a kind that cites
-// an issue that the case writes no source of.
+// block, an ask's and a comment's mention, their blocks, and the store's part_of out of a lens and
+// a constraint of ACME - and is read through readEdgeRows with checkRead: a source of ACME is kept
+// for every reader of ACME and withheld from the zero viewer, which reads no project; a source of
+// PRIV is withheld from bob, who does not read PRIV, and kept for alice, who does, and for carol, a
+// restricted member who sees every project; an ask on a block of a document of PRIV, which the
+// ask's row names as its owner as the code writes one, follows PRIV. A kind nodeRegistry resolves
+// with no arm of sourceReadable fails by name, and so does a kind that cites an issue that the case
+// writes no source of.
 func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -75,7 +75,8 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		link(BlockNodeKind, blockedRefKey+"#b1", owner)
 	}
 
-	for _, item := range itemKinds {
+	citingItems := []ItemKind{ItemAsk, ItemComment}
+	for _, item := range citingItems {
 		write := func(owner accessOwner) string {
 			issue := map[accessOwner]string{ownedByACME: "ACME-2", ownedByPRIV: "PRIV-1"}[owner]
 			if item == ItemAsk {
@@ -128,7 +129,7 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		}
 	}
 	citing := []string{graphstore.KindIssue, graphstore.KindArtifact, BlockNodeKind, graphstore.KindLens, graphstore.KindConstraint}
-	for _, item := range itemKinds {
+	for _, item := range citingItems {
 		citing = append(citing, string(item), item.BlockKind())
 	}
 	for _, kind := range citing {

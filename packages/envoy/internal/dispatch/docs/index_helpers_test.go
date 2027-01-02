@@ -23,12 +23,13 @@ type storedRefRow struct {
 func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[refs.Target]storedRefRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_kind, to_id, source_seq
-		from refs
+		select to_kind, to_id, min(source_seq)
+		from text_links
 		where from_kind = 'artifact' and from_id = $1
+		group by to_kind, to_id
 	`, artifactID)
 	if err != nil {
-		t.Fatalf("read refs of %s: %v", artifactID, err)
+		t.Fatalf("read links of %s: %v", artifactID, err)
 	}
 	defer rows.Close()
 	out := map[refs.Target]storedRefRow{}
@@ -36,14 +37,39 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 		var target refs.Target
 		var row storedRefRow
 		if err := rows.Scan(&target.Kind, &target.ID, &row.SourceSeq); err != nil {
-			t.Fatalf("scan ref of %s: %v", artifactID, err)
+			t.Fatalf("scan link of %s: %v", artifactID, err)
 		}
 		out[target] = row
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs of %s: %v", artifactID, err)
+		t.Fatalf("iterate links of %s: %v", artifactID, err)
 	}
 	return out
+}
+
+// storedLinksOf is each link of the document as "<block> <kind> <to kind>:<to id>", with no block for one of the whole
+// text.
+func storedLinksOf(t *testing.T, database *store.Store, document string) string {
+	t.Helper()
+	var held string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(block_id || ' ' || kind || ' ' || to_kind || ':' || to_id, ', ' order by block_id, kind, to_kind, to_id), '')
+		from text_links where from_kind = 'artifact' and from_id = $1
+	`, document).Scan(&held); err != nil {
+		t.Fatalf("read the links of %s: %v", document, err)
+	}
+	return held
+}
+
+func blocksNamingNoNode(t *testing.T, database *store.Store, document string) int {
+	t.Helper()
+	var blocks int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from document_blocks where artifact_id = $1 and node_kind is null
+	`, document).Scan(&blocks); err != nil {
+		t.Fatalf("count the blocks of %s that name no node: %v", document, err)
+	}
+	return blocks
 }
 
 func largeListSuffix(items int) string {

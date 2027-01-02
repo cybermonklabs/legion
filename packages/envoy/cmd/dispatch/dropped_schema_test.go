@@ -165,6 +165,7 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	side.process.createProject(t, side.hidden, "A private project")
 	side.issue, _ = side.process.createIssueIn(t, side.project, "The dropped schema's issue", "# Spec\n\nThe moved posts' issue.\n")
 	side.sessions = [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	letOldLinkTablesTakeRows(t, side.database, true)
 	side.shapes = storetest.SeedMessageShapes(t, side.database, storetest.MessageShapesOn{
 		IssueKey: side.issue, Login: dispatchTestLogin, Sessions: side.sessions, Role: "r-dropped",
 	})
@@ -177,6 +178,7 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if err := copyMovedPosts(testwait.Context(t), side.database); err != nil {
 		t.Fatalf("%s: the copy's release pass: %v", side.name, err)
 	}
+	letOldLinkTablesTakeRows(t, side.database, false)
 	releaseOneExecDropped(t, side.database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	releaseOneExecDropped(t, side.database, "place the sessions",
 		`insert into session_projects (session_id, project_key) select unnest($1::text[]), $2 on conflict do nothing`, side.sessions[:], side.project)
@@ -189,6 +191,18 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if err := side.database.FillKeysInBackground(testwait.Context(t), slog.New(slog.DiscardHandler), clock.Real(),
 		func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {
 		t.Fatalf("%s: finish the key fill: %v", side.name, err)
+	}
+}
+
+func letOldLinkTablesTakeRows(t *testing.T, database *store.Store, open bool) {
+	t.Helper()
+	state := "enable always"
+	if open {
+		state = "disable"
+	}
+	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs"} {
+		releaseOneExecDropped(t, database, state+" the trigger that closes "+table,
+			"alter table "+table+" "+state+" trigger old_links_closed")
 	}
 }
 

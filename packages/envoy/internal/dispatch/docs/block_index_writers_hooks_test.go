@@ -263,13 +263,10 @@ func requireTheRebuildWritesLinksAndNoProjectedRow(t *testing.T, database *store
 	if written == "" {
 		t.Fatalf("the request wrote no link of %s, so the rebuild has nothing to be seen writing", document)
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from text_links where from_kind = 'artifact' and from_id = $1::uuid`, document); err != nil {
+	if _, err := database.Pool.Exec(ctx, `delete from text_links where from_kind = 'artifact' and from_id = $1`, document); err != nil {
 		t.Fatalf("delete the links the request wrote of %s: %v", document, err)
 	}
-	if left := documentRefs(t, database, document); left != "" {
-		t.Fatalf("the document still links to [%s] after the test deleted its links, so the rebuild has nothing to be seen writing", left)
-	}
-	projected := []string{"document_blocks", "block_refs", "comments"}
+	projected := []string{"document_blocks", "comments"}
 	before := map[string]string{}
 	for _, table := range projected {
 		before[table] = tableFingerprint(t, database, table)

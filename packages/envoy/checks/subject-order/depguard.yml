@@ -3174,7 +3174,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
       - {linters: [depguard], path: "internal/dispatch/refs/excerpt_statement_plans_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/refs/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}

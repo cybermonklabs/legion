@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
@@ -35,7 +34,7 @@ type keptWorld struct {
 }
 
 type keptIDs struct {
-	ask, other, bare, source, comment, message, private, artifact string
+	ask, other, bare, source, comment, reply, private, artifact string
 }
 
 var (
@@ -58,7 +57,7 @@ func newKeptWorld(t *testing.T) *keptWorld {
 		readers: []model.Actor{{}, keptAlice, keptBob},
 		ids: keptIDs{
 			ask: uuid.NewString(), other: uuid.NewString(), bare: uuid.NewString(), source: uuid.NewString(),
-			comment: uuid.NewString(), message: uuid.NewString(), private: uuid.NewString(), artifact: uuid.NewString(),
+			comment: uuid.NewString(), reply: uuid.NewString(), private: uuid.NewString(), artifact: uuid.NewString(),
 		},
 	}
 	w.workers = [2]*KeptCounts{{Pool: w.pools[0]}, {Pool: w.pools[1]}}
@@ -70,27 +69,29 @@ func newKeptWorld(t *testing.T) *keptWorld {
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');
 		insert into comments (id, issue_key, author, body) values
-			($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.'), ($6::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A moved post.');
+			($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.'), ($6::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A reply.');
 		insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($8::uuid, 'doc', 'Doc', 'doc', '{}', 'KEPT/doc', 'KEPT');
-		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
-			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at) values
+			($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now()),
+			($6::uuid, 'b1', 'comment/' || $6 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at) values
 			($1::uuid, 'p1', 'ask/' || $1 || '#p1', 1, 'question', 's', 'e', 1, now()),
 			($1::uuid, 'p2', 'ask/' || $1 || '#p2', 2, 'option', 's', 'e', 1, now()),
 			($4::uuid, 'b1', 'ask/' || $4 || '#b1', 1, 'question', 's', 'e', 1, now());
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
+			('comment', $5::uuid, 'b1', 'mentions', 'ask', $1, now()), ('comment', $5::uuid, '', 'mentions', 'ask', $2, now()),
+			('comment', $6::uuid, 'b1', 'mentions', 'block', 'ask/' || $1 || '#p2', now()), ('comment', $7::uuid, '', 'mentions', 'ask', $1, now()),
+			('ask', $4::uuid, 'b1', 'mentions', 'ask', $1, now()),
+			('artifact', $8::uuid, 'b1', 'mentions', 'ask', $1, now()), ('artifact', $8::uuid, 'b2', 'mentions', 'ask', $1, now());
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
 			('block', 'KEPT/doc#b2', 'paragraph', 'project', 'live', '{}', now(), '{}', 0),
 			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
-		`+keptLinks(
-		`('comment', $5, 'b1', 'mentions', 'ask', $1)`, `('comment', $5, '', 'mentions', 'ask', $2)`, `('comment', $7, '', 'mentions', 'ask', $1)`,
-		`('comment', $6, 'b1', 'mentions', 'ask_block', 'ask/' || $1 || '#p2')`, `('ask', $4, 'b1', 'mentions', 'ask', $1)`,
-		`('artifact', $8, 'b1', 'mentions', 'ask', $1)`, `('artifact', $8, 'b2', 'mentions', 'ask', $1)`),
-		id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
+	`, id.ask, id.other, id.bare, id.source, id.comment, id.reply, id.private, id.artifact)
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")
-	if live := w.live(w.pools[0], model.Actor{}, []string{id.ask}); live[id.ask] < 5 {
-		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want the 5 links that no author keeps to itself: %v", live[id.ask], live)
+	if live := w.live(w.pools[0], model.Actor{}, []string{id.ask}); live[id.ask] != 5 {
+		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want the 5 that no author keeps private: %v", live[id.ask], live)
 	}
 	w.asWorker(`update backlink_counts set count = count + 100 where target_id = $1`, id.ask)
 	if kept, live := w.kept(w.pools[1], model.Actor{}, []string{id.ask}, keptChecks{}), w.live(w.pools[1], model.Actor{}, []string{id.ask}); kept[id.ask] != live[id.ask]+100 {
@@ -107,19 +108,6 @@ func keptSQL(text string, args ...string) string {
 	return text
 }
 
-func keptLinks(rows ...string) string {
-	return `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, ` + graphstore.StoredLinkKindSQL("link.to_kind") + `, link.to_id, now(),
-			case link.from_kind when 'artifact' then 1 end
-		from (values ` + strings.Join(rows, ", ") + `) link (from_kind, from_id, block_id, kind, to_kind, to_id)`
-}
-
-func keptCiter(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }
-
-func keptCitation(citer, toKind, toID string) string {
-	return keptSQL(keptLinks(`('comment', $1, '', 'mentions', $2, $3)`), keptCiter(citer), toKind, toID)
-}
-
 func (w *keptWorld) replica(text string, args ...string) {
 	w.t.Helper()
 	w.inTx(true, text, args...)
@@ -128,6 +116,14 @@ func (w *keptWorld) replica(text string, args ...string) {
 func (w *keptWorld) write(text string, args ...string) {
 	w.t.Helper()
 	w.inTx(false, text, args...)
+}
+
+const keptCitation = `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+	values ('comment', md5($2)::uuid, '', 'mentions', 'ask', $1, now())`
+
+func (w *keptWorld) cite(by string) {
+	w.t.Helper()
+	w.write(keptCitation, w.ids.ask, by)
 }
 
 func (w *keptWorld) inTx(replica bool, text string, args ...string) {

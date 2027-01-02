@@ -41,7 +41,7 @@ func requireBlocksWithLinks(t *testing.T, tx pgx.Tx, id, when string, want ...st
 // No list of links asks whether the block that a link starts at still stands, so the transaction that takes a block
 // out of a text has to take its links out of text_links too.
 //
-// Control: without queueDroppedTextLinks, or without the triggers on the old tables, the removed block keeps its link.
+// Control: without queueDroppedTextLinks the removed block keeps its link.
 func TestTheTransactionThatRemovesABlockRemovesItsLinks(t *testing.T) {
 	t.Parallel()
 	t.Run("a document", func(t *testing.T) {
@@ -101,25 +101,5 @@ func TestTheTransactionThatRemovesABlockRemovesItsLinks(t *testing.T) {
 		writeAskOptions(t, tx, &ask, first)
 		indexAskPartsAt(t, tx, ask, 2)
 		requireBlocksWithLinks(t, tx, ask.ID, "after the edit that removed the second option", "b2 CORE-1")
-	})
-
-	t.Run("a save of the build before", func(t *testing.T) {
-		t.Parallel()
-		w := newLinkWorld(t)
-		for _, cited := range []linkedText{w.texts[0], w.texts[2], w.texts[4]} {
-			source, err := textLinkSourceOf(cited.Kind)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w.linkBlocks(t, cited, "CUT", 1, 2)
-			tx := w.begin(t)
-			requireBlocksWithLinks(t, tx, cited.ID, "after the "+cited.Kind+" got its links", "b1 CUT-1", "b2 CUT-2")
-			w.exec(t, tx, `delete from `+source.links+` where `+source.item+` = $1 and block_id = 'b2'`, cited.ID)
-			if cited.Kind == graphstore.KindArtifact {
-				w.exec(t, tx, `update graph_nodes set state = 'gone' where kind = 'block' and id = $1`, w.refKeys[cited.ID]+"#b2")
-			}
-			w.commit(t, tx)
-			requireBlocksWithLinks(t, w.begin(t), cited.ID, "after the commit that removed b2 from the "+cited.Kind, "b1 CUT-1")
-		}
 	})
 }

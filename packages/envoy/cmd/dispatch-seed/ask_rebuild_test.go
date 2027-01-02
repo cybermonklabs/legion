@@ -21,7 +21,7 @@ func TestSeedBlockAskEdgesMatchRebuild(t *testing.T) {
 	}
 	read := func() []string {
 		t.Helper()
-		rows, err := db.Pool.Query(ctx, `select r.from_id || ' ' || r.to_kind || ' ' || r.to_id from refs r join asks a on a.id::text = r.from_id where r.from_kind = 'ask' and a.block_id is not null order by 1`)
+		rows, err := db.Pool.Query(ctx, `select r.from_id || ' ' || r.to_kind || ' ' || r.to_id from text_links r join asks a on a.id = r.from_id where r.from_kind = 'ask' and a.block_id is not null order by 1`)
 		if err != nil {
 			t.Fatal(err)
 		}

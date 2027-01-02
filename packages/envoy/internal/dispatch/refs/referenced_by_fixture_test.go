@@ -46,11 +46,8 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	for block := range 25 {
 		seed.oldBlockLink(wide, wideRefKey, "w"+strconv.Itoa(block), "A wide block.", "ACME-1", seed.at(120-4*block))
 	}
-	gone, goneRefKey := seed.document("", "gone-md", seed.at(5))
-	execFixture(t, seed.tx, "cite from a block no version holds", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
-		values ($1::uuid, 'b1', $2, 'issue', 'ACME-1', 'mentions', 1, $3)`, gone, goneRefKey+"#b1", seed.at(115))
-	seed.mention("future", "x#y", "ACME-1", seed.at(114))
+	gone, _ := seed.document("", "gone-md", seed.at(5))
+	seed.link("artifact", gone, "b1", "ACME-1", seed.at(115))
 
 	parted := seed.ask("ACME-2", seed.at(6))
 	seed.itemBlockLink(ItemAsk, parted, "b1", 0, "ACME-1", seed.at(110))
@@ -79,13 +76,11 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		at := seed.at(20 + 8*number)
 		comment := seed.comment("ACME-2", nil, at)
 		seed.itemBlockLink(ItemComment, comment, "b1", 0, "ACME-1", at)
-		seed.mention("comment", comment, "ACME-1", at)
 	}
 	for number := range referencedByFootnoteDocuments {
 		at := seed.at(14 + 4*number)
 		document, _ := seed.document("", "note-"+strconv.Itoa(number+1)+"-md", at)
 		seed.indexedBlockLinks(document, 1, at, "Cites dispatch://ACME-1 with a note[^1].\n", "[^1]: The note.\n")
-		seed.mention("artifact", document, "ACME-1", at)
 	}
 	mentioning, _ := seed.document("", "mentioning-md", seed.at(50))
 	seed.mention("artifact", mentioning, "ACME-1", seed.at(50))
@@ -138,8 +133,9 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 
 	var footnoted int
 	if err := seed.tx.QueryRow(seed.ctx, `
-		select count(*) from document_blocks d join block_refs r on r.from_node = d.node_id
-		where r.to_kind = 'issue' and r.to_id = 'ACME-1' and strpos(d.excerpt, '[^') > 0`).Scan(&footnoted); err != nil {
+		select count(*) from document_blocks d
+		join text_links l on l.from_kind = 'artifact' and l.from_id = d.artifact_id and l.block_id = d.block_id
+		where l.to_kind = 'issue' and l.to_id = 'ACME-1' and strpos(d.excerpt, '[^') > 0`).Scan(&footnoted); err != nil {
 		t.Fatalf("count the footnoted blocks: %v", err)
 	}
 	if footnoted != referencedByFootnoteDocuments {
@@ -260,14 +256,14 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	execFixture(t, seed.tx, "delete a comment", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, gone, goneAt)
 	execFixture(t, seed.tx, "take the deleted comment's block and its link out of it", `
-		with unlinked as (delete from comment_block_refs where comment_id = $1::uuid)
+		with unlinked as (delete from text_links where from_kind = 'comment' and from_id = $1::uuid)
 		update comment_blocks set position = null, removed_at = $2 where comment_id = $1::uuid`, gone, goneAt)
 	withdrawn := seed.comment("ACME-2", nil, seed.at(6))
 	withdrawnAt := next()
 	seed.mention("comment", withdrawn, "ACME-1", withdrawnAt)
 	execFixture(t, seed.tx, "delete a comment whose mention stands", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, withdrawn, withdrawnAt)
-	unsent := seed.message("ACME-2", seed.at(7))
+	unsent := seed.comment("ACME-2", nil, seed.at(7))
 	unsentAt := next()
 	seed.itemBlockLink(ItemComment, unsent, "b1", 0, "ACME-1", unsentAt)
 	execFixture(t, seed.tx, "delete a message whose block's link stands", `
@@ -367,17 +363,19 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
 		values ($1::uuid, $2, $3, 'paragraph', 'sha', $4, 1, $5, $5)
 		on conflict do nothing`, document, blockID, refKey+"#"+blockID, excerpt, at)
-	execFixture(s.t, s.tx, "cite "+issue+" from block "+blockID+" of "+refKey, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
-		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
+	s.link("artifact", document, blockID, issue, at)
 }
 
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
-	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `
-		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ($1, $2, 'issue', $3, 'mentions', $4)
-		on conflict do nothing`,
-		fromKind, fromID, issue, at)
+	s.link(fromKind, fromID, "", issue, at)
+}
+
+func (s *referencedBySeed) link(fromKind, fromID, blockID, issue string, at time.Time) {
+	s.t.Helper()
+	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID+"#"+blockID, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ($1, $2::uuid, $3, 'mentions', 'issue', $4, $5)`, fromKind, fromID, blockID, issue, at)
 }
 
 func (s *referencedBySeed) comment(issue string, artifact *string, at time.Time) string {
@@ -403,11 +401,8 @@ func (s *referencedBySeed) ask(issue string, at time.Time) string {
 
 func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, position int, issue string, at time.Time) string {
 	s.t.Helper()
-	tables, _ := kind.tables()
 	node := s.itemBlock(kind, item, blockID, &position, at)
-	execFixture(s.t, s.tx, "cite "+issue+" from "+node, `
-		insert into `+oldLinkTable(kind)+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at)
-		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', $5)`, item, blockID, node, issue, at)
+	s.link(string(kind), item, blockID, issue, at)
 	return node
 }
 
@@ -506,30 +501,15 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 			select a.id, 'b' || b, a.ref_key || '#b' || b, 'paragraph', 'sha', 'A block.', 1, now(), 'block', a.ref_key || '#b' || b
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`, []any{firstPageBlocks}},
 		{"write the block links", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at, node_kind, node_address)
-			select a.id, 'b' || b, a.ref_key || '#b' || b, 'issue', 'ACME-1', 'mentions', 1,
-			       $3::timestamptz + make_interval(mins => 100000 - ((b - 1) * $2::int + split_part(a.slug, '-', 2)::int)),
-			       'block', a.ref_key || '#b' || b
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
+			select 'artifact', a.id, 'b' || b, 'mentions', 'issue', 'ACME-1', 1,
+			       $3::timestamptz + make_interval(mins => 100000 - ((b - 1) * $2::int + split_part(a.slug, '-', 2)::int))
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`,
 			[]any{firstPageBlocks, firstPageDocuments, referencedByEpoch}},
-		{"write each document's own links, one of ten into the issue", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select 'artifact', a.id::text, 'issue', 'ACME-' || n, $1::timestamptz
-			from artifacts a cross join generate_series(1, 10) n where a.project_key = 'ACME'`, []any{referencedByEpoch}},
-		{"state the block links as tuples", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, r.created_at, '{"kind":"user","id":"alice"}', 0
-			from block_refs r order by r.created_at`, nil},
-		{"state the removed links", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', 'ACME/doc-' || ((k - 1) % $2::int + 1) || '-md#r' || k, 'mentions', 'issue', 'ACME-1',
-			       $3::timestamptz + make_interval(secs => k), '{"kind":"user","id":"alice"}', 0, true
-			from generate_series(1, $1::int) k`, []any{firstPageRemoved, firstPageDocuments, referencedByEpoch}},
-		{"retract the removed links", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', 'ACME/doc-' || ((k - 1) % $2::int + 1) || '-md#r' || k, 'mentions', 'issue', 'ACME-1',
-			       $3::timestamptz + make_interval(days => 1, secs => k), '{"kind":"user","id":"alice"}', 0, false
-			from generate_series(1, $1::int) k`, []any{firstPageRemoved, firstPageDocuments, referencedByEpoch}},
+		{"write each document's own links to nine other issues", `
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'artifact', a.id, '', 'mentions', 'issue', 'ACME-' || n, $1::timestamptz
+			from artifacts a cross join generate_series(2, 10) n where a.project_key = 'ACME'`, []any{referencedByEpoch}},
 	} {
 		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
@@ -538,17 +518,14 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, refs, block_refs, graph_tuples"); err != nil {
+	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, text_links, graph_tuples"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
-	var links, tuples int
-	if err := pool.QueryRow(ctx, `
-		select (select count(*) from block_refs where to_kind = 'issue' and to_id = 'ACME-1'),
-		       (select count(*) from graph_tuples where to_kind = 'issue' and to_id = 'ACME-1')`).Scan(&links, &tuples); err != nil {
+	var links int
+	if err := pool.QueryRow(ctx, `select count(*) from text_links where to_kind = 'issue' and to_id = 'ACME-1'`).Scan(&links); err != nil {
 		t.Fatalf("count the seed: %v", err)
 	}
-	if links != firstPageDocuments*firstPageBlocks || tuples != links+2*firstPageRemoved {
-		t.Fatalf("the seed holds %d block links and %d tuples into ACME-1; it wrote %d and %d",
-			links, tuples, firstPageDocuments*firstPageBlocks, firstPageDocuments*firstPageBlocks+2*firstPageRemoved)
+	if links != firstPageDocuments*firstPageBlocks {
+		t.Fatalf("the seed holds %d links into ACME-1; it wrote %d", links, firstPageDocuments*firstPageBlocks)
 	}
 }

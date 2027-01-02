@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,7 +131,7 @@ func textAtTheTie(t *testing.T, database *store.Store, document apitest.Decision
 		}
 	}
 	if held == 0 {
-		t.Fatalf("no version of %s was written by an event at or before the tuple's %d", document.RefKey, tuple.SourceEvent)
+		t.Fatalf("no version of %s was written by an event at or before the tie's %d", document.RefKey, tuple.SourceEvent)
 	}
 	var text *string
 	err = database.Pool.QueryRow(ctx, `
@@ -139,21 +140,12 @@ func textAtTheTie(t *testing.T, database *store.Store, document apitest.Decision
 		order by version desc limit 1
 	`, document.Id, block, held).Scan(&text)
 	if errors.Is(err, pgx.ErrNoRows) || text == nil {
-		t.Fatalf("the store holds no text of %s at version %d, the version the tuple %d was written at", document.Address(block), held, tuple.SourceEvent)
+		t.Fatalf("the store holds no text of %s at version %d, the version the tie %d was written at", document.Address(block), held, tuple.SourceEvent)
 	}
 	if err != nil {
 		t.Fatalf("read the text of %s at version %d: %v", document.Address(block), held, err)
 	}
 	return *text
-}
-
-func shapedHistory(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
-	t.Helper()
-	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, graphstore.TupleShaped)
-	if err != nil {
-		t.Fatalf("read the shaped history of %s: %v", address, err)
-	}
-	return history
 }
 
 func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
@@ -219,16 +211,16 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 		t.Fatalf("the tie's own time %s is not later than the text-change time %s of the requirement it shaped", shapedTime(tie), changedBefore)
 	}
 	untouched := testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Five.", "with": "Five, reworded."}})
-	if held := apitest.RequireShapedFrom(t, database, "after a version that left the first requirement alone", spec.Address("r1"), ask, d1); held[d1].Seq != tie.Seq || held[ask].Seq != first[ask].Seq {
-		t.Fatalf("after a version that left the first requirement alone the store states %s into it, want the tuples %s it held before",
+	if held := apitest.RequireShapedFrom(t, database, "after a version that left the first requirement alone", spec.Address("r1"), ask, d1); shapedTime(held[d1]) != shapedTime(tie) || shapedTime(held[ask]) != shapedTime(first[ask]) {
+		t.Fatalf("after a version that left the first requirement alone the store holds %s into it, want the links %s it held before",
 			apitest.TuplesText([]graphstore.Tuple{held[ask], held[d1]}), apitest.TuplesText([]graphstore.Tuple{first[ask], tie}))
 	}
 	if changed := textChangedAt(t, database, spec, "r1"); changed != changedBefore {
 		t.Fatalf("version %d left the first requirement's text alone and moved its text-change time from %s to %s", untouched.Number, changedBefore, changed)
 	}
 	rewritten := testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "One.", "with": "One, rewritten."}})
-	if held := apitest.RequireShapedFrom(t, database, "after a version that rewrote the first requirement", spec.Address("r1"), ask, d1); held[d1].Seq != tie.Seq || held[ask].Seq != first[ask].Seq {
-		t.Fatalf("after a version that rewrote the first requirement the store states %s into it, want the tuples %s it held before",
+	if held := apitest.RequireShapedFrom(t, database, "after a version that rewrote the first requirement", spec.Address("r1"), ask, d1); shapedTime(held[d1]) != shapedTime(tie) || shapedTime(held[ask]) != shapedTime(first[ask]) {
+		t.Fatalf("after a version that rewrote the first requirement the store holds %s into it, want the links %s it held before",
 			apitest.TuplesText([]graphstore.Tuple{held[ask], held[d1]}), apitest.TuplesText([]graphstore.Tuple{first[ask], tie}))
 	}
 	changedAfter := textChangedAt(t, database, spec, "r1")
@@ -256,8 +248,8 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 		t.Fatalf("the version that deleted the fourth requirement left the first one's text alone and moved its text-change time from %s to %s",
 			changedAfter, changed)
 	}
-	if held := apitest.RequireShapedFrom(t, database, "after the fourth requirement went", spec.Address("r4"), ask)[ask]; held.Seq != fourth.Seq {
-		t.Fatalf("after the fourth requirement went the store states %s into it, want the ask's tie %s still asserted", apitest.TuplesText([]graphstore.Tuple{held}), apitest.TuplesText([]graphstore.Tuple{fourth}))
+	if held := apitest.RequireShapedFrom(t, database, "after the fourth requirement went", spec.Address("r4"), ask)[ask]; shapedTime(held) != shapedTime(fourth) {
+		t.Fatalf("after the fourth requirement went the store holds %s into it, want the ask's tie %s as it was", apitest.TuplesText([]graphstore.Tuple{held}), apitest.TuplesText([]graphstore.Tuple{fourth}))
 	}
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, spec.Address("r4"))
 	if err != nil || !held || node.State != graphstore.StateGone {
@@ -270,7 +262,7 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	for _, requirement := range []string{"r1", "r2", "r3"} {
 		requireShapedFromIncluding(t, database, "before the move", spec.Address(requirement), d1)
 	}
-	shapedBefore := shapedHistory(t, database, choices.Address("d1"))
+	shapedBefore := apitest.StoredBlockLinks(t, database, choices.Id, "d1", graphstore.TupleShaped)
 	agentUpload("the move of the agent's decision", "::::callout{#c1 kind=\"note\"}\n"+
 		decision("d1", pointer("r1")+" "+pointer("r2")+" "+pointer("r3"), d1Text)+"::::\n\n"+decision("d2", pointer("r1"), "gRPC for the streaming service."))
 	parents := apitest.CurrentTies(t, database, choices.Address("d1"), graphstore.TuplePartOf)
@@ -280,8 +272,8 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	for _, requirement := range []string{"r1", "r2", "r3"} {
 		requireShapedFromIncluding(t, database, "after the move", spec.Address(requirement), d1)
 	}
-	if moved := shapedHistory(t, database, choices.Address("d1")); len(moved) != len(shapedBefore) {
-		t.Fatalf("the move wrote shaped tuples: d1's shaped history is %s, and was %s before it", apitest.TuplesText(moved), apitest.TuplesText(shapedBefore))
+	if moved := apitest.StoredBlockLinks(t, database, choices.Id, "d1", graphstore.TupleShaped); len(moved) != 3 || !slices.Equal(moved, shapedBefore) {
+		t.Fatalf("the move wrote shaped links: d1 holds %+v, and held %+v before it", moved, shapedBefore)
 	}
 	partOfBefore, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, choices.Address("d1"), graphstore.TuplePartOf)
 	if err != nil {
@@ -290,7 +282,7 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	agentUpload("the retarget of the agent's decision", "::::callout{#c1 kind=\"note\"}\n"+
 		decision("d1", pointer("r1")+" "+pointer("r5")+" "+pointer("r3"), d1Text)+"::::\n\n"+decision("d2", pointer("r1"), "gRPC for the streaming service."))
 	if into := apitest.ShapedInto(t, database, spec.Address("r2")); len(into) != 0 {
-		t.Fatalf("after the retarget the store states %s into the second requirement, want d1's tie to it retracted", apitest.TuplesText(into))
+		t.Fatalf("after the retarget the store holds %s into the second requirement, want d1's tie to it gone", apitest.TuplesText(into))
 	}
 	apitest.RequireShapedFrom(t, database, "the fifth requirement after the retarget", spec.Address("r5"), d1)
 	partOfAfter, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, choices.Address("d1"), graphstore.TuplePartOf)
@@ -314,6 +306,6 @@ func requireShapedFromIncluding(t *testing.T, database *store.Store, what, addre
 		}
 	}
 	if count != 1 {
-		t.Fatalf("%s: the store states the shaped tuples %s into %s, want one from %s", what, apitest.TuplesText(held), address, near)
+		t.Fatalf("%s: the store holds the shaped links %s into %s, want one from %s", what, apitest.TuplesText(held), address, near)
 	}
 }

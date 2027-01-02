@@ -515,7 +515,8 @@ func TestAnAskWhoseOptionOrAnswerNamesAChangedQuestionIsReadAgain(t *testing.T) 
 			reconcileBlockIndex(t, rig.service, "")
 			linked := func() (to []string) {
 				if err := rig.database.Pool.QueryRow(ctx, `
-					select coalesce(array_agg(to_id), '{}') from ask_block_refs where ask_id = $1::uuid and to_kind = 'ask'`, ask).Scan(&to); err != nil {
+					select coalesce(array_agg(to_id), '{}') from text_links
+					where from_kind = 'ask' and from_id = $1 and block_id <> '' and to_kind = 'ask'`, ask).Scan(&to); err != nil {
 					t.Fatalf("read the links of the ask's parts: %v", err)
 				}
 				return to

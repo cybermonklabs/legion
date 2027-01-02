@@ -44,7 +44,7 @@ func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
 		Name: issueOwnerLock.name, Step: lockstep.StepOwner, Taken: true,
 		Statement: lockstep.OwnerLockStatement,
 		Unlocked: []string{
-			"asks", "ask_blocks", "ask_block_state", "ask_block_texts", "ask_block_refs",
+			"asks", "ask_blocks", "ask_block_state", "ask_block_texts", "text_links",
 			"embedding_window_states", "embeddings", "events", "event_recipients",
 		},
 	}, issueOwnerLock.owner)

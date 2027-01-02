@@ -157,12 +157,12 @@ func requireGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kin
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from graph_edges where from_kind = $1 and from_id = $2 and kind = $3 and to_id = $4
+		select count(*) from graph_ties where from_kind = $1 and from_id = $2 and kind = $3 and to_id = $4
 	`, fromKind, fromID, kind, toID).Scan(&count); err != nil {
 		t.Fatalf("count the %s edges of %s %s: %v", kind, fromKind, fromID, err)
 	}
 	if count != 1 {
-		t.Fatalf("graph_edges answers %d %s edge(s) of %s %s, want exactly one from the old arm", count, kind, fromKind, fromID)
+		t.Fatalf("graph_ties answers %d %s edge(s) of %s %s, want exactly one from the old arm", count, kind, fromKind, fromID)
 	}
 }
 

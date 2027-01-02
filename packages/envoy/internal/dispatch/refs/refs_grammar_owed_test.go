@@ -153,7 +153,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 	}
 	var edges int
 	if err := database.Pool.QueryRow(ctx,
-		`select count(*) from refs where from_kind = 'comment' and from_id = $1`, comment).Scan(&edges); err != nil {
+		`select count(*) from text_links where from_kind = 'comment' and from_id = $1::uuid`, comment).Scan(&edges); err != nil {
 		t.Fatalf("count the comment's edges: %v", err)
 	}
 	if edges != 0 {
@@ -171,7 +171,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 		t.Fatalf("the queue holds %v after the re-index, want it empty", owed)
 	}
 	if err := database.Pool.QueryRow(ctx,
-		`select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-1'`,
+		`select count(*) from text_links where from_kind = 'comment' and from_id = $1::uuid and to_kind = 'issue' and to_id = 'CORE-1'`,
 		comment).Scan(&edges); err != nil {
 		t.Fatalf("count the comment's edges: %v", err)
 	}

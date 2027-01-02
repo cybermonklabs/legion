@@ -33,10 +33,6 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 	}
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
-	var refKey string
-	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {
-		t.Fatalf("read the document's ref_key: %v", err)
-	}
 
 	report, err := graphcensus.Backfill(ctx, database, io.Discard)
 	if err != nil {
@@ -46,31 +42,15 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 		t.Fatalf("the backfill wrote %#v for the blocks, want the one document marked and the cutover complete", blocks)
 	}
 
-	inner := holderOf(t, service, document, "dispatch://CORE-2")
-	middle := holderOf(t, service, document, "Middle of "+slug)
-	dropped := blockLinkRow{blockID: inner}
-	if err := database.Pool.QueryRow(ctx, `
-		select kind, to_kind, to_id from block_refs where artifact_id = $1 and block_id = $2
-	`, document, inner).Scan(&dropped.kind, &dropped.toKind, &dropped.toID); err != nil {
-		t.Fatalf("read the inner paragraph's link: %v", err)
-	}
-	added := blockLinkRow{blockID: middle, kind: dropped.kind, toKind: dropped.toKind, toID: dropped.toID}
-	innerAddress := refKey + "#" + inner
-
-	indexAsThePreviousRelease(t, database, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
-		if !cutInnermostHolding(tree, "callout", "Inner of "+slug) {
-			t.Fatalf("no callout of %s holds %q, so the edit drops no block", slug, "Inner of "+slug)
-		}
-		replaceText(tree, "Middle of "+slug+".", "Middle of "+slug+", after dispatch://CORE-2.")
-		return tree
-	}, []blockLinkRow{dropped}, []blockLinkRow{added})
-	if after := holderOf(t, service, document, "dispatch://CORE-2"); after != middle {
-		t.Fatalf("the edit moved the mention to block %s, want the middle paragraph %s: the room minted new ids and this test proves nothing", after, middle)
-	}
-	if rows := blockRowsOf(t, database, document, inner); rows != 0 {
+	replaced := replaceBlockAsThePreviousRelease(t, database, service, document, slug)
+	droppedAddress := blockAddressOf(t, database, document, replaced.dropped)
+	if rows := blockRowsOf(t, database, document, replaced.dropped); rows != 0 {
 		t.Fatalf("the inner paragraph keeps %d row(s) after the previous release's version, want its row dropped: the edit dropped nothing and this test proves nothing", rows)
 	}
-	if state := nodeState(t, database, innerAddress); state != graphstore.StateLive {
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 1 {
+		t.Fatalf("the previous release left %d block row(s) naming no node, want the one it added: this test proves nothing", unnamed)
+	}
+	if state := nodeState(t, database, droppedAddress); state != graphstore.StateLive {
 		t.Fatalf("the inner paragraph's node is %q after the previous release dropped it, want it left live, as that release leaves it", state)
 	}
 	var marked int
@@ -81,9 +61,8 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 
 	drainBlockIndex(t, service, "after the previous release's version")
 
-	requireTheLinkStands(t, database, document, added, true)
-	requireDroppedBlockGone(t, database, innerAddress)
-	requireTheLinkStands(t, database, document, dropped, false)
+	requireVersionInTheStore(t, database, document, replaced.added)
+	requireDroppedBlockGone(t, database, droppedAddress)
 	census := takeStoreCensus(t, database)
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
@@ -91,7 +70,7 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 		}
 	}
 	if census.Refused() {
-		t.Fatalf("the census refused with %d difference(s) after this build drained the backfill's mark over a link the previous release added and a block it dropped, want zero",
+		t.Fatalf("the census refused with %d difference(s) after this build drained the backfill's mark over a block the previous release added and one it dropped, want zero",
 			census.Differences())
 	}
 }

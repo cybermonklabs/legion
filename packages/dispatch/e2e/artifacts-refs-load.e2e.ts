@@ -33,12 +33,12 @@ test("Artifacts reads reference counts before opening either disclosure", async 
         string_agg('dispatch://' || ${source} || '/comment/' || picked.id, ' ')
       from (select id from incoming order by id limit ${OUTGOING}) picked returning id
     ), backlinks as (
-      insert into refs (from_kind, from_id, to_kind, to_id)
-      select 'comment', id::text, 'issue', ${target} from incoming
+      insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+      select 'comment', id, '', 'mentions', 'issue', ${target}, now() from incoming
       on conflict do nothing
     )
-    insert into refs (from_kind, from_id, to_kind, to_id)
-    select 'comment', outgoing.id::text, 'comment', picked.id::text
+    insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+    select 'comment', outgoing.id, '', 'mentions', 'comment', picked.id::text, now()
     from outgoing cross join (select id from incoming order by id limit ${OUTGOING}) picked
     on conflict do nothing
   `);

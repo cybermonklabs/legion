@@ -158,10 +158,10 @@ func blockPairsOf(t *testing.T, database *store.Store, artifactID string) []bloc
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select block_id, to_kind, to_id, created_version, created_at, source_seq
-		from block_refs where artifact_id = $1 order by block_id, to_kind, to_id
+		from text_links where from_kind = 'artifact' and from_id = $1 and block_id <> '' order by block_id, to_kind, to_id
 	`, artifactID)
 	if err != nil {
-		t.Fatalf("read block_refs: %v", err)
+		t.Fatalf("read the links of the blocks of %s: %v", artifactID, err)
 	}
 	pairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (blockPair, error) {
 		var pair blockPair
@@ -169,7 +169,7 @@ func blockPairsOf(t *testing.T, database *store.Store, artifactID string) []bloc
 		return pair, err
 	})
 	if err != nil {
-		t.Fatalf("scan block_refs: %v", err)
+		t.Fatalf("scan the links of the blocks of %s: %v", artifactID, err)
 	}
 	return pairs
 }
@@ -183,11 +183,11 @@ type refRow struct {
 func refsFrom(t *testing.T, database *store.Store, fromKind, fromID string) []refRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_kind, to_id, created_at, source_seq from refs
-		where from_kind = $1 and from_id = $2 order by to_kind, to_id
+		select to_kind, to_id, min(created_at), min(source_seq) from text_links
+		where from_kind = $1 and from_id = $2 group by to_kind, to_id order by to_kind, to_id
 	`, fromKind, fromID)
 	if err != nil {
-		t.Fatalf("read refs: %v", err)
+		t.Fatalf("read the links of %s %s: %v", fromKind, fromID, err)
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (refRow, error) {
 		var ref refRow
@@ -195,7 +195,7 @@ func refsFrom(t *testing.T, database *store.Store, fromKind, fromID string) []re
 		return ref, err
 	})
 	if err != nil {
-		t.Fatalf("scan refs: %v", err)
+		t.Fatalf("scan the links of %s %s: %v", fromKind, fromID, err)
 	}
 	return found
 }
@@ -213,7 +213,8 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 		t.Fatalf("date the version before its reference: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2, 7)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq)
+		values ('artifact', $1, '', 'mentions', 'issue', 'CORE-2', $2, 7)
 	`, spec, written); err != nil {
 		t.Fatalf("write the document's reference: %v", err)
 	}
@@ -257,11 +258,11 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	want := []blockPair{{BlockID: holder, ToKind: "issue", ToID: "CORE-2", CreatedVersion: 1, CreatedAt: written, SourceSeq: &seq}}
 	if pairs := blockPairsOf(t, database, spec); len(pairs) != 1 || pairs[0].BlockID != holder || pairs[0].ToID != "CORE-2" ||
 		!pairs[0].CreatedAt.Equal(written) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != seq {
-		t.Fatalf("block_refs = %#v, want %#v", pairs, want)
+		t.Fatalf("the links of the blocks = %#v, want %#v", pairs, want)
 	}
 }
 
-func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *testing.T) {
+func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsLinkAtItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
@@ -276,13 +277,8 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	position := appendIssueEvent(t, database)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2, $3)
-	`, spec, written, position); err != nil {
-		t.Fatalf("write the document's reference: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at, source_seq)
-		select $1::uuid, $2, a.ref_key || '#' || $2, 'issue', 'CORE-2', 'mentions', 1, $3, $4 from artifacts a where a.id = $1::uuid
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq)
+		values ('artifact', $1, $2, 'mentions', 'issue', 'CORE-2', $3, 1, $4)
 	`, spec, held, written, position); err != nil {
 		t.Fatalf("write the first paragraph's mention: %v", err)
 	}
@@ -299,14 +295,14 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 		t.Fatalf("read version 1 of %s: %v", spec, err)
 	}
 	if versionAt.Equal(written) {
-		t.Fatalf("version 1 of %s is dated %s, as the document's reference is: this test proves nothing", spec, versionAt)
+		t.Fatalf("version 1 of %s is dated %s, as the first paragraph's mention is: this test proves nothing", spec, versionAt)
 	}
 	heldRow := func() string {
 		t.Helper()
 		var row string
 		if err := database.Pool.QueryRow(ctx, `
-			select to_jsonb(r)::text from block_refs r
-			where r.artifact_id = $1 and r.block_id = $2 and r.kind = 'mentions' and r.to_kind = 'issue' and r.to_id = 'CORE-2'
+			select to_jsonb(l)::text from text_links l
+			where l.from_kind = 'artifact' and l.from_id = $1 and l.block_id = $2 and l.kind = 'mentions' and l.to_kind = 'issue' and l.to_id = 'CORE-2'
 		`, spec, held).Scan(&row); err != nil {
 			t.Fatalf("read the first paragraph's mention: %v", err)
 		}
@@ -326,19 +322,14 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 		t.Fatalf("scan the publications of %s: %v", spec, err)
 	}
 	var created *time.Time
-	var seq, legacy *int64
+	var seq *int64
 	if err := database.Pool.QueryRow(ctx, `
-		select b.created_at, b.source_seq, newest.legacy_source_seq
+		select l.created_at, l.source_seq
 		from (select $1::uuid as artifact_id, $2::text as block_id) wanted
-		left join block_refs b on b.artifact_id = wanted.artifact_id and b.block_id = wanted.block_id
-		                      and b.kind = 'mentions' and b.to_kind = 'issue' and b.to_id = 'CORE-2'
-		left join lateral (
-			select t.legacy_source_seq from graph_tuples t
-			where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind and t.to_kind = b.to_kind and t.to_id = b.to_id
-			order by t.seq desc limit 1
-		) newest on true
-	`, spec, linked).Scan(&created, &seq, &legacy); err != nil {
-		t.Fatalf("read block %s's mention and its tuple: %v", linked, err)
+		left join text_links l on l.from_kind = 'artifact' and l.from_id = wanted.artifact_id and l.block_id = wanted.block_id
+		                      and l.kind = 'mentions' and l.to_kind = 'issue' and l.to_id = 'CORE-2'
+	`, spec, linked).Scan(&created, &seq); err != nil {
+		t.Fatalf("read block %s's mention: %v", linked, err)
 	}
 	positionText := func(position *int64) string {
 		if position == nil {
@@ -361,10 +352,6 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	if seq == nil || *seq != published[0] {
 		t.Fatalf("the late pass wrote block %s's mention with source_seq %s, want the pass's references.published %d",
 			linked, positionText(seq), published[0])
-	}
-	if legacy == nil || *legacy != published[0] {
-		t.Fatalf("the tuple of block %s's mention has legacy_source_seq %s, want the pass's references.published %d",
-			linked, positionText(legacy), published[0])
 	}
 	if after := heldRow(); after != before {
 		t.Fatalf("the late pass changed the first paragraph's mention from %s to %s, want it unchanged", before, after)
@@ -416,7 +403,7 @@ func TestBlockIndexIndexesAClosedDocumentWhoseLiveTextEqualsItsVersion(t *testin
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
 	if pairs := blockPairsOf(t, database, spec); len(pairs) != 1 || pairs[0].BlockID != holder {
-		t.Fatalf("block_refs = %#v, want the mention from block %s", pairs, holder)
+		t.Fatalf("the links of the blocks = %#v, want the mention from block %s", pairs, holder)
 	}
 }
 
@@ -687,7 +674,8 @@ func writeAsAnOlderBuild(t *testing.T, database *store.Store, service *Service, 
 	}
 	eventID := appendDocumentEvent(t, ctx, tx, "artifact.version", versionEventPayload(t, artifactID, "spec.md", version.Number))
 	if _, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq)
+		values ('artifact', $1, '', 'mentions', 'issue', 'CORE-2', now(), $2)
 		on conflict do nothing
 	`, artifactID, eventID); err != nil {
 		t.Fatalf("index the version's references: %v", err)
@@ -732,7 +720,7 @@ func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	pairs := blockPairsOf(t, database, spec)
 	if len(pairs) != 1 || pairs[0].BlockID != holder || pairs[0].ToID != "CORE-2" || pairs[0].CreatedVersion != version.Number ||
 		!pairs[0].CreatedAt.Equal(version.CreatedAt) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != eventID {
-		t.Fatalf("block_refs = %#v, want the mention from %s created by version %d at %s, event %d", pairs, holder, version.Number, version.CreatedAt, eventID)
+		t.Fatalf("the links of the blocks = %#v, want the mention from %s created by version %d at %s, event %d", pairs, holder, version.Number, version.CreatedAt, eventID)
 	}
 	var changed int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -776,8 +764,8 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	commentAt := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	messageAt := time.Date(2026, 3, 5, 6, 7, 8, 0, time.UTC)
-	var comment, message string
+	pinnedAt := time.Date(2026, 3, 5, 6, 7, 8, 0, time.UTC)
+	var comment, pinned string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (issue_key, author, body, created_at)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'See https://dispatch.example/issues/CORE-1/spec#b-ship%5Fit please.', $1)
@@ -786,41 +774,42 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 		t.Fatalf("write the comment: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body, created_at)
+		insert into comments (issue_key, author, body, created_at)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship%5Fit@v1 first.', $1)
 		returning id::text
-	`, messageAt).Scan(&message); err != nil {
-		t.Fatalf("write the message: %v", err)
+	`, pinnedAt).Scan(&pinned); err != nil {
+		t.Fatalf("write the comment that cites the block at a version: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('comment', $1, 'artifact', 'CORE-1/spec', $2, 3)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq)
+		values ('comment', $1, '', 'mentions', 'artifact', 'CORE-1/spec', $2, 3)
 	`, comment, commentAt); err != nil {
 		t.Fatalf("index the comment with the old grammar: %v", err)
 	}
 
 	tick := reconcileBlockIndex(t, service, "")
 	if tick.Items != 2 || tick.OwedItems != 0 {
-		t.Fatalf("tick = %#v, want both items indexed and none owed", tick)
+		t.Fatalf("tick = %#v, want both comments indexed and none owed", tick)
 	}
 	for _, item := range []struct {
-		kind, id string
+		name, id string
 		at       time.Time
-	}{{"comment", comment, commentAt}, {"comment", message, messageAt}} {
-		got := refsFrom(t, database, item.kind, item.id)
+	}{{"comment", comment, commentAt}, {"comment that cites the block at a version", pinned, pinnedAt}} {
+		got := refsFrom(t, database, "comment", item.id)
 		if len(got) != 1 || got[0].ToKind != "block" || got[0].ToID != "CORE-1/spec#ship_it" || !got[0].CreatedAt.Equal(item.at) || got[0].SourceSeq != nil {
-			t.Fatalf("refs from the %s = %#v, want one edge to block CORE-1/spec#ship_it created at %s by no event", item.kind, got, item.at)
+			t.Fatalf("links of the %s = %#v, want one to block CORE-1/spec#ship_it created at %s by no event", item.name, got, item.at)
 		}
 	}
-	commentRefs, messageRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "comment", message)
+	commentRefs, pinnedRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "comment", pinned)
 
 	if again := reconcileBlockIndex(t, service, ""); again.Items != 0 || again.OwedItems != 0 {
 		t.Fatalf("second tick = %#v, want nothing owed", again)
 	}
 	if got := refsFrom(t, database, "comment", comment); !reflect.DeepEqual(got, commentRefs) {
-		t.Fatalf("the second tick changed the comment's refs: %#v -> %#v", commentRefs, got)
+		t.Fatalf("the second tick changed the comment's links: %#v -> %#v", commentRefs, got)
 	}
-	if got := refsFrom(t, database, "comment", message); !reflect.DeepEqual(got, messageRefs) {
-		t.Fatalf("the second tick changed the refs of the message's comment: %#v -> %#v", messageRefs, got)
+	if got := refsFrom(t, database, "comment", pinned); !reflect.DeepEqual(got, pinnedRefs) {
+		t.Fatalf("the second tick changed the links of the comment that cites the block at a version: %#v -> %#v", pinnedRefs, got)
 	}
 }
 
@@ -881,7 +870,7 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 		t.Fatalf("second tick = %#v, want the comment indexed and nothing owed", next)
 	}
 	if got := refsFrom(t, database, "comment", comment); len(got) != 1 || got[0].ToKind != "block" || got[0].ToID != "CORE-1/spec#other" {
-		t.Fatalf("refs from the comment = %#v, want the edited text's one edge to block CORE-1/spec#other", got)
+		t.Fatalf("links of the comment = %#v, want the edited text's one link to block CORE-1/spec#other", got)
 	}
 	var stillOwed bool
 	err = database.Pool.QueryRow(ctx, `select true from block_grammar_owed where id = $1::uuid`, comment).Scan(&stillOwed)
@@ -926,13 +915,14 @@ func itemBlocksOf(t *testing.T, database *store.Store, kind, id string) map[stri
 	return blocks
 }
 
-func itemBlockRefsOf(t *testing.T, database *store.Store, kind, id string) map[string]time.Time {
+func commentBlockLinksOf(t *testing.T, database *store.Store, comment string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id || ' ' || to_kind || ' ' || to_id, created_at from `+kind+`_block_refs where `+kind+`_id = $1::uuid
-	`, id)
+		select block_id || ' ' || to_kind || ' ' || to_id, created_at from text_links
+		where from_kind = 'comment' and from_id = $1 and block_id <> ''
+	`, comment)
 	if err != nil {
-		t.Fatalf("read the block links of %s %s: %v", kind, id, err)
+		t.Fatalf("read the block links of comment %s: %v", comment, err)
 	}
 	defer rows.Close()
 	links := map[string]time.Time{}
@@ -940,12 +930,12 @@ func itemBlockRefsOf(t *testing.T, database *store.Store, kind, id string) map[s
 		var link string
 		var at time.Time
 		if err := rows.Scan(&link, &at); err != nil {
-			t.Fatalf("scan a block link of %s %s: %v", kind, id, err)
+			t.Fatalf("scan a block link of comment %s: %v", comment, err)
 		}
 		links[link] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the block links of %s %s: %v", kind, id, err)
+		t.Fatalf("read the block links of comment %s: %v", comment, err)
 	}
 	return links
 }
@@ -1004,18 +994,18 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	}
 	checkItemBlock(t, "comment", blocks, "b1", 0, 1, commentAt, commentAt)
 	checkItemBlock(t, "comment", blocks, "b2", 1, 1, commentAt, commentAt)
-	if links := itemBlockRefsOf(t, database, "comment", comment); len(links) != 1 || !links["b2 issue CORE-2"].Equal(commentAt) {
+	if links := commentBlockLinksOf(t, database, comment); len(links) != 1 || !links["b2 issue CORE-2"].Equal(commentAt) {
 		t.Fatalf("comment block links = %#v, want b2's link to CORE-2 at %s", links, commentAt)
 	}
 	if got := refsFrom(t, database, "comment", comment); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(commentAt) || got[0].SourceSeq != nil {
-		t.Fatalf("refs from the comment = %#v, want one edge to CORE-2 at %s by no event", got, commentAt)
+		t.Fatalf("links of the comment = %#v, want one to CORE-2 at %s by no event", got, commentAt)
 	}
 	blocks = itemBlocksOf(t, database, "comment", message)
 	if len(blocks) != 1 {
 		t.Fatalf("blocks of the issue message's comment = %#v, want one", blocks)
 	}
 	checkItemBlock(t, "the issue message's comment", blocks, "b1", 0, 1, messageAt, messageAt)
-	if links := itemBlockRefsOf(t, database, "comment", message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
+	if links := commentBlockLinksOf(t, database, message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
 		t.Fatalf("block links of the issue message's comment = %#v, want b1's link to CORE-2 at %s", links, messageAt)
 	}
 	if got := refsFrom(t, database, "comment", message); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(messageAt) {
@@ -1027,7 +1017,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	}
 	checkItemBlock(t, "the direct message's comment", blocks, "b1", 0, 1, directAt, directAt)
 	checkItemBlock(t, "the direct message's comment", blocks, "b2", 1, 1, directAt, directAt)
-	if links := itemBlockRefsOf(t, database, "comment", direct); len(links) != 1 || !links["b2 issue CORE-2"].Equal(directAt) {
+	if links := commentBlockLinksOf(t, database, direct); len(links) != 1 || !links["b2 issue CORE-2"].Equal(directAt) {
 		t.Fatalf("block links of the direct message's comment = %#v, want b2's link to CORE-2 at %s", links, directAt)
 	}
 	if got := refsFrom(t, database, "comment", direct); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(directAt) {
@@ -1073,11 +1063,11 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	if revision != 2 || next != 5 || owedAt != nil {
 		t.Fatalf("edited comment's state = revision %d, next block %d, owed at %v; want revision 2, next block 5, not owed", revision, next, owedAt)
 	}
-	if links := itemBlockRefsOf(t, database, "comment", edited); len(links) != 1 || !links["b2 issue CORE-2"].Equal(editedAt) {
+	if links := commentBlockLinksOf(t, database, edited); len(links) != 1 || !links["b2 issue CORE-2"].Equal(editedAt) {
 		t.Fatalf("edited comment block links = %#v, want b2's link to CORE-2 at %s", links, editedAt)
 	}
 	if got := refsFrom(t, database, "comment", edited); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(editedAt) {
-		t.Fatalf("refs from the edited comment = %#v, want one edge to CORE-2 at %s", got, editedAt)
+		t.Fatalf("links of the edited comment = %#v, want one to CORE-2 at %s", got, editedAt)
 	}
 
 	if again := reconcileBlockIndex(t, service, ""); again.ItemBlocks != 0 || again.OwedItemBlocks != 0 {

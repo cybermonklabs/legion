@@ -1300,26 +1300,27 @@ func (h *lockHolds) statementService(t *testing.T) (*Service, *statementLog) {
 type statementClass string
 
 const (
-	planRead    statementClass = "read of the plan"
-	splitWrite  statementClass = "write a batch can split"
-	movedWrite  statementClass = "update of the moved blocks"
-	lastWrite   statementClass = "write only the last batch makes"
-	excerptTake statementClass = "excerpts of the references"
-	eventRead   statementClass = "read of the version's event"
-	commitTake  statementClass = "commit"
+	planRead   statementClass = "read of the plan"
+	splitWrite statementClass = "write a batch can split"
+	movedWrite statementClass = "update of the moved blocks"
+	lastWrite  statementClass = "write only the last batch makes"
+	eventRead  statementClass = "read of the version's event"
+	commitTake statementClass = "commit"
 )
 
 var writtenTable = regexp.MustCompile(`(for |do )?(?:insert into|update|delete from) (?:only )?(?:public\.)?([a-z_]+)`)
 
-var splitTables = []string{"document_block_texts", "document_block_text_store", "block_refs", "graph_nodes", "graph_tuples"}
+var splitTables = []string{"document_block_texts", "document_block_text_store", "text_links", "graph_nodes", "graph_tuples"}
+
+const settledWholeText = `r.block_id = '' and r.kind = 'mentions'`
 
 func classOf(sql string) statementClass {
 	sql = strings.ToLower(sql)
 	if sql == "commit" {
 		return commitTake
 	}
-	if strings.Contains(sql, "with e(kind, id, block_id, text)") {
-		return excerptTake
+	if strings.Contains(sql, settledWholeText) {
+		return lastWrite
 	}
 	for _, written := range writtenTable.FindAllStringSubmatch(sql, -1) {
 		switch table := written[2]; {
@@ -1387,7 +1388,7 @@ func (h *lockHolds) probe(t *testing.T, service *Service, log *statementLog, mad
 	h.keepIndex(t, document, "after")
 	result.writes = h.changedRows(t)
 	result.reads, result.split = sums[planRead], sums[splitWrite]
-	result.last = sums[movedWrite] + sums[lastWrite] + sums[excerptTake] + sums[commitTake]
+	result.last = sums[movedWrite] + sums[lastWrite] + sums[commitTake]
 	parsing := h.parsedAgain(t, document)
 	outside := result.hold - result.inDatabase
 	say("PROBE %s: the hold %s: in the database %s, outside it %s, of which one parse of the version, timed apart, %s; %d rows of blocks and links came or went",
@@ -1403,7 +1404,7 @@ func (h *lockHolds) probe(t *testing.T, service *Service, log *statementLog, mad
 
 func (h *lockHolds) changedRows(t *testing.T) int {
 	t.Helper()
-	const blocks, links = `select block_id from kept_%s_document_blocks`, `select block_id, kind, to_kind, to_id from kept_%s_block_refs`
+	const blocks, links = `select block_id from kept_%s_document_blocks`, `select block_id, kind, to_kind, to_id from kept_%s_text_links`
 	var changed int
 	for _, rows := range []string{blocks, links} {
 		before, after := fmt.Sprintf(rows, "before"), fmt.Sprintf(rows, "after")
@@ -1441,7 +1442,6 @@ func (h *lockHolds) probeOwnTargets(t *testing.T, run int) {
 	service, log := h.statementService(t)
 	for index, variant := range []struct{ what, change string }{
 		{"every block replaced, each citing its own issue", ""},
-		{"the same with no row in refs, so that every link waits", `delete from refs where from_kind = 'artifact' and from_id = $1::uuid::text`},
 		{"the same with an index that the release before wrote", `update document_block_versions set store_version = null where artifact_id = $1::uuid`},
 	} {
 		document := h.citingReplaced(t, service, fmt.Sprintf("probe-citing-%d-%d", index, run))

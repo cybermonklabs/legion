@@ -327,6 +327,7 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 	if want := []pointerRow{{BlockID: "c1", Kind: "serves", ToKind: "block", ToID: "CORE-1/target#k1", CreatedVersion: 2}}; !reflect.DeepEqual(stored, want) {
 		t.Fatalf("text_links of checks.md = %#v, want %#v", stored, want)
 	}
+	requirePointerTargets(t, database, "the pointer stored", "CORE-1/checks#c1", "serves", []string{"requirement"})
 	requireLinksTo(t, database, "pointing at a callout", "CORE-1/target#k1")
 
 	editIndexedDocument(t, service, target, model.EditOp{Op: "retype", Block: "k1", Type: "requirement"})

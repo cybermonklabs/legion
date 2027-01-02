@@ -165,11 +165,8 @@ func movedCensusStore(t *testing.T) *store.Store {
 	}
 	drainMovedCensusBlockIndex(t, service)
 	storetest.CopyMovedPosts(t, db)
-	if err := releasePasses[textLinksReleasePass].Run(ctx, releasePassEnv{Database: db}); err != nil {
-		t.Fatalf("end the copy of the links: %v", err)
-	}
 	if err := storetest.LinksCompared(ctx, db); err != nil {
-		t.Fatalf("compare the links with their older tables: %v", err)
+		t.Fatalf("end and compare the copy of the links: %v", err)
 	}
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store whose messages are copied: %v", err)

@@ -87,34 +87,3 @@ func TestThePassageBesideADocumentsLinkIsThatOfItsFirstBlockWithTheLink(t *testi
 		t.Errorf("SetDocumentMentionExcerpts of no document's mention: %v after %d statements; want no statement", err, len(recorder.statements))
 	}
 }
-
-func TestANewVersionOwesTheReleaseBeforeThePassagesOfADocumentItHoldsLinksOf(t *testing.T) {
-	t.Parallel()
-	tx := prefixFixture(t)
-	ctx := context.Background()
-	owed := func(document string) (version int) {
-		t.Helper()
-		if err := tx.QueryRow(ctx, `select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1`, document).Scan(&version); err != nil {
-			t.Fatalf("read what %s owes: %v", document, err)
-		}
-		return version
-	}
-	linked, _ := createReferenceArtifact(t, tx, "", "CORE", "linked-md")
-	plain, _ := createReferenceArtifact(t, tx, "", "CORE", "plain-md")
-	if _, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
-		values ('artifact', $1, 'issue', 'CORE-1', 'b1', 'The old words cite CORE-1.', 1)`, linked); err != nil {
-		t.Fatalf("store a passage as the release before does: %v", err)
-	}
-	for _, document := range []string{linked, plain} {
-		if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The new words cite CORE-1.', '[]')`, document); err != nil {
-			t.Fatalf("write version 2 of %s: %v", document, err)
-		}
-	}
-	if got := owed(linked); got != 2 {
-		t.Errorf("version 2 of the document with a link owes the passages of version %d, want 2: the release before shows the old words", got)
-	}
-	if got := owed(plain); got != 0 {
-		t.Errorf("version 2 of the document without a link owes the passages of version %d, want none", got)
-	}
-}

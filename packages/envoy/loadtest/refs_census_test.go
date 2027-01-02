@@ -121,7 +121,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	root := comment("one reply reaches this comment", nil)
 	publicReply := comment("one public reply with two graph rows", &root)
 	var graphRows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_edges where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' and to_id = $2`, publicReply, root).Scan(&graphRows); err != nil || graphRows != 2 {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_ties where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' and to_id = $2`, publicReply, root).Scan(&graphRows); err != nil || graphRows != 2 {
 		t.Fatalf("graph replies_to and answers rows: got %d, err %v; want 2", graphRows, err)
 	}
 	privateTarget := comment("another root with a private source", nil)

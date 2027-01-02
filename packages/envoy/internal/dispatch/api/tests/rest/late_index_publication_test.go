@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,8 +27,8 @@ import (
 func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	t.Parallel()
 	for arm, kinds := range map[string][]string{
-		"forms-drain":       {"new mention", "unrecorded version", "published tuple", "document to blocks", "second block", "unpublished tuple"},
-		"block-index-drain": {"new mention", "unpublished tuple"},
+		"forms-drain":       {"new mention", "unrecorded version", "published link", "document to blocks", "second block", "unpublished link"},
+		"block-index-drain": {"new mention", "unpublished link"},
 	} {
 		t.Run(arm, func(t *testing.T) {
 			t.Parallel()
@@ -83,60 +82,20 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if got := apitest.BlockIndexVersion(t, database, document.ID); got != nil {
 						t.Fatalf("deployed 2,000-block bound indexed version %d", *got)
 					}
-					var oldSeq *int64
-					var oldTupleCount int
-					mentionTuples := func() int {
-						var total int
-						if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where from_id in (select node_address from block_refs where artifact_id = $1) and kind = 'mentions'`, document.ID).Scan(&total); err != nil {
-							t.Fatal(err)
-						}
-						return total
+					target := refs.Target{Kind: "issue", ID: targetKey}
+					if kind == "unpublished link" {
+						apitest.LegionExec(t, database, `update text_links set source_seq = null, source_event = null where from_kind = 'artifact' and from_id = $1`, document.ID)
 					}
-					if kind == "published tuple" || kind == "unpublished tuple" {
-						if err := database.Pool.QueryRow(ctx, `select source_seq from block_refs where artifact_id = $1 and to_id = $2`, document.ID, targetKey).Scan(&oldSeq); err != nil {
-							t.Fatal(err)
-						}
-						apitest.LegionExec(t, database, `update block_refs set source_seq = null where artifact_id = $1`, document.ID)
-						if kind == "unpublished tuple" {
-							apitest.LegionExec(t, database, `update refs set source_seq = null where from_kind = 'artifact' and from_id = $1`, document.ID)
-							var tuple graphstore.Tuple
-							var field string
-							if err := database.Pool.QueryRow(ctx, `select node_kind, node_address, kind, to_kind, to_id, created_at from block_refs where artifact_id = $1 and to_id = $2`, document.ID, targetKey).Scan(&tuple.FromKind, &tuple.FromID, &field, &tuple.ToKind, &tuple.ToID, &tuple.At); err != nil {
-								t.Fatal(err)
-							}
-							tuple.Kind = graphseedtest.Link(field)
-							tuple.Who, tuple.Asserted = model.Actor{Kind: "system", ID: "block-index"}, true
-							tx, err := database.Pool.Begin(ctx)
-							if err != nil {
-								t.Fatal(err)
-							}
-							defer tx.Rollback(ctx)
-							if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{tuple}); err != nil {
-								t.Fatal(err)
-							}
-							if err := tx.Commit(ctx); err != nil {
-								t.Fatal(err)
-							}
-							cause = graphstore.NoEvent
-						}
-						oldTupleCount = mentionTuples()
-					}
-					beforeRows := apitest.ReadArtifactRefRows(t, database, document.ID)
+					before := apitest.StoredLinksTo(t, database, document.ID, target)
 					if first {
-						if len(beforeRows) != 0 {
-							t.Fatalf("a target created after v already has document references: %+v", beforeRows)
+						if len(before) != 0 {
+							t.Fatalf("a target created after v already has document references: %+v", before)
 						}
 						if read := apitest.GraphEdges(t, handler, url.Values{"to": {"dispatch://" + targetKey}, "kind": {"mentions"}}); len(read.Edges) != 0 {
 							t.Fatalf("the mention was listed before the late pass: %+v", read.Edges)
 						}
-					}
-					var beforeCreated *time.Time
-					if len(beforeRows) != 0 {
-						var at time.Time
-						if err := database.Pool.QueryRow(ctx, `select created_at from refs where from_kind = 'artifact' and from_id = $1 and to_id = $2`, document.ID, targetKey).Scan(&at); err != nil {
-							t.Fatal(err)
-						}
-						beforeCreated = &at
+					} else if len(before) != 1 || (before[0].BlockID == "") != (kind == "document to blocks") || (before[0].SourceSeq == 0) != (kind == "unpublished link") {
+						t.Fatalf("before the late pass the document holds the links %+v to %s, want the one that the case %q starts from", before, targetKey, kind)
 					}
 					marker := apitest.UploadDocument(t, handler, owner, fmt.Sprintf("cursor-%d.md", number), "Read "+holder.Key+".\n").Artifact
 					read := apitest.WholeSinceRead(t, "reader acquires its cursor", handler, func(bounded http.Handler) model.GraphReferences {
@@ -164,7 +123,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						}
 					}
 					want := 1
-					if kind == "published tuple" || kind == "document to blocks" {
+					if kind == "published link" || kind == "document to blocks" {
 						want = 0
 					}
 					after := publicationWholeRead(t, handler, "v1", targetKey, cursor, want)
@@ -181,8 +140,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					var issue, artifact, project *string
 					var notify bool
 					var actor model.Actor
-					var eventTransaction string
-					if err := database.Pool.QueryRow(ctx, `select id, payload, issue_key, artifact_id::text, project_key, notify, actor, xmin::text from events where type = 'references.published' and payload->>'artifact_id' = $1 order by id desc limit 1`, document.ID).Scan(&publicationID, &payload, &issue, &artifact, &project, &notify, &actor, &eventTransaction); err != nil {
+					if err := database.Pool.QueryRow(ctx, `select id, payload, issue_key, artifact_id::text, project_key, notify, actor from events where type = 'references.published' and payload->>'artifact_id' = $1 order by id desc limit 1`, document.ID).Scan(&publicationID, &payload, &issue, &artifact, &project, &notify, &actor); err != nil {
 						t.Fatalf("read late pass publication: %v", err)
 					}
 					if issue != nil || artifact != nil || project != nil || notify || actor.Kind != "system" || actor.ID != "block-index" || publicationID <= cursor || payload.ArtifactID != document.ID || payload.Version != version {
@@ -205,88 +163,58 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					} else if payload.VersionEventID == nil || *payload.VersionEventID != versionEvent {
 						t.Fatalf("payload version event = %v, want %d", payload.VersionEventID, versionEvent)
 					}
-					row := apitest.ReadArtifactRefRows(t, database, document.ID)[refs.Target{Kind: "issue", ID: targetKey}]
-					var rowCreated, versionAt time.Time
-					var referenceTransaction string
-					if err := database.Pool.QueryRow(ctx, `select r.created_at, v.created_at, r.xmin::text from refs r join artifact_versions v on v.artifact_id = $1 and v.number = $3 where r.from_kind = 'artifact' and r.from_id = $1::uuid::text and r.to_id = $2`, document.ID, targetKey, version).Scan(&rowCreated, &versionAt, &referenceTransaction); err != nil {
+					var versionAt time.Time
+					if err := database.Pool.QueryRow(ctx, `select created_at from artifact_versions where artifact_id = $1 and number = $2`, document.ID, version).Scan(&versionAt); err != nil {
 						t.Fatal(err)
 					}
-					if beforeCreated != nil {
-						if !rowCreated.Equal(*beforeCreated) {
-							t.Fatal("late pass changed refs.created_at")
-						}
-					} else if !rowCreated.Equal(versionAt) {
-						t.Fatalf("new reference date %s, want version date %s", rowCreated, versionAt)
+					links := apitest.StoredLinksTo(t, database, document.ID, target)
+					if len(links) != len(full.Edges) {
+						t.Fatalf("the document holds the links %+v for %d full-read mentions", links, len(full.Edges))
 					}
-					if first || kind == "unpublished tuple" {
-						if row.Seq == nil || *row.Seq != publicationID {
-							t.Fatalf("document source_seq = %v, want publication %d", row.Seq, publicationID)
-						}
-						if referenceTransaction != eventTransaction {
-							t.Fatalf("reference row transaction %s differs from publication transaction %s", referenceTransaction, eventTransaction)
-						}
+					oldest := slices.MinFunc(links, func(a, b apitest.StoredLink) int { return a.CreatedAt.Compare(b.CreatedAt) })
+					if !first && !oldest.CreatedAt.Equal(before[0].CreatedAt) {
+						t.Fatalf("the late pass moved the date of the document's oldest link from %s to %s", before[0].CreatedAt, oldest.CreatedAt)
 					}
-					rows, err := database.Pool.Query(ctx, `select b.block_id, b.created_version, b.created_at, b.source_seq, newest.source_event, newest.legacy_source_seq, b.xmin::text, newest.tuple_transaction from block_refs b cross join lateral (select source_event, legacy_source_seq, t.xmin::text as tuple_transaction from graph_tuples t where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind and t.to_kind = b.to_kind and t.to_id = b.to_id order by seq desc limit 1) newest where b.artifact_id = $1 and b.to_id = $2`, document.ID, targetKey)
-					if err != nil {
-						t.Fatal(err)
+					if kind == "published link" && !slices.Equal(links, before) {
+						t.Fatalf("the late pass wrote the published link again: %+v, had %+v", links, before)
 					}
-					count, newMentions := 0, 0
-					for rows.Next() {
-						var block string
-						var createdVersion int
-						var createdAt time.Time
-						var seq, legacy *int64
-						var source int64
-						var rowTransaction, tupleTransaction string
-						if err := rows.Scan(&block, &createdVersion, &createdAt, &seq, &source, &legacy, &rowTransaction, &tupleTransaction); err != nil {
-							rows.Close()
-							t.Fatal(err)
-						}
-						count++
-						if seq == nil || legacy == nil || *seq != *legacy {
-							t.Errorf("block %s row/tuple publication differ: %v/%v", block, seq, legacy)
+					if kind == "second block" && !slices.Contains(links, before[0]) {
+						t.Fatalf("the late pass wrote the link of the first block again: %+v, had %+v", links, before[0])
+					}
+					newMentions := 0
+					for _, link := range links {
+						if link.BlockID == "" || link.Kind != "mentions" || link.SourceSeq == 0 {
+							t.Errorf("the late pass left the link %+v, want a published mention of a block", link)
 							continue
 						}
-						publicationTransaction, publishedLate := publications[*seq]
-						if publishedLate && (rowTransaction != publicationTransaction || tupleTransaction != publicationTransaction) {
-							t.Errorf("block %s row/tuple transactions %s/%s differ from publication transaction %s", block, rowTransaction, tupleTransaction, publicationTransaction)
+						publicationTransaction, publishedLate := publications[link.SourceSeq]
+						if publishedLate && link.Transaction != publicationTransaction {
+							t.Errorf("block %s link transaction %s differs from publication transaction %s", link.BlockID, link.Transaction, publicationTransaction)
 						}
-						if kind == "published tuple" {
-							if oldSeq == nil || *seq != *oldSeq {
-								t.Errorf("published tuple moved: %d, want %v", *seq, oldSeq)
+						switch kind {
+						case "published link":
+						case "document to blocks":
+							if link.SourceSeq != before[0].SourceSeq || link.SourceEvent != before[0].SourceEvent {
+								t.Errorf("moved block has cause %d publication %d, want the document's %d/%d", link.SourceEvent, link.SourceSeq, before[0].SourceEvent, before[0].SourceSeq)
 							}
-						} else if kind == "document to blocks" {
-							if row.Seq == nil || *seq != *row.Seq {
-								t.Errorf("moved block has publication %d, want document %v", *seq, row.Seq)
-							}
-						} else if kind == "second block" {
+						case "second block":
 							if publishedLate {
 								newMentions++
-								if source != cause {
-									t.Errorf("block %s tuple = cause %d, want %d", block, source, cause)
+								if link.SourceEvent != cause {
+									t.Errorf("block %s link = cause %d, want %d", link.BlockID, link.SourceEvent, cause)
 								}
 							}
-						} else if *seq != publicationID || source != cause {
-							t.Errorf("block %s tuple = cause %d publication %d, want %d/%d", block, source, *seq, cause, publicationID)
+						default:
+							if link.SourceSeq != publicationID || link.SourceEvent != cause {
+								t.Errorf("block %s link = cause %d publication %d, want %d/%d", link.BlockID, link.SourceEvent, link.SourceSeq, cause, publicationID)
+							}
 						}
-						if first && (createdVersion != version || !createdAt.Equal(versionAt)) {
-							t.Errorf("new block provenance = %d/%s, want %d/%s", createdVersion, createdAt, version, versionAt)
+						if first && (link.CreatedVersion != version || !link.CreatedAt.Equal(versionAt)) {
+							t.Errorf("new block provenance = %d/%s, want %d/%s", link.CreatedVersion, link.CreatedAt, version, versionAt)
 						}
-					}
-					if err := rows.Err(); err != nil {
-						t.Fatal(err)
-					}
-					rows.Close()
-					if count != len(full.Edges) {
-						t.Fatalf("read %d block tuples for %d full-read mentions", count, len(full.Edges))
 					}
 					if kind == "second block" && newMentions != 1 {
 						t.Fatalf("late pass published %d mentions of the second block case, want its new one", newMentions)
-					}
-					if kind == "published tuple" {
-						if currentTuples := mentionTuples(); currentTuples != oldTupleCount {
-							t.Fatalf("published tuple was reasserted: %d tuples, had %d", currentTuples, oldTupleCount)
-						}
 					}
 					if want == 1 {
 						cursor = *after.Edges[0].SourceSeq
@@ -297,9 +225,9 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	}
 }
 
-// A late index that leaves no row of the document without a source_seq has no mention to publish.
+// A late index that leaves no link of the document without a source_seq has no mention to publish.
 // It appends its one references.published event, since an open page loads the document's reads
-// again at it, and moves no mention to it: every row of the references keeps the source_seq it
+// again at it, and moves no mention to it: every link of the document keeps the source_seq it
 // held. Two versions show it: one whose every mention an earlier write already published, and one
 // that mentions nothing. A second pass, which finds nothing owed, appends none.
 func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t *testing.T) {
@@ -333,22 +261,20 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t 
 						t.Fatalf("the write indexed the %d-item version at %d, want it left to the late pass", apitest.ItemsOverTheBlockBound, *got)
 					}
 					before := referencePositions(t, database, document)
-					references, blockReferences := 0, 0
+					blockLinks := 0
 					for row, seq := range before {
 						if seq == nil {
 							t.Fatalf("before the late pass %s holds %s with no source_seq, so this test proves nothing", document, row)
 						}
-						if strings.HasPrefix(row, "refs ") {
-							references++
-						} else {
-							blockReferences++
+						if strings.HasPrefix(row, "block ") {
+							blockLinks++
 						}
 					}
-					if kind == "every mention published" && (references == 0 || blockReferences == 0) {
-						t.Fatalf("before the late pass %s holds %d refs and %d block_refs rows, want its published mention in both", document, references, blockReferences)
+					if kind == "every mention published" && blockLinks == 0 {
+						t.Fatalf("before the late pass %s holds the links %v, want its published mention at a block", document, before)
 					}
 					if kind == "no mention" && len(before) != 0 {
-						t.Fatalf("before the late pass %s holds the reference rows %v, want none", document, before)
+						t.Fatalf("before the late pass %s holds the links %v, want none", document, before)
 					}
 					head := apitest.EventHead(t, database)
 					if arm == "forms-drain" {
@@ -399,14 +325,11 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t 
 func referencePositions(t *testing.T, database *store.Store, artifactID string) map[string]*int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select 'refs ' || to_kind || ':' || to_id, source_seq
-		from refs where from_kind = 'artifact' and from_id = $1
-		union all
-		select 'block_refs ' || block_id || ' ' || kind || ' ' || to_kind || ':' || to_id, source_seq
-		from block_refs where artifact_id = $2
-	`, artifactID, artifactID)
+		select case when block_id = '' then 'whole text ' else 'block ' || block_id || ' ' end || kind || ' ' || to_kind || ':' || to_id, source_seq
+		from text_links where from_kind = 'artifact' and from_id = $1
+	`, artifactID)
 	if err != nil {
-		t.Fatalf("read the reference rows of %s: %v", artifactID, err)
+		t.Fatalf("read the links of %s: %v", artifactID, err)
 	}
 	defer rows.Close()
 	positions := map[string]*int64{}
@@ -414,12 +337,12 @@ func referencePositions(t *testing.T, database *store.Store, artifactID string) 
 		var row string
 		var seq *int64
 		if err := rows.Scan(&row, &seq); err != nil {
-			t.Fatalf("scan a reference row of %s: %v", artifactID, err)
+			t.Fatalf("scan a link of %s: %v", artifactID, err)
 		}
 		positions[row] = seq
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the reference rows of %s: %v", artifactID, err)
+		t.Fatalf("read the links of %s: %v", artifactID, err)
 	}
 	return positions
 }

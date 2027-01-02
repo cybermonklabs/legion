@@ -8,12 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func graphEdgeArms(t *testing.T, database *store.Store) []string {
+func graphTieArms(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var definition string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('graph_ties', true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_ties definition: %v", err)
 	}
 	arms := strings.Split(definition, "UNION ALL")
 	for index, arm := range arms {
@@ -26,7 +26,7 @@ func armRows(t *testing.T, database *store.Store, index int, arm string) int {
 	t.Helper()
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from (`+arm+`) arm`).Scan(&rows); err != nil {
-		t.Fatalf("count arm %d of graph_edges: %v\n%s", index+1, err, arm)
+		t.Fatalf("count arm %d of graph_ties: %v\n%s", index+1, err, arm)
 	}
 	return rows
 }

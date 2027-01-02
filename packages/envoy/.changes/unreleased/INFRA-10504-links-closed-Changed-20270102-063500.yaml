@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch keeps the links of texts in `text_links` alone. The tables `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, `reference_excerpt_owed`, `reference_excerpt_backoff` and `reference_excerpt_freshness` take no new row, and `graph_tuples` takes no fact that repeats a link of a text. Their rows stay until a later release deletes them. The job `text links copy` and the triggers that carried each link over are gone, and the view `graph_edges` answers no link of a text any more. The release before serves beside this one and can come back with an image rollback. A release before that one cannot save a text on this database.
+time: 2027-01-02T06:35:00Z
+custom:
+  Issue: INFRA-10504

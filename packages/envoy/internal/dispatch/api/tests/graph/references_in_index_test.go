@@ -44,10 +44,10 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 	if err := seed.served.Pool.QueryRow(ctx, `
 		select a.ref_key, a.slug,
 		       (select min(d.node_id) from document_blocks d
-		        where d.artifact_id = a.id and exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = d.node_id))
+		        where d.artifact_id = a.id and exists (select 1 from text_links r where r.block_id <> '' and r.to_kind = 'block' and r.to_id = d.node_id))
 		from artifacts a
 		where a.issue_key = $1 and exists (
-			select 1 from document_blocks d join block_refs r on r.to_kind = 'block' and r.to_id = d.node_id
+			select 1 from document_blocks d join text_links r on r.block_id <> '' and r.to_kind = 'block' and r.to_id = d.node_id
 			where d.artifact_id = a.id)
 		order by a.ref_key limit 1`, seed.key).Scan(&document, &slug, &block); err != nil {
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)

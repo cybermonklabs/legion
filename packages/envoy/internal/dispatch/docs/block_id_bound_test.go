@@ -92,7 +92,7 @@ func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *
 		t.Fatalf("document_block_texts holds %d texts under a long id (%v), want none", texts, err)
 	}
 	if pairs := blockPairsOf(t, database, artifactID); len(pairs) != 1 || pairs[0].BlockID != "outer" || pairs[0].ToKind != "issue" || pairs[0].ToID != "CORE-1" {
-		t.Fatalf("block_refs = %#v, want the one mention of CORE-1 from outer", pairs)
+		t.Fatalf("the links of the blocks are %#v, want the one mention of CORE-1 from outer", pairs)
 	}
 }
 

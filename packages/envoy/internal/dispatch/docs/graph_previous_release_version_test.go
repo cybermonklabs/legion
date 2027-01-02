@@ -112,16 +112,16 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 
 	rolled := documents["rolled"]
-	added := moveLinkAsThePreviousRelease(t, database, service, rolled, "rolled")
+	replaced := replaceBlockAsThePreviousRelease(t, database, service, rolled, "rolled")
 	rolledEvent := latestVersionEvent(t, database, rolled)
-	created, createdLink, createdEvent := createAsThePreviousRelease(t, database, service, "created", added)
-	spec, specLink, issueEvent := createIssueAsThePreviousRelease(t, database, service, "CORE-3", 3, added)
+	created, createdHolder, createdEvent := createAsThePreviousRelease(t, database, service, "created")
+	spec, specHolder, issueEvent := createIssueAsThePreviousRelease(t, database, service, "CORE-3", 3)
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Fatalf("%d document(s) hold this build's mark after the previous release's version, new document and new issue, want none: this test proves nothing", marked)
 	}
 	for _, document := range []string{rolled, created, spec} {
-		if blocks, links := rowsNamingNoNode(t, database, document); blocks+links == 0 {
-			t.Fatalf("every row the previous release wrote of document %s names its node, so this test proves nothing", document)
+		if blocksNamingNoNode(t, database, document) == 0 {
+			t.Fatalf("every block row the previous release wrote of document %s names its node, so this test proves nothing", document)
 		}
 	}
 	if before := takeStoreCensus(t, database); !before.Refused() {
@@ -139,13 +139,14 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 		t.Errorf("the cursor stands at %d after the tick, want it at or past the newest of the previous release's events, %d",
 			cursor, newest)
 	}
-	requireVersionInTheStore(t, database, rolled, added)
-	requireVersionInTheStore(t, database, created, createdLink)
-	requireVersionInTheStore(t, database, spec, specLink)
+	requireVersionInTheStore(t, database, rolled, replaced.added)
+	requireDroppedBlockGone(t, database, blockAddressOf(t, database, rolled, replaced.dropped))
+	requireVersionInTheStore(t, database, created, createdHolder)
+	requireVersionInTheStore(t, database, spec, specHolder)
 	requireCensusReadsZero(t, database, "after this build's next tick with the previous release serving, with no second backfill")
 
 	late := documents["late"]
-	lateAdded := moveLinkAsThePreviousRelease(t, database, service, late, "late")
+	lateReplaced := replaceBlockAsThePreviousRelease(t, database, service, late, "late")
 	lateEvent := latestVersionEvent(t, database, late)
 	previousLeaves()
 
@@ -158,13 +159,15 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	if cursor = blockIndexEventCursor(t, database, ""); cursor < lateEvent {
 		t.Errorf("the cursor stands at %d after the tick, want it at or past the version's event %d", cursor, lateEvent)
 	}
-	requireVersionInTheStore(t, database, late, lateAdded)
+	requireVersionInTheStore(t, database, late, lateReplaced.added)
+	requireDroppedBlockGone(t, database, blockAddressOf(t, database, late, lateReplaced.dropped))
 	requireCensusReadsZero(t, database, "after this build's first tick serving alone, with no second backfill")
 
+	pending = countEventsAfter(t, database, cursor)
 	tick = awaitedBlockIndexTick(t, service)
-	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
-		t.Errorf("the second tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want none of them",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.AnotherBuild || tick.Events != pending || tick.Marked != 0 {
+		t.Errorf("the second tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want the %d that the first tick wrote and neither of the others",
+			tick.Events, tick.Marked, tick.AnotherBuild, pending)
 	}
 
 	appended := appendIssueEvent(t, database)
@@ -254,13 +257,13 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	thisStops()
 
 	previousStops := registerProcess(t, database, previousReleaseCommit)
-	added := moveLinkAsThePreviousRelease(t, database, stopped, document, slug)
+	replaced := replaceBlockAsThePreviousRelease(t, database, stopped, document, slug)
 	event := latestVersionEvent(t, database, document)
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Fatalf("%d document(s) hold this build's mark after the previous release's version, want none: this test proves nothing", marked)
 	}
-	if blocks, links := rowsNamingNoNode(t, database, document); blocks+links == 0 {
-		t.Fatalf("every row of the previous release's version names its node, so this test proves nothing")
+	if blocksNamingNoNode(t, database, document) == 0 {
+		t.Fatalf("every block row of the previous release's version names its node, so this test proves nothing")
 	}
 	previousStops()
 	process := blockIndexProcess(t, database, started)
@@ -277,14 +280,16 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 		t.Errorf("the cursor of build %q stands at %d after its first tick, want it at or past the version's event %d",
 			started, cursor, event)
 	}
-	requireVersionInTheStore(t, database, document, added)
+	requireVersionInTheStore(t, database, document, replaced.added)
+	requireDroppedBlockGone(t, database, blockAddressOf(t, database, document, replaced.dropped))
 	requireCensusReadsZero(t, database, "after the first tick of the process started after the rollback, with no second backfill")
 
 	appended := appendIssueEvent(t, database)
+	pending = countEventsAfter(t, database, blockIndexEventCursor(t, database, started))
 	tick = awaitedBlockIndexTick(t, process)
-	if tick.AnotherBuild || tick.Events != 1 || tick.Marked != 0 {
-		t.Errorf("the new process's second tick read %d event(s), marked %d document(s) and found another build %t, want the one event written since read and nothing marked",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.AnotherBuild || tick.Events != pending || tick.Marked != 0 {
+		t.Errorf("the new process's second tick read %d event(s), marked %d document(s) and found another build %t, want the %d event(s) written since read and nothing marked",
+			tick.Events, tick.Marked, tick.AnotherBuild, pending)
 	}
 	if cursor := blockIndexEventCursor(t, database, started); cursor < appended {
 		t.Errorf("the cursor of build %q stands at %d after the second tick, want it moved past event %d",
@@ -312,14 +317,15 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 	document := backfilledDocument(t, database, first, slug)
 	horizon := recordedBackfillHorizon(t, database, first.markingRule)
 
-	added := moveLinkAsThePreviousRelease(t, database, first, document, slug)
+	replaced := replaceBlockAsThePreviousRelease(t, database, first, document, slug)
 	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark the previous release writes after the backfill.")
 	tick := awaitedBlockIndexTick(t, first)
 	if tick.Marked != 1 || tick.Comments != 1 || tick.Documents != 1 {
 		t.Fatalf("the first build's tick marked %d document(s), wrote %d comment(s) and indexed %d document(s), want the one of each the previous release wrote: this test proves nothing",
 			tick.Marked, tick.Comments, tick.Documents)
 	}
-	requireVersionInTheStore(t, database, document, added)
+	requireVersionInTheStore(t, database, document, replaced.added)
+	requireDroppedBlockGone(t, database, blockAddressOf(t, database, document, replaced.dropped))
 	if !commentNamesItsNode(t, database, comment) {
 		t.Fatalf("the first build's tick left comment %s naming no node", comment)
 	}
@@ -572,14 +578,13 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 // only drops a block of a document this build's drain has stated, reaches the store, and the
 // census reaches zero with no second backfill.
 //
-// That release's index pass deletes the dropped block's row and its link's row, writes no row at
-// all and states nothing in the store: the block's node stays live and its link asserted with
-// nothing projecting either, and no row of the document names no node. So this build's tick marks
-// the document from the version's event by the two versions its row records - version, which that
-// release moved, against store_version, which only this build's index pass writes
-// (readEventsAfterCursor) - and by no row naming no node, of which there is none here. Its drain
-// then reads what the store still asserts of the document beside the rows (refs.PlanBlocks) and
-// states the dropped block gone and its link retracted.
+// That release's index pass deletes the dropped block's row, writes no row at all and states nothing
+// in the store: the block's node stays live with no row behind it, and no row of the document names
+// no node. So this build's tick marks the document from the version's event by the two versions its
+// row records - version, which that release moved, against store_version, which only this build's
+// index pass writes (readEventsAfterCursor) - and by no row naming no node, of which there is none
+// here. Its drain then reads what the store still asserts of the document beside the rows
+// (refs.PlanBlocks), states the dropped block gone and takes its link away.
 //
 // The release before takes every period of the lease while it serves, as in
 // TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore, so no tick of this build
@@ -611,29 +616,22 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	drainBlockIndex(t, service, "the backfill's mark")
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark")
 
-	var refKey string
-	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {
-		t.Fatalf("read the document's ref_key: %v", err)
+	dropped, kept := holderOf(t, service, document, closer), holderOf(t, service, document, "Inner of "+slug)
+	if held := storedLinksOf(t, database, document); !strings.Contains(held, dropped+" mentions issue:CORE-2") {
+		t.Fatalf("document %s holds the links [%s], want the closing paragraph's among them: this test proves nothing", slug, held)
 	}
-	dropped := blockLinkRow{blockID: holderOf(t, service, document, closer)}
-	if err := database.Pool.QueryRow(ctx, `
-		select kind, to_kind, to_id from block_refs where artifact_id = $1 and block_id = $2
-	`, document, dropped.blockID).Scan(&dropped.kind, &dropped.toKind, &dropped.toID); err != nil {
-		t.Fatalf("read the closing paragraph's link: %v", err)
-	}
-	droppedAddress := refKey + "#" + dropped.blockID
 
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
-	indexAsThePreviousRelease(t, database, service, document, removeBlockWithID(dropped.blockID), []blockLinkRow{dropped}, nil)
+	indexAsThePreviousRelease(t, database, service, document, removeBlockWithID(dropped))
 	if _, err := database.Pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", slug, err)
 	}
-	if rows := blockRowsOf(t, database, document, dropped.blockID); rows != 0 {
+	if rows := blockRowsOf(t, database, document, dropped); rows != 0 {
 		t.Fatalf("the closing paragraph keeps %d row(s) after the previous release's version, want its row dropped: this test proves nothing", rows)
 	}
-	if blocks, _ := rowsNamingNoNode(t, database, document); blocks != 0 {
-		t.Fatalf("the previous release's version left %d block row(s) naming no node, want none: the version only drops a block, which is what this test is about", blocks)
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 0 {
+		t.Fatalf("the previous release's version left %d block row(s) naming no node, want none: the version only drops a block, which is what this test is about", unnamed)
 	}
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Fatalf("%d document(s) hold this build's mark after the previous release's version, want none: this test proves nothing", marked)
@@ -651,8 +649,10 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	}
 	drainBlockIndex(t, service, "after the previous release left")
 
-	requireDroppedBlockGone(t, database, droppedAddress)
-	requireTheLinkStands(t, database, document, dropped, false)
+	requireDroppedBlockGone(t, database, blockAddressOf(t, database, document, dropped))
+	if held, want := storedLinksOf(t, database, document), kept+" mentions issue:CORE-2"; held != want {
+		t.Errorf("document %s holds the links [%s] after this build's drain, want the kept block's alone, [%s]", slug, held, want)
+	}
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Errorf("%d document(s) still hold this build's mark after its drain, want none", marked)
 	}
@@ -682,49 +682,48 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 	return deregister
 }
 
-func moveLinkAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document, slug string) blockLinkRow {
+type replacedBlock struct{ dropped, added string }
+
+func replaceInnerBlock(t *testing.T, database *store.Store, service *Service, document, slug string, write func(edit func(*pmdoc.Node) *pmdoc.Node)) replacedBlock {
 	t.Helper()
-	innerWords, middleWords := "Inner of "+slug, "Middle of "+slug
-	inner := holderOf(t, service, document, innerWords)
-	middle := holderOf(t, service, document, middleWords)
-	dropped := blockLinkRow{blockID: inner}
-	if err := database.Pool.QueryRow(context.Background(), `
-		select kind, to_kind, to_id from block_refs where artifact_id = $1 and block_id = $2
-	`, document, inner).Scan(&dropped.kind, &dropped.toKind, &dropped.toID); err != nil {
-		t.Fatalf("read the inner paragraph's link in %s: %v", slug, err)
+	innerWords, addedWords := "Inner of "+slug, "Added to "+slug
+	dropped := holderOf(t, service, document, innerWords)
+	if held, want := storedLinksOf(t, database, document), dropped+" mentions issue:CORE-2"; held != want {
+		t.Fatalf("document %s holds the links [%s] before the edit, want the inner paragraph's alone, [%s]", slug, held, want)
 	}
-	added := blockLinkRow{blockID: middle, kind: dropped.kind, toKind: dropped.toKind, toID: dropped.toID}
-	var mention string
-	indexAsThePreviousRelease(t, database, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
-		mention = cutEnding(tree, innerWords)
-		replaceText(tree, middleWords+".", middleWords+mention+".")
-		return tree
-	}, []blockLinkRow{dropped}, []blockLinkRow{added})
+	cut := false
+	write(func(tree *pmdoc.Node) *pmdoc.Node {
+		cut = cutInnermostHolding(tree, "callout", innerWords)
+		return appendBlocks(t, addedWords+", after dispatch://CORE-2.\n")(tree)
+	})
+	if !cut {
+		t.Fatalf("no callout of %s holds %q, so the edit dropped nothing", slug, innerWords)
+	}
+	return replacedBlock{dropped: dropped, added: holderOf(t, service, document, addedWords)}
+}
+
+func replaceBlockAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document, slug string) replacedBlock {
+	t.Helper()
+	replaced := replaceInnerBlock(t, database, service, document, slug, func(edit func(*pmdoc.Node) *pmdoc.Node) {
+		indexAsThePreviousRelease(t, database, service, document, edit)
+	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid
 	`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", slug, err)
 	}
-	if mention == "" {
-		t.Fatalf("no text of %s starts with %q, so the edit moved nothing", slug, innerWords)
-	}
-	if holder := holderOf(t, service, document, mention); holder != middle {
-		t.Fatalf("the edit moved the mention of %s to block %s, want the middle paragraph %s: the room minted new ids and this test proves nothing",
-			slug, holder, middle)
-	}
-	return added
+	return replaced
 }
 
-func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, slug string, like blockLinkRow) (string, blockLinkRow, int64) {
+func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, slug string) (document, holder string, event int64) {
 	t.Helper()
 	ctx := context.Background()
-	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
+	document = createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
 	markdown, blocks, err := service.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read the created document %s: %v", slug, err)
 	}
-	link := blockLinkRow{blockID: holderOf(t, service, document, "Inner of "+slug), kind: like.kind, toKind: like.toKind, toID: like.toID}
 	var versionAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select created_at from artifact_versions where artifact_id = $1 and number = 1
@@ -742,21 +741,20 @@ func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Se
 	if err != nil {
 		t.Fatalf("encode the creation's event of %s: %v", slug, err)
 	}
-	event, err := documentEvent(ctx, tx, "artifact.created", payload)
-	if err != nil {
+	if event, err = documentEvent(ctx, tx, "artifact.created", payload); err != nil {
 		t.Fatalf("append the creation's event of %s: %v", slug, err)
 	}
-	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
+	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, markdown, blocks)
 	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of %s as the previous release's upload does: %v", slug, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return document, link, event
+	return document, holderOf(t, service, document, "Inner of "+slug), event
 }
 
-func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, key string, number int, like blockLinkRow) (string, blockLinkRow, int64) {
+func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, key string, number int) (document, holder string, event int64) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -766,7 +764,7 @@ func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, servic
 		t.Fatalf("create issue %s: %v", key, err)
 	}
 	const slug = "spec"
-	document := createOwedDocument(t, database, service, key, "", slug, nestedSpec(slug), "")
+	document = createOwedDocument(t, database, service, key, "", slug, nestedSpec(slug), "")
 	if _, err := database.Pool.Exec(ctx, `update artifacts set is_primary = true where id = $1`, document); err != nil {
 		t.Fatalf("make the spec of %s its primary document: %v", key, err)
 	}
@@ -775,7 +773,6 @@ func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, servic
 	if err != nil {
 		t.Fatalf("read the spec of %s: %v", key, err)
 	}
-	link := blockLinkRow{blockID: holderOf(t, service, document, "Inner of "+slug), kind: like.kind, toKind: like.toKind, toID: like.toID}
 	var versionAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select created_at from artifact_versions where artifact_id = $1 and number = 1
@@ -791,40 +788,36 @@ func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, servic
 	if err != nil {
 		t.Fatalf("encode the issue.created event of %s: %v", key, err)
 	}
-	event, err := recordIssueEvent(ctx, tx, key, "issue.created", aliceActor, payload)
-	if err != nil {
+	if event, err = recordIssueEvent(ctx, tx, key, "issue.created", aliceActor, payload); err != nil {
 		t.Fatalf("append the issue.created event of %s: %v", key, err)
 	}
-	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
+	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, markdown, blocks)
 	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of the spec of %s as the previous release's issue create does: %v", key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return document, link, event
+	return document, holderOf(t, service, document, "Inner of "+slug), event
 }
 
-func cutEnding(node *pmdoc.Node, words string) string {
-	if node.Type == "text" && strings.HasPrefix(node.Text, words) {
-		ending := strings.TrimSuffix(node.Text[len(words):], ".")
-		node.Text = words + "."
-		return ending
-	}
-	for _, child := range node.Children {
-		if ending := cutEnding(child, words); ending != "" {
-			return ending
-		}
-	}
-	return ""
-}
-
-func requireVersionInTheStore(t *testing.T, database *store.Store, document string, added blockLinkRow) {
+func blockAddressOf(t *testing.T, database *store.Store, document, block string) string {
 	t.Helper()
-	ctx := context.Background()
-	requireEveryBlockNamesItsNode(t, database, document)
+	var address string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select ref_key || '#' || $2 from artifacts where id = $1`, document, block).Scan(&address); err != nil {
+		t.Fatalf("read the address of block %s of document %s: %v", block, document, err)
+	}
+	return address
+}
+
+func requireVersionInTheStore(t *testing.T, database *store.Store, document, holder string) {
+	t.Helper()
+	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 0 {
+		t.Errorf("%d block row(s) of document %s name no node after this build's tick, want none", unnamed, document)
+	}
 	var marked bool
-	if err := database.Pool.QueryRow(ctx, `
+	if err := database.Pool.QueryRow(context.Background(), `
 		select store_owed_at is not null from document_block_versions where artifact_id = $1
 	`, document).Scan(&marked); err != nil {
 		t.Fatalf("read this build's mark on document %s: %v", document, err)
@@ -832,7 +825,16 @@ func requireVersionInTheStore(t *testing.T, database *store.Store, document stri
 	if marked {
 		t.Errorf("document %s still holds this build's mark after the tick that drained it", document)
 	}
-	requireTheLinkStands(t, database, document, added, true)
+	address := blockAddressOf(t, database, document, holder)
+	if state := nodeState(t, database, address); state != graphstore.StateLive {
+		t.Errorf("the node of block %s is %q after this build's tick, want it live", address, state)
+	}
+	if _, stated := currentBlockParent(t, database, address); !stated {
+		t.Errorf("the store states no parent of block %s after this build's tick", address)
+	}
+	if held, want := storedLinksOf(t, database, document), holder+" mentions issue:CORE-2"; held != want {
+		t.Errorf("document %s holds the links [%s] after this build's tick, want the one the version holds, [%s]", document, held, want)
+	}
 }
 
 func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
@@ -935,36 +937,4 @@ func markedDocuments(t *testing.T, database *store.Store) int {
 		t.Fatalf("count the documents holding this build's mark: %v", err)
 	}
 	return marked
-}
-
-func requireEveryBlockNamesItsNode(t *testing.T, database *store.Store, document string) {
-	t.Helper()
-	if blocks, _ := rowsNamingNoNode(t, database, document); blocks != 0 {
-		t.Errorf("%d block row(s) of document %s name no node after this build's ticks, want none", blocks, document)
-	}
-}
-
-func requireTheLinkStands(t *testing.T, database *store.Store, document string, link blockLinkRow, want bool) {
-	t.Helper()
-	var stands bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (select from text_links
-			where from_kind = 'artifact' and from_id = $1::uuid and block_id = $2 and kind = $3 and to_kind = $4 and to_id = $5)
-	`, document, link.blockID, link.kind, graphstore.StoredLinkKind(link.toKind), link.toID).Scan(&stands); err != nil {
-		t.Fatalf("read the links of block %s of %s: %v", link.blockID, document, err)
-	}
-	if stands != want {
-		t.Errorf("text_links holds the %s %s:%s of block %s of %s: %t, want %t", link.kind, link.toKind, link.toID, link.blockID, document, stands, want)
-	}
-}
-
-func rowsNamingNoNode(t *testing.T, database *store.Store, document string) (blocks, links int) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from document_blocks where artifact_id = $1 and node_kind is null),
-		       (select count(*) from block_refs where artifact_id = $1 and node_kind is null)
-	`, document).Scan(&blocks, &links); err != nil {
-		t.Fatalf("count the rows of document %s that name no node: %v", document, err)
-	}
-	return blocks, links
 }

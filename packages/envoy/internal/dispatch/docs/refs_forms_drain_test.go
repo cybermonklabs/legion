@@ -437,18 +437,10 @@ func TestTheFormsDrainLeavesALiveAheadDocumentOwed(t *testing.T) {
 func TestTheFormsDrainSettlesAGoneDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	ctx := context.Background()
-	var gone string
-	if err := database.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
-		t.Fatalf("draw a uuid: %v", err)
-	}
-	for _, statement := range []string{
-		`insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-2')`,
-		`delete from refs where from_kind = 'artifact' and from_id = $1`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, gone); err != nil {
-			t.Fatalf("delete a removed document's edges as an older build does: %v", err)
-		}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into refs_forms_owed (kind, id) values ('artifact', gen_random_uuid())
+	`); err != nil {
+		t.Fatalf("owe an index of a document that is gone: %v", err)
 	}
 	if owed := formsOwedRows(t, database); len(owed) != 1 {
 		t.Fatalf("the forms queue holds %v, want the gone document", owed)
@@ -466,9 +458,10 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 	database, service := blockIndexService(t)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-1')
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('artifact', $1, '', 'mentions', 'issue', 'CORE-1', now())
 	`, notes); err != nil {
-		t.Fatalf("write an edge the text does not hold: %v", err)
+		t.Fatalf("write a link the text does not hold: %v", err)
 	}
 
 	tick := reconcileRefsForms(t, service)
@@ -477,10 +470,10 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 		t.Fatalf("pass = %#v, want the notes indexed and nothing owed", tick)
 	}
 	if citesIssue(t, database, "artifact", notes, "CORE-1") {
-		t.Fatalf("the notes keep an edge their text does not hold: %#v", refsFrom(t, database, "artifact", notes))
+		t.Fatalf("the notes keep a link their text does not hold: %#v", refsFrom(t, database, "artifact", notes))
 	}
 	if owed := formsOwedRows(t, database); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the drain's index deleted an edge, want it empty", owed)
+		t.Fatalf("the forms queue holds %v after the drain's index deleted a link, want it empty", owed)
 	}
 	var grammar int
 	if err := database.Pool.QueryRow(context.Background(),

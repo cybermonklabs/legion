@@ -12,16 +12,11 @@ import (
 )
 
 var oldLinkTableFiles = map[string]string{
-	"cmd/dispatch-seed/report.go":                           "counts the rows of each table that it filled",
 	"internal/cipher/identity/github/settings.go":           "the refs of a git repository",
 	"internal/cipher/proxy/github_route.go":                 "the refs of a git repository",
 	"internal/dispatch/mergewindow/conflicts/gitrepo.go":    "the refs of a git repository",
 	"internal/dispatch/mergewindow/conflicts/merge_tree.go": "the refs of a git repository",
-	"internal/dispatch/refs/text_links_compare.go":          "compares text_links with the old tables",
-	"internal/dispatch/refs/text_links_fill.go":             "copies the old tables into text_links",
-	"internal/dispatch/refs/text_links_names.go":            "opens the texts whose rows in the old tables text_links does not have",
 	"internal/dispatch/store/row_security_classes.go":       "the rights of each table of the schema",
-	"internal/dispatch/store/row_security_direct_posts.go":  "the rights of each table of the schema",
 	"internal/dispatch/store/row_security_relationships.go": "the rights of each table of the schema",
 	"internal/redact/refusals.go":                           "the refs of a git repository",
 }
@@ -35,8 +30,8 @@ var (
 )
 
 // TestNoStatementNamesAnOldLinkTable fails on each text in the server's code that names a table of
-// the links that text_links replaced, or the view over those tables, outside the files that copy and
-// compare them: the next release drops them, and a reader of one would fail only then.
+// the links that text_links replaced, or the view over those tables, outside the lists of rights: the
+// next release drops them, and a reader of one would fail only then.
 func TestNoStatementNamesAnOldLinkTable(t *testing.T) {
 	named := map[string]string{}
 	eachServerFile(t, func(name string, source []byte) {

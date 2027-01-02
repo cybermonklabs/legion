@@ -122,7 +122,7 @@ func askPartsSum(parts []itemblocks.Block) string {
 
 // AskText is what each of an ask's own indexes reads of its text (AskIndexedText).
 type AskText struct {
-	// Question is the text the ask's refs rows index: its question for an ask no document block
+	// Question is the text the links of the ask's question come from: its question for an ask no document block
 	// holds, and nothing for an ask a block holds, whose question the document indexes.
 	Question string
 	// block is whether a document block holds the ask, and answer the answer's own written
@@ -216,7 +216,7 @@ func (t AskText) partLinks(parts []itemblocks.Block) []string {
 	return texts
 }
 
-// Before is what the ask's refs rows read of previous, the question an edit replaced: the same
+// Before is what the links of the ask's question read of previous, the question an edit replaced: the same
 // rule over that text, so an edit of an ask a block holds moves the head of no edge, both texts
 // being empty (EditedTargets).
 func (t AskText) Before(previous string) string {

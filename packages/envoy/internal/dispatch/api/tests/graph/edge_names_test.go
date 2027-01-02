@@ -145,7 +145,7 @@ var graphEdgesAnswers = []struct {
 }
 
 // TestEachLinkIsAnsweredUnderTheNameItWasAskedBy holds both references routes to one answer for a
-// link whichever of its two names graph_edges holds: /api/v1 by the names of today alone, and
+// link whichever of its two names graph_ties holds: /api/v1 by the names of today alone, and
 // /api/v2 by the name the request asked, the old one where it asked both or none.
 func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 	t.Parallel()

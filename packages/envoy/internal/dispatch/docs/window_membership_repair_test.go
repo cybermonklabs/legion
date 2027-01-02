@@ -482,8 +482,7 @@ func membershipDocumentFacts(t *testing.T, database *store.Store, document strin
 		{"document_blocks", `artifact_id = $1::uuid`},
 		{"document_block_texts", `artifact_id = $1::uuid`},
 		{"document_indexed_versions", `artifact_id = $1::uuid`},
-		documentBlockRefRows,
-		documentRefRows,
+		documentLinkRows,
 	} {
 		facts = append(facts, documentRowsFingerprint(t, database, rows, document))
 	}

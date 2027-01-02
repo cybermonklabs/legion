@@ -1593,7 +1593,7 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	commentValue := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, comment)
-	rows, err := database.Pool.Query(context.Background(), `select to_kind, to_id from refs where from_kind = 'comment' and from_id = $1 order by to_kind`, commentValue.ID)
+	rows, err := database.Pool.Query(context.Background(), `select to_kind, to_id from text_links where from_kind = 'comment' and from_id = $1 order by to_kind`, commentValue.ID)
 	if err != nil {
 		t.Fatalf("read comment refs: %v", err)
 	}
@@ -1627,7 +1627,7 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	}
 
 	var artifactRefSources int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from refs where to_kind = 'artifact' and to_id = $1`, issue.Key+"/spec").Scan(&artifactRefSources); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from text_links where to_kind = 'artifact' and to_id = $1`, issue.Key+"/spec").Scan(&artifactRefSources); err != nil {
 		t.Fatalf("count artifact reference sources: %v", err)
 	}
 	if artifactRefSources != 3 {

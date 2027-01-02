@@ -122,7 +122,7 @@ const (
 func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, text_links, document_block_versions`); err != nil {
 		t.Fatalf("analyze the tables the plan reads: %v", err)
 	}
 	tx, err := database.Pool.Begin(ctx)

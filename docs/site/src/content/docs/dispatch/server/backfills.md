@@ -152,8 +152,8 @@ To run the fill, as the tables' owner:
 
 Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments` and `document_blocks` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
 That analysis has the migration runner's bound, not the role's default: nothing has measured it at production's size, and a failed backfill costs more than a slow analysis.
-Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
-The walk of the blocks needs an ordered index because its hash index cannot support a key-ordered batch.
+Without the indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
+The block walk needs an ordered index because its hash index cannot support a key-ordered batch.
 If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
 The newest baseline makes each of these indexes, so the background index build of a serving Dispatch process builds none of them again ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)).
 The remedy is to drop an INVALID index of the name, to build the index by its definition in that baseline, and to run the backfill again once the catalog reads the index valid.
@@ -317,20 +317,17 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 Where a new table takes the place of old ones, a release first makes both stand side by side.
 Triggers on the old tables copy each new write at its commit.
 They leave a text that could take long to the job of the copy, and also each further text of a commit whose copies took more than half a second together.
-A commit that fills two new tables has that half second once.
 That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
 The copy of the priorities and the work records has a job of its own, which the next part describes.
 
 | Copy | Triggers on | Job |
 | --- | --- | --- |
-| `text_links`, each link of a text once | `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` | `text links copy` |
 | `text_editions`, each wording of a comment or a question once | `comment_block_state`, `ask_block_state`, `post_body_history`, `comment_block_texts` | `text editions copy` |
 
 In the release after that, a save writes the new table alone.
 Triggers on it then write the same change into the old tables, so a server of the release before reads the same, in the roll and after a rollback.
-Before its servers take over, `dispatch migrate` takes the steps that are left of the copy, as the release pass `text-links-copy` does for `text_links`, and `/readyz` names the pass until it has run.
-A text that `dispatch migrate` leaves open is copied by the next save of it, before that save reads its links, or by the job.
-Once every live server runs that release, the job compares both places again.
+Before its servers take over, `dispatch migrate` takes the steps that are left of the copy in a release pass, and `/readyz` names the pass until it has run.
+A text that `dispatch migrate` leaves open is copied by the next save of it, before that save reads the new table, or by the job.
 
 Each process with the `worker` role runs the jobs.
 A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
@@ -340,12 +337,12 @@ The triggers go on then, but each text that they leave to the job waits until a 
 The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one step, and no step holds that lock for 3 seconds.
 Then it compares both places, and once a day again.
 At the end of each comparison it reads every text that stands as `differs` once more, under that same lock, and takes the mark away if both places are equal by now.
-To read where a copy stands, here `text_links`:
+To read where a copy stands, here `text_editions`:
 
-- `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_editions'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
   `compared_at` is empty from the moment at which a comparison finds a difference or leaves a text out.
 
-- `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
+- `select why, detail, count(*) from table_copy_open where copy = 'text_editions' group by why, detail`: the texts that the new table does not have right yet.
 
 `why` says what happens next.
 The job tries a text that is `failed` or `to_build` again every 30 seconds.
@@ -355,9 +352,9 @@ A text that ran into the time limit it tries again after ten minutes, and then o
   The job still has to copy the text.
 
 - `to_build`: the job still has to copy the text, and `detail` says why.
-  For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
+  `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
   `commit` is a text of any size whose commit had used the half second for other texts.
-  The next two parts name the reasons that only one table has.
+  The next part names the other reasons.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
   The job repairs none of these, because a repair would hide the cause.
@@ -375,14 +372,6 @@ These lines report a failure, with the code of a database error and never its me
   It stays `to_build`, and the job goes on with the next text.
 
 - `dispatch: a table copy could not compare a text again`: `text` names a text that stands as `differs` and keeps its mark.
-
-#### What stands open in `text_links`, and its counts
-
-A text with more than 2,000 links is `to_build` with the detail `large`, and the job copies it in parts of 2,000 links.
-From the second part on, `detail` is `walk` with the place at which the next part begins.
-A text with the detail `names` has a link to a part of a question, a part of a comment or a finding of a lens under the kind of the release before, and the copy writes that link again as one to a `block`.
-
-The counts also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
 
 #### What stands open in `text_editions`, and its counts
 

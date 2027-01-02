@@ -169,23 +169,23 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 		}
 		var edges int
 		if err := pool.QueryRow(ctx, `
-			select count(*) from graph_edges
+			select count(*) from graph_ties
 			where from_kind = $1 and from_id = $2 and kind = 'part_of' and to_kind = 'artifact' and to_id = $3`,
 			nodeKind, nodeID, written.far).Scan(&edges); err != nil {
-			t.Fatalf("read graph_edges for the far end %q: %v", written.far, err)
+			t.Fatalf("read graph_ties for the far end %q: %v", written.far, err)
 		}
 		if edges != want {
-			t.Errorf("graph_edges holds %d part_of edges from %s/%s to artifact/%q, want %d: the block's document_blocks row holds its document, and no %s tuple does",
+			t.Errorf("graph_ties holds %d part_of edges from %s/%s to artifact/%q, want %d: the block's document_blocks row holds its document, and no %s tuple does",
 				edges, nodeKind, nodeID, written.far, want, relation)
 		}
 	}
 	for _, written := range steps {
 		var edges int
-		if err := pool.QueryRow(ctx, `select count(*) from graph_edges where to_id = $1`, written.value).Scan(&edges); err != nil {
-			t.Fatalf("read graph_edges for the value %q: %v", written.value, err)
+		if err := pool.QueryRow(ctx, `select count(*) from graph_ties where to_id = $1`, written.value).Scan(&edges); err != nil {
+			t.Fatalf("read graph_ties for the value %q: %v", written.value, err)
 		}
 		if edges != 0 {
-			t.Errorf("graph_edges holds %d edges whose far end is the value %q, want none: the tuple arm excludes a literal far end",
+			t.Errorf("graph_ties holds %d edges whose far end is the value %q, want none: the tuple arm excludes a literal far end",
 				edges, written.value)
 		}
 	}
@@ -250,7 +250,7 @@ func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
 		}
 		if _, err := pool.Exec(ctx, `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('block', $1, 'mentions', 'issue', $2, now(), $3, $4)
+			values ('block', $1, 'decided_by', 'issue', $2, now(), $3, $4)
 		`, block, issue, who, row.event); err != nil {
 			t.Fatalf("write the tuple with %s: %v", row.name, err)
 		}
@@ -258,7 +258,7 @@ func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
 			for read, answer := range map[string]func() ([]Tuple, error){
 				"CurrentOut": func() ([]Tuple, error) { return CurrentOut(reader.ctx, reader.pool, "block", block, nil) },
 				"CurrentIn":  func() ([]Tuple, error) { return CurrentIn(reader.ctx, reader.pool, "issue", issue, nil) },
-				"History":    func() ([]Tuple, error) { return History(reader.ctx, reader.pool, "block", block, "mentions") },
+				"History":    func() ([]Tuple, error) { return History(reader.ctx, reader.pool, "block", block, "decided_by") },
 			} {
 				tuples, err := answer()
 				if err != nil {

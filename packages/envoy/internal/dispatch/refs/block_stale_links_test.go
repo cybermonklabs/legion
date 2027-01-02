@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	crand "crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
@@ -87,7 +88,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 	document.writeVersion(t, 2, later.markdown, writer)
 	for _, statement := range []string{
-		`delete from block_refs where artifact_id = $1::uuid and kind = 'mentions'`,
+		`delete from text_links where from_kind = 'artifact' and from_id = $1::uuid and kind = 'mentions'`,
 		`insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 2)`,
 		`update document_block_versions set version = 2 where artifact_id = $1::uuid`,
 	} {
@@ -193,16 +194,20 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 	if blockLinks, references := stored(); blockLinks != links+1 || references != 0 {
 		t.Fatalf("version 1 stored %d links of blocks and %d of the whole text, want %d and none", blockLinks, references, links+1)
 	}
-	storeLinksAsACopy(t, database, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 		select 'comment', gen_random_uuid(), '', 'mentions', 'issue', 'CORE-' || n, now() from generate_series(1, $1::int) n
-	`, 4*links)
+	`, 4*links); err != nil {
+		t.Fatalf("store the links of other texts: %v", err)
+	}
 	other := newParentDocument(t, database, "DROPTWO", "spec")
-	storeLinksAsACopy(t, database, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 		select 'artifact', $1::uuid, 'b' || n || '-' || k, 'mentions', 'issue', 'CORE-' || n, 1, now()
 		from generate_series(1, $2::int) n cross join generate_series(1, 4) k
-	`, other.artifact, links)
+	`, other.artifact, links); err != nil {
+		t.Fatalf("store the links of another document to the same targets: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, "vacuum analyze text_links"); err != nil {
 		t.Fatalf("analyze text_links: %v", err)
 	}
@@ -376,6 +381,18 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			}
 		})
 	}
+}
+
+func randText(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
 }
 
 // PostgreSQL checks a key with a statement of its own for each written row. Under the plan_cache_mode

@@ -54,7 +54,6 @@ func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	insertReference(t, tx, "comment", publicComment, "artifact", privateDocument)
 	reserveForAuthor(t, tx, "comment", privateComment)
 	reserveForAuthor(t, tx, "artifact", privateDocument)
-	stateTheLinks(t, tx)
 
 	if got := closureOf(t, tx, privateReader); len(got) != 0 {
 		t.Errorf("another person's closure = %#v; want no member, since one link is the private comment's and the other reaches the private document", got)
@@ -88,7 +87,6 @@ func TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAl
 	insertReference(t, tx, "artifact", publicDocument, "artifact", privateDocumentKey)
 	insertReference(t, tx, "artifact", privateDocument, "comment", comment)
 	reserveForAuthor(t, tx, "artifact", privateDocumentKey)
-	stateTheLinks(t, tx)
 
 	firstHop := documentMember(t, tx, publicDocumentKey, model.ReferenceVia{Kind: "comment", ID: comment})
 	linkedFrom := func(references References) []string {
@@ -134,8 +132,6 @@ func TestTheReferencesReadAnswersALinkFromADocumentReservedForItsAuthorToThatAut
 	insertReference(t, tx, "artifact", privateDocument, "issue", "CORE-1")
 	reserveForAuthor(t, tx, "artifact", privateDocumentKey)
 
-	stateTheLinks(t, tx)
-
 	via := model.ReferenceVia{Kind: "issue", ID: "CORE-1"}
 	public := relatedSummary("artifact", publicDocument, "public-md", []string{"mentions"}, via)
 	if got, want := linkedFromOf(t, tx, privateReader), []string{public}; !slices.Equal(got, want) {
@@ -155,7 +151,6 @@ func TestTheReferencesReadAnswersALinkIntoAnIssueReservedForItsAuthorToThatAutho
 	publicDocument, _ := createReferenceArtifact(t, tx, "", "CORE", "public-md")
 	insertReference(t, tx, "artifact", publicDocument, "issue", "CORE-1")
 	reserveForAuthor(t, tx, "issue", "CORE-1")
-	stateTheLinks(t, tx)
 
 	if got := linkedFromOf(t, tx, privateReader); len(got) != 0 {
 		t.Errorf("another person's linked_from = %q; want nothing, since the issue CORE-1 they link into is reserved for its author", got)
@@ -179,7 +174,6 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	insertReference(t, tx, "artifact", privateSource, "artifact", publicTarget)
 	reserveForAuthor(t, tx, "artifact", privateTarget)
 	reserveForAuthor(t, tx, "artifact", privateSourceKey)
-	stateTheLinks(t, tx)
 
 	targets := func(read func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error), who model.Actor, document string) []string {
 		t.Helper()

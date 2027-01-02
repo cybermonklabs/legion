@@ -55,7 +55,6 @@ var (
 	referencedByReaders = []referencedByReader{
 		referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession, referencedByAllAlice, referencedByAllBob,
 	}
-	referencedBySurfaces     = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
 	referencedByFirstReaders = []referencedByReader{referencedByAlice, referencedByUnlistedSession, referencedByAllBob}
 	referencedByOtherReaders = []referencedByReader{referencedByBob, referencedByListingSession, referencedByAllAlice}
 )
@@ -94,8 +93,8 @@ func drawnKinds(parse func([]string) (ReferencedByKinds, bool), listed []string,
 // session whose list does not name PRIV, and bob whose viewer reads every row) and a page of 20
 // rows and of 3 are read over one seed (newReferencedByFixture): links with one created_at from
 // different sources and from one ask's two parts, two sources whose links interleave in time, a
-// document whose links stand on both sides of the first page's end, the issue's own comment, ask
-// and message, a document attached to the issue that also cites it from a block, and a lens and
+// document whose links stand on both sides of the first page's end, the issue's own comments and
+// ask, a document attached to the issue that also cites it from a block, and a lens and
 // a constraint reserved for alice, which her pages hold and every other reader's pages do not
 // (requireNamesAReaderMayNotRead). A read by bob that draws fewer edge kinds lists only the edges
 // of those kinds. Each page holds the issue's node as the seed wrote it.
@@ -430,9 +429,9 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 // gives them to (core's ReadGraphFootnotes, FootnoteDocumentsMax): the first max documents, in
 // the order of the whole read's edges of every kind, among the edges whose excerpt is cut from a
 // document's block and calls a footnote (`[^`), a document's own mention carrying the excerpt the
-// route stores on it (StoredExcerptsOf). The seed holds 21 such documents, past the bound of 16,
-// their links interleaved in time with other sources', one of them a document's own mention. On
-// each reader's joined pages each document's mention carries the stored excerpt R3 gives it.
+// route reads for it (StoredExcerptsOf). The seed holds 20 such documents, past the bound of 16,
+// their links interleaved in time with other sources'. On each reader's joined pages each
+// document's mention carries the excerpt R3 gives it.
 func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -479,15 +478,14 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 const (
 	firstPageDocuments = 129
 	firstPageBlocks    = 24
-	firstPageRemoved   = 897
 )
 
-// On an issue of 3,096 block links and 4,890 tuples written by SQL, each document's blocks
-// interleaved in time with every other's, ReferencedByRows' first page of 20 rows sends one check on
-// each surface, of no more than the candidates of the sources its page holds and one batch
-// (referencedByFirstChecks), counted from the candidates the check names to the whole read's
-// statement (checkRead) as the statement recorder sees them; and ReferencedByCount counts every link.
-// The test logs each read's time and asserts none.
+// On an issue of 3,096 block links written by SQL, each document's blocks interleaved in time with
+// every other's, ReferencedByRows' first page of 20 rows sends one check on each surface, of no
+// more than the candidates of the sources its page holds and one batch (referencedByFirstChecks),
+// counted from the candidates the check names to the whole read's statement (checkRead) as the
+// statement recorder sees them; and ReferencedByCount counts every link. The test logs each read's
+// time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -84,7 +84,7 @@ func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 	if won, _ := document.indexVersion(t, 1, before, stored); !won {
 		t.Fatal("the document's first index did not become the version its blocks stand at")
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze graph_tuples, graph_nodes, document_blocks, block_refs"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze graph_tuples, graph_nodes, document_blocks, text_links"); err != nil {
 		t.Fatalf("analyze the tables of the index: %v", err)
 	}
 

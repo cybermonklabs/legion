@@ -93,11 +93,11 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	}
 	var cited bool
 	if err := database.Pool.QueryRow(ctx,
-		`select exists(select 1 from refs where from_id = $1)`, artifactID).Scan(&cited); err != nil {
-		t.Fatalf("read refs for the removed document: %v", err)
+		`select exists(select 1 from text_links where from_id = $1)`, artifactID).Scan(&cited); err != nil {
+		t.Fatalf("read text_links for the removed document: %v", err)
 	}
 	if cited {
-		t.Fatalf("refs still holds a row for the removed document %s", artifactID)
+		t.Fatalf("text_links still holds a row for the removed document %s", artifactID)
 	}
 	for _, queue := range []string{
 		"refs_grammar_owed", "refs_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",

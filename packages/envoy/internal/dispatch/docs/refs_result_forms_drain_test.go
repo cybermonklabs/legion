@@ -26,32 +26,14 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	comment := createRawComment(t, database, "The result: "+address+".")
 	notes := createIndexedNotes(t, database, service, "The result: "+address+".\n")
 	holder := holderOf(t, service, notes, address)
-	for _, statement := range []struct {
-		sql  string
-		args []any
-	}{
-		{`insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('artifact', $1, 'result', $2, $3)`, []any{notes, resultFormsResult, refsGrammarWritten}},
-		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
-		  values ($1::uuid, $2, 'CORE-1/notes#' || $2, 'result', $3, 1)`, []any{notes, holder, resultFormsResult}},
-		{`delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, []any{notes}},
-		{`with decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid),
-		       stored as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid)
-		  delete from refs_result_forms_owed where kind = 'artifact' and id = $1::uuid`, []any{notes}},
-	} {
-		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("index the document as this build does (%s): %v", statement.sql, err)
-		}
-	}
-	for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"} {
-		if _, owed := owedRowsOf(t, database, queue)["artifact "+notes]; owed {
-			t.Fatalf("%s owes the document after this build indexed it, want it settled", queue)
-		}
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, notes); err != nil {
-		t.Fatalf("delete the document's block edges as the previous release does: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('artifact', $1, '', 'mentions', 'result', $2, $3)
+	`, notes, resultFormsResult, refsGrammarWritten); err != nil {
+		t.Fatalf("leave the document the link of its whole text alone, as the previous release does: %v", err)
 	}
 	if forms := formsOwedRows(t, database); len(forms) != 2 || forms["comment "+comment].IsZero() || forms["artifact "+notes].IsZero() {
-		t.Fatalf("the forms queue holds %v after the previous release's delete, want the comment and the document", forms)
+		t.Fatalf("the forms queue holds %v before the previous release settles it, want the comment and the document", forms)
 	}
 	for _, statement := range []string{
 		`delete from refs_forms_owed`,

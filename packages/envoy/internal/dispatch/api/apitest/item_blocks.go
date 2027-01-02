@@ -170,8 +170,8 @@ func BlockOf(node model.GraphNode, kind, id string) bool {
 func ItemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id, to_kind, to_id, from_node = $2 || '/' || comment_id::text || '#' || block_id
-		from comment_block_refs where comment_id = $1 order by block_id, to_kind, to_id
+		select block_id, to_kind, to_id from text_links
+		where from_kind = $2 and from_id = $1 and block_id <> '' order by block_id, to_kind, to_id
 	`, itemID, kind)
 	if err != nil {
 		t.Fatalf("read the block mentions of %s %s: %v", kind, itemID, err)
@@ -180,12 +180,8 @@ func ItemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 	found := []string{}
 	for rows.Next() {
 		var block, toKind, toID string
-		var node bool
-		if err := rows.Scan(&block, &toKind, &toID, &node); err != nil {
+		if err := rows.Scan(&block, &toKind, &toID); err != nil {
 			t.Fatalf("scan a block mention of %s %s: %v", kind, itemID, err)
-		}
-		if !node {
-			t.Fatalf("block mention %s of %s %s has the wrong from_node", block, kind, itemID)
 		}
 		found = append(found, block+"->"+toKind+":"+toID)
 	}

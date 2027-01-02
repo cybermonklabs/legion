@@ -24,8 +24,8 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 	w := newLinkWorld(t)
 	random := rand.New(rand.NewPCG(10504, 5))
 	for range 100 {
-		if err := w.writeRandomly(t.Context(), random); err != nil {
-			t.Fatalf("write a link: %v", err)
+		if err := w.saveRandomly(t.Context(), random); err != nil {
+			t.Fatalf("save links: %v", err)
 		}
 	}
 
@@ -66,16 +66,14 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 	w.commit(t, strip)
 
 	save := func(int) error {
-		if err := w.writeRandomly(t.Context(), random); !errors.Is(err, errOwnerChanged) {
+		if err := w.saveRandomly(t.Context(), random); !errors.Is(err, errOwnerChanged) {
 			return err
 		}
 		return nil
 	}
-	linkTables := append([]string{TextLinksCopy}, oldLinkTables...)
 	writeKeys := func(number int) error {
-		table := linkTables[number%len(linkTables)]
-		_, err := w.database.Pool.Exec(t.Context(), `update `+table+` set project_key = 'LNK', target_project_keys = array[$1::text]
-			where ctid = (select ctid from `+table+` order by random() limit 1)`, []string{"LNK", "OTHER"}[number/len(linkTables)%2])
+		_, err := w.database.Pool.Exec(t.Context(), `update text_links set project_key = 'LNK', target_project_keys = array[$1::text]
+			where ctid = (select ctid from text_links order by random() limit 1)`, []string{"LNK", "OTHER"}[number%2])
 		return err
 	}
 	stop, beside, races := make(chan struct{}), map[string]chan error{}, map[string]*raceOfWrites{}
@@ -113,7 +111,7 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 	if got := keys(); !slices.Equal(got, want) {
 		t.Errorf("after the key fill the texts hold the keys %q, want %q", got, want)
 	}
-	if counts := w.requireEqual(t, "after the keys changed beside saves"); counts["links"] == 0 {
+	if stood := w.lines(t, `select count(*)::text from text_links`); stood[0] == "0" {
 		t.Errorf("no link stood at the end")
 	}
 }

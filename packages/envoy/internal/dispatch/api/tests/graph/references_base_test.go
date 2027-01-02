@@ -43,20 +43,16 @@ var seedWriteTimes = []struct{ table, column string }{
 	{"document_blocks", "changed_at"},
 	{"graph_nodes", "made_at"},
 	{"graph_tuples", "at"},
-	{"refs", "created_at"},
 	{"text_links", "created_at"},
 	{"comments", "created_at"},
 	{"comment_blocks", "made_at"},
 	{"comment_blocks", "changed_at"},
-	{"comment_block_refs", "created_at"},
 	{"asks", "created_at"},
 	{"ask_blocks", "made_at"},
 	{"ask_blocks", "changed_at"},
-	{"ask_block_refs", "created_at"},
 	{"messages", "created_at"},
 	{"message_blocks", "made_at"},
 	{"message_blocks", "changed_at"},
-	{"message_block_refs", "created_at"},
 }
 
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {
@@ -136,9 +132,10 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		defer pmdoc.SetBlockIDGenerator(nil)
 		return testserver.CreateProjectDocument(t, handler, "ACME", name, markdown)
 	}
-	unindexed := func(what, table, column, id string) {
+	unindexed := func(what, kind, id string) {
 		t.Helper()
-		apitest.SeedExec(t, database, "leave "+what+"'s blocks unindexed", `delete from `+table+` where `+column+` = $1::uuid`, id)
+		apitest.SeedExec(t, database, "leave the blocks of "+what+" unindexed",
+			`update text_links set block_id = '', created_version = null where from_kind = $1 and from_id = $2`, kind, id)
 	}
 
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
@@ -161,19 +158,18 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	})
 	designRef := "dispatch://ACME/artifact/" + design.Slug
 	write("the old notes", func() {
-		old := document("Old notes", "# Old notes\n\nThe first draft named "+reference+" alone.[^draft]\n\n"+
-			"[^draft]: The draft predates the block index.\n")
-		apitest.SeedExec(t, database, "leave the old notes' blocks unindexed", `delete from block_refs where artifact_id = $1`, old.ID)
+		unindexed("the old notes", "artifact", document("Old notes", "# Old notes\n\nThe first draft named "+reference+" alone.[^draft]\n\n"+
+			"[^draft]: The draft predates the block index.\n").ID)
 	})
 	write("the issue's own comment", func() {
 		apitest.CreateReferenceAPIComment(t, handler, target, "This issue, "+reference+", holds the plan.")
 	})
 	write("the unindexed comment", func() {
-		unindexed("the comment", "comment_block_refs", "comment_id", apitest.CreateReferenceAPIComment(t, handler, blocked, "Waiting on "+reference+" to land.").ID)
+		unindexed("the comment", "comment", apitest.CreateReferenceAPIComment(t, handler, blocked, "Waiting on "+reference+" to land.").ID)
 	})
 	write("the ask", func() { apitest.CreateReferenceAPIAsk(t, handler, child, "Should "+reference+" land first?") })
 	write("the unindexed ask", func() {
-		unindexed("the ask", "ask_block_refs", "ask_id", apitest.CreateReferenceAPIAsk(t, handler, child, "Does "+reference+" need a review?").ID)
+		unindexed("the ask", "ask", apitest.CreateReferenceAPIAsk(t, handler, child, "Does "+reference+" need a review?").ID)
 	})
 	write("the message", func() {
 		apitest.CreateSessionIssueMessage(t, handler, blocked, "Decided in "+reference+", see "+designRef+".")

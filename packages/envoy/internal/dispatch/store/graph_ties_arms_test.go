@@ -10,33 +10,32 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
+// The ids of the rows writeEveryGraphTiesArm writes that the tests read back.
 const (
-	restatedSpec            = "aaaaaaaa-0000-4000-8000-000000000001"
-	restatedNotes           = "aaaaaaaa-0000-4000-8000-000000000002"
-	restatedBlockAsk        = "bbbbbbbb-0000-4000-8000-000000000001"
-	restatedOwnedAsk        = "bbbbbbbb-0000-4000-8000-000000000002"
-	restatedPartedAsk       = "bbbbbbbb-0000-4000-8000-000000000003"
-	restatedStoredAsk       = "bbbbbbbb-0000-4000-8000-000000000004"
-	restatedStoredAnchored  = "cccccccc-0000-4000-8000-000000000006"
-	restatedStoredOwned     = "cccccccc-0000-4000-8000-000000000007"
-	restatedStoredBlock     = "CORE-1/spec#b2"
-	restatedGoneBlock       = "CORE-1/spec#b3"
-	restatedRequirement     = "CORE-1/spec#r1"
-	restatedLens            = "eeeeeeee-0000-4000-8000-000000000001"
-	restatedTriggeredLens   = "eeeeeeee-0000-4000-8000-000000000002"
-	restatedGoneLens        = "eeeeeeee-0000-4000-8000-000000000003"
-	restatedFinding         = "lens/" + restatedLens + "#f1"
-	restatedRisk            = "ffffffff-0000-4000-8000-000000000001"
-	restatedConstraint      = "ffffffff-0000-4000-8000-000000000002"
-	restatedRun             = "ffffffff-0000-4000-8000-000000000003"
-	restatedAuthor          = "alice@d.example"
-	restatedStoredFollower  = "s-stored"
-	restatedSession         = "s1"
-	restatedNotesFirstBlock = "CORE/notes#b1"
+	restatedSpec           = "aaaaaaaa-0000-4000-8000-000000000001"
+	restatedNotes          = "aaaaaaaa-0000-4000-8000-000000000002"
+	restatedBlockAsk       = "bbbbbbbb-0000-4000-8000-000000000001"
+	restatedOwnedAsk       = "bbbbbbbb-0000-4000-8000-000000000002"
+	restatedPartedAsk      = "bbbbbbbb-0000-4000-8000-000000000003"
+	restatedStoredAsk      = "bbbbbbbb-0000-4000-8000-000000000004"
+	restatedStoredAnchored = "cccccccc-0000-4000-8000-000000000006"
+	restatedStoredOwned    = "cccccccc-0000-4000-8000-000000000007"
+	restatedStoredBlock    = "CORE-1/spec#b2"
+	restatedGoneBlock      = "CORE-1/spec#b3"
+	restatedRequirement    = "CORE-1/spec#r1"
+	restatedLens           = "eeeeeeee-0000-4000-8000-000000000001"
+	restatedTriggeredLens  = "eeeeeeee-0000-4000-8000-000000000002"
+	restatedGoneLens       = "eeeeeeee-0000-4000-8000-000000000003"
+	restatedFinding        = "lens/" + restatedLens + "#f1"
+	restatedRisk           = "ffffffff-0000-4000-8000-000000000001"
+	restatedConstraint     = "ffffffff-0000-4000-8000-000000000002"
+	restatedRun            = "ffffffff-0000-4000-8000-000000000003"
+	restatedAuthor         = "alice@d.example"
+	restatedStoredFollower = "s-stored"
+	restatedSession        = "s1"
 )
 
-func TestEveryArmOfGraphEdgesAnswers(t *testing.T) {
+func TestEveryArmOfGraphTiesAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	tx, err := openTestStore(t).Pool.Begin(ctx)
@@ -44,29 +43,36 @@ func TestEveryArmOfGraphEdgesAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	writeEveryGraphEdgesArm(t, tx)
-	requireEveryGraphEdgesArmAnswers(t, tx)
-	edges := graphEdgeAnswers(t, tx)
-	requireGraphEdgeRelationships(t, edges)
-	if slices.ContainsFunc(edges, func(edge graphEdgeAnswer) bool { return edge.identity[1] == restatedGoneBlock }) {
-		t.Errorf("graph_edges answers an edge out of %s, which is gone", restatedGoneBlock)
+	writeEveryGraphTiesArm(t, tx)
+	requireEveryGraphTiesArmAnswers(t, tx)
+	edges := graphTieAnswers(t, tx, "graph_ties")
+	if older := graphTieAnswers(t, tx, "graph_edges"); !slices.Equal(edges, older) {
+		t.Errorf("graph_edges answers %d rows, want the %d of graph_ties", len(older), len(edges))
+	}
+	requireGraphTieRelationships(t, edges)
+	for index, edge := range edges {
+		if index > 0 && edges[index-1].identity == edge.identity {
+			t.Errorf("graph_ties answers %v from two arms", edge.identity)
+		}
+	}
+	if slices.ContainsFunc(edges, func(edge graphTieAnswer) bool { return edge.identity[1] == restatedGoneBlock }) {
+		t.Errorf("graph_ties answers an edge out of %s, which is gone", restatedGoneBlock)
 	}
 	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = 'in_document'`); err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
 	}
-	if without := graphEdgeAnswers(t, tx); !slices.Equal(edges, without) {
-		t.Errorf("graph_edges answers %d rows with the in_document tuples and other rows, %d, without them", len(edges), len(without))
+	if without := graphTieAnswers(t, tx, "graph_ties"); !slices.Equal(edges, without) {
+		t.Errorf("graph_ties answers %d rows with the in_document tuples and other rows, %d, without them", len(edges), len(without))
 	}
 }
 
-func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
+func requireGraphTieRelationships(t *testing.T, edges []graphTieAnswer) {
 	t.Helper()
 	for _, row := range [][5]string{
 		// The arm over the document_blocks rows that name their node.
 		{"block", restatedStoredBlock, "part_of", "artifact", "CORE-1/spec"},
+		{"block", restatedStoredBlock, "decided_by", "person", restatedAuthor},
 		// The tuple arm's classes that consult a projection row, each row naming its node.
-		{"block", restatedStoredBlock, "mentions", "issue", "CORE-2"},
-		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1"},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec"},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes"},
 		// An ask's relations, from the tuple arm for the ask whose row names its node and from
@@ -74,7 +80,6 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower},
-		{"ask", restatedStoredAsk, "shaped", "block", restatedNotesFirstBlock},
 		{"ask", restatedBlockAsk, "anchored_to", "artifact", "CORE-1/spec"},
 		{"ask", restatedOwnedAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedPartedAsk, "followed_by", "session", restatedSession},
@@ -96,50 +101,49 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"lens_block", restatedFinding, "authored_by", "person", restatedAuthor},
 		{"lens_block", restatedFinding, "changed_by_run", "interaction", restatedRun},
 	} {
-		if !slices.ContainsFunc(edges, func(edge graphEdgeAnswer) bool { return edge.identity == row }) {
-			t.Errorf("graph_edges does not return %v", row)
+		if !slices.ContainsFunc(edges, func(edge graphTieAnswer) bool { return edge.identity == row }) {
+			t.Errorf("graph_ties does not return %v", row)
 		}
 	}
 }
 
-type graphEdgeAnswer struct {
+type graphTieAnswer struct {
 	identity   [5]string
 	provenance string
 }
 
-func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
+func graphTieAnswers(t *testing.T, tx pgx.Tx, view string) []graphTieAnswer {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `
 		select from_kind, from_id, kind, to_kind, to_id,
 			row(case when created_at = now() then 'fixture transaction start'
 			         else created_at::text end, source_seq, dependency_kind)::text
-		from graph_edges
+		from `+view+`
 		order by 1, 2, 3, 4, 5, 6
 	`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edges, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphEdgeAnswer, error) {
-		var edge graphEdgeAnswer
+	edges, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphTieAnswer, error) {
+		var edge graphTieAnswer
 		id := &edge.identity
 		err := row.Scan(&id[0], &id[1], &id[2], &id[3], &id[4], &edge.provenance)
 		return edge, err
 	})
 	if err != nil {
-		t.Fatalf("read graph edge answers: %v", err)
+		t.Fatalf("read answers of graph_ties: %v", err)
 	}
 	return edges
 }
 
-// writeEveryGraphEdgesArm writes, in tx, at least one row each arm of graph_edges answers, and
+// writeEveryGraphTiesArm writes, in tx, at least one row each arm of graph_ties answers, and
 // tuples of every kind the tuple arm and the arm over a finding read: the kinds whose class
 // consults a projection row, each row of which names its node, the kinds of the class `store`,
 // a finding's relations, newer tuples of a relation that retract it and assert it again, and
 // tuples neither view answers - out of a node that is gone, one of them a block whose row stands,
-// retracted, of a kind no class holds, a finding's mention, a mention no block_refs row names, and
-// a value. A block's document_blocks row and its in_document tuple hold one time, as the block
+// retracted, of a kind no class holds, and a value. A block's document_blocks row and its in_document tuple hold one time, as the block
 // index writes them.
-func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
+func writeEveryGraphTiesArm(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
 	made := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
@@ -235,8 +239,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		values ('@messageReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'hi', '@rootMessage');
 		insert into messages (id, issue_key, author, body, replies_to_block)
 		values ('@messageBlockReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', 'message/@rootMessage#b1');
-		insert into refs (from_kind, from_id, to_kind, to_id, source_seq)
-		values ('message', '@rootMessage', 'issue', 'CORE-2', 42);
 
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CORE', 'acme/core', 'main', 1, '{"kind":"user","id":"alice"}');
@@ -256,30 +258,16 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		                             created_at, node_kind, node_address)
 		values ('@spec', 'b2', 'CORE-1/spec#b2', 'paragraph', 'z', 'z', 1, now(), '@joined', 'block', 'CORE-1/spec#b2'),
 		       ('@spec', 'b3', 'CORE-1/spec#b3', 'paragraph', 'z', 'z', 1, now(), '@joined', 'block', 'CORE-1/spec#b3');
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq)
-		values ('@spec', 'b1', 'CORE-1/spec#b1', 'issue', 'CORE-2', 'mentions', 1, 7);
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq,
-		                        node_kind, node_address)
-		values ('@spec', 'b2', 'CORE-1/spec#b2', 'issue', 'CORE-2', 'mentions', 1, 8, 'block', 'CORE-1/spec#b2'),
-		       ('@spec', 'b2', 'CORE-1/spec#b2', 'issue', 'CORE-1', 'depends_on', 1, null, 'block', 'CORE-1/spec#b2'),
-		       ('@spec', 'b1', 'CORE-1/spec#b1', 'block', 'CORE/notes#b1', 'shaped', 1, null, 'ask', '@storedAsk');
 
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at,
 		                            changed_revision, changed_at, removed_at)
 		values ('@ownedComment', 'b1', 'comment/@ownedComment#b1', 0, 'paragraph', 'x', 'x', now(), 1, now(), null),
 		       ('@ownedComment', 'b2', 'comment/@ownedComment#b2', null, 'paragraph', 'y', 'y', now(), 1, now(), now());
-		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, source_seq)
-		values ('@ownedComment', 'b1', 'comment/@ownedComment#b1', 'issue', 'CORE-2', 9),
-		       ('@ownedComment', 'b2', 'comment/@ownedComment#b2', 'issue', 'CORE-1', 10);
 		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
 		values ('@rootMessage', 'b1', 'message/@rootMessage#b1', 0, 'paragraph', 'z', 'z', now(), now());
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, source_seq)
-		values ('@rootMessage', 'b1', 'message/@rootMessage#b1', 'issue', 'CORE-2', 11);
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at,
 		                        changed_revision, changed_at)
 		values ('@partedAsk', 'b1', 'ask/@partedAsk#b1', 0, 'question', 'q', 'q', now(), 1, now());
-		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, source_seq)
-		values ('@partedAsk', 'b1', 'ask/@partedAsk#b1', 'issue', 'CORE-2', 12);
 	`)
 	if _, err := tx.Exec(ctx, rows); err != nil {
 		t.Fatalf("write the rows of the view's arms: %v", err)
@@ -292,14 +280,12 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		sourceSeq                            int64
 	}{
 		{"block", restatedStoredBlock, "in_document", "artifact", "CORE-1/spec", true, 0},
-		{"block", restatedStoredBlock, "mentions", "issue", "CORE-2", true, 8},
-		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1", true, 0},
+		{"block", restatedStoredBlock, "decided_by", "person", restatedAuthor, true, 8},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec", true, 0},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes", true, 0},
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes", true, 0},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes", true, 0},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower, true, 0},
-		{"ask", restatedStoredAsk, "shaped", "block", restatedNotesFirstBlock, true, 0},
 
 		{"lens", restatedLens, "part_of", "issue", "CORE-1", true, 0},
 		{"lens", restatedLens, "authored_by", "person", restatedAuthor, true, 0},
@@ -330,8 +316,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		{"constraint", restatedConstraint, "part_of", "issue", "CORE-2", false, 0},
 		{"comment", restatedStoredAnchored, "authored_by", "person", restatedAuthor, true, 0},
 		{"block", restatedStoredBlock, "part_of", "block", "CORE-1/spec#b1", true, 0},
-		{"block", restatedStoredBlock, "mentions", "issue", "CORE-1", true, 0},
-		{"block", restatedFinding, "mentions", "issue", "CORE-2", true, 0},
 		{"lens", restatedLens, "state", "value", "live", true, 0},
 	} {
 		at := made.Add(time.Duration(index+1) * time.Minute)
@@ -347,23 +331,23 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// requireEveryGraphEdgesArmAnswers runs each arm of graph_edges as the database states it
+// requireEveryGraphTiesArmAnswers runs each arm of graph_ties as the database states it
 // (pg_get_viewdef) on its own and fails the test for each that answers no row.
-func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
+func requireEveryGraphTiesArmAnswers(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
 	var definition string
-	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read graph_edges' definition: %v", err)
+	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_ties', true)`).Scan(&definition); err != nil {
+		t.Fatalf("read graph_ties' definition: %v", err)
 	}
 	for index, arm := range strings.Split(definition, "UNION ALL") {
 		arm = strings.TrimSuffix(strings.TrimSpace(arm), ";")
 		var rows int
 		if err := tx.QueryRow(ctx, `select count(*) from (`+arm+`) arm`).Scan(&rows); err != nil {
-			t.Fatalf("count arm %d of graph_edges: %v\n%s", index+1, err, arm)
+			t.Fatalf("count arm %d of graph_ties: %v\n%s", index+1, err, arm)
 		}
 		if rows == 0 {
-			t.Errorf("arm %d of graph_edges answers no row of the fixture:\n%s", index+1, arm)
+			t.Errorf("arm %d of graph_ties answers no row of the fixture:\n%s", index+1, arm)
 		}
 	}
 }

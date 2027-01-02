@@ -153,16 +153,12 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 			t.Fatalf("version %d's display tree lost stored content: %s", version, text.MarkdownTree)
 		}
 	}
+	shapedRequirement := apitest.ReadDecisionDocument(t, database, issue.Key, "spec").Address("target")
 	requirePointer := func() {
 		t.Helper()
-		var projections, blockTuples, askTuples int
-		if err := database.Pool.QueryRow(t.Context(), `
-			select (select count(*) from block_refs where artifact_id = $1 and block_id = 'read-it' and kind = 'shaped'),
-			       (select count(*) from graph_tuples where from_kind = 'block' and from_id = a.ref_key || '#read-it' and kind = 'shaped'),
-			       (select count(*) from graph_tuples where from_kind = 'ask' and from_id = $2 and kind = 'shaped' and asserted)
-			from artifacts a where a.id = $1
-		`, id, asks["read-it"]).Scan(&projections, &blockTuples, &askTuples); err != nil || projections != 1 || blockTuples != 0 || askTuples != 1 {
-			t.Fatalf("shaped projection / block tuple / ask tuple = %d/%d/%d (%v), want 1/0/1", projections, blockTuples, askTuples, err)
+		apitest.RequireShapedFrom(t, database, "the requirement that the stored ask shaped", shapedRequirement, graphstore.KindAsk+":"+asks["read-it"])
+		if links := apitest.StoredBlockLinks(t, database, id, "read-it", graphstore.TupleShaped); len(links) != 1 {
+			t.Fatalf("the stored ask holds the shaped links %+v, want one", links)
 		}
 	}
 	requireRead("Introductory prose.", stored)

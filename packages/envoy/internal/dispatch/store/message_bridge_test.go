@@ -197,8 +197,7 @@ func TestADeleteCrossesBothWaysAndLeavesNoText(t *testing.T) {
 		select body as held from comments where id = $1 union all select excerpt from comment_blocks where comment_id = $1
 		union all select text from comment_block_texts where comment_id = $1
 		union all select text_snapshot from embeddings where id like 'comment/' || $1::text || '#%'
-		union all select text_snapshot from embedding_queue where id like 'comment/' || $1::text || '#%'
-		union all select excerpt_text from refs where from_kind = 'comment' and from_id = $1::text) stored where held like '%somebody deletes%'`
+		union all select text_snapshot from embedding_queue where id like 'comment/' || $1::text || '#%') stored where held like '%somebody deletes%'`
 	waiting := func(side, id string) {
 		for _, table := range []string{"embeddings", "embedding_queue"} {
 			b.exec(`insert into `+table+` (kind, id, text_snapshot, content_hash) values ($1 || '_block', $1 || '/' || $2 || '#b1', $3, 'x')`, side, id, secret)
@@ -210,14 +209,13 @@ func TestADeleteCrossesBothWaysAndLeavesNoText(t *testing.T) {
 			values ($1::uuid, 'b1', 'comment/' || $1::text || '#b1', 0, 'paragraph', 'x', $2, now(), now(), 1, now())`, id, secret)
 		b.exec(`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1, 'b1', 1, $2)`, id, secret)
 		waiting("comment", id)
-		b.exec(`insert into refs (from_kind, from_id, to_kind, to_id, excerpt_text) values ('comment', $1::text, 'issue', 'BRIDGE-1', $2)`, id, secret)
 		return id
 	}
 	uncopied := b.message(bridgeIssue, "session:s1", secret, "")
 	b.exec(`delete from comments where id = $1`, uncopied)
 	for what, older := range map[string]string{"a message with its comment": seed(), "a message that is not copied yet": uncopied} {
 		if older != uncopied {
-			b.want("the places that hold the text of "+what, "6", leftOnTheComment, older)
+			b.want("the places that hold the text of "+what, "5", leftOnTheComment, older)
 		}
 		waiting("message", older)
 		b.exec(`update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, older)

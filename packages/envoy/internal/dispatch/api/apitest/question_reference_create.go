@@ -26,7 +26,7 @@ func QuestionEdges(t *testing.T, database *store.Store, fromKind, fromID, askID 
 	t.Helper()
 	var edges int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(distinct (to_kind, to_id)) from text_links
 		where from_kind = $1 and from_id = $2 and to_kind = 'ask' and to_id = $3
 	`, fromKind, fromID, askID).Scan(&edges); err != nil {
 		t.Fatalf("count the `#q1` edges of %s %s: %v", fromKind, fromID, err)

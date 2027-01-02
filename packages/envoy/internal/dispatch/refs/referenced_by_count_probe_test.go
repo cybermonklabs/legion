@@ -46,12 +46,12 @@ func seedCitedNodes(t *testing.T, ctx context.Context, pool *store.Pool) string 
 			where a.issue_key = 'PROBE-2' and a.slug like 'doc-%'`},
 		{"list the links", `
 			create temporary table probe_links on commit drop as
-			select artifact_id, block_id, node_id,
+			select artifact_id, block_id,
 			       case when n <= ` + strconv.Itoa(probeIssueCiters) + ` then 'issue' else 'artifact' end as to_kind,
 			       case when n <= ` + strconv.Itoa(probeIssueCiters) + ` then 'PROBE-1' else 'PROBE-2/cited' end as to_id
 			from probe_blocks
 			union all
-			select artifact_id, block_id, node_id, 'issue', 'OTHER-' || ((n * ` + strconv.Itoa(probeOtherLinks) + ` + k) % ` + strconv.Itoa(probeOtherTargets) + `)
+			select artifact_id, block_id, 'issue', 'OTHER-' || ((n * ` + strconv.Itoa(probeOtherLinks) + ` + k) % ` + strconv.Itoa(probeOtherTargets) + `)
 			from probe_blocks cross join generate_series(1, ` + strconv.Itoa(probeOtherLinks) + `) k`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -59,10 +59,6 @@ func seedCitedNodes(t *testing.T, ctx context.Context, pool *store.Pool) string 
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from probe_blocks`},
-		{"state each mention", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', node_id, 'mentions', to_kind, to_id, now(), '{"kind":"user","id":"alice"}', 0, true
-			from probe_links order by node_id, to_kind, to_id`},
 		{"carry each mention", `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
 			select 'artifact', artifact_id, block_id, 'mentions', to_kind, to_id, now(), 1 from probe_links`},
@@ -78,9 +74,9 @@ func seedCitedNodes(t *testing.T, ctx context.Context, pool *store.Pool) string 
 }
 
 // The candidates of a page (candidatesStatement) and the count (referencedByCountStatement) read the
-// links into the issue in one read by an index, and no tuple that states a mention, over the cited
-// nodes (seedCitedNodes), whose issue 1,700 blocks mention by a link and a tuple each, among 3,500
-// other targets, in the plan Postgres builds for the statement's values and in its generic plan.
+// links into the issue in one read by an index, and no tuple, over the cited nodes (seedCitedNodes),
+// whose issue 1,700 blocks mention, among 3,500 other targets, in the plan Postgres builds for the
+// statement's values and in its generic plan.
 func TestReferencedByReadsTheLinksOnceAndNoTupleOfAMention(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

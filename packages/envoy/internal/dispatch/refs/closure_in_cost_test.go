@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -37,8 +37,8 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 	}
 	link := func(kind, prefix string) step {
 		return step{"link to 40 of JOIN-1's " + kind + "s", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select a.id, 'b1', a.ref_key || '#b1', '` + kind + `', ` + prefix + ` || '#b1', 'mentions', 1
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', a.id, 'b1', 'mentions', '` + graphstore.StoredLinkKind(kind) + `', ` + prefix + ` || '#b1', now(), 1
 			from generate_series(1, 40) n join artifacts a on a.id = md5('join-' || n + 60)::uuid`}
 	}
 	steps = append(steps, link(BlockNodeKind, `'JOIN-1/d' || n`))
@@ -64,19 +64,18 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 	}
 	steps = append(steps,
 		step{"link from each comment of JOIN-1", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'comment', x.id, 'issue', 'JOIN-2', 'mentions' from comments x where x.issue_key = 'JOIN-1'`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'comment', x.id, '', 'mentions', 'issue', 'JOIN-2', now() from comments x where x.issue_key = 'JOIN-1'`},
 		step{"link from 5,000 comments elsewhere", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'comment', md5('elsewhere-' || n)::uuid::text, 'issue', 'JOIN-2', 'mentions' from generate_series(1, 5000) n`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'comment', md5('elsewhere-' || n)::uuid, '', 'mentions', 'issue', 'JOIN-2', now() from generate_series(1, 5000) n`},
 		step{"link from a block of each document", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select a.id, 'b1', a.ref_key || '#b1', 'issue', 'JOIN-3', 'mentions', 1 from artifacts a where a.project_key = 'JOIN'`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', a.id, 'b1', 'mentions', 'issue', 'JOIN-3', now(), 1 from artifacts a where a.project_key = 'JOIN'`},
 		step{"link from a block of each ask", `
-			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			select b.ask_id, b.block_id, b.node_id, 'issue', 'JOIN-3', 'mentions' from ask_blocks b`})
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'ask', b.ask_id, b.block_id, 'mentions', 'issue', 'JOIN-3', now() from ask_blocks b`})
 	seedInOneTransaction(t, ctx, database.Pool, "links into an issue of many documents and items", steps)
-	refstest.CopyTextLinks(t, ctx, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}

@@ -1425,7 +1425,7 @@ func TestClaimsTakeTheEnabledOwedSourcesOldestMarkFirst(t *testing.T) {
 	}
 }
 
-func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
+func TestGraphTiesCarriesTheComponentArms(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	files := validFiles()
@@ -1438,10 +1438,10 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 
 	rows, err := database.Pool.Query(ctx, `
 		select from_kind, from_id, kind, to_kind, to_id, source_seq is null, coalesce(dependency_kind, 'null')
-		from graph_edges where 'component' in (from_kind, to_kind) order by kind, from_id
+		from graph_ties where 'component' in (from_kind, to_kind) order by kind, from_id
 	`)
 	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
+		t.Fatalf("read graph_ties: %v", err)
 	}
 	defer rows.Close()
 	var got []string
@@ -1457,7 +1457,7 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s %s %s %s %s", fromKind, fromID, kind, toKind, toID, dependencyKind))
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate graph_edges: %v", err)
+		t.Fatalf("iterate graph_ties: %v", err)
 	}
 	want := []string{
 		"issue CORE-1 affects component CORE/api null",
@@ -1470,15 +1470,15 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	}
 	var kindedElsewhere int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges
+		select count(*) from graph_ties
 		where dependency_kind is not null and not (from_kind = 'component' and kind = 'depends_on')
 	`).Scan(&kindedElsewhere); err != nil || kindedElsewhere != 0 {
-		t.Fatalf("graph_edges rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
+		t.Fatalf("graph_ties rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
 	}
 
-	var refRows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from refs`).Scan(&refRows); err != nil || refRows != 0 {
-		t.Fatalf("refs rows = %d err %v, want 0 (component edges are never mentions)", refRows, err)
+	var links int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from text_links`).Scan(&links); err != nil || links != 0 {
+		t.Fatalf("text_links rows = %d err %v, want 0 (component edges are never mentions)", links, err)
 	}
 }
 
@@ -1875,7 +1875,7 @@ func projectionState(t *testing.T, database *store.Store) string {
 			(select string_agg(s.repo || ' ' || to_jsonb(c)::text, E'\n' order by s.id, c.id)
 			   from components c join architecture_sources s on s.project_key = c.project_key and s.id = c.source_id),
 			(select string_agg(concat_ws(' ', g.from_id, g.kind, g.to_id), E'\n' order by g.from_id, g.kind, g.to_id)
-			   from graph_edges g where g.to_kind = 'component'))
+			   from graph_ties g where g.to_kind = 'component'))
 	`).Scan(&state); err != nil {
 		t.Fatalf("read the projection: %v", err)
 	}

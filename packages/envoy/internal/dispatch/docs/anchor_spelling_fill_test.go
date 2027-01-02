@@ -329,7 +329,7 @@ func anchorArtifactID(t *testing.T, service *Service, table, id string) string {
 func commentEdges(t *testing.T, service *Service, id string) []string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
-		select kind || ' ' || to_kind || ':' || to_id from graph_edges
+		select kind || ' ' || to_kind || ':' || to_id from graph_ties
 		where from_kind = 'comment' and from_id = $1
 		order by 1
 	`, id)

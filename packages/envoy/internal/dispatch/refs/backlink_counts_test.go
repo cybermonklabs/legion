@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,12 +24,10 @@ import (
 )
 
 type backlinkFixture struct {
-	database     *store.Store
-	manyArms     string
-	heldOnce     string
-	heldTwice    string
-	askPart      string
-	commentBlock string
+	database  *store.Store
+	manyArms  string
+	heldOnce  string
+	heldTwice string
 }
 
 func newBacklinkFixture(t *testing.T) backlinkFixture {
@@ -127,9 +124,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
 	tuples = append(tuples,
 		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkFollowedBy,
-			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true},
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkShaped,
-			ToKind: BlockNodeKind, ToID: notesRef + "#b1", At: stated, Who: alice, Asserted: true})
+			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true})
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		t.Fatalf("state the ask the store holds: %v", err)
 	}
@@ -173,14 +168,14 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			values ($1::uuid, 'b1', $2, 'paragraph', 'sha', 'excerpt', 1, now())
 		`, block.artifact, block.node)
 	}
-	execFixture(t, tx, "cite the notes block from the spec block", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'b1', $2, 'block', $3, 'mentions', 1)
-	`, specID, specBlock, notesBlock)
-	execFixture(t, tx, "tie the ask the store holds to the notes block", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-		values ($1::uuid, 'b1', $2, 'block', $3, 'shaped', 1, 'ask', $4)
-	`, specID, specBlock, notesBlock, storedAsk)
+	execFixture(t, tx, "create the ask of the spec block", `
+		insert into asks (issue_key, author, question, block_artifact_id, block_id)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'asked in a block?', $1::uuid, 'b1')
+	`, specID)
+	execFixture(t, tx, "link the spec block and its ask to the notes block", `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('artifact', $1::uuid, 'b1', 'mentions', 'block', $2, now()), ('artifact', $1::uuid, 'b1', 'shaped', 'block', $2, now())
+	`, specID, notesBlock)
 
 	blockComment := scanFixture(t, tx, "create the comment that holds blocks", `
 		insert into comments (issue_key, author, body)
@@ -204,12 +199,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{block: "b2", issue: "CORE-3"},
 	} {
 		execFixture(t, tx, "cite "+reference.issue+" from comment block "+reference.block, `
-			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('comment', $1::uuid, $2, 'mentions', 'issue', $3, now())
 		`, blockComment, reference.block, reference.issue)
-	}
-	for _, issue := range []string{"CORE-2", "CORE-3"} {
-		insertReference(t, tx, "comment", blockComment, "issue", issue)
 	}
 
 	messageBlock := "message/" + rootMessage + "#b1"
@@ -225,10 +217,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), now(), case when $3::int is null then now() end)
 		`, rootMessage, block.id, block.position)
 	}
-	execFixture(t, tx, "cite the notes document from the current message block", `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'artifact', $2, 'mentions')
-	`, rootMessage, notesRef)
 
 	commentBlock := "comment/" + blockComment + "#b1"
 	removedCommentBlock := "comment/" + blockComment + "#b3"
@@ -262,10 +250,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part.id, part.position)
 	}
 	execFixture(t, tx, "cite CORE-1 from a current ask part", `
-		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-		values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'issue', 'CORE-1', 'mentions')
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('ask', $1::uuid, 'b1', 'mentions', 'issue', 'CORE-1', now())
 	`, partedAsk)
-	insertReference(t, tx, "ask", partedAsk, "issue", "CORE-1")
 	for _, part := range []string{askPart, removedAskPart} {
 		execFixture(t, tx, "reply to ask part "+part, `
 			insert into comments (issue_key, author, body, ask_id, replies_to_block)
@@ -273,50 +260,26 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part)
 	}
 
-	for block, state := range map[string]string{"b2": graphstore.StateLive, "b3": graphstore.StateLive, "b4": graphstore.StateGone} {
-		node := specRef + "#" + block
-		execFixture(t, tx, "index spec block "+block, `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $3, 'paragraph', 'sha', 'excerpt', 1, now())
-		`, specID, block, node)
-		execFixture(t, tx, "store spec block "+block+"'s node", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
-		`, node, state)
+	storedBlock := specRef + "#b2"
+	execFixture(t, tx, "store the spec block's node", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+	`, storedBlock)
+	execFixture(t, tx, "index the spec block that the store holds", `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
+		values ($1::uuid, 'b2', $2, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', $2)
+	`, specID, storedBlock)
+	for _, target := range [][2]string{{"issue", "CORE-1"}, {"block", askPart}, {"block", removedAskPart}} {
+		execFixture(t, tx, "link the stored spec block to "+target[1], `
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			values ('artifact', $1::uuid, 'b2', 'mentions', $2, $3, now(), 1)
+		`, specID, target[0], target[1])
 	}
-	for _, link := range []struct {
-		block, toKind, toID string
-		asserted            []bool
-	}{
-		{block: "b2", toKind: "issue", toID: "CORE-1", asserted: []bool{true, true}},
-		{block: "b2", toKind: "ask_block", toID: askPart, asserted: []bool{true}},
-		{block: "b2", toKind: "ask_block", toID: removedAskPart, asserted: []bool{true}},
-		{block: "b3", toKind: "issue", toID: "CORE-1", asserted: []bool{true, false}},
-	} {
-		node := specRef + "#" + link.block
-		for _, asserted := range link.asserted {
-			execFixture(t, tx, "state a tuple of spec block "+link.block, `
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ('block', $1, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-			`, node, link.toKind, link.toID, asserted)
-		}
-		if !link.asserted[len(link.asserted)-1] {
-			continue
-		}
-		execFixture(t, tx, "carry spec block "+link.block+"'s link", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
-		`, specID, link.block, node, link.toKind, link.toID)
-	}
-	execFixture(t, tx, "name the nodes of spec blocks b2 and b4 on their rows", `
-		update document_blocks set node_kind = 'block', node_address = node_id
-		where artifact_id = $1::uuid and block_id in ('b2', 'b4')
-	`, specID)
 	for _, asserted := range []bool{true, true} {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", graphstore.TupleInDocument, specRef, asserted)
+		`, storedBlock, graphstore.TupleInDocument, specRef, asserted)
 	}
 
 	storedComment := scanFixture(t, tx, "create the comment the store holds", `
@@ -370,12 +333,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	} {
 		insertReference(t, tx, "comment", citingComment, target[0], target[1])
 	}
-	insertReference(t, tx, "artifact", specID, "block", notesBlock)
-	insertReference(t, tx, "message", rootMessage, "artifact", notesRef)
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
 	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
 		{"lens", backlinkLens, "person", "person-backlink@example.com"},
 		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},
+		{"future", "x#y", "person", "person-backlink@example.com"},
 	} {
 		execFixture(t, tx, "write the "+authored.fromKind+" node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -392,7 +353,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	`, backlinkLens)
 	writeBacklinkReasoning(t, tx, specRef, specBlock, commentBlock)
 	for _, changed := range []struct{ fromKind, fromID string }{
-		{"lens", backlinkLens}, {"block", backlinkFinding}, {"risk", backlinkRisk}, {"lens", backlinkGoneLens},
+		{"lens", backlinkLens}, {"block", backlinkFinding}, {"risk", backlinkRisk}, {"lens", backlinkGoneLens}, {"future", "x#y"},
 	} {
 		execFixture(t, tx, "write the changed_by_run of "+changed.fromKind+" "+changed.fromID, `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
@@ -407,12 +368,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		t.Fatalf("analyze graph_nodes: %v", err)
 	}
 	return backlinkFixture{
-		database:     database,
-		manyArms:     "CORE-1",
-		heldOnce:     "CORE-2",
-		heldTwice:    "CORE-3",
-		askPart:      askPart,
-		commentBlock: commentBlock,
+		database:  database,
+		manyArms:  "CORE-1",
+		heldOnce:  "CORE-2",
+		heldTwice: "CORE-3",
 	}
 }
 
@@ -432,26 +391,26 @@ func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) s
 	return id
 }
 
-func viewBacklinkTargets(t *testing.T, q store.Queryer, toKind string) []string {
+func backlinkTargets(t *testing.T, q store.Queryer, toKind string) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select distinct to_id from graph_edges where to_kind = $1 order by to_id`, toKind)
+	rows, err := q.Query(context.Background(), `select distinct to_id from (`+refstest.EveryEdge+`) edge where to_kind = $1 order by to_id`, toKind)
 	if err != nil {
-		t.Fatalf("read the %s nodes the view points at: %v", toKind, err)
+		t.Fatalf("read the %s nodes that an edge points at: %v", toKind, err)
 	}
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a %s node the view points at: %v", toKind, err)
+			t.Fatalf("scan a %s node that an edge points at: %v", toKind, err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the %s nodes the view points at: %v", toKind, err)
+		t.Fatalf("read the %s nodes that an edge points at: %v", toKind, err)
 	}
 	if len(ids) == 0 {
-		t.Fatalf("no arm of the view points at a %s node: the fixture leaves that kind's arms empty", toKind)
+		t.Fatalf("no edge points at a %s node: the fixture leaves that kind's arms empty", toKind)
 	}
 	return append(ids, "nothing-points-at-this")
 }
@@ -469,12 +428,7 @@ func backlinkExclusionCases(toKind string) [][]string {
 	return cases
 }
 
-var releaseOneView = `(select g.kind, g.from_kind, g.from_id,
-		case g.to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else g.to_kind end as to_kind,
-		case g.to_kind when 'message_block' then 'comment/' || substr(g.to_id, 9) else g.to_id end as to_id
-	from graph_edges g where g.from_kind not in ('message', 'message_block'))`
-
-func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
+func TestBacklinkCountsReadArmByArmAgreeWithTheEdges(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
@@ -483,7 +437,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	var arms int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from (
-			select distinct g.from_kind, g.kind from graph_edges g where g.to_kind = 'issue' and g.to_id = $1
+			select distinct g.from_kind, g.kind from (`+refstest.EveryEdge+`) g where g.to_kind = 'issue' and g.to_id = $1
 		) pair
 	`, fixture.manyArms).Scan(&arms); err != nil {
 		t.Fatalf("count the arms pointing at %s: %v", fixture.manyArms, err)
@@ -495,32 +449,26 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	for _, toKind := range nodeKinds {
 		t.Run(toKind, func(t *testing.T) {
 			t.Parallel()
-			ids := viewBacklinkTargets(t, pool, toKind)
-			switch toKind {
-			case "comment_block":
-				ids = append(ids, fixture.askPart)
-			case "ask_block":
-				ids = append(ids, fixture.commentBlock)
-			}
+			ids := backlinkTargets(t, pool, toKind)
 			for _, exclusions := range backlinkExclusionCases(toKind) {
 				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				viewKind, _ := MovedPostTarget(toKind, "")
-				viewIDs := make([]string, len(ids))
+				storedKind, _ := MovedPostTarget(toKind, "")
+				storedIDs := make([]string, len(ids))
 				for index, id := range ids {
-					_, viewIDs[index] = MovedPostTarget(toKind, id)
+					_, storedIDs[index] = MovedPostTarget(toKind, id)
 				}
 				want := map[string]int{}
-				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+				for id, count := range refstest.EdgeBacklinkCounts(t, pool, storedKind, storedIDs, nodeKinds, exclusions) {
 					if toKind == ItemMessage.BlockKind() {
 						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
 					}
 					want[id] = count
 				}
 				if !maps.Equal(counts, want) {
-					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
+					t.Errorf("%s backlink counts excluding %v = %v; the edges say %v", toKind, exclusions, counts, want)
 				}
 			}
 		})
@@ -540,7 +488,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 		t.Fatalf("begin the count without memberships: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	documents := viewBacklinkTargets(t, tx, "artifact")
+	documents := backlinkTargets(t, tx, "artifact")
 	stated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
 	if err != nil {
 		t.Fatalf("count the documents' backlinks: %v", err)
@@ -592,7 +540,7 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 			defer connection.Release()
 
 			firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-			ids := viewBacklinkTargets(t, fixture.database.Pool, toKind)
+			ids := backlinkTargets(t, fixture.database.Pool, toKind)
 			for exclusionCase, exclusions := range backlinkExclusionCases(toKind) {
 				for shapeIndex, shape := range backlinkAddressShapes(ids) {
 					statement, ok := backlinkCountSQL(toKind, exclusions, shape.one)
@@ -621,22 +569,34 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 						subject := fmt.Sprintf("the %s backlink count over %s excluding %v under its %s plan", toKind, shape.name, exclusions, mode)
 						firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
 						requireNoSortForEachRow(t, plan, subject)
-						if atMain, ok := refstest.Main16d6d3e2BacklinkCountSQL(toKind, exclusions, shape.one); ok {
-							var control json.RawMessage
-							if mode == "generic" {
-								control = explaintest.GenericPlan(t, ctx, connection, "main_16d6d3e2_"+name, atMain,
-									types, literals, planSettings...)
-							} else {
-								control = customPlan(t, connection, atMain, args)
-							}
-							explaintest.RequireControlFails(t, "main's statement at 16d6d3e2 for "+subject, "the control",
-								"an arm that sorts each row's history from one that does not", control,
-								func(tb testing.TB) { requireNoSortForEachRow(tb, control, "main's statement at 16d6d3e2 for "+subject) })
-						}
 					}
 				}
 			}
 		})
+	}
+}
+
+const sortsForEachRow = `
+	select g.to_id from graph_tuples g where g.to_kind = $1 and g.seq = (
+		select t.seq from graph_tuples t
+		where t.from_kind = g.from_kind and t.from_id = g.from_id and t.kind = g.kind and t.to_kind = g.to_kind and t.to_id = g.to_id
+		order by md5(t.who::text), t.seq desc limit 1)`
+
+func TestTheCheckForASortOfEachRowFindsOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	connection, err := storetest.Open(t).Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plans: %v", err)
+	}
+	defer connection.Release()
+	for mode, plan := range map[string]json.RawMessage{
+		"custom":  customPlan(t, connection, sortsForEachRow, []any{"artifact"}),
+		"generic": explaintest.GenericPlan(t, ctx, connection, "sorts_for_each_row", sortsForEachRow, []string{"text"}, []string{`'artifact'`}, planSettings...),
+	} {
+		subject := "a statement that sorts each relation's rows, under its " + mode + " plan"
+		explaintest.RequireControlFails(t, subject, "the control", "an arm that sorts each row's history from one that does not", plan,
+			func(tb testing.TB) { requireNoSortForEachRow(tb, plan, subject) })
 	}
 }
 
@@ -769,7 +729,7 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		}
 		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
 			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
-				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
+				"BacklinkCounts filters the source kind on the arm of text_links alone, which is exact only while every other arm's source kind is one this build reads",
 				arm.table, arm.fromKind)
 		}
 	}
@@ -789,91 +749,6 @@ func armTexts(arms []graphViewArm) []string {
 	return texts
 }
 
-// graph_ties holds each edge of graph_edges that starts at no message and that no text states, and no
-// other. A change of one view that the other does not follow fails here: an arm of its own, or a kind
-// or a source of a fact, since each node of the fixture also states a fact of every kind, one that
-// stands and one that is taken back.
-func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
-	t.Parallel()
-	fixture := newBacklinkFixture(t)
-	pool, ctx := fixture.database.Pool, context.Background()
-
-	arms := map[string][]string{}
-	for _, view := range []string{"graph_edges", "graph_ties"} {
-		var definition string
-		if err := pool.QueryRow(ctx, `select pg_get_viewdef($1::regclass, true)`, view).Scan(&definition); err != nil {
-			t.Fatalf("read the definition of %s: %v", view, err)
-		}
-		arms[view] = armTexts(slices.DeleteFunc(parseGraphViewArms(t, definition), func(arm graphViewArm) bool {
-			return slices.Contains(oldLinkTables, arm.table) || slices.Contains([]string{"messages", "message_blocks", "message_block_refs"}, arm.table)
-		}))
-	}
-	if !slices.Equal(arms["graph_edges"], arms["graph_ties"]) {
-		t.Errorf("graph_edges without the arms of links and of messages has the arms\n  %s\nand graph_ties\n  %s",
-			strings.Join(arms["graph_edges"], "\n  "), strings.Join(arms["graph_ties"], "\n  "))
-	}
-
-	stated := slices.Concat(TupleKinds(), pmdoc.LinkKinds(), []string{graphstore.TupleInDocument, graphstore.TupleKeptBy,
-		graphstore.TupleHeldBy, graphstore.TupleOfIssue, graphstore.TupleAnsweredBy, graphstore.TupleRecordedAs})
-	slices.Sort(stated)
-	if _, err := pool.Exec(ctx, `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select node.kind, node.id, stated.kind, 'issue', target.key, now(), '{"kind":"user","id":"alice"}', 0, target.asserted
-		from graph_nodes node cross join unnest($1::text[]) stated (kind)
-		cross join (values ('CORE-2', true), ('CORE-3', true), ('CORE-3', false)) target (key, asserted)
-		where not (stated.kind = '`+graphstore.TupleDecidedBy+`' and `+graphstore.FindingIDSQL("node.id")+`)
-		order by target.asserted desc`, slices.Compact(stated)); err != nil {
-		t.Fatalf("state a fact of each kind out of each node: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version)
-		select document.id, split_part(node.id, '#', 2), node.id, node.kind, node.id, 'issue', 'CORE-2', '`+graphstore.TupleDecidedBy+`', 1
-		from graph_nodes node join artifacts document on document.ref_key = split_part(node.id, '#', 1)
-		where node.kind = '`+BlockNodeKind+`'`); err != nil {
-		t.Fatalf("write the row that graph_edges answers a decision's person with: %v", err)
-	}
-	ofTexts := slices.DeleteFunc(slices.Clone(pmdoc.LinkKinds()), func(kind string) bool { return kind == graphstore.TupleDecidedBy })
-	rows, err := pool.Query(ctx, `
-		with edges as (
-			select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind from graph_edges
-			where from_kind not in ('message', 'message_block')
-				and not (from_kind in ('artifact', 'ask', 'comment', 'block', 'ask_block', 'comment_block', 'future')
-				and (kind = 'mentions' or kind = any($1::text[])))
-		), ties as (
-			select * from graph_ties where from_kind not in ('message', 'message_block')
-		)
-		select 'graph_edges', unshared.* from (select * from edges except all select * from ties) unshared
-		union all
-		select 'graph_ties', unshared.* from (select * from ties except all select * from edges) unshared
-		union all
-		select 'both', kind, '', from_kind, to_kind, '', null, count(*), null from graph_ties group by kind, from_kind, to_kind`, ofTexts)
-	if err != nil {
-		t.Fatalf("compare the two views: %v", err)
-	}
-	defer rows.Close()
-	held := map[string]int64{}
-	for rows.Next() {
-		var side, fromKind, fromID, kind, toKind, toID string
-		var at *time.Time
-		var number *int64
-		var dependency *string
-		if err := rows.Scan(&side, &fromKind, &fromID, &kind, &toKind, &toID, &at, &number, &dependency); err != nil {
-			t.Fatalf("scan a row that one view holds: %v", err)
-		}
-		if side == "both" {
-			held[fromKind+" from a "+kind+" to a "+toKind] = *number
-			continue
-		}
-		t.Errorf("only %s holds %s from %s %s to %s %s", side, kind, fromKind, fromID, toKind, toID)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("compare the two views: %v", err)
-	}
-	if len(held) < 2*len(graphViewArms) {
-		t.Errorf("graph_ties holds edges of %d sorts, want at least two for each of its %d arms, so the comparison tells an edge lost: %v", len(held), len(graphViewArms), held)
-	}
-}
-
 var (
 	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
 	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
@@ -884,7 +759,7 @@ func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
 	var arms []graphViewArm
 	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+		where := fmt.Sprintf("arm %d of graph_ties", index+1)
 		lines := strings.Split(text, "\n")
 		if !strings.HasPrefix(lines[0], " SELECT ") {
 			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])

@@ -19,14 +19,8 @@ type referencesShape struct {
 	citingComments, citingDocuments, citingDocumentBlocks, nearIssues  int
 }
 
-var (
-	linkedShape = referencesShape{name: "an issue of the 2nd most 503s' shape", documents: 279, documentBlocks: 37, comments: 2476, commentBlocks: 3,
-		asks: 90, messages: 344, citingComments: 8000, citingDocuments: 600, citingDocumentBlocks: 3, nearIssues: 2000}
-	blockyShape = referencesShape{name: "an issue of many blocks and few links into them", documents: 200, documentBlocks: 40, comments: 1000, commentBlocks: 4,
-		asks: 30, messages: 30, citingComments: 300, citingDocuments: 50, citingDocumentBlocks: 2, nearIssues: 300}
-	sparseShape = referencesShape{name: "a sparse issue", documents: 5, documentBlocks: 50, comments: 16, commentBlocks: 3,
-		asks: 2, messages: 1, citingComments: 45, citingDocuments: 10, citingDocumentBlocks: 2, nearIssues: 50}
-)
+var sparseShape = referencesShape{name: "a sparse issue", documents: 5, documentBlocks: 50, comments: 16, commentBlocks: 3,
+	asks: 2, messages: 1, citingComments: 45, citingDocuments: 10, citingDocumentBlocks: 2, nearIssues: 50}
 
 const referencesShapeSQL = `
 insert into projects (key, name, default_assignee) values ('SHAPE', 'SHAPE', 'alice'), ('NEAR', 'NEAR', 'alice') on conflict do nothing;
@@ -52,11 +46,9 @@ insert into comment_blocks (comment_id, block_id, node_id, position, type, text_
          case when b = 0 and n % 10 = 0 then null else b end, 'paragraph', 'sha', 'Own comment block', 1, now(),
          case when b = 0 and n % 10 = 0 then now() end
   from generate_series(1, {comments}) n cross join generate_series(0, {cblocks} - 1) b;
-insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-  select md5('{key}-own-comment-' || n)::uuid, 'b1', 'comment/' || md5('{key}-own-comment-' || n)::uuid || '#b1', 'issue', 'NEAR-' || (n % {near} + 1), 'mentions'
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+  select 'comment', md5('{key}-own-comment-' || n)::uuid, 'b1', 'mentions', 'issue', 'NEAR-' || (n % {near} + 1), now()
   from generate_series(1, {comments}) n;
-insert into refs (from_kind, from_id, to_kind, to_id, kind)
-  select 'comment', md5('{key}-own-comment-' || n)::uuid::text, 'issue', 'NEAR-' || (n % {near} + 1), 'mentions' from generate_series(1, {comments}) n;
 insert into asks (id, issue_key, author, question)
   select md5('{key}-own-ask-' || n)::uuid, '{key}', '{"kind":"user","id":"alice"}', 'Own ask ' || n from generate_series(1, {asks}) n;
 insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
@@ -73,53 +65,38 @@ insert into comments (id, issue_key, author, body)
 insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
   select md5('{key}-citing-comment-' || n)::uuid, 'b' || b, 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b' || b, b, 'paragraph', 'sha', 'Citing block', 1, now()
   from generate_series(1, {citers}) n cross join generate_series(0, 1) b;
-insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-  select md5('{key}-citing-comment-' || n)::uuid, 'b0', 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b0', 'issue', '{key}', 'mentions'
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+  select 'comment', md5('{key}-citing-comment-' || n)::uuid, 'b0', 'mentions', 'issue', '{key}', now()
   from generate_series(1, {citers}) n
   union all
-  select md5('{key}-citing-comment-' || n)::uuid, 'b1', 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b1', 'comment_block',
-         'comment/' || md5('{key}-own-comment-' || (n % {comments} + 1))::uuid || '#b' || (n % {cblocks}), 'mentions'
+  select 'comment', md5('{key}-citing-comment-' || n)::uuid, 'b1', 'mentions', 'block',
+         'comment/' || md5('{key}-own-comment-' || (n % {comments} + 1))::uuid || '#b' || (n % {cblocks}), now()
   from generate_series(1, {citers}) n where n % 3 = 0
   union all
-  select md5('{key}-citing-comment-' || n)::uuid, 'b1', 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b1', 'ask_block',
-         'ask/' || md5('{key}-own-ask-' || (n % greatest({asks}, 1) + 1))::uuid || '#p' || (n % 4), 'mentions'
+  select 'comment', md5('{key}-citing-comment-' || n)::uuid, 'b1', 'mentions', 'block',
+         'ask/' || md5('{key}-own-ask-' || (n % greatest({asks}, 1) + 1))::uuid || '#p' || (n % 4), now()
   from generate_series(1, {citers}) n where n % 5 = 0 and {asks} > 0
   union all
-  select md5('{key}-citing-comment-' || n)::uuid, 'b1', 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b1', 'comment_block',
-         'comment/' || md5('{key}-own-message-' || (n % greatest({messages}, 1) + 1))::uuid || '#b' || (n % 2), 'mentions'
+  select 'comment', md5('{key}-citing-comment-' || n)::uuid, 'b1', 'mentions', 'block',
+         'comment/' || md5('{key}-own-message-' || (n % greatest({messages}, 1) + 1))::uuid || '#b' || (n % 2), now()
   from generate_series(1, {citers}) n where n % 7 = 0 and {messages} > 0
   union all
-  select md5('{key}-citing-comment-' || n)::uuid, 'b1', 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b1', 'artifact',
-         '{key}/d' || (n % {docs} + 1), 'mentions'
+  select 'comment', md5('{key}-citing-comment-' || n)::uuid, 'b1', 'mentions', 'artifact',
+         '{key}/d' || (n % {docs} + 1), now()
   from generate_series(1, {citers}) n where n % 11 = 0
   union all
-  select md5('{key}-citing-comment-' || n)::uuid, 'b0', 'comment/' || md5('{key}-citing-comment-' || n)::uuid || '#b0', 'comment_block',
-         'comment/' || md5('{key}-own-comment-' || (10 * (n % greatest({comments} / 10, 1) + 1)))::uuid || '#b0', 'mentions'
+  select 'comment', md5('{key}-citing-comment-' || n)::uuid, 'b0', 'mentions', 'block',
+         'comment/' || md5('{key}-own-comment-' || (10 * (n % greatest({comments} / 10, 1) + 1)))::uuid || '#b0', now()
   from generate_series(1, {citers}) n where n % 13 = 0 and {comments} >= 10;
-insert into refs (from_kind, from_id, to_kind, to_id, kind)
-  select 'comment', md5('{key}-citing-comment-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers}) n;
-insert into comments (id, issue_key, author, body)
-  select md5('{key}-citing-message-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Citing message ' || n || ' of {key}'
-  from generate_series(1, {citers} / 40) n;
-insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
-  select md5('{key}-citing-message-' || n)::uuid, 'b0', 'comment/' || md5('{key}-citing-message-' || n)::uuid || '#b0', 0, 'paragraph', 'sha', 'Citing message block', now(), 1, now()
-  from generate_series(1, {citers} / 40) n;
-insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-  select md5('{key}-citing-message-' || n)::uuid, 'b0', 'comment/' || md5('{key}-citing-message-' || n)::uuid || '#b0', 'issue', '{key}', 'mentions'
-  from generate_series(1, {citers} / 40) n;
-insert into refs (from_kind, from_id, to_kind, to_id, kind)
-  select 'comment', md5('{key}-citing-message-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers} / 40) n;
 insert into asks (id, issue_key, author, question)
   select md5('{key}-citing-ask-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Citing ask ' || n || ' of {key}'
   from generate_series(1, {citers} / 60) n;
 insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
   select md5('{key}-citing-ask-' || n)::uuid, 'p0', 'ask/' || md5('{key}-citing-ask-' || n)::uuid || '#p0', 0, 'question', 'sha', 'Citing ask part', 1, now()
   from generate_series(1, {citers} / 60) n;
-insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-  select md5('{key}-citing-ask-' || n)::uuid, 'p0', 'ask/' || md5('{key}-citing-ask-' || n)::uuid || '#p0', 'issue', '{key}', 'mentions'
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+  select 'ask', md5('{key}-citing-ask-' || n)::uuid, 'p0', 'mentions', 'issue', '{key}', now()
   from generate_series(1, {citers} / 60) n;
-insert into refs (from_kind, from_id, to_kind, to_id, kind)
-  select 'ask', md5('{key}-citing-ask-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers} / 60) n;
 insert into comments (id, issue_key, author, body)
   select md5('{key}-background-comment-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Background comment ' || n
   from generate_series(1, 5000) n;
@@ -146,19 +123,16 @@ insert into artifact_versions (artifact_id, number, authors)
 insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
   select md5('{key}-citing-doc-' || n)::uuid, 'c' || b, 'NEAR-' || (n % {near} + 1) || '/{key}-cite' || n || '#c' || b, 'paragraph', 'sha', 'Citing document block', 1, now()
   from generate_series(1, {citedocs}) n cross join generate_series(0, {citeblocks} - 1) b;
-insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-  select md5('{key}-citing-doc-' || n)::uuid, 'c' || b, 'NEAR-' || (n % {near} + 1) || '/{key}-cite' || n || '#c' || b, 'block',
-         '{key}/d' || ((n * {citeblocks} + b) % {docs} + 1) || '#b' || ((n + b) % {blocks}), 'mentions', 1
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+  select 'artifact', md5('{key}-citing-doc-' || n)::uuid, 'c' || b, 'mentions', 'block',
+         '{key}/d' || ((n * {citeblocks} + b) % {docs} + 1) || '#b' || ((n + b) % {blocks}), now(), 1
   from generate_series(1, {citedocs}) n cross join generate_series(0, {citeblocks} - 1) b;
-insert into refs (from_kind, from_id, to_kind, to_id, kind)
-  select 'artifact', md5('{key}-citing-doc-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citedocs}) n
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+  select 'artifact', md5('{key}-citing-doc-' || n)::uuid, '', 'mentions', 'issue', '{key}', now() from generate_series(1, {citedocs}) n
   union all
-  select 'artifact', md5('{key}-citing-doc-' || n)::uuid::text, 'artifact', '{key}/d' || (n % {docs} + 1), 'mentions' from generate_series(1, {citedocs}) n;
-insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-  select md5('{key}-own-doc-' || n)::uuid, 'b1', '{key}/d' || n || '#b1', 'artifact', 'NEAR-' || ((n % greatest({citedocs}, 1) + 1) % {near} + 1) || '/{key}-cite' || (n % greatest({citedocs}, 1) + 1), 'mentions', 1
-  from generate_series(1, {docs}) n where {citedocs} > 0 and {blocks} > 1;
-insert into refs (from_kind, from_id, to_kind, to_id, kind)
-  select 'artifact', md5('{key}-own-doc-' || n)::uuid::text, 'artifact', 'NEAR-' || ((n % greatest({citedocs}, 1) + 1) % {near} + 1) || '/{key}-cite' || (n % greatest({citedocs}, 1) + 1), 'mentions'
+  select 'artifact', md5('{key}-citing-doc-' || n)::uuid, '', 'mentions', 'artifact', '{key}/d' || (n % {docs} + 1), now() from generate_series(1, {citedocs}) n;
+insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+  select 'artifact', md5('{key}-own-doc-' || n)::uuid, 'b1', 'mentions', 'artifact', 'NEAR-' || ((n % greatest({citedocs}, 1) + 1) % {near} + 1) || '/{key}-cite' || (n % greatest({citedocs}, 1) + 1), now(), 1
   from generate_series(1, {docs}) n where {citedocs} > 0;
 set constraints all immediate;
 `
@@ -231,33 +205,4 @@ func afterRowTriggerSteps(t *testing.T, ctx context.Context, pool *store.Pool, t
 		on = append(on, struct{ what, statement string }{step[1], step[1]})
 	}
 	return off, on
-}
-
-func linksIntoOwnContent(t *testing.T, pool *store.Pool, key string) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(context.Background(), `
-		with own (id) as (
-			select $1::text
-			union all select a.ref_key from artifacts a where a.issue_key = $1
-			union all select c.id::text from comments c where c.issue_key = $1
-			union all select k.id::text from asks k where k.issue_key = $1
-		), owners (prefix) as (
-			select a.ref_key from artifacts a where a.issue_key = $1
-			union all select 'comment/' || c.id::text from comments c where c.issue_key = $1
-			union all select 'ask/' || k.id::text from asks k where k.issue_key = $1
-		), links (to_kind, to_id) as (
-			select to_kind, to_id from refs
-			union all select to_kind, to_id from block_refs
-			union all select to_kind, to_id from comment_block_refs
-			union all select to_kind, to_id from message_block_refs
-			union all select to_kind, to_id from ask_block_refs
-		)
-		select count(*) from links l
-		where (l.to_kind not in `+blockNodeKinds+` and l.to_id in (select id from own))
-		   or (l.to_kind in `+blockNodeKinds+` and split_part(l.to_id, '#', 1) in (select prefix from owners))
-	`, key).Scan(&count); err != nil {
-		t.Fatalf("count the links into %s and its own content: %v", key, err)
-	}
-	return count
 }

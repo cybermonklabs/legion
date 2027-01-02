@@ -903,8 +903,8 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				t.Helper()
 				apitest.DrainSearchItems(t, context.Background(), database)
 			}},
-		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
-			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+		{name: "a written row without the key", send: plant(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('comment', gen_random_uuid(), '', 'mentions', 'issue', 'NONE-1', now())`), want: []string{"changed table text_links"}},
 		{name: "the use of the session it comes from", send: plant(`insert into agent_sessions (id) values ($1)`, writer)},
 		{name: "a row of another session", send: plant(`insert into agent_sessions (id) values ('ses-of-nobody')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},

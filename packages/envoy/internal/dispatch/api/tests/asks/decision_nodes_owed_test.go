@@ -46,7 +46,6 @@ func TestADecisionInAQuoteIsListedWhileTheIndexOfItsDocumentIsOwed(t *testing.T)
 
 	want("with an author for each", "plain", "shaping", "top")
 
-	change(`delete from block_refs where artifact_id = $1::uuid and kind = 'decided_by' and block_id <> 'top'`, doc.Id)
 	change(`delete from graph_tuples where kind = 'decided_by' and from_kind = 'block' and from_id in ($1, $2)`, doc.Address("plain"), doc.Address("shaping"))
 	want("with no known author for the two in a quote", "shaping", "top")
 

@@ -73,9 +73,7 @@ func edgeSummaries(t *testing.T, tx pgx.Tx, query Query) []string {
 	return summaries
 }
 
-var previousReleaseNodeKinds = []string{"artifact", "ask", "block", "comment", "component", "issue", "message", "session"}
-
-func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
+func TestAnItemsLinkStandsAtTheBlockThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -117,7 +115,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		t.Errorf("this build's CORE-2 backlinks = %v; want %v", got, want)
 	}
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "comment", ID: comment}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1", "out mentions issue:CORE-2@b2"}) {
-		t.Errorf("this build's comment links = %v; want the mention from b1 and from b2", got)
+		t.Errorf("the comment's links = %v; want the mention from b1 and from b2", got)
 	}
 	for _, kind := range []string{"comment", "message"} {
 		if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: kind, ID: message, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b2"}) {
@@ -125,77 +123,28 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		}
 	}
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "ask", ID: ask.ID, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1"}) {
-		t.Errorf("this build's ask links = %v; want the mention from its question part", got)
+		t.Errorf("the ask's links = %v; want the mention from its question part", got)
 	}
 	counts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-2"}, nil)
 	if err != nil {
 		t.Fatalf("count CORE-2 backlinks: %v", err)
 	}
-	if want := map[string]int{"CORE-2": 4}; !reflect.DeepEqual(counts, want) {
-		t.Errorf("this build's CORE-2 backlink count = %v; want %v", counts, want)
+	if want := map[string]int{"CORE-2": 3}; !reflect.DeepEqual(counts, want) {
+		t.Errorf("CORE-2's backlink count = %v; want %v", counts, want)
 	}
 
 	var stored []string
 	if err := tx.QueryRow(ctx, `
-		select coalesce(array_agg(distinct kind order by kind), '{}') from (
-			select from_kind as kind from graph_edges where from_id like 'comment/%' or from_id like 'message/%' or from_id like 'ask/%'
-			union all select to_kind from graph_edges where to_id like 'comment/%' or to_id like 'message/%' or to_id like 'ask/%'
-			union all select to_kind from refs where to_id like 'comment/%' or to_id like 'message/%' or to_id like 'ask/%'
-		) ends`).Scan(&stored); err != nil {
-		t.Fatalf("read the kinds item blocks are stored under: %v", err)
+		select coalesce(array_agg(distinct to_kind order by to_kind), '{}') from text_links
+		where to_id like 'comment/%' or to_id like 'message/%' or to_id like 'ask/%'`).Scan(&stored); err != nil {
+		t.Fatalf("read the kinds the links into item blocks are stored under: %v", err)
 	}
-	if want := []string{ItemAsk.BlockKind(), ItemComment.BlockKind(), ItemMessage.BlockKind()}; !slices.Equal(stored, want) {
-		t.Errorf("item blocks are stored under the kinds %v; want %v", stored, want)
+	if want := []string{BlockNodeKind}; !slices.Equal(stored, want) {
+		t.Errorf("the links into item blocks are stored under the kinds %v; want %v", stored, want)
 	}
 	var cited string
-	if err := tx.QueryRow(ctx, `select to_kind from refs where from_kind = 'comment' and from_id = $1`, citer).Scan(&cited); err != nil || cited != ItemComment.BlockKind() {
-		t.Errorf("the citing comment's refs row is stored under %q (%v); want %q", cited, err, ItemComment.BlockKind())
-	}
-
-	rows, err := tx.Query(ctx, `
-		select from_kind, from_id from graph_edges where from_kind in ('comment', 'message', 'ask', 'comment_block', 'message_block', 'ask_block')
-		union select to_kind, to_id from graph_edges where to_kind in ('issue', 'comment_block', 'message_block', 'ask_block')`)
-	if err != nil {
-		t.Fatalf("read the edges' ends: %v", err)
-	}
-	ends, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (edgeRow, error) {
-		var end edgeRow
-		return end, row.Scan(&end.otherKind, &end.otherID)
-	})
-	if err != nil {
-		t.Fatalf("scan the edges' ends: %v", err)
-	}
-	resolved := func(nodes map[[2]string]resolvedNode) []string {
-		var kinds []string
-		for _, end := range ends {
-			if _, found := nodes[[2]string{end.otherKind, end.otherID}]; found && !slices.Contains(kinds, end.otherKind) {
-				kinds = append(kinds, end.otherKind)
-			}
-		}
-		slices.Sort(kinds)
-		return kinds
-	}
-	current, err := resolveNodes(ctx, tx, model.ServerReader, false, allScopes, ends)
-	if err != nil {
-		t.Fatalf("resolve the ends: %v", err)
-	}
-	if got, want := resolved(current), []string{"ask", "ask_block", "comment", "comment_block", "issue", "message", "message_block"}; !slices.Equal(got, want) {
-		t.Errorf("this build resolves the kinds %v; want %v", got, want)
-	}
-	previous := maps.Clone(nodeRegistry)
-	for kind, entry := range previous {
-		if slices.Contains(previousReleaseNodeKinds, kind) {
-			continue
-		}
-		entry.load = nil
-		previous[kind] = entry
-	}
-	older, err := resolveNodesWith(ctx, tx, model.ServerReader, false, allScopes, ends, previous)
-	if err != nil {
-		t.Fatalf("resolve the ends as the previous release: %v", err)
-	}
-	if got, want := resolved(older), []string{"ask", "comment", "issue", "message"}; !slices.Equal(got, want) {
-		t.Errorf("the previous release resolves the kinds %v; want %v", got, want)
+	if err := tx.QueryRow(ctx, `select to_kind from text_links where from_kind = 'comment' and from_id = $1::uuid`, citer).Scan(&cited); err != nil || cited != BlockNodeKind {
+		t.Errorf("the citing comment's link is stored under %q (%v); want %q", cited, err, BlockNodeKind)
 	}
 }
 
@@ -322,11 +271,11 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 	indexAskPartsAt(t, tx, ask, 1)
 
 	var own int
-	if err := tx.QueryRow(ctx, `select count(*) from refs where from_kind = 'ask' and from_id = $1`, ask.ID).Scan(&own); err != nil {
-		t.Fatalf("count the ask's own refs rows: %v", err)
+	if err := tx.QueryRow(ctx, `select count(*) from text_links where from_kind = 'ask' and from_id = $1::uuid and block_id = ''`, ask.ID).Scan(&own); err != nil {
+		t.Fatalf("count the ask's links that no part holds: %v", err)
 	}
 	if own != 0 {
-		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
+		t.Fatalf("the ask holds %d links that no part holds; the link is meant to be its option's alone", own)
 	}
 	tx = committed(t, database, tx)
 	defer tx.Rollback(ctx)

@@ -95,12 +95,12 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 			values ('` + id(n) + `', 'ACME-2', '` + decodableAuthor + `', 'comment')`})
 	}
 	link := func(n int, toKind, to, age string) string {
-		return `('comment', '` + id(n) + `', '` + toKind + `', '` + to + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+		return `('comment', '` + id(n) + `', '', 'mentions', '` + toKind + `', '` + to + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	linkOut := func(n int, age string) string {
-		return `('artifact', '00000000-0000-4000-8000-00000000000a', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+		return `('artifact', '00000000-0000-4000-8000-00000000000a', '', 'mentions', 'comment', '` + id(n) + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
-	statements = append(statements, struct{ what, statement string }{"the links", `insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
+	statements = append(statements, struct{ what, statement string }{"the links", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ` + strings.Join([]string{
 		link(1, "issue", "ACME-1", "9 hours"),
 		link(2, "issue", "ACME-1", "3 hours"),
 		link(3, "issue", "ACME-1", "3 hours"),
@@ -168,9 +168,10 @@ func TestASummaryHoldsNoMentionFromADirectPost(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
-	if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-		('comment', $1, 'issue', $2, 'mentions'), ('message', $1, 'issue', $2, 'mentions'),
-		('comment', $3, 'issue', $2, 'mentions'), ('comment', $4, 'comment', $1, 'mentions')`,
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
+			('comment', $1::uuid, '', 'mentions', 'issue', $2, now()), ('comment', $3::uuid, '', 'mentions', 'issue', $2, now()),
+			('comment', $4::uuid, '', 'mentions', 'comment', $1::text, now())`,
 		accessDirectMessage, accessIssue, accessPublicDocComment, accessPublicComment); err != nil {
 		t.Fatalf("cite %s from the direct post and from a document's comment, and the post from the issue's comment: %v", accessIssue, err)
 	}

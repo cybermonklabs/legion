@@ -156,12 +156,6 @@ func keyedBlockArm(blockKind, ids, source string, links func(string) string) str
 			where ` + source
 }
 
-const (
-	blockRefTupleRelation = `t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`
-	blockRefTupleFilter   = `t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
-					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '` + graphstore.KindValue + `'`
-)
-
 // keyedStoreArm is graph_ties' two arms of the store alone for the edges
 // that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
 // the relations the view answers from the tuples with no projection row behind them, and the arm

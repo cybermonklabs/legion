@@ -476,7 +476,7 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	}
 
 	for _, statement := range []string{
-		`delete from block_refs where artifact_id = $1`,
+		`delete from text_links where from_kind = 'artifact' and from_id = $1`,
 		`delete from document_blocks where artifact_id = $1`,
 		`delete from document_block_texts where artifact_id = $1`,
 		`delete from document_indexed_versions where artifact_id = $1`,

@@ -12,7 +12,6 @@ import (
 )
 
 var ownerRunFunctions = []string{
-	"artifact_versions_owe_excerpts",
 	"backlink_mark_text_links",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
@@ -103,13 +102,6 @@ var ownerRunFunctions = []string{
 	"text_editions_follow_comment",
 	"text_editions_follow_comment_row",
 	"text_editions_follow_once",
-	"text_links_back",
-	"text_links_back_decided",
-	"text_links_follow",
-	"text_links_follow_row",
-	"text_links_held",
-	"text_links_large",
-	"text_links_walk",
 }
 
 var (

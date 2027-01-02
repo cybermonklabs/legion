@@ -22,10 +22,6 @@ import (
 
 const laterBlockState = "proposed"
 
-type blockLinkRow struct {
-	blockID, kind, toKind, toID string
-}
-
 func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -52,16 +48,11 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	inner := holderOf(t, service, document, "dispatch://CORE-2")
 	middle := holderOf(t, service, document, "Middle of "+slug)
 	outer := holderOf(t, service, document, "Outer of "+slug)
-	tailAddress, innerAddress, outerAddress := refKey+"#"+tail, refKey+"#"+inner, refKey+"#"+outer
-	dropped := blockLinkRow{blockID: inner}
-	var named bool
-	if err := database.Pool.QueryRow(ctx, `
-		select kind, to_kind, to_id, node_kind is not null from block_refs
-		where artifact_id = $1 and block_id = $2
-	`, document, inner).Scan(&dropped.kind, &dropped.toKind, &dropped.toID, &named); err != nil || !named {
-		t.Fatalf("read the inner paragraph's link: named=%t, %v; want one row naming its node", named, err)
+	tailAddress, outerAddress := refKey+"#"+tail, refKey+"#"+outer
+	innerLink, middleLink := inner+" mentions issue:CORE-2", middle+" mentions issue:CORE-2"
+	if held := storedLinksOf(t, database, document); held != innerLink {
+		t.Fatalf("the document holds the links [%s] before the edit, want the inner paragraph's alone, [%s]", held, innerLink)
 	}
-	added := blockLinkRow{blockID: middle, kind: dropped.kind, toKind: dropped.toKind, toID: dropped.toID}
 
 	if _, err := database.Pool.Exec(ctx, `
 		with marked as (
@@ -92,7 +83,7 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 		replaceText(tree, "Inner of "+slug+", after dispatch://CORE-2.", "Inner of "+slug+".")
 		replaceText(tree, "Middle of "+slug+".", "Middle of "+slug+", after dispatch://CORE-2.")
 		return tree
-	}, []blockLinkRow{dropped}, []blockLinkRow{added})
+	})
 	if after := holderOf(t, service, document, "dispatch://CORE-2"); after != middle {
 		t.Fatalf("the edit moved the mention to block %s, want the middle paragraph %s: the room minted new ids and this test proves nothing", after, middle)
 	}
@@ -113,8 +104,8 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	if state := nodeState(t, database, outerAddress); state != laterBlockState {
 		t.Fatalf("the outer paragraph's node is %q after the previous release dropped it, want it left %q", state, laterBlockState)
 	}
-	if held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, innerAddress, []string{dropped.kind}); err != nil || len(held) != 1 {
-		t.Fatalf("the inner paragraph states %#v (%v) after the previous release dropped its link, want the link left asserted", held, err)
+	if held := storedLinksOf(t, database, document); held != innerLink {
+		t.Fatalf("the document holds the links [%s] after the previous release moved the mention, want the inner paragraph's left, [%s]: this test proves nothing", held, innerLink)
 	}
 	if before := takeStoreCensus(t, database); !before.Refused() {
 		t.Fatalf("the census passes over what the previous release left, so this test proves nothing")
@@ -147,8 +138,9 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 				block.address, newestState, err, graphstore.StateGone)
 		}
 	}
-	requireTheLinkStands(t, database, document, dropped, false)
-	requireTheLinkStands(t, database, document, added, true)
+	if held := storedLinksOf(t, database, document); held != middleLink {
+		t.Errorf("the document holds the links [%s] after the backfill, want the middle paragraph's alone, [%s]", held, middleLink)
+	}
 	census := takeStoreCensus(t, database)
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
@@ -161,7 +153,7 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	}
 }
 
-func indexAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node, dropped, added []blockLinkRow) {
+func indexAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	ctx := context.Background()
 	editLiveTree(t, service, artifactID, edit)
@@ -175,14 +167,14 @@ func indexAsThePreviousRelease(t *testing.T, database *store.Store, service *Ser
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	version, versionAt, eventID := settleVersionAsThePreviousRelease(t, tx, artifactID, markdown)
-	indexVersionAsThePreviousRelease(t, tx, artifactID, version, versionAt, eventID, markdown, blocks, dropped, added)
+	version, versionAt := settleVersionAsThePreviousRelease(t, tx, artifactID, markdown)
+	indexVersionAsThePreviousRelease(t, tx, artifactID, version, versionAt, markdown, blocks)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func settleVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID, markdown string) (int, time.Time, int64) {
+func settleVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID, markdown string) (int, time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	var version int
@@ -194,14 +186,14 @@ func settleVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID, mark
 	`, artifactID, markdown).Scan(&version, &versionAt); err != nil {
 		t.Fatalf("write the version of %s: %v", artifactID, err)
 	}
-	event := appendDocumentEvent(t, ctx, tx, "artifact.version", versionEventPayload(t, artifactID, "spec.md", version))
+	appendDocumentEvent(t, ctx, tx, "artifact.version", versionEventPayload(t, artifactID, "spec.md", version))
 	if _, err := tx.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("settle the version of %s: %v", artifactID, err)
 	}
-	return version, versionAt, event
+	return version, versionAt
 }
 
-func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string, version int, versionAt time.Time, eventID int64, markdown string, blocks []model.ArtifactBlock, dropped, added []blockLinkRow) {
+func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock) {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := tx.Query(ctx, `select block_id, text_sha256 from document_blocks where artifact_id = $1`, artifactID)
@@ -255,22 +247,6 @@ func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string
 			insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, $3, null)
 		`, artifactID, id, version); err != nil {
 			t.Fatalf("record block %s dropped: %v", id, err)
-		}
-	}
-	for _, link := range dropped {
-		if tag, err := tx.Exec(ctx, `
-			delete from block_refs
-			where artifact_id = $1 and block_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
-		`, artifactID, link.blockID, link.kind, link.toKind, link.toID); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("delete the dropped link as the previous release does: %d rows, %v", tag.RowsAffected(), err)
-		}
-	}
-	for _, link := range added {
-		if _, err := tx.Exec(ctx, `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at, source_seq)
-			select $1::uuid, $2, a.ref_key || '#' || $2, $3, $4, $5, $6, $7, $8 from artifacts a where a.id = $1::uuid
-		`, artifactID, link.blockID, link.toKind, link.toID, link.kind, version, versionAt, eventID); err != nil {
-			t.Fatalf("insert the added link as the previous release does: %v", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `

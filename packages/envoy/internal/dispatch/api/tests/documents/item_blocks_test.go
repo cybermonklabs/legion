@@ -389,12 +389,12 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 	open := apitest.CreatePartAsk(t, handler, source.Key, "Which transport?", options...)
 	ask := apitest.CreatePartAsk(t, handler, source.Key, "Which day?", map[string]string{"label": "Monday"})
 	answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday "+cites)
-	older := apitest.CreateIssueMessage(t, handler, source.Key, map[string]any{"body": "One."}, "alice").ID
+	older := apitest.CreateThreadComment(t, handler, source.Key, map[string]any{"body": "One."}, "alice").ID
 	for _, statement := range []string{
 		`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
 			values ($1::uuid, 'b2', 'comment/' || $1 || '#b2', 1, 'paragraph', 'sum', 'Two', now(), 1, now())`,
-		`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, 'b2', 'comment/' || $1 || '#b2', 'issue', '` + target.Key + `', 'mentions')`,
+		`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('comment', $1, 'b2', 'mentions', 'issue', '` + target.Key + `', now())`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement, older); err != nil {
 			t.Fatalf("leave a block that only an older grammar reads: %v", err)
@@ -435,7 +435,7 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 }
 
 // R7: a mention in a comment starts at the block holding it, one row per (block, target), so a
-// comment citing one target from two paragraphs holds two; the comment's own refs row stays. The
+// comment citing one target from two paragraphs holds two, and the comment holds no row of its own. The
 // graph reads the block's edge in place of the comment's: ?from= the comment lists the mention
 // with the block holding it, ?to= the target lists the block node, whose parent is the comment,
 // and referenced_by_count counts each citing paragraph. A link that moves between two blocks of a
@@ -456,9 +456,9 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	}
 	var stamped int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comment_block_refs r
+		select count(*) from text_links r
 		join events e on e.id = r.source_seq
-		where r.comment_id = $1 and e.type = 'comment.created'
+		where r.from_kind = 'comment' and r.from_id = $1 and e.type = 'comment.created'
 	`, once.ID).Scan(&stamped); err != nil || stamped != 1 {
 		t.Fatalf("block mentions stamped with the comment.created event = %d (%v), want 1", stamped, err)
 	}
@@ -488,9 +488,9 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	}
 	var own int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_kind = 'issue' and to_id = $2
-	`, twice.ID, target.Key).Scan(&own); err != nil || own != 1 {
-		t.Fatalf("the comment's own refs rows to the issue = %d (%v), want 1", own, err)
+		select count(*) from text_links where from_kind = 'comment' and from_id = $1 and block_id = '' and to_kind = 'issue' and to_id = $2
+	`, twice.ID, target.Key).Scan(&own); err != nil || own != 0 {
+		t.Fatalf("the comment's own links to the issue, from no block of it = %d (%v), want 0", own, err)
 	}
 	var fromTwice []string
 	for _, edge := range apitest.ReadGraph(t, handler, url.Values{"to": {cited}, "kind": {"mentions"}}).Edges {
@@ -579,14 +579,14 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	xRef := "dispatch://" + issue.Key + "/comment/" + x.ID
 	y := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "See " + xRef + "#b-b2."}, "alice")
 
-	if got := apitest.ItemBlockRefs(t, database, "comment", y.ID); strings.Join(got, ",") != "b1->comment_block:comment/"+x.ID+"#b2" {
-		t.Fatalf("Y's block mentions = %v, want b1 -> comment_block comment/%s#b2", got, x.ID)
+	if got := apitest.ItemBlockRefs(t, database, "comment", y.ID); strings.Join(got, ",") != "b1->block:comment/"+x.ID+"#b2" {
+		t.Fatalf("Y's block mentions = %v, want b1 -> block comment/%s#b2", got, x.ID)
 	}
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select string_agg(to_kind || ' ' || to_id, ',') from refs where from_kind = 'comment' and from_id = $1
-	`, y.ID).Scan(&stored); err != nil || stored != "comment_block comment/"+x.ID+"#b2" {
-		t.Fatalf("Y's own refs = %q (%v), want the comment_block target alone", stored, err)
+		select string_agg(to_kind || ' ' || to_id, ',') from text_links where from_kind = 'comment' and from_id = $1
+	`, y.ID).Scan(&stored); err != nil || stored != "block comment/"+x.ID+"#b2" {
+		t.Fatalf("Y's links = %q (%v), want the block target alone", stored, err)
 	}
 
 	block := apitest.ReadGraph(t, handler, url.Values{"to": {xRef + "#b-b2"}})

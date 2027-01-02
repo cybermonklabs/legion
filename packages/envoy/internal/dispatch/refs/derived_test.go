@@ -19,7 +19,8 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	const server = "https://dispatch.example"
-	markdown := "See dispatch://STAMP-1 and dispatch://STAMP-2."
+	const paragraph = "See dispatch://STAMP-1 and dispatch://STAMP-2."
+	const markdown = paragraph + " Also dispatch://STAMP-3."
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +33,13 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 		t.Fatalf("index the document's references: %v", err)
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins(server))
-	blocks := []pmdoc.BlockOffset{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(markdown)}}
+	blocks := []pmdoc.BlockOffset{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(paragraph)}}
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, 1, time.Now(), markdown, blocks, located, nil, text.NewOrigins(server), TypedFacts{}); err != nil {
 		t.Fatalf("index the document's blocks: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('artifact', $1, 'issue', 'STAMP-9', 7)`, document); err != nil {
+	if _, err := tx.Exec(ctx, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq)
+		values ('artifact', $1::uuid, '', 'mentions', 'issue', 'STAMP-9', now(), 7)`, document); err != nil {
 		t.Fatalf("store an edge stamped before: %v", err)
 	}
 	broker := events.NewBroker()
@@ -54,18 +57,19 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	if after.ID <= stamping.ID {
 		t.Fatalf("the event after has id %d, not after the stamping event's %d", after.ID, stamping.ID)
 	}
-	var refsStamped, refsTotal, blockStamped, blockTotal, keptSeq int64
+	var wholeStamped, wholeTotal, blockStamped, blockTotal, keptSeq int64
 	if err := tx.QueryRow(ctx, `
-		select (select count(*) from refs where from_kind = 'artifact' and from_id = $1 and to_id <> 'STAMP-9' and source_seq = $2),
-		       (select count(*) from refs where from_kind = 'artifact' and from_id = $1 and to_id <> 'STAMP-9'),
-		       (select count(*) from block_refs where artifact_id = $1::uuid and source_seq = $2),
-		       (select count(*) from block_refs where artifact_id = $1::uuid),
-		       (select source_seq from refs where from_kind = 'artifact' and from_id = $1 and to_id = 'STAMP-9')
-	`, document, stamping.ID).Scan(&refsStamped, &refsTotal, &blockStamped, &blockTotal, &keptSeq); err != nil {
+		select count(*) filter (where block_id = '' and to_id <> 'STAMP-9' and source_seq = $2),
+		       count(*) filter (where block_id = '' and to_id <> 'STAMP-9'),
+		       count(*) filter (where block_id <> '' and source_seq = $2),
+		       count(*) filter (where block_id <> ''),
+		       min(source_seq) filter (where to_id = 'STAMP-9')
+		from text_links where from_kind = 'artifact' and from_id = $1::uuid
+	`, document, stamping.ID).Scan(&wholeStamped, &wholeTotal, &blockStamped, &blockTotal, &keptSeq); err != nil {
 		t.Fatalf("read the stamps: %v", err)
 	}
-	if refsTotal != 2 || refsStamped != refsTotal {
-		t.Errorf("%d of the document's %d new refs carry source_seq %d, want both", refsStamped, refsTotal, stamping.ID)
+	if wholeTotal != 1 || wholeStamped != wholeTotal {
+		t.Errorf("%d of the document's %d new links outside its blocks carry source_seq %d, want the one to STAMP-3", wholeStamped, wholeTotal, stamping.ID)
 	}
 	if blockTotal != 2 || blockStamped != blockTotal {
 		t.Errorf("%d of the document's %d block mentions carry source_seq %d, want both", blockStamped, blockTotal, stamping.ID)

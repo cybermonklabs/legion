@@ -48,7 +48,9 @@ func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 func storedRefs(t *testing.T, q store.Queryer, fromKind, fromID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 order by to_kind, to_id
+		select distinct h.to_kind, h.to_id from text_links h
+		where h.from_kind = $1 and h.from_id = $2::uuid and ($1 <> 'ask' or `+isLinkOfTheQuestion+`)
+		order by h.to_kind, h.to_id
 	`, fromKind, fromID)
 	if err != nil {
 		t.Fatalf("read the references of %s %s: %v", fromKind, fromID, err)
@@ -304,7 +306,7 @@ func TestABareKeyLeavesALaterBlockMentionInItsOwnBlock(t *testing.T) {
 	indexItemAsAWriteDoes(t, tx, ItemComment, source, body, testOrigins, at)
 
 	rows, err := tx.Query(ctx, `
-		select block_id, to_kind, to_id from comment_block_refs where comment_id = $1::uuid
+		select block_id, to_kind, to_id from text_links where from_kind = 'comment' and from_id = $1::uuid and block_id <> ''
 		order by block_id, to_kind
 	`, source)
 	if err != nil {
