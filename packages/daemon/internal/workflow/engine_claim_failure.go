@@ -39,7 +39,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue, fact.Cause)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -54,7 +54,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue, fact.Cause)
 		switch {
 		case err != nil:
 			return intake.Result{}, err

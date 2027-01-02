@@ -182,6 +182,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   After an error that no new try clears, such as a bad request, a conversation that is too long or a refusal of the content by the model, the first failed turn is the last try.
   The daemon decides the claim with that end, once, also when the launcher sends the end again.
   An error that the next message would meet too fails the claim of each role with the cause `provider_error`, as it does for an agent that the launcher does not run.
+  The daemon starts an architect whose claim failed at the acceptance of its issue again by itself, but not after such an error, because the new start would meet it again at once.
   New tries that ran out and a refusal of the content end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
 
 - When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.

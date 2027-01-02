@@ -173,11 +173,12 @@ const (
 	ownerLeft ownerRestart = iota
 	ownerStopped
 	ownerElsewhere
+	ownerCannotClear
 	ownerRestarted
 	ownerStartQueued
 )
 
-func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
+func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, cause supervise.FailureCause) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
@@ -205,6 +206,9 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if architectStartQueued(run, phase.Accepting) {
 		return ownerStartQueued, nil
 	}
+	if cause == supervise.CauseProviderError {
+		return ownerCannotClear, nil
+	}
 	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
 		return ownerLeft, err
@@ -222,6 +226,9 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 	case ownerRestarted:
 	case ownerStartQueued:
 		start = "a start of it is queued already"
+	case ownerCannotClear:
+		return fmt.Sprintf("%s's own architect failed at its acceptance, which only it is told, at an error that no new try clears. "+
+			"The daemon does not start it again, and its notices come to you until it runs again.", issue.Key)
 	default:
 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
 	}
@@ -298,7 +305,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
+		if restart, err := e.restartFailedOwner(ctx, tx, issue, run.Claim.FailureCause); err != nil || restart != ownerRestarted {
 			if err != nil {
 				return err
 			}

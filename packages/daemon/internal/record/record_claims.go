@@ -105,6 +105,7 @@ type QueuedSupervise struct {
 
 type RoleClaim struct {
 	State                 supervise.ClaimState
+	FailureCause          supervise.FailureCause
 	Launch                uint64
 	Tree                  string
 	Session               string
