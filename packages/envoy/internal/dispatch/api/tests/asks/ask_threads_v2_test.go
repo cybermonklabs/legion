@@ -246,6 +246,41 @@ func TestAskThreadsJudgeTheirReaderInTheSnapshotOfTheirPage(t *testing.T) {
 	}
 }
 
+func TestAskThreadsNameTheSourceOfAPriorityByTheSnapshotOfTheirPage(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	threads := newSnapshotThreads(t, hook)
+	apitest.RequireTaken(t, "give the private issue P1", threads.rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+threads.issue, map[string]any{"priority": 1}), http.StatusOK)
+	source := threads.issue
+	threads.issue = threads.rig.Issue(t, apitest.BrokerTestProject, "Under the private issue", map[string]any{"parent": source})
+	threads.rig.OpenAsk(t, threads.issue)
+	require := func(when, from string) {
+		t.Helper()
+		page := apitest.DecodeBody[struct {
+			Items []struct {
+				ResolvedPriority *int    `json:"resolved_priority"`
+				PriorityFrom     *string `json:"priority_from"`
+			} `json:"items"`
+		}](t, apitest.WantStatus(t, when, threads.read(t, ""), http.StatusOK))
+		if len(page.Items) != 1 || page.Items[0].ResolvedPriority == nil || *page.Items[0].ResolvedPriority != 1 {
+			t.Fatalf("%s: the page holds %s, want one ask with resolved_priority 1", when, apitest.AsJSON(t, page))
+		}
+		if named := page.Items[0].PriorityFrom; (named == nil) != (from == "") || named != nil && *named != from {
+			t.Errorf("%s: the page is %s, want priority_from %q", when, apitest.AsJSON(t, page), from)
+		}
+	}
+	require("the read before the loss", source)
+
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, threads.rig.Database, threads.rig.Deps.Events, apitest.PrivateTestProject)
+	}
+	hook.Armed.Store(true)
+	require("the read whose reader loses the private project after the gate", "")
+	if !hook.Ran.Load() {
+		t.Fatal("the read asked nothing of what its reader sees, so nothing was taken from them")
+	}
+}
+
 func TestAskThreadsReadTheirAsksInTheSnapshotOfTheirPage(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

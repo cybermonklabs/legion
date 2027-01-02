@@ -53,16 +53,19 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
-  issueMessage: "/api/v1/issues/{key}/messages/{id}",
-  issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
-  live: "/api/v1/agents/{session_id}/messages",
+  live: "/api/v2/agents/{session_id}/comments",
 } as const;
 
 export const DISPATCH_TIMING_POST_ROUTES = {
   live: DISPATCH_TIMING_GET_ROUTES.live,
   askAnswer: "/api/v1/asks/{id}/answer",
   issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
+} as const;
+
+export const DISPATCH_TIMING_ALLOWED_ROUTES = {
+  GET: [...Object.values(DISPATCH_TIMING_GET_ROUTES), "/api/v2/asks/{id}"],
+  POST: Object.values(DISPATCH_TIMING_POST_ROUTES),
 } as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];

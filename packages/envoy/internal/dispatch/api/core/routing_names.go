@@ -5,6 +5,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 // These names go when their last user names them in platform/routing.
 type (
 	AsOfKind          = routing.AsOfKind
+	AsOfQuery         = routing.AsOfQuery
 	AuthorityRule     = routing.AuthorityRule
 	AuthorityWhere    = routing.AuthorityWhere
 	BodyKind          = routing.BodyKind
@@ -113,6 +114,7 @@ const (
 	ControllerRule                = routing.ControllerRule
 	DefaultListLimit              = routing.DefaultListLimit
 	DelegationCommentReply        = routing.DelegationCommentReply
+	DelegationDirectReply         = routing.DelegationDirectReply
 	DelegationDocumentComment     = routing.DelegationDocumentComment
 	DelegationIssueComment        = routing.DelegationIssueComment
 	DelegationIssueMessage        = routing.DelegationIssueMessage
