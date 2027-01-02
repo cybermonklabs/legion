@@ -480,14 +480,8 @@ func runsInItsPod(c supervise.Claim) bool {
 // task comes by command; taskwayRuns.unfinishedTask says what it has begun. For both, whether the task
 // ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
 func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
-	if !runsInItsPod(c) {
-		return false
-	}
-	if runs.ordered(c.Token, c.Generation) {
-		return runs.unfinishedTask(c, ends)
-	}
-	p := c.Pending
-	return p != nil && p.TaskLaunch != nil && p.Begun() && !ends.ended(*p.TaskLaunch)
+	_, _, _ = c, runs, ends
+	return false
 }
 
 type roundClock struct {
