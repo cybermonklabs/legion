@@ -128,6 +128,92 @@ func TestOnlyTheIssuersRefusalEndsASignIn(t *testing.T) {
 	}
 }
 
+func TestPersonIdentityRefreshesWithoutDeviceAuthorization(t *testing.T) {
+	t.Parallel()
+	signingIssuer := oidctest.New(t)
+	key := signingIssuer.PublishKey(t, "fixture-signing-key")
+	claims := signingIssuer.Claims("ada", "example-person-client")
+	claims["email"] = "ada@example.com"
+	idToken := signingIssuer.Mint(t, key, claims)
+	identity := personRefreshFixture(t, idToken, false)
+
+	token, kind, err := identity.Token(t.Context())
+	if err != nil {
+		t.Fatalf("refresh through an issuer with no device authorization endpoint: %v", err)
+	}
+	if token != idToken || kind != oauthwire.SubjectTokenTypePerson {
+		t.Fatal("the person source did not return the issued identity token and its person token type")
+	}
+	if _, err := identity.Flow.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "device_authorization_endpoint") {
+		t.Fatalf("starting device authorization after refresh should report the missing endpoint, got %v", err)
+	}
+}
+
+func TestPersonIdentityLeavesIdentityTokenValidationToTheBroker(t *testing.T) {
+	t.Parallel()
+	const issued = "fixture-issuer-identity"
+	identity := personRefreshFixture(t, issued, true)
+	token, kind, err := identity.Token(t.Context())
+	if err != nil {
+		t.Fatalf("get the issuer's identity token for exchange: %v", err)
+	}
+	if token != issued || kind != oauthwire.SubjectTokenTypePerson {
+		t.Fatal("the person source did not return the issuer's exact token and its person token type")
+	}
+}
+
+func TestPersonIdentityStillRequiresAnIdentityToken(t *testing.T) {
+	t.Parallel()
+	identity := personRefreshFixture(t, "", true)
+	token, kind, err := identity.Token(t.Context())
+	if token != "" || kind != "" || err == nil || !strings.Contains(err.Error(), "id_token") {
+		t.Fatal("a refresh response without an identity token must produce an error and no subject")
+	}
+}
+
+func personRefreshFixture(t *testing.T, idToken string, hasDeviceAuthorization bool) *PersonIdentity {
+	t.Helper()
+	const clientID = "example-person-client"
+	const clientSecret = "fixture-client-secret"
+	const refreshToken = "fixture-refresh-token"
+	issuer := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		origin := "http://" + r.Host
+		var answer map[string]string
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			answer = map[string]string{"issuer": origin, "token_endpoint": origin + "/token", "jwks_uri": origin + "/keys"}
+			if hasDeviceAuthorization {
+				answer["device_authorization_endpoint"] = origin + "/device"
+			}
+		case "/token":
+			if r.Method != http.MethodPost || r.ParseForm() != nil ||
+				r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != refreshToken ||
+				r.Form.Get("client_id") != clientID || r.Form.Get("client_secret") != clientSecret {
+				t.Error("the issuer did not receive the refresh grant and client credentials in the POST form")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			answer = map[string]string{"access_token": "fixture-access-token", "token_type": "Bearer"}
+			if idToken != "" {
+				answer["id_token"] = idToken
+			}
+		default:
+			t.Error("the issuer received a request outside discovery and refresh")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Error("could not write the issuer fixture response")
+		}
+	})
+	return &PersonIdentity{
+		Flow:         &DeviceFlow{Issuer: issuer, ClientID: clientID, ClientSecret: clientSecret, HTTP: ownHTTPClient(t)},
+		RefreshToken: refreshToken,
+		Person:       "ada@example.com",
+	}
+}
+
 type recordingTransport struct {
 	base  http.RoundTripper
 	forms []url.Values
@@ -204,7 +290,7 @@ func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
 		const lifetime = 200 * time.Millisecond
 		authorization := &oauth2.DeviceAuthResponse{DeviceCode: "device-code", Interval: 60, Expiry: started.Add(lifetime)}
 		signIn, err := flow.Wait(t.Context(), authorization)
-		if signIn != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasSuffix(err.Error(), ": timed out") {
+		if signIn != nil || !errors.Is(err, context.DeadlineExceeded) || strings.ContainsAny(err.Error(), "\r\n") {
 			t.Fatalf("Wait = %+v, %v; want no sign-in and the code's deadline", signIn, err)
 		}
 		if took := time.Since(started); took != lifetime {

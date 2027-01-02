@@ -104,9 +104,23 @@ func TestTokenFileRereadsOnEveryUse(t *testing.T) {
 func TestTokenFileRefusesAnExpiredToken(t *testing.T) {
 	t.Parallel()
 	env := tokenFileEnv(t)
-	replaceTokenFile(t, env["CIPHER_TOKEN_FILE"], "expired-token", env[SessionVar], time.Now().Add(-time.Minute))
-	if _, err := tokenFileClient(t, env, false, "").Token(t.Context()); err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Fatalf("want expiration refusal; got %v", err)
+	client := tokenFileClient(t, env, false, "")
+	refusal := func(session string, expiry time.Time) string {
+		t.Helper()
+		replaceTokenFile(t, env["CIPHER_TOKEN_FILE"], "expired-token", session, expiry)
+		_, err := client.Token(t.Context())
+		if err == nil || !strings.Contains(err.Error(), TokenFileVar) || strings.Contains(err.Error(), "expired-token") || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Fatalf("Token: %v; want a one-line refusal naming %s and not the token", err, TokenFileVar)
+		}
+		return err.Error()
+	}
+	expired := refusal(env[SessionVar], time.Now().Add(-time.Minute))
+	if other := refusal("session-two", time.Now().Add(time.Hour)); expired == other {
+		t.Fatalf("Token: %q, for an expired token and for another session's alike", expired)
+	}
+	replaceTokenFile(t, env["CIPHER_TOKEN_FILE"], "expired-token", env[SessionVar], time.Now().Add(time.Hour))
+	if tok, err := client.Token(t.Context()); err != nil || tok.AccessToken != "expired-token" {
+		t.Fatalf("control: the same token before its expiry: %v", err)
 	}
 }
 
@@ -116,8 +130,13 @@ func TestTokenFileRefusesAnotherSession(t *testing.T) {
 	client := tokenFileClient(t, env, false, "")
 	path, expiry := env["CIPHER_TOKEN_FILE"], time.Now().Add(time.Hour)
 	replaceTokenFile(t, path, "other-token", "session-two", expiry)
-	if _, err := client.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "session") {
-		t.Fatalf("want session refusal; got %v", err)
+	_, err := client.Token(t.Context())
+	if err == nil || !strings.Contains(err.Error(), TokenFileVar) || strings.Contains(err.Error(), "session-two") || strings.Contains(err.Error(), env[SessionVar]) || strings.Contains(err.Error(), "other-token") {
+		t.Fatalf("want a refusal naming %s and neither session; got %v", TokenFileVar, err)
+	}
+	replaceTokenFile(t, path, "other-token", env[SessionVar], time.Now().Add(-time.Minute))
+	if _, expired := client.Token(t.Context()); expired == nil || expired.Error() == err.Error() {
+		t.Fatalf("control: an expired token of this session gave %v; want a refusal other than %q", expired, err)
 	}
 	replaceTokenFile(t, path, "own-token", env[SessionVar], expiry)
 	if tok, err := client.Token(t.Context()); err != nil || tok.AccessToken != "own-token" {
@@ -178,8 +197,12 @@ func TestTokenFileDefaultCannotStandInForRestrictedKind(t *testing.T) {
 		replaceTokenFile(t, path, "write-token", env[SessionVar], time.Now().Add(time.Hour))
 		env["CIPHER_TOKEN_FILE"] = path
 		_, err := NewTokenFileClient(func(name string) string { return env[name] }, true, test.cut)
-		if err == nil || !strings.Contains(err.Error(), "reserved") {
-			t.Fatalf("want refusal of reserved default basename %s; got %v", test.name, err)
+		if err == nil || !strings.HasPrefix(err.Error(), TokenFileVar+" ") || strings.Contains(err.Error(), dir) || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Fatalf("want a one-line refusal of reserved default basename %s, naming %s and not its directory; got %v", test.name, TokenFileVar, err)
+		}
+		env["CIPHER_TOKEN_FILE"] = filepath.Join(dir, "token.json")
+		if _, err := NewTokenFileClient(func(name string) string { return env[name] }, true, test.cut); err != nil {
+			t.Fatalf("control: the default basename token.json for the restricted kind %s: %v", test.name, err)
 		}
 	}
 }

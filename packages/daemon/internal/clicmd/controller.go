@@ -40,7 +40,7 @@ type BrokerTrade struct {
 // AGENT_SECRETS_MACHINE_IDENTITY names none", and a key it cannot make as "make the key <whose>
 // trade is proved with".
 func MachineBrokerTrade(getenv func(string) string, session, uses, whose string) (BrokerTrade, error) {
-	identity, err := cipherclient.MachineIdentity(getenv)
+	identity, err := cipherclient.OwnKeyIdentity(getenv, "the Legion daemon's dispatch_token_broker trade")
 	if err != nil {
 		return BrokerTrade{}, err
 	}

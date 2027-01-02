@@ -3,7 +3,6 @@ package cipherclient
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -18,17 +17,17 @@ func NewWorkflowRunTokenFile(path string) *WorkflowRunTokenFile {
 }
 
 func (f *WorkflowRunTokenFile) Token(context.Context) (string, string, error) {
-	data, err := os.ReadFile(f.Path)
+	data, err := readDispatchFile(f.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read the workflow run's token %s: %w", f.Path, err)
+		return "", "", fmt.Errorf("read %s: %w", f.Describe(), credentialFileError(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", "", fmt.Errorf("the workflow run's token %s is empty", f.Path)
+		return "", "", fmt.Errorf("%s is empty", f.Describe())
 	}
 	return token, oauthwire.SubjectTokenTypeGitHub, nil
 }
 
 func (f *WorkflowRunTokenFile) Describe() string {
-	return "the workflow run's token " + f.Path
+	return "the workflow run's token " + MachineTokenFileVar + " names"
 }

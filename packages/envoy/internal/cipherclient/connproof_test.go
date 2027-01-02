@@ -52,5 +52,5 @@ func TestConnectionProofNamesAHubWithNoAuthService(t *testing.T) {
 	require.NoError(t, err)
 	_, err = cipherclient.ConnectionProof(key, "the-access-token", "")
 	require.ErrorIs(t, err, cipherclient.ErrNoNonce)
-	require.EqualError(t, err, "brokerclient: the NATS server sent no nonce to sign, so it runs no auth service and takes no session's broker token")
+	require.NotContains(t, err.Error(), "the-access-token")
 }

@@ -142,7 +142,7 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 		if refuse {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"no exchange entry lists this machine"}`))
+			_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account machine@example.iam.gserviceaccount.com."}`))
 			return
 		}
 		writeJSON(w, map[string]any{
@@ -917,8 +917,14 @@ func assertInjectedFromStore(t *testing.T, store, stderr string) {
 			kind = b.Kind()
 		}
 	}
-	if want := "agent-secrets: TEST_KEY from the broker AGENT_SECRETS_URL names (" + kind + ")\n"; kind == "" || !strings.Contains(stderr, want) {
-		t.Fatalf("stderr %q; want the injection line %q", stderr, want)
+	var injections []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(line, "agent-secrets: ") && strings.Contains(line, "TEST_KEY") {
+			injections = append(injections, line)
+		}
+	}
+	if kind == "" || len(injections) != 1 || !strings.Contains(injections[0], "AGENT_SECRETS_URL") || !strings.Contains(injections[0], kind) || strings.Contains(stderr, chainValue) {
+		t.Fatalf("stderr %q; want one line naming TEST_KEY, AGENT_SECRETS_URL and the store kind %q, and nothing of the value", stderr, kind)
 	}
 }
 
@@ -1350,13 +1356,22 @@ func TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce(t *testing.T) {
 func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
+	listsEverySource := func(stderr string) bool {
+		for _, source := range []string{"key-dir: ", "sign-in: ", "helper: ", "machine: "} {
+			if !strings.Contains(stderr, source) {
+				return false
+			}
+		}
+		return true
+	}
+	markers := []string{"enrollment.pending", "enrollment.error", "enrollment.wait"}
 	stoppedHelper := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 		sock := helper.DefaultSocket(r.getenv)
 		if named := r.env["AGENT_SECRETS_HELPER_SOCK"]; named != "" {
 			sock = named
 		}
-		if code != 1 || stdout != "" || !strings.Contains(stderr, "agent-secrets-helper at "+sock) || strings.Contains(stderr, "no broker identity for this process") {
-			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the helper at %s, and no fall through to the next source", code, stdout, stderr, sock)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, sock) || listsEverySource(stderr) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the helper's socket %s, and no fall through to the next source", code, stdout, stderr, sock)
 		}
 		if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
 			t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a stopped helper stops before the machine source", n, exchanges)
@@ -1364,17 +1379,24 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	}
 	noSource := func(t *testing.T, _ *chainRig, _ *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
 		t.Helper()
-		if code != 1 || stdout != "" || !strings.Contains(stderr, "no broker identity for this process") {
+		if code != 1 || stdout != "" {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 and the one refusal", code, stdout, stderr)
 		}
-		for _, source := range []string{"key-dir: ", "sign-in: ", "helper: ", "machine: "} {
-			_, reason, found := strings.Cut(stderr, source)
-			if !found || strings.HasPrefix(reason, ";") || strings.TrimSpace(reason) == "" {
-				t.Fatalf("stderr %q; want %q with its reason", stderr, source)
-			}
+		sources := []struct{ name, setting string }{
+			{"key-dir", "AGENT_SECRETS_KEY_DIR"}, {"sign-in", "AGENT_SECRETS_SIGNIN_DIR"},
+			{"helper", "AGENT_SECRETS_HELPER_SOCK"}, {"machine", "GOOGLE_APPLICATION_CREDENTIALS"},
 		}
-		if !strings.Contains(stderr, "no Google metadata server") {
-			t.Fatalf("stderr %q; want the machine's reason to say there is no metadata server", stderr)
+		rest := stderr
+		for i, source := range sources {
+			_, after, found := strings.Cut(rest, source.name+": ")
+			reason := after
+			if i+1 < len(sources) {
+				reason, _, _ = strings.Cut(after, sources[i+1].name+": ")
+			}
+			if !found || !strings.Contains(reason, source.setting) {
+				t.Fatalf("stderr %q; want the %s source next, with a reason that names %s", stderr, source.name, source.setting)
+			}
+			rest = after
 		}
 	}
 	noSourceAndNoPin := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
@@ -1408,12 +1430,18 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			}
 		}
 	}
-	unfinished := func(why string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
+	unfinished := func(file string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
 		return func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 			t.Helper()
-			want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (" + why + ")"
-			if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, "broker 503") {
-				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming %q, and no fall through to the next source", code, stdout, stderr, want)
+			marked := true
+			for _, marker := range markers {
+				if strings.Contains(stderr, marker) != (marker == file) {
+					marked = false
+				}
+			}
+			if code != 1 || stdout != "" || !marked || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR") || !strings.Contains(stderr, "key.pem") ||
+				listsEverySource(stderr) || strings.Contains(stderr, "broker 503") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming AGENT_SECRETS_KEY_DIR, key.pem and no launcher's marker but %s, not what the file says, and no fall through to the next source", code, stdout, stderr, file)
 			}
 			if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
 				t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; an unfinished enrollment stops before the machine source", n, exchanges)
@@ -1483,7 +1511,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
-						if code != 1 || stdout != "" || !strings.Contains(stderr, "enrollment.pending") || strings.Contains(stderr, "no broker identity for this process") {
+						if code != 1 || stdout != "" || !strings.Contains(stderr, "enrollment.pending") || listsEverySource(stderr) {
 							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the launcher's enrollment.pending, and no fall through to the next source", code, stdout, stderr)
 						}
 						if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
@@ -1505,7 +1533,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						launcherFiles(t, r, true, "enrollment")
 						return r.withMetadata()
 					},
-					check: unfinished("an enrollment with no key.pem"),
+					check: unfinished("enrollment"),
 				},
 				{
 					name: "a key directory with an enrollment.wait and no key.pem",
@@ -1513,7 +1541,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						launcherFiles(t, r, true, "enrollment.wait")
 						return r.withMetadata()
 					},
-					check: unfinished("an enrollment.wait with no key.pem"),
+					check: unfinished("enrollment.wait"),
 				},
 				{
 					name: "a key directory whose enrollment.pending is a link to nothing",
@@ -1521,7 +1549,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						launcherLinks(t, r, "enrollment.pending")
 						return r.withMetadata()
 					},
-					check: unfinished("a stale enrollment.pending"),
+					check: unfinished("enrollment.pending"),
 				},
 				{
 					name: "a key directory whose key.pem is a link to nothing",
@@ -1529,7 +1557,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						launcherLinks(t, r, "key.pem")
 						return r.withMetadata()
 					},
-					check: unfinished("a key.pem that cannot be read"),
+					check: unfinished("key.pem"),
 				},
 				{
 					name: "a key directory AGENT_SECRETS_KEY_DIR names that is a file",
@@ -1544,10 +1572,9 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
-						want := "look for a launcher's files in AGENT_SECRETS_KEY_DIR: "
-						if code != 1 || stdout != "" || !strings.Contains(stderr, want) || !strings.Contains(stderr, "not a directory") ||
-							strings.Contains(stderr, "stale") || strings.Contains(stderr, r.keyDir()) || strings.Contains(stderr, "no broker identity for this process") {
-							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 saying the key directory could not be looked in, not a stale marker, not its path, and no fall through", code, stdout, stderr)
+						if code != 1 || stdout != "" || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR") || !strings.Contains(stderr, syscall.ENOTDIR.Error()) ||
+							slices.ContainsFunc(markers, func(marker string) bool { return strings.Contains(stderr, marker) }) || strings.Contains(stderr, r.keyDir()) || listsEverySource(stderr) {
+							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming AGENT_SECRETS_KEY_DIR and the system's %q, no launcher's marker, not its path, and no fall through", code, stdout, stderr, syscall.ENOTDIR.Error())
 						}
 						if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
 							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a key directory that cannot be looked in stops before the machine source", n, exchanges)
@@ -1578,8 +1605,8 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
-						if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "must be https") {
-							t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing a plain-http broker off loopback", code, stdout, stderr, exitUsageError)
+						if code != 2 || stdout != "" || !strings.Contains(stderr, "AGENT_SECRETS_URL") || !strings.Contains(stderr, "http://broker.example.test") {
+							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2 naming AGENT_SECRETS_URL and the plain-http URL it holds", code, stdout, stderr)
 						}
 						if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
 							t.Fatalf("the metadata server saw %d requests and the broker %d calls; the refusal comes before the settings are read", n, calls)
@@ -1598,7 +1625,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: func(t *testing.T, _ *chainRig, _ *chainBroker, metadata *gcptest.MetadataServer, code int, _, stderr string) {
-						if code != 1 || !strings.Contains(stderr, "key.pem") || strings.Contains(stderr, "no broker identity for this process") {
+						if code != 1 || !strings.Contains(stderr, "key.pem") || listsEverySource(stderr) {
 							t.Fatalf("exit %d, stderr %q; want exit 1 naming key.pem, and no fall through to the next source", code, stderr)
 						}
 						if n := metadata.TotalRequests(); n != 0 {
@@ -1613,7 +1640,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: func(t *testing.T, _ *chainRig, _ *chainBroker, _ *gcptest.MetadataServer, code int, _, stderr string) {
-						if code != 1 || !strings.Contains(stderr, "invalid_grant") || strings.Contains(stderr, "no broker identity for this process") {
+						if code != 1 || !strings.Contains(stderr, "invalid_request") || listsEverySource(stderr) {
 							t.Fatalf("exit %d, stderr %q; want exit 1 naming the broker's refusal, as the refusal itself", code, stderr)
 						}
 					},
@@ -1798,39 +1825,46 @@ func pemThumbprint(t *testing.T, data []byte) string {
 func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
+	type line struct {
+		kind       string
+		has, lacks []string
+	}
+	helperLine := func(sock string, lacks ...string) line {
+		return line{has: []string{sock, fmt.Sprintf("/proc/%d/exe", os.Getpid())}, lacks: lacks}
+	}
 	rows := []struct {
 		name  string
-		setup func(t *testing.T, r *chainRig) string
+		setup func(t *testing.T, r *chainRig) []line
 		exit  int
 	}{
-		{name: "key dir", setup: func(t *testing.T, r *chainRig) string {
+		{name: "key dir", setup: func(t *testing.T, r *chainRig) []line {
 			writeSessionFiles(t, r.keyDir(), "launcher-enrollment")
-			return "key-dir: $XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)\n"
+			return []line{{kind: "key-dir", has: []string{"$XDG_RUNTIME_DIR/agent-secrets", "AGENT_SECRETS_KEY_DIR"}}}
 		}},
-		{name: "sign-in", setup: func(t *testing.T, r *chainRig) string {
+		{name: "sign-in", setup: func(t *testing.T, r *chainRig) []line {
 			writeSignInFixture(t, r, "ada@example.com")
-			return "sign-in: ada@example.com\n"
+			return []line{{kind: "sign-in", has: []string{"ada@example.com"}}}
 		}},
-		{name: "helper session", setup: func(t *testing.T, r *chainRig) string {
+		{name: "helper session", setup: func(t *testing.T, r *chainRig) []line {
 			sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return "helper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
+			return []line{helperLine(sock)}
 		}},
-		{name: "metadata", setup: func(t *testing.T, r *chainRig) string {
+		{name: "metadata", setup: func(t *testing.T, r *chainRig) []line {
 			r.withMetadata()
-			return "machine: this machine's Google identity token for the Google exchange audience the broker names (GCE_METADATA_HOST names the metadata server)\n"
+			return []line{{kind: "machine", has: []string{"GCE_METADATA_HOST"}, lacks: []string{"agent-secrets/machine"}}}
 		}},
-		{name: "machine cache", setup: func(t *testing.T, r *chainRig) string {
+		{name: "machine cache", setup: func(t *testing.T, r *chainRig) []line {
 			r.writeMachineCacheFixture("cached-enrollment")
-			return "machine: the cached enrollment in the machine cache (${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine)\n"
+			return []line{{kind: "machine", has: []string{"XDG_STATE_HOME", "agent-secrets/machine"}, lacks: []string{"GCE_METADATA_HOST"}}}
 		}},
-		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) string {
+		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) []line {
 			writeSignInFixture(t, r, "ada@example.com")
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return "sign-in: ada@example.com\nhelper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
+			return []line{{kind: "sign-in", has: []string{"ada@example.com"}, lacks: []string{sock}}, helperLine(sock, "ada@example.com")}
 		}},
-		{name: "none", setup: func(*testing.T, *chainRig) string { return "" }, exit: 1},
+		{name: "none", setup: func(*testing.T, *chainRig) []line { return nil }, exit: 1},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1838,8 +1872,27 @@ func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 			r := newChainRig(t, binary, broker)
 			want := row.setup(t, r)
 			code, stdout, stderr := r.run("identity", "--source")
-			if code != row.exit || stdout != want {
-				t.Fatalf("identity --source: exit %d, stdout %q, stderr %q; want exit %d and stdout %q", code, stdout, stderr, row.exit, want)
+			var got []string
+			if stdout != "" {
+				got = strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+			}
+			if code != row.exit || len(got) != len(want) || (stdout != "" && !strings.HasSuffix(stdout, "\n")) {
+				t.Fatalf("identity --source: exit %d, stdout %q, stderr %q; want exit %d and %d whole lines", code, stdout, stderr, row.exit, len(want))
+			}
+			for i, l := range want {
+				if l.kind != "" && !strings.HasPrefix(got[i], l.kind+": ") {
+					t.Errorf("identity --source line %d %q; want it to start with the source kind %s", i+1, got[i], l.kind)
+				}
+				for _, fact := range l.has {
+					if !strings.Contains(got[i], fact) {
+						t.Errorf("identity --source line %d %q; want it to name %q", i+1, got[i], fact)
+					}
+				}
+				for _, fact := range l.lacks {
+					if strings.Contains(got[i], fact) {
+						t.Errorf("identity --source line %d %q names %q, which is not this source's", i+1, got[i], fact)
+					}
+				}
 			}
 			if row.exit == 1 {
 				for _, source := range []string{"key-dir: ", "sign-in: ", "helper: ", "machine: "} {

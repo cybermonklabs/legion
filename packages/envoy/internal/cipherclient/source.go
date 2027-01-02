@@ -35,9 +35,9 @@ func NewOIDCToken(path string) *ProjectedToken {
 }
 
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
-	data, err := os.ReadFile(p.Path)
+	data, err := readDispatchFile(p.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", p.Describe(), redact.File(err))
+		return "", "", fmt.Errorf("read %s: %w", p.Describe(), credentialFileError(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
@@ -76,15 +76,15 @@ func NewMetadataIdentity(audience string, getenv func(string) string) *MetadataI
 	return &MetadataIdentity{Audience: audience, getenv: getenv}
 }
 
-func (m *MetadataIdentity) setting(name string) string {
-	if m.getenv == nil {
-		return ""
+func (m *MetadataIdentity) environment() func(string) string {
+	if m.getenv != nil {
+		return m.getenv
 	}
-	return m.getenv(name)
+	return os.Getenv
 }
 
 func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {
-	token, err := googleidentity.TokenWithEnv(ctx, m.Audience, m.setting)
+	token, err := googleidentity.TokenWithEnv(ctx, m.Audience, m.environment())
 	if err != nil {
 		return "", "", err
 	}
@@ -100,7 +100,7 @@ func (m *MetadataIdentity) Describe() string {
 		}
 	}
 	described := "this machine's Google identity token for " + audience
-	if m.setting(googleidentity.MetadataHostVar) != "" {
+	if m.environment()(googleidentity.MetadataHostVar) != "" {
 		described += " (" + googleidentity.MetadataHostVar + " names the metadata server)"
 	}
 	return described
