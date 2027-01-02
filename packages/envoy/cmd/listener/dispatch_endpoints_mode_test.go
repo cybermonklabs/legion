@@ -352,6 +352,8 @@ func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) 
 		t.Fatalf("control: a public item is answered %v, want handed_off", got)
 	}
 	hub.requireHandoffs(t, "control: a public item", agent, 1)
+	requireSameJSON(t, "the repeat of the public item", resolve(public), map[string]any{"outcome": listenerwire.DispatchOutcomeHandedOff, "stored": true})
+	hub.requireHandoffs(t, "the repeat of the public item", agent, 1)
 }
 
 func TestTheListenerBesideDispatchReadsThePrivateListWithTheEndpointsOff(t *testing.T) {

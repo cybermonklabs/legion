@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A stopped session whose known-session record the stream's leader cannot read is no longer woken by a message of
+  a private project on a topic that it follows, because its older record said that it may see that project. The
+  message is tried again. If the record still cannot be read at the last try, the wake is not stored, and the log
+  says so. A message that everybody may read wakes the session as before, and no other session's wake waits.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-9354

@@ -146,6 +146,7 @@ type SendsResolveAnswer struct {
 	RequestID           string                   `json:"request_id"`
 	Outcome             string                   `json:"outcome"`
 	DirectSend          *DirectSendReceiver      `json:"direct_send,omitzero"`
+	Stored              bool                     `json:"stored,omitzero"`
 	Error               string                   `json:"error,omitzero"`
 	Session             *ResolvedSession         `json:"session,omitzero"`
 	Registration        *LiveMoveRegistration    `json:"registration,omitzero"`
@@ -389,19 +390,23 @@ var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: [
 		"request_id":  {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":     {kind: bodyWord, words: []string{"\"connected\""}},
 		"direct_send": directSendReceiverShape,
+		"stored":      {kind: bodyBoolean},
 	}},
 	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
 		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":    {kind: bodyWord, words: []string{"\"no_receiver\""}},
+		"stored":     {kind: bodyBoolean},
 	}},
 	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
 		"request_id":  {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":     {kind: bodyWord, words: []string{"\"stopped\""}},
 		"direct_send": directSendReceiverShape,
+		"stored":      {kind: bodyBoolean},
 	}},
 	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
 		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":    {kind: bodyWord, words: []string{"\"handed_off\""}},
+		"stored":     {kind: bodyBoolean},
 	}},
 	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
 		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
