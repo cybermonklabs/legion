@@ -810,6 +810,18 @@ begin
         if cgroup is not null and (entry -> 'cgroup_ids' ->> g::text) is distinct from cgroup then
             raise sqlstate 'P1008' using message = 'stale_report: the generation recorded another cgroup';
         end if;
+        -- A retired instance is answered only by the group evidence of its retirement. The
+        -- generation's reaper may answer after it: a reaper that was read as lost may only have
+        -- stopped answering, and the group reading clears that loss. Its report would then
+        -- discharge rights and move a cutoff for an instance whose evidence the group drain owns.
+        -- A generation whose instance is another one, and a fence, are not affected.
+        if exists (select 1 from jsonb_each(all_reapers) r
+            join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+            where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                and r.value -> 'retired_cgroup_ids' ? (entry -> 'cgroup_ids' ->> g::text)) then
+            raise sqlstate 'P1008' using message = format('cgroup_retired: generation %s ran in cgroup %s, which is retired',
+                g, entry -> 'cgroup_ids' ->> g::text);
+        end if;
         entry := jsonb_set(entry, '{cutoff}', to_jsonb(greatest(cut, (entry ->> 'cutoff')::bigint)));
         if coalesce(event_body ->> 'drain_id', '') <> '' then
             entry := jsonb_set(entry, '{drained_generation}', to_jsonb(g));
