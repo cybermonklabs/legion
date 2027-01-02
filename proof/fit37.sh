@@ -1,0 +1,11 @@
+# Runs inside the Job: does the change compile and pass its own tests merged with the main that holds #17872?
+set -u
+cd "$(git rev-parse --show-toplevel)"
+echo "=== head $(git rev-parse HEAD)"; grep -qE 'func' packages/envoy/internal/dispatch/docs/object_nodes.go && echo '=== holds 21330'
+ls packages/envoy/go.mod > /dev/null || exit 1; cd packages/envoy
+go vet -tags 'testhooks multiprocess' ./internal/dispatch/... ./cmd/dispatch > /tmp/vet 2>&1; echo "=== vet with testhooks exit $?"; grep -E '\.go:[0-9]+' /tmp/vet | head -20 | cut -c1-300
+go build ./internal/dispatch/... ./cmd/dispatch > /tmp/build 2>&1; echo "=== build without testhooks exit $?"; grep -E '\.go:[0-9]+' /tmp/build | head -20 | cut -c1-300
+go test -tags testhooks -count=1 -v -timeout 40m -run 'TestAPassIndexesTheTextOfAVersion|TestAPassKeepsTheRowsOfAVersion|TestABlockWhoseWordsNothingElseHolds|TestEachIndexStepWaits|CloseOfADeletedRoom|UnlockedRoomCloses|LastBatchIsNotStopped|StepThatEnds|ThreeEnds|OnlyACompleteIndex|ListedBlocks|BackgroundLock|TestAnIssueCloseIsReread|OwnerLock|Object|Orphan|EventCursor|EventLog|StaleLens|EventsAfter|StoreWriter|Excerpt|Schema|Install' ./internal/dispatch/docs > /tmp/out 2>&1; echo "=== docs exit $?: $(grep -cE '^--- PASS' /tmp/out) pass, $(grep -cE '^--- FAIL' /tmp/out) fail"; grep -E '^--- FAIL' /tmp/out | head; grep -B12 -E '^--- FAIL' /tmp/out | grep -E '_test\.go:' | cut -c1-400 | head -20
+go test -tags testhooks -count=1 -v -timeout 10m -run '^(TestAStep.*|TestTheLast.*|TestABackground.*)$' ./internal/dispatch/store > /tmp/out 2>&1; echo "=== steps exit $?: $(grep -cE '^--- PASS' /tmp/out) pass, $(grep -cE '^--- FAIL' /tmp/out) fail"; grep -E '^--- FAIL' /tmp/out | head
+go test -tags testhooks -count=1 -v -timeout 10m -run '^(TestAWriterMentionsAnIssueThatTheyDoNotSee|TestAWriterRecordsADecisionByNodesThatTheyDoNotSee)$' ./internal/dispatch/refs > /tmp/out 2>&1; echo "=== hidden exit $?: $(grep -cE '^--- PASS' /tmp/out) pass, $(grep -cE '^--- FAIL' /tmp/out) fail"
+go test -tags testhooks -count=1 -v -timeout 20m ./internal/dispatch/graphcensus > /tmp/out 2>&1; echo "=== graphcensus exit $?: $(grep -cE '^--- PASS' /tmp/out) pass, $(grep -cE '^--- FAIL' /tmp/out) fail"; grep -E '^--- FAIL' /tmp/out | head

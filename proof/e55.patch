@@ -1,0 +1,293 @@
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -5567,6 +5567,7 @@
+ - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
+   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
+   A last batch that still has writes of an earlier one stays under the time limit, and once a batch of the document was stopped there, earlier batches take all that they may before the last one comes.
++  Edits that keep overtaking a pass can make as much work between two batches as one batch writes, so a batch after a read under the lock writes twice as much as the one before while that kept the lock for less than 0.6 s.
+   A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
+   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
+   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
+diff --git a/packages/envoy/internal/dispatch/docs/background_lock_test.go b/packages/envoy/internal/dispatch/docs/background_lock_test.go
+--- a/packages/envoy/internal/dispatch/docs/background_lock_test.go
++++ b/packages/envoy/internal/dispatch/docs/background_lock_test.go
+@@ -504,7 +504,7 @@
+ 			t.Parallel()
+ 			ctx := context.Background()
+ 			database, writer := batchService(t)
+-			d := newBatchedDocument(t, database, writer, "little-outside", strings.Repeat("A paragraph.\n\n", 60))
++			d := newBatchedDocument(t, database, writer, "little-outside", strings.Repeat("A paragraph.\n\n", 120))
+ 			passing, loads, statements, _ := passingService(t, database)
+ 			d.watch(passing)
+ 			passing.blockBatchSize = 4
+diff --git a/packages/envoy/internal/dispatch/docs/block_index_batches_test.go b/packages/envoy/internal/dispatch/docs/block_index_batches_test.go
+--- a/packages/envoy/internal/dispatch/docs/block_index_batches_test.go
++++ b/packages/envoy/internal/dispatch/docs/block_index_batches_test.go
+@@ -1159,6 +1159,56 @@
+ 	d.requireIndexed(t, "after the failed run")
+ }
+ 
++func TestABatchUnderTheLockGrowsWhileItIsShort(t *testing.T) {
++	t.Parallel()
++	ctx := testwait.Context(t)
++	database, writer := batchService(t)
++	d := newBatchedDocument(t, database, writer, "grows", strings.Repeat("A paragraph.\n\n", 200))
++	passing, _, _, logs := passingService(t, database)
++	d.watch(passing)
++	passing.blockBatchSize = 8
++	var held time.Duration
++	written := 0
++	passing.afterBlockIndexWrite = func(_ string, writes int, _ bool) error {
++		written = writes
++		time.Sleep(held)
++		return nil
++	}
++	lockedBatch := func(most int) {
++		t.Helper()
++		passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
++		if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) {
++			t.Fatalf("the run of one batch answered %v, want more to do", err)
++		}
++		if written > most || 2*written <= most {
++			t.Fatalf("a batch of %d wrote %d rows and links, want more than half of that and no more", most, written)
++		}
++	}
++	lockedBatch(8)
++	lockedBatch(16)
++	held = lockedBatchTime / 4
++	lockedBatch(32)
++	lockedBatch(32)
++	if state := passing.blockPasses.of(d.id); state.stopped {
++		t.Fatal("a batch that grew counts as one that was stopped at the limit: the last batch would have none")
++	}
++	if size := passing.sizeAfterLockedBatch(32, batchResult{writes: 15}); size != 32 {
++		t.Fatalf("a batch of 32 that wrote 15 rows is followed by one of %d, want 32: its size did not limit it", size)
++	}
++	passing.halveBatches(d.id)
++	held = 0
++	lockedBatch(16)
++
++	for range manyTimesOvertaken {
++		passing.noteOvertaken(d.id)
++	}
++	if named := linesHolding(logs.String(), "edits keep overtaking the block index"); strings.Count(named, d.id) != 1 || !strings.Contains(named, "batches=5") {
++		t.Fatalf("after %d overtaken reads the log names the pass in %q, want one line with its 5 batches", manyTimesOvertaken, named)
++	}
++	passing.blockPasses.forget(d.id)
++	d.requirePass(ctx, t, "after the batches")
++}
++
+ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
+ 	t.Parallel()
+ 	ctx := context.Background()
+diff --git a/packages/envoy/internal/dispatch/docs/block_index_pass.go b/packages/envoy/internal/dispatch/docs/block_index_pass.go
+--- a/packages/envoy/internal/dispatch/docs/block_index_pass.go
++++ b/packages/envoy/internal/dispatch/docs/block_index_pass.go
+@@ -35,6 +35,8 @@
+ 	overtakenReadsBeforeLock = 3
+ 	// lockedBatchTime is what that read and the batch after it are to take together.
+ 	lockedBatchTime = 2500 * time.Millisecond
++	// manyTimesOvertaken is after how many overtaken reads, and after as many again each time, the log names a pass.
++	manyTimesOvertaken = 20
+ 	// manyListedBlocks is how many blocks of refs.IssueTreeBlockTypes a document may hold before a pass
+ 	// logs it. The last batch writes all that changed of them in one hold of the owner's lock, which
+ 	// 1,600 of them fill.
+@@ -112,7 +114,8 @@
+ 	// overtaken says that a version newer than the one the pass read stands.
+ 	overtaken bool
+ 	writes    int
+-	event     model.Event // to publish after the commit; its ID is 0 where the batch needs none
++	held      time.Duration // from the lock to the end of the commit
++	event     model.Event   // to publish after the commit; its ID is 0 where the batch needs none
+ 	// owedSince is since when the index was owed, for the last batch of a document that a version left
+ 	// unindexed, or of a large one.
+ 	owedSince time.Time
+@@ -136,10 +139,14 @@
+ 	// least half full.
+ 	lockedReads int
+ 	batches     int
+-	// size is that of a batch, where one ended at the limit of its lock.
++	// timesOvertaken is how many reads of this pass a newer version overtook.
++	timesOvertaken int
++	// size is that of a batch, where one ended at the limit of its lock or one under the lock was short.
+ 	size int
+-	ages refs.TextAges
+-	used time.Time
++	// stopped says that a batch ended at the limit of its lock.
++	stopped bool
++	ages    refs.TextAges
++	used    time.Time
+ }
+ 
+ func (p *blockPasses) update(artifactID string, change func(*blockPassState)) {
+@@ -258,7 +265,7 @@
+ 		}
+ 		if (result.overtaken || result.outcome == batchOvertaken) && !counted {
+ 			counted = true
+-			s.blockPasses.update(artifactID, func(state *blockPassState) { state.overtaken++ })
++			s.noteOvertaken(artifactID)
+ 		}
+ 		if result.outcome == batchGone {
+ 			s.blockPasses.forget(artifactID)
+@@ -315,6 +322,7 @@
+ 			state.overtaken = 0
+ 			if result.outcome == batchWritten {
+ 				state.lockedReads++
++				state.size = s.sizeAfterLockedBatch(state.size, result)
+ 			}
+ 		}
+ 	})
+@@ -335,7 +343,30 @@
+ 
+ func (s *Service) halveBatches(artifactID string) {
+ 	size := max(1, s.batchSize(artifactID)/2)
+-	s.blockPasses.update(artifactID, func(state *blockPassState) { state.size = size })
++	s.blockPasses.update(artifactID, func(state *blockPassState) { state.size, state.stopped = size, true })
++}
++
++// sizeAfterLockedBatch doubles a batch that was short and at least half full. Edits that overtake a pass make
++// new work between two of its batches, and where that is as much as a batch writes, the pass would never end.
++func (s *Service) sizeAfterLockedBatch(size int, batch batchResult) int {
++	now := cmp.Or(size, s.blockBatchSize)
++	if batch.held >= lockedBatchTime/4 || 2*batch.writes < now {
++		return size
++	}
++	return 2 * now
++}
++
++func (s *Service) noteOvertaken(artifactID string) {
++	var now blockPassState
++	s.blockPasses.update(artifactID, func(state *blockPassState) {
++		state.overtaken++
++		state.timesOvertaken++
++		now = *state
++	})
++	if now.timesOvertaken%manyTimesOvertaken == 0 {
++		s.log().Warn("dispatch: edits keep overtaking the block index of a document", "artifact", artifactID,
++			"times", now.timesOvertaken, "batches", now.batches, "batch_size", cmp.Or(now.size, s.blockBatchSize))
++	}
+ }
+ 
+ // lockedBatchShare is the most that a batch writes after a read under the lock that took read.
+@@ -369,6 +400,7 @@
+ 				result = batchResult{outcome: batchGone}
+ 				return fenced.Rollback(ctx)
+ 			}
++			began := time.Now()
+ 			result, err = write(ctx, withLedger(withWholeVersionBound(ctx), ledger), fenced, owner, s.batchSize(artifactID))
+ 			result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
+ 			if err != nil {
+@@ -377,7 +409,9 @@
+ 			if !result.wrote() {
+ 				return fenced.Rollback(ctx)
+ 			}
+-			return fenced.Commit(ctx)
++			err = fenced.Commit(ctx)
++			result.held = time.Since(began)
++			return err
+ 		},
+ 		// An early batch or an overtaken read between two ends at the limit does not say that the
+ 		// rest of the index fits in it.
+@@ -491,7 +525,7 @@
+ 		return batchResult{}, err
+ 	}
+ 	indexing, next, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{
+-		Size: size, Most: most, Newest: newest, Alone: s.blockPasses.of(artifactID).size != 0,
++		Size: size, Most: most, Newest: newest, Alone: s.blockPasses.of(artifactID).stopped,
+ 	})
+ 	switch {
+ 	case errors.Is(err, refs.ErrTextAgesMoved):
+diff --git a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
+--- a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
++++ b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
+@@ -120,6 +120,9 @@
+ }
+ 
+ func lostToAnotherWrite(attempt *store.Attempt, err error) bool {
++	if _, stopped := errors.AsType[*store.HoldEndedError](err); stopped {
++		return true
++	}
+ 	if refusal, refused := errors.AsType[*apicode.Refused](err); refused {
+ 		return refusal.Code == apicode.WriteConflict
+ 	}
+diff --git a/packages/envoy/cmd/dispatch/migrate_test.go b/packages/envoy/cmd/dispatch/migrate_test.go
+--- a/packages/envoy/cmd/dispatch/migrate_test.go
++++ b/packages/envoy/cmd/dispatch/migrate_test.go
+@@ -813,7 +813,7 @@
+ 	}
+ }
+ 
+-func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
++func TestMigrateReopensAParentWhoseRowWasHeldPastTheLimitOfTheStep(t *testing.T) {
+ 	t.Parallel()
+ 	db := storetest.Open(t)
+ 	env := migrateEnv(t, db.Pool.Config().ConnString())
+@@ -825,31 +825,53 @@
+ 		t.Fatal(err)
+ 	}
+ 	defer func() { _ = hold.Rollback(ctx) }()
+-	var holder int32
+-	if err := hold.QueryRow(ctx, `select pg_backend_pid() from issues where key = 'REL-1' for no key update`).Scan(&holder); err != nil {
++	if _, err := hold.Exec(ctx, `select from issues where key = 'REL-1' for no key update`); err != nil {
+ 		t.Fatalf("hold REL-1's row: %v", err)
++	}
++	migrate := startReleaseCommand(t, env, "migrate")
++	testwait.Eventually(t, "the repair to be stopped while the test holds REL-1's row", func() bool {
++		select {
++		case <-migrate.Exited:
++			t.Fatalf("migrate ended while the test held REL-1's row:\n%s", migrate.Output.String())
++		default:
++		}
++		return strings.Contains(migrate.Output.String(), "a step kept its locks for as long as it may and was stopped")
++	})
++	if err := hold.Rollback(ctx); err != nil {
++		t.Fatal(err)
++	}
++	releaseProcessExit(t, migrate, 0)
++	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
++}
++
++func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
++	t.Parallel()
++	db := storetest.Open(t)
++	env := migrateEnv(t, db.Pool.Config().ConnString())
++	listRepairProject(t, db, env)
++	migrateSQL(t, db, repairPlant)
++	ctx := testwait.Context(t)
++	hold, err := db.Pool.Begin(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer func() { _ = hold.Rollback(ctx) }()
++	if err := store.LockOwner(ctx, hold, store.IssueOwner("REL-1")); err != nil {
++		t.Fatalf("hold REL-1's owner lock: %v", err)
+ 	}
+ 	first := startReleaseCommand(t, env, "migrate")
+ 	second := startReleaseCommand(t, env, "migrate")
+-	testwait.Eventually(t, "one run's reopen to wait on REL-1's row and the other's on its owner lock", func() bool {
++	testwait.Eventually(t, "the repairs of both runs to stand in line for REL-1", func() bool {
+ 		for _, p := range []*cmdtest.Process{first, second} {
+ 			select {
+ 			case <-p.Exited:
+-				t.Fatalf("%v exited while the test held REL-1's row:\n%s", p.Cmd.Args, p.Output.String())
++				t.Fatalf("%v exited while the test held REL-1's owner lock:\n%s", p.Cmd.Args, p.Output.String())
+ 			default:
+ 			}
+ 		}
+ 		return migrateRead[bool](t, db, `
+-			with row_wait as (
+-				select pid from pg_stat_activity
+-				where datname = current_database() and $1 = any(pg_blocking_pids(pid))
+-				  and `+lockwaittest.WaitingOn("transactionid")+`
+-			)
+-			select exists (select from row_wait) and exists (
+-				select from pg_stat_activity
+-				where datname = current_database()
+-				  and exists (select from row_wait w where w.pid = any(pg_blocking_pids(pg_stat_activity.pid)))
+-				  and `+lockwaittest.WaitingOn("advisory")+`)`, holder)
++			select count(*) = 2 from pg_stat_activity
++			where datname = current_database() and `+lockwaittest.WaitingOn("advisory"))
+ 	})
+ 	if err := hold.Rollback(ctx); err != nil {
+ 		t.Fatal(err)
