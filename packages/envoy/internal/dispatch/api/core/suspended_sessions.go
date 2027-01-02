@@ -73,6 +73,7 @@ func (s *Server) SuspendedRecords(ctx context.Context, ids []string) (map[string
 		return nil, err
 	}
 	records := map[string]SuspendedRecord{}
+	defer AuthTimeOf(ctx).Span()()
 	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerListsSuspendedSessions, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, suspendedRecordsStatement, access.VisibilityArgument(viewer), ids)
 		if err != nil {

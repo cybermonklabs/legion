@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session_id, and keeps a write only where its generation is strictly greater than that of the record it holds. It " +
 			"answers 200 either way, with stored true where it kept the write, and stored false with the state and generation " +
 			"of the record it holds where that is as great or greater, never 409, so an owner that sends again until Dispatch " +
-			"answers stops. A body that breaks one of these rules is 400 INVALID_ASK, which the owner takes as final; Dispatch " +
+			"answers stops. A body that breaks one of these rules is 400 INVALID_BODY, which the owner takes as final; Dispatch " +
 			"answers no body problem with 401, 403, 404, 429 or 5xx. A suspended record lists the session as suspended where " +
 			"the Envoy listener lists it unresponsive or no longer lists it, under the same session_id, to the session's own " +
 			"person, and to another reader only where projects names at least one project, every project it names exists, " +
@@ -37,6 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: ownerRecordAnswer{}},
 		Scope: routing.ScopeSession, NoRequestKey: true, NoSession: true,
 		NoCommand: "program-only:session-watch",
-		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskInvalidRefusal, sessionMoveConsumerRefusal},
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.OwnerRecordInputInvalid, Code: apicode.InvalidBody}, sessionMoveConsumerRefusal},
 	}
 })

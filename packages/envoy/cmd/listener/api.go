@@ -1533,11 +1533,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			info := listedSessionInfo(registry, entry, roles)
-			if showProjects && entry.BrokerToken && entryScope(entry.SessionEntry).known {
+			if showProjects && entry.BrokerToken && len(entry.Projects) > 0 {
 				projects := slices.Clone(entry.Projects)
-				if projects == nil {
-					projects = []string{}
-				}
 				info.Projects = &projects
 			}
 			if info.Topics, err = hold.topics(entry.SessionID, scope.topics(entry.SessionID, info.Topics)); err != nil {

@@ -97,7 +97,7 @@ func (rig ownerRecordRig) refuses(t *testing.T, session string, cases map[string
 		t.Run(name, func(t *testing.T) {
 			state, _ := change["state"].(string)
 			apitest.RequireRefused(t, rig.send(t, apitest.SessionMoveWatch, ownerRecordBody(session, cmp.Or(state, "suspended"),
-				"2027-01-02T09:00:01.123456789Z", change)), http.StatusBadRequest, "INVALID_ASK")
+				"2027-01-02T09:00:01.123456789Z", change)), http.StatusBadRequest, "INVALID_BODY")
 		})
 	}
 	if _, held := rig.held(t, session); held {
@@ -134,7 +134,7 @@ func TestOnlyTheListedWatchKeepsAnOwnersRecord(t *testing.T) {
 }
 
 // suspended_since is a UTC time where state is suspended, and null where it is running or ended: each other body is
-// 400 INVALID_ASK.
+// 400 INVALID_BODY.
 func TestAnOwnersRecordNamesSuspendedSinceOnlyWhileSuspended(t *testing.T) {
 	t.Parallel()
 	rig := newOwnerRecordRig(t)
@@ -161,7 +161,7 @@ func TestAnOwnersRecordNamesSuspendedSinceOnlyWhileSuspended(t *testing.T) {
 	}
 }
 
-// projects is always an array: a missing or null member is 400 INVALID_ASK, and so is a member that is no project
+// projects is always an array: a missing or null member is 400 INVALID_BODY, and so is a member that is no project
 // key. [] is kept as an empty array, not NULL, and the keys as a set.
 func TestAnOwnersRecordAlwaysNamesItsProjects(t *testing.T) {
 	t.Parallel()
@@ -194,7 +194,7 @@ func TestAnOwnersRecordAlwaysNamesItsProjects(t *testing.T) {
 
 // person is a canonical full login of any domain; atespace, actor_uid and host_label are not empty; title holds at
 // most 512 characters and may be empty; generation is an RFC 3339 UTC time with up to nine fractional digits. Each
-// other body is 400 INVALID_ASK, and so is a body that is no JSON object.
+// other body is 400 INVALID_BODY, and so is a body that is no JSON object.
 func TestAnOwnersRecordHoldsEachFieldToItsRule(t *testing.T) {
 	t.Parallel()
 	rig := newOwnerRecordRig(t)

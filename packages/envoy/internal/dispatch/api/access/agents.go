@@ -218,6 +218,7 @@ func (s *Server) rosterFieldsVisible(ctx context.Context, candidates []rosterCan
 	if err != nil {
 		return nil, err
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Database().Query(ctx, rosterFieldsStatement, candidates, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the roster rows whose fields the caller sees: %w", err)

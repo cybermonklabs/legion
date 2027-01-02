@@ -58,7 +58,7 @@ func ownerRecordUTC(value string) (time.Time, bool) {
 func ownerRecordOf(input ownerRecordInput) (ownerRecord, error) {
 	record := ownerRecord{ownerRecordInput: input}
 	invalid := func(format string, args ...any) (ownerRecord, error) {
-		return ownerRecord{}, core.Errorf(apicode.InvalidAsk, format, args...)
+		return ownerRecord{}, core.Errorf(apicode.InvalidBody, format, args...)
 	}
 	if input.SessionID == "" || input.SessionID != strings.TrimSpace(input.SessionID) || len(input.SessionID) > store.MaxSessionIDBytes ||
 		strings.IndexFunc(input.SessionID, unicode.IsControl) >= 0 {
