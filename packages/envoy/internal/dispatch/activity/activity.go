@@ -34,14 +34,16 @@ const (
 	StateStuck = "stuck"
 	// ViewTimeline is the value of view that answers the Timeline's rows.
 	ViewTimeline = "timeline"
+	// ViewHours is the value of view that answers the chart's agents at once in each hour.
+	ViewHours = "hours"
 )
 
 // Request is the checked query of GET /api/v2/activity. Project, Window and By are always set.
 // With ByIssue, Root names the issue whose tree is the scope, or is empty for every issue of the
-// project, and State or View selects the reader: State StateStuck, or View ViewTimeline, never
-// both. With ByExperiment, Labels names at most two experiment labels, Include the parts of each
-// row that cost more to read, and ChangeAt, with one label, the middle of the window that a
-// before and after comparison cuts at. Limit and Offset page the rows.
+// project, and State or View selects the reader: State StateStuck, or View ViewTimeline or
+// ViewHours, never both. With ByExperiment, Labels names at most two experiment labels, Include
+// the parts of each row that cost more to read, and ChangeAt, with one label, the middle of the
+// window that a before and after comparison cuts at. Limit and Offset page the rows.
 type Request struct {
 	Project  string
 	Window   Window

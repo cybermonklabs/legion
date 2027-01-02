@@ -4,6 +4,9 @@
     "experiment": {
       "$ref": "#/components/schemas/ExperimentRow"
     },
+    "hours": {
+      "$ref": "#/components/schemas/HoursRow"
+    },
     "key": {
       "type": "string"
     },
