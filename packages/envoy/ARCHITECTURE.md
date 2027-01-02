@@ -6166,7 +6166,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is refused where the list has ended a record of it, where that cannot be read, during a stop, and ten minutes after the request of the last confirmation, less two seconds.
   The login of a session that gets in ends with those ten minutes at the latest, so a session that nobody can end any more does not stay.
   A service signs in by a platform's token, so it is refused where the list has ended its account, and does not need a confirmation.
-  The end of a registration finds one only where the service writes the registration's ID as the token's record has it.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
   Each set of servers has a closer of its own, since no server of one set passes a question on to the other.
