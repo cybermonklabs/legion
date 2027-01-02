@@ -4,11 +4,13 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
 import { $markSchema, $nodeSchema, $prose, $remark } from "@milkdown/kit/utils";
 import { imageAttr, imageSchema, linkAttr, linkSchema } from "@milkdown/preset-commonmark";
-import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
+import { extendListItemSchemaForTask, tableSchema } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { coveredCellsWritten } from "./covered-cells";
 import { dispatchHref, dispatchHrefAttribute } from "./dispatch-links";
 import { dispatchAskSpec } from "./dispatch-marks";
+import { withBlockIdSpec } from "./editor/schema/block-ids";
 import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
 import { frontmatterSpec } from "./editor/schema/frontmatter";
 import {
@@ -39,6 +41,10 @@ export const dispatchMarkPlugins = $markSchema("dispatchAsk", () => dispatchAskS
 
 export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchema(
   (previous) => (ctx) => sublistOnMarkerLine(previous(ctx))
+);
+
+export const coveredCellsWrittenSchema = tableSchema.extendSchema(
+  (previous) => (ctx) => coveredCellsWritten(withBlockIdSpec(previous(ctx)))
 );
 
 export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {

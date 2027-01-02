@@ -94,7 +94,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		`, citing, b.id, node(b.id))
 		exec("store block "+b.id+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', $2, $3, now(), $4::jsonb, 0)
+			values ('block', $1, 'block', $2, $3, now(), $4::jsonb, 0)
 		`, node(b.id), b.visibility, b.state, author)
 	}
 	link := func(fromKind, fromID, blockID, kind, toKind, toID string) {

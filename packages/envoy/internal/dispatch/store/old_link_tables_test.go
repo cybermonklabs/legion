@@ -2,9 +2,9 @@ package store
 
 import "testing"
 
-// TestOnlyTheBridgeOfTheMessagesNamesAnOldTableOfLinks reads the functions, views and policies of the database for a name
+// TestOnlyKnownFunctionsNameAnOldLinkTable reads the functions, views and policies of the database for a name
 // of an old table of links, which the next release drops. The three functions of the bridge go with the messages.
-func TestOnlyTheBridgeOfTheMessagesNamesAnOldTableOfLinks(t *testing.T) {
+func TestOnlyKnownFunctionsNameAnOldLinkTable(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	const names = `'(?n)\m(block_refs|comment_block_refs|ask_block_refs|graph_edges)\M|\m(from|join|into|update|only|table|on)\s+(public\.)?refs\M'`

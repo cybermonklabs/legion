@@ -263,7 +263,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	storedBlock := specRef + "#b2"
 	execFixture(t, tx, "store the spec block's node", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+		values ('block', $1, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
 	`, storedBlock)
 	execFixture(t, tx, "index the spec block that the store holds", `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
@@ -336,7 +336,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
 		{"lens", backlinkLens, "person", "person-backlink@example.com"},
 		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},
-		{"future", "x#y", "person", "person-backlink@example.com"},
+		{"invented_future", "x#y", "person", "person-backlink@example.com"},
 	} {
 		execFixture(t, tx, "write the "+authored.fromKind+" node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -353,7 +353,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	`, backlinkLens)
 	writeBacklinkReasoning(t, tx, specRef, specBlock, commentBlock)
 	for _, changed := range []struct{ fromKind, fromID string }{
-		{"lens", backlinkLens}, {"block", backlinkFinding}, {"risk", backlinkRisk}, {"lens", backlinkGoneLens}, {"future", "x#y"},
+		{"lens", backlinkLens}, {"block", backlinkFinding}, {"risk", backlinkRisk}, {"lens", backlinkGoneLens}, {"invented_future", "x#y"},
 	} {
 		execFixture(t, tx, "write the changed_by_run of "+changed.fromKind+" "+changed.fromID, `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)

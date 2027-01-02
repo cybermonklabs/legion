@@ -216,7 +216,7 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 1 || held[0].ToKind != graphstore.KindSession || held[0].ToID != apitest.DecidingSession {
 		t.Errorf("after this build's drain g2 states the authored_by %s, want one, to the session %s", apitest.TuplesText(held), apitest.DecidingSession)
 	}
-	apitest.RequireShapedFrom(t, database, "r2 after this build's drain", spec.Address("r2"),
+	apitest.RequireShapedReadFrom(t, seeded.handler, "after this build's drain", "dispatch://"+seeded.issueKey+"/spec#b-r2",
 		refs.BlockNodeKind+":"+decision, graphstore.KindAsk+":"+storeAsk)
 	apitest.RequireDecidedByNode(t, database, "d1 after this build's drain", spec.Address("d1"), graphstore.KindSession, apitest.DecidingSession)
 	if held := apitest.StoredBlockLinks(t, database, spec.Id, "d1", graphstore.TupleFromAsk); len(held) != 1 || held[0].To != fromAsk {

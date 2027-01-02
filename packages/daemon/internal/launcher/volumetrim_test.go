@@ -2508,22 +2508,19 @@ func TestTheSweepsBudgetRunsFromItsStartWithTheListingIncluded(t *testing.T) {
 	f.setSettings(trimSettings())
 	splits := filepath.Join(f.root, "workspaces", "age-splits")
 	mkdirFixture(t, splits)
+	allocated := make(map[string]int64, 3)
 	for _, file := range []struct {
 		name  string
 		age   time.Duration
 		bytes int
 	}{
-		{"fresh", 10 * time.Minute, 100},
-		{"hour", 2 * time.Hour, 20},
-		{"day", 48 * time.Hour, 3},
+		{"fresh", 10 * time.Minute, 256 << 10},
+		{"hour", 2 * time.Hour, 128 << 10},
+		{"day", 48 * time.Hour, 16 << 10},
 	} {
 		path, at := filepath.Join(splits, file.name), f.clock.at.Add(-file.age)
-		if err := os.WriteFile(path, make([]byte, file.bytes), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
-		}
+		sizedFile(t, path, file.bytes, at)
+		allocated[file.name] = allocatedWalkFileBytes(t, path)
 	}
 
 	tr := f.trimmer()
@@ -2549,13 +2546,16 @@ func TestTheSweepsBudgetRunsFromItsStartWithTheListingIncluded(t *testing.T) {
 	if at < 0 {
 		t.Fatalf("the report of a sweep that ended on its budget carries no size of %s: %+v", splits, report.Sizes)
 	}
+	day := allocated["day"]
+	hour := allocated["hour"] + day
+	total := allocated["fresh"] + hour
 	switch size := report.Sizes[at]; {
-	case size.Bytes != 123:
-		t.Errorf("the report's size of %s is %d B, want the 123 of the three files in it", splits, size.Bytes)
-	case size.BytesOverHour != 23:
-		t.Errorf("the report's size of %s carries %d B untouched for more than an hour, want the 23 of the two files written before it: the report of a sweep that ended on its budget carries each size's two age splits", splits, size.BytesOverHour)
-	case size.BytesOverDay != 3:
-		t.Errorf("the report's size of %s carries %d B untouched for more than a day, want the 3 of the one file written before it: the report of a sweep that ended on its budget carries each size's two age splits", splits, size.BytesOverDay)
+	case size.Bytes != total:
+		t.Errorf("the report's size of %s is %d B, want the %d allocated by its three files", splits, size.Bytes, total)
+	case size.BytesOverHour != hour:
+		t.Errorf("the report's size of %s carries %d B untouched for more than an hour, want %d B", splits, size.BytesOverHour, hour)
+	case size.BytesOverDay != day:
+		t.Errorf("the report's size of %s carries %d B untouched for more than a day, want %d B", splits, size.BytesOverDay, day)
 	}
 	f.assertProtected()
 	f.assertNothingHalfRemoved()

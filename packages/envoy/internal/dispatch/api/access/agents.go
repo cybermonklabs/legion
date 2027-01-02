@@ -104,12 +104,12 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, sessionIDs, err := s.SeenAgents(r.Context(), w, roster, newestHeartbeatFirst)
+	ctx, sessionIDs, err := s.seenAgents(r.Context(), w, roster, newestHeartbeatFirst)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.AgentRows(ctx, roster, sessionIDs)
+	rows, err := s.agentRows(ctx, roster, sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -117,8 +117,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-// SeenAgents answers the sessions of roster that the caller of ctx sees, and the context to read their rows with.
-func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, order core.QuerySort) (context.Context, []string, error) {
+func (s *Server) seenAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, order core.QuerySort) (context.Context, []string, error) {
 	sessionIDs := roster.SessionIDsIn(order)
 	if len(sessionIDs) == 0 {
 		return ctx, nil, nil
@@ -130,80 +129,11 @@ func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster c
 	return ctx, slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), nil
 }
 
-// NamedSessions answers the sessions that ids name or that hold one of roles, each once: those of the
-// roster, newest heartbeat first, then those that only Dispatch's own records hold, by id. Whether the
-// caller of ctx sees each is not asked yet (core.Server.AgentRosterVisibility).
-func (s *Server) NamedSessions(ctx context.Context, roster core.RouteRoster, ids, roles []string) ([]string, error) {
-	named, unlisted := make(map[string]bool, len(ids)), []string{}
-	for _, id := range ids {
-		if !named[id] && !roster.Lists(id) {
-			unlisted = append(unlisted, id)
-		}
-		named[id] = true
-	}
-	holdsNamedRole := func(session envoy.Session) bool {
-		return slices.ContainsFunc(session.Roles, func(role string) bool { return slices.Contains(roles, role) })
-	}
-	var holders []envoy.Session
-	for _, session := range roster.Sessions {
-		if holdsNamedRole(session) {
-			holders = append(holders, session)
-		}
-	}
-	holders, err := s.withoutHiddenRoles(ctx, holders)
-	if err != nil {
-		return nil, err
-	}
-	for _, session := range holders {
-		if holdsNamedRole(session) {
-			named[session.SessionID] = true
-		}
-	}
-	recorded, err := s.recordedSessions(ctx, unlisted)
-	if err != nil {
-		return nil, err
-	}
-	return append(slices.DeleteFunc(roster.SessionIDsIn(newestHeartbeatFirst), func(id string) bool { return !named[id] }), recorded...), nil
-}
-
-// agentStateUnknown is the state of a session while the listener gives no roster to say whether it runs.
-const agentStateUnknown = "unknown"
-
-// sessionsTold answers the session of each id, in the order of ids. One that the roster does not list
-// has ended, unless the listener gave no roster to tell by.
-func (s *Server) sessionsTold(ctx context.Context, roster core.RouteRoster, ids []string) ([]envoy.Session, error) {
-	listed := roster.SessionsOf(ids)
-	if len(listed) == len(ids) {
-		return listed, nil
-	}
-	titles, err := s.SeenSessionTitles(ctx, s.Database(), slices.DeleteFunc(slices.Clone(ids), roster.Lists))
-	if err != nil {
-		return nil, fmt.Errorf("read the titles of sessions that are not listed: %w", err)
-	}
-	state := envoy.StateGone
-	if !roster.Answered {
-		state = agentStateUnknown
-	}
-	told := make([]envoy.Session, 0, len(ids))
-	for _, id := range ids {
-		if roster.Lists(id) {
-			told, listed = append(told, listed[0]), listed[1:]
-			continue
-		}
-		told = append(told, envoy.Session{SessionID: id, Title: titles[id], Roles: []string{}, Capabilities: []string{}, State: state})
-	}
-	return told, nil
-}
-
-func (s *Server) AgentRows(ctx context.Context, roster core.RouteRoster, sessionIDs []string) ([]core.AgentResponse, error) {
+func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, sessionIDs []string) ([]core.AgentResponse, error) {
 	if len(sessionIDs) == 0 {
 		return []core.AgentResponse{}, nil
 	}
-	sessions, err := s.sessionsTold(ctx, roster, sessionIDs)
-	if err != nil {
-		return nil, err
-	}
-	sessions, err = s.withoutHiddenRoles(ctx, sessions)
+	sessions, err := s.withoutHiddenRoles(ctx, roster.SessionsOf(sessionIDs))
 	if err != nil {
 		return nil, err
 	}

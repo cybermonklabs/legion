@@ -11,32 +11,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var contentMadeLater = []string{"text_editions"}
-
-func beforeMadeLater(classes RowSecurityList, name string) RowSecurityList {
-	earlier := maps.Clone(classes)
-	for _, later := range contentMadeLater[max(slices.Index(contentMadeLater, name), 0):] {
-		delete(earlier, later)
-	}
-	return earlier
-}
-
-func contentBeforeMadeLater() RowSecurityList {
-	return beforeMadeLater(contentNewestRegistry(), "")
-}
+var contentMadeLater = map[string]string{"text_editions": "20270102062101_text_editions_keys"}
 
 // RowSecurityMadeLaterSQL gives the new table name its keys, their stamp and its policies, and has its
 // parents pass their keys on to it. The key fill takes the table as a step of its own behind those of its
 // parents, since a row that is copied before them has no keys to take.
 func RowSecurityMadeLaterSQL(name, head string) (string, error) {
-	index := slices.Index(contentMadeLater, name)
-	if index < 0 {
+	migration, found := contentMadeLater[name]
+	if !found {
 		return "", fmt.Errorf("row security: %s has no stamp of its own file", name)
 	}
-	classes := RowSecurityClasses
-	if index+1 < len(contentMadeLater) {
-		classes = beforeMadeLater(classes, contentMadeLater[index+1])
-	}
+	classes := leftThrough(RowSecurityClasses, migration)
 	keys, err := rowSecuritySQL(classes, []string{name})
 	if err != nil {
 		return "", err
@@ -60,7 +45,9 @@ func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 // RowSecurityMadeLaterDownSQL takes the keys of the table name, their stamp and its policies away, and
 // has its parents pass their keys on as before.
 func RowSecurityMadeLaterDownSQL(name, head string) (string, error) {
-	passes, err := passesToMadeLater(name, beforeMadeLater(RowSecurityClasses, name))
+	earlier := leftThrough(RowSecurityClasses, contentMadeLater[name])
+	delete(earlier, name)
+	passes, err := passesToMadeLater(name, earlier)
 	if err != nil {
 		return "", err
 	}

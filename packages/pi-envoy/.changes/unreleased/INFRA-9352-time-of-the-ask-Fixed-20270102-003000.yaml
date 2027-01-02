@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Oh My Pi, a person's request in Dispatch to remove a topic is now always compared with the time at
+  which the topic was asked for, also where a role or a subagent of the session asked for it. Before, a
+  session on Envoy's native path ended the topic of a subagent without a word where the request was older
+  than the subagent's subscription, and after a start it ended the topic of a role in the same way. A
+  topic that only Envoy's list brought now ends with such a request in a running session too.
+time: 2027-01-02T00:30:00Z
+custom:
+  Issue: INFRA-9352

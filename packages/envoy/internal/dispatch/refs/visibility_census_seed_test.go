@@ -29,12 +29,15 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 		 values ('CENSUS-1', '{"kind":"user","id":"alice"}', 'A person''s remark.')`,
 		`insert into comments (issue_key, author, body)
 		 values ('CENSUS-1', '{"kind":"session","id":"census-session"}', 'A session''s remark.')`,
+		`insert into comments (id, issue_key, author, body, moved)
+		 values ('ce050000-1e45-4000-8000-000000000006', 'CENSUS-1', '{"kind":"user","id":"alice"}', 'A person''s old message.', true)`,
 		`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		 select 'comment', c.id, '', 'mentions', target.kind, target.id, now() from comments c
-		 cross join lateral (values ('message', c.id::text), ('message_block', 'message/' || c.id || '#b1')) target (kind, id)`,
+		 select 'comment', c.id, '', 'mentions', old.kind, old.id, now()
+		   from comments c, (values ('message', 'ce050000-1e45-4000-8000-000000000006'), ('message_block', 'message/ce050000-1e45-4000-8000-000000000006#b1')) old (kind, id)
+		  where c.body = 'A person''s remark.'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the rows that address people and agents: %v", err)
+			t.Fatalf("seed the rows that address people, agents and an old message: %v", err)
 		}
 	}
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {

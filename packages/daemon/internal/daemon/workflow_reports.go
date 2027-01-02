@@ -290,7 +290,7 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 	} else {
 		receipt, err = client.RunReportReceipt(ctx, issue, read.Run, read.Receipt)
 	}
-	if dispatch.Missing(err) && !dispatch.NoRoute(err) && read.Receipt == "" {
+	if dispatch.Missing(err) && read.Receipt == "" {
 		return nil
 	}
 	if err != nil {

@@ -124,12 +124,16 @@ func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 
 // removeCIJobIndexFilter recreates the production view without only its
 // indexed IN clause, so the control takes the same join over the whole table.
+// The view of an issue's jobs in parts holds the clause; events.issue_ci_jobs_of
+// reads it as one part.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
-	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_of\n")
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_part_of\n")
 	const filter = `    WHERE (j.repository, j.head_sha) IN (
-        SELECT repo, head_sha
-        FROM events.pull_request_heads_of(issues = {issues:Array(Tuple(String, String))})
+        SELECT repository, head_sha FROM events.pull_request_head_events
+        WHERE head_sha != '' AND has({parts:Array(UInt64)}, cityHash64(toString(repository), head_sha) % {part_count:UInt64})
+            AND (repository, number) IN (
+                SELECT repo, number FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))})
     )
 `
 	if !strings.Contains(original, filter) {

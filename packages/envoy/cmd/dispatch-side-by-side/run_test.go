@@ -240,6 +240,7 @@ func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) 
 // recorder's change log holds the mark, the row the mark's trigger wrote, and the event. The run
 // writes the mark and the event on each side, the note named by that side's own id and the event
 // numbered from that side's sequence, and the mark's trigger writes its row once, as on the recorder.
+// A row that names the event by a number, which no foreign key says, takes that side's number of it.
 func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -252,23 +253,33 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 			{Table: "marks", Op: "INSERT", New: json.RawMessage(`{"note":"` + recorded + `","label":"private"}`), Depth: 1},
 			{Table: "untouched", Op: "INSERT", New: json.RawMessage(`{"key":"private"}`), Depth: 2},
 			{Table: "events", Op: "INSERT", New: json.RawMessage(`{"id":1,"issue_key":"ACME-1","seq":2,"type":"note.marked","payload":{},"created_at":"2026-12-27T10:00:01Z"}`), Depth: 1},
+			{Table: "recipients_written", Op: "INSERT", New: json.RawMessage(`{"event_id":1}`), Depth: 1},
 		}},
 	}
 	sides := [2]*sideServers{startNotes(t, ctx, alike), startNotes(t, ctx, alike)}
+	for _, s := range sides {
+		if _, err := s.pool.Exec(ctx, `create table recipients_written (event_id bigint primary key)`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	log := sendOn(t, sides, requests)
 	if len(log.Differences) != 0 {
 		t.Fatalf("differences: %+v, want none", log.Differences)
 	}
 	for which, s := range sides {
-		var marked, tagged, woken, events int
+		var marked, tagged, woken, events, recipients int
 		if err := s.pool.QueryRow(ctx, `
 			select (select count(*) from marks join notes on notes.id = marks.note), (select count(*) from untouched where key = 'private'),
-				(select count(*) from notes_outside.woken), (select count(distinct id) from events)`).Scan(&marked, &tagged, &woken, &events); err != nil {
+				(select count(*) from notes_outside.woken), (select count(distinct id) from events),
+				(select count(*) from recipients_written join events on events.id = event_id where type = 'note.marked')`).Scan(&marked, &tagged, &woken, &events, &recipients); err != nil {
 			t.Fatal(err)
 		}
 		if marked != 1 || tagged != 1 || woken != 1 || events != 2 {
 			t.Fatalf("the %s holds %d marks of its own note, %d tag rows, %d woken rows and %d events, want one, one, one and two: "+
 				"the mark's trigger runs once and the replayed event takes the side's next number", comparison.Side(which), marked, tagged, woken, events)
+		}
+		if recipients != 1 {
+			t.Errorf("the %s holds %d rows that name its replayed event, want one: the row takes the event's number on that side", comparison.Side(which), recipients)
 		}
 	}
 	if replayed := newReport(nil, nil, log, scope{}).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {

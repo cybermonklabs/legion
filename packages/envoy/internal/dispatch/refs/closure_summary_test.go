@@ -337,6 +337,6 @@ func summaryCensusRows(t *testing.T, ctx context.Context, q store.Queryer) []lin
 	add(graphstore.KindIssue, "PUB-404")
 	add("supertag", "check")
 	add("attribute", "check/branches")
-	add("future_kind", "anything")
+	add("invented_future_kind", "anything")
 	return rows
 }

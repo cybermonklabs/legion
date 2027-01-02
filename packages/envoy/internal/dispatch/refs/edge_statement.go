@@ -241,7 +241,6 @@ func repliesToABlockOf(owner ItemKind, alias, param string) string {
 const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
 
 func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement string, args []any, err error) {
-	kind := `'` + query.Kind + `'`
 	args = []any{query.ID}
 	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
 	// by, for the reads that need it.
@@ -256,7 +255,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	args = append(args, VisibilityArg(who))
 	var arms string
 	edgesOut := `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_ties g where g.from_kind = ` + kind
+			from `
 	switch {
 	case query.Direction == "in":
 		links, source := linkEdges, ""
@@ -282,7 +281,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			into += ` and l.from_id = any(` + bind(query.list.texts) + `::uuid[])`
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_ties g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own + listed + `
+			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own + listed + `
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, null::text
 			from (` + links(into) + `) g (` + linkEdgeColumns + `) where ` + source + listed
@@ -304,12 +303,12 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			}
 		}
 	case query.Direction == "out":
-		arms = edgesOut + ` and g.from_id = ` + id + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+		arms = edgesOut + nodeEdges("from", query.Kind, id) + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 		if document {
 			refKey := `(select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)`
 			arms += `
 			union all
-			` + edgesOut + ` and g.kind = '` + graphstore.TupleChangedByRun + `' and g.from_id = ` + refKey + `
+			` + edgesOut + `graph_ties g where g.from_kind = 'artifact' and g.kind = '` + graphstore.TupleChangedByRun + `' and g.from_id = ` + refKey + `
 			and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select g.kind, g.to_kind, g.to_id, g.at, g.legacy_source_seq, g.from_id, null::text
@@ -351,7 +350,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	}
 	if foldsAnswers(query) {
 		if query.Direction == "in" {
-			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = " + id)
+			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from " + store.RowByKey("comments", "c", "id", store.CanonicalUUID("other_id")) + " where (c.reply_to::text = " + id)
 			if itemBlocks {
 				sql.WriteString(" or c.replies_to_block in " + itemBlockIDs(ItemComment, blocks))
 			}
@@ -362,9 +361,10 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 				whole, besideHead = edgeRepliesTo, `c.reply_to is distinct from c.answers and c.answers::text = other_id and `
 			}
 			sql.WriteString(` and not (kind = '` + whole + `' and exists (
-				select 1 from comments c where c.id::text = ` + id + ` and (` + besideHead + `exists (
-					select 1 from comment_blocks b where b.node_id = c.replies_to_block
-					and b.comment_id::text = other_id and b.position is not null))))`)
+				select 1 from ` + store.RowByKey(`comments`, `c`, `id`, store.CanonicalUUID(id)) + ` where (` + besideHead + `exists (
+					select 1 from ` + store.RowByKeys(`comment_blocks`, `b`, store.Key{Column: `node_id`, Value: `c.replies_to_block`},
+				store.Key{Column: `comment_id`, Value: store.CanonicalUUID(`other_id`)}) + `
+					where b.position is not null))))`)
 		}
 	}
 	if query.Since != nil {

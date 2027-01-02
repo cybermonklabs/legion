@@ -27,8 +27,8 @@ import (
 func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	t.Parallel()
 	for arm, kinds := range map[string][]string{
-		"forms-drain":       {"new mention", "unrecorded version", "published link", "document to blocks", "second block", "unpublished link"},
-		"block-index-drain": {"new mention", "unpublished link"},
+		"forms-drain":       {"new mention", "unrecorded version", "published mention", "document to blocks", "second block", "unpublished mention"},
+		"block-index-drain": {"new mention", "unpublished mention"},
 	} {
 		t.Run(arm, func(t *testing.T) {
 			t.Parallel()
@@ -82,11 +82,11 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if got := apitest.BlockIndexVersion(t, database, document.ID); got != nil {
 						t.Fatalf("deployed 2,000-block bound indexed version %d", *got)
 					}
-					target := refs.Target{Kind: "issue", ID: targetKey}
-					if kind == "unpublished link" {
+					if kind == "unpublished mention" {
 						apitest.LegionExec(t, database, `update text_links set source_seq = null, source_event = null where from_kind = 'artifact' and from_id = $1`, document.ID)
+						cause = graphstore.NoEvent
 					}
-					before := apitest.StoredLinksTo(t, database, document.ID, target)
+					before := storedMentions(t, database, document.ID, targetKey)
 					if first {
 						if len(before) != 0 {
 							t.Fatalf("a target created after v already has document references: %+v", before)
@@ -94,8 +94,8 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						if read := apitest.GraphEdges(t, handler, url.Values{"to": {"dispatch://" + targetKey}, "kind": {"mentions"}}); len(read.Edges) != 0 {
 							t.Fatalf("the mention was listed before the late pass: %+v", read.Edges)
 						}
-					} else if len(before) != 1 || (before[0].BlockID == "") != (kind == "document to blocks") || (before[0].SourceSeq == 0) != (kind == "unpublished link") {
-						t.Fatalf("before the late pass the document holds the links %+v to %s, want the one that the case %q starts from", before, targetKey, kind)
+					} else if len(before) != 1 {
+						t.Fatalf("before the late pass %s holds the mentions %+v, want one", document.ID, before)
 					}
 					marker := apitest.UploadDocument(t, handler, owner, fmt.Sprintf("cursor-%d.md", number), "Read "+holder.Key+".\n").Artifact
 					read := apitest.WholeSinceRead(t, "reader acquires its cursor", handler, func(bounded http.Handler) model.GraphReferences {
@@ -123,7 +123,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						}
 					}
 					want := 1
-					if kind == "published link" || kind == "document to blocks" {
+					if kind == "published mention" || kind == "document to blocks" {
 						want = 0
 					}
 					after := publicationWholeRead(t, handler, "v1", targetKey, cursor, want)
@@ -167,54 +167,40 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if err := database.Pool.QueryRow(ctx, `select created_at from artifact_versions where artifact_id = $1 and number = $2`, document.ID, version).Scan(&versionAt); err != nil {
 						t.Fatal(err)
 					}
-					links := apitest.StoredLinksTo(t, database, document.ID, target)
-					if len(links) != len(full.Edges) {
-						t.Fatalf("the document holds the links %+v for %d full-read mentions", links, len(full.Edges))
-					}
-					oldest := slices.MinFunc(links, func(a, b apitest.StoredLink) int { return a.CreatedAt.Compare(b.CreatedAt) })
-					if !first && !oldest.CreatedAt.Equal(before[0].CreatedAt) {
-						t.Fatalf("the late pass moved the date of the document's oldest link from %s to %s", before[0].CreatedAt, oldest.CreatedAt)
-					}
-					if kind == "published link" && !slices.Equal(links, before) {
-						t.Fatalf("the late pass wrote the published link again: %+v, had %+v", links, before)
-					}
-					if kind == "second block" && !slices.Contains(links, before[0]) {
-						t.Fatalf("the late pass wrote the link of the first block again: %+v, had %+v", links, before[0])
+					stored := storedMentions(t, database, document.ID, targetKey)
+					if len(stored) != len(full.Edges) {
+						t.Fatalf("read %d stored mentions for %d full-read mentions", len(stored), len(full.Edges))
 					}
 					newMentions := 0
-					for _, link := range links {
-						if link.BlockID == "" || link.Kind != "mentions" || link.SourceSeq == 0 {
-							t.Errorf("the late pass left the link %+v, want a published mention of a block", link)
+					for _, mention := range stored {
+						if mention.block == "" || mention.seq == nil {
+							t.Errorf("the late pass left the mention %+v without a block or a position", mention)
 							continue
 						}
-						publicationTransaction, publishedLate := publications[link.SourceSeq]
-						if publishedLate && link.Transaction != publicationTransaction {
-							t.Errorf("block %s link transaction %s differs from publication transaction %s", link.BlockID, link.Transaction, publicationTransaction)
+						publicationTransaction, publishedLate := publications[*mention.seq]
+						if publishedLate && mention.transaction != publicationTransaction {
+							t.Errorf("block %s: the transaction %s of the mention differs from that of its publication, %s", mention.block, mention.transaction, publicationTransaction)
 						}
-						switch kind {
-						case "published link":
-						case "document to blocks":
-							if link.SourceSeq != before[0].SourceSeq || link.SourceEvent != before[0].SourceEvent {
-								t.Errorf("moved block has cause %d publication %d, want the document's %d/%d", link.SourceEvent, link.SourceSeq, before[0].SourceEvent, before[0].SourceSeq)
-							}
-						case "second block":
-							if publishedLate {
-								newMentions++
-								if link.SourceEvent != cause {
-									t.Errorf("block %s link = cause %d, want %d", link.BlockID, link.SourceEvent, cause)
-								}
-							}
-						default:
-							if link.SourceSeq != publicationID || link.SourceEvent != cause {
-								t.Errorf("block %s link = cause %d publication %d, want %d/%d", link.BlockID, link.SourceEvent, link.SourceSeq, cause, publicationID)
-							}
+						if publishedLate && mention.cause != cause {
+							t.Errorf("block %s: the mention has the cause %d, want %d", mention.block, mention.cause, cause)
 						}
-						if first && (link.CreatedVersion != version || !link.CreatedAt.Equal(versionAt)) {
-							t.Errorf("new block provenance = %d/%s, want %d/%s", link.CreatedVersion, link.CreatedAt, version, versionAt)
+						switch {
+						case first:
+							if *mention.seq != publicationID || mention.version != version || !mention.at.Equal(versionAt) {
+								t.Errorf("new mention %+v has position %d, want the position %d, version %d and time %s", mention, *mention.seq, publicationID, version, versionAt)
+							}
+						case kind == "unpublished mention":
+							if *mention.seq != publicationID || !mention.at.Equal(before[0].at) {
+								t.Errorf("the mention %+v has position %d, want the position %d and its time %s kept", mention, *mention.seq, publicationID, before[0].at)
+							}
+						case publishedLate:
+							newMentions++
+						case *mention.seq != *before[0].seq || !mention.at.Equal(before[0].at):
+							t.Errorf("the published mention %+v has position %d, want the position %d and the time %s of %+v kept", mention, *mention.seq, *before[0].seq, before[0].at, before[0])
 						}
 					}
-					if kind == "second block" && newMentions != 1 {
-						t.Fatalf("late pass published %d mentions of the second block case, want its new one", newMentions)
+					if wantNew := wantPublications - 1; newMentions != wantNew {
+						t.Fatalf("the late pass published %d mentions beside those that had a position, want %d", newMentions, wantNew)
 					}
 					if want == 1 {
 						cursor = *after.Edges[0].SourceSeq
@@ -225,9 +211,9 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	}
 }
 
-// A late index that leaves no link of the document without a source_seq has no mention to publish.
+// A late index that leaves no row of the document without a source_seq has no mention to publish.
 // It appends its one references.published event, since an open page loads the document's reads
-// again at it, and moves no mention to it: every link of the document keeps the source_seq it
+// again at it, and moves no mention to it: every row of the references keeps the source_seq it
 // held. Two versions show it: one whose every mention an earlier write already published, and one
 // that mentions nothing. A second pass, which finds nothing owed, appends none.
 func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t *testing.T) {
@@ -261,20 +247,13 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t 
 						t.Fatalf("the write indexed the %d-item version at %d, want it left to the late pass", apitest.ItemsOverTheBlockBound, *got)
 					}
 					before := referencePositions(t, database, document)
-					blockLinks := 0
 					for row, seq := range before {
 						if seq == nil {
 							t.Fatalf("before the late pass %s holds %s with no source_seq, so this test proves nothing", document, row)
 						}
-						if strings.HasPrefix(row, "block ") {
-							blockLinks++
-						}
 					}
-					if kind == "every mention published" && blockLinks == 0 {
-						t.Fatalf("before the late pass %s holds the links %v, want its published mention at a block", document, before)
-					}
-					if kind == "no mention" && len(before) != 0 {
-						t.Fatalf("before the late pass %s holds the links %v, want none", document, before)
+					if mentions := kind == "every mention published"; mentions != (len(before) != 0) {
+						t.Fatalf("before the late pass %s holds the references %v, want one: %t", document, before, mentions)
 					}
 					head := apitest.EventHead(t, database)
 					if arm == "forms-drain" {
@@ -325,11 +304,11 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t 
 func referencePositions(t *testing.T, database *store.Store, artifactID string) map[string]*int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select case when block_id = '' then 'whole text ' else 'block ' || block_id || ' ' end || kind || ' ' || to_kind || ':' || to_id, source_seq
+		select block_id || ' ' || kind || ' ' || to_kind || ':' || to_id, source_seq
 		from text_links where from_kind = 'artifact' and from_id = $1
 	`, artifactID)
 	if err != nil {
-		t.Fatalf("read the links of %s: %v", artifactID, err)
+		t.Fatalf("read the reference rows of %s: %v", artifactID, err)
 	}
 	defer rows.Close()
 	positions := map[string]*int64{}
@@ -337,14 +316,43 @@ func referencePositions(t *testing.T, database *store.Store, artifactID string) 
 		var row string
 		var seq *int64
 		if err := rows.Scan(&row, &seq); err != nil {
-			t.Fatalf("scan a link of %s: %v", artifactID, err)
+			t.Fatalf("scan a reference row of %s: %v", artifactID, err)
 		}
 		positions[row] = seq
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the links of %s: %v", artifactID, err)
+		t.Fatalf("read the reference rows of %s: %v", artifactID, err)
 	}
 	return positions
+}
+
+type storedMention struct {
+	block       string
+	version     int
+	at          time.Time
+	seq         *int64
+	cause       int64
+	transaction string
+}
+
+// storedMentions holds each mention of the issue that the store has of the document, in the order of its blocks.
+func storedMentions(t *testing.T, database *store.Store, artifactID, issue string) []storedMention {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select block_id, coalesce(created_version, 0), created_at, source_seq, coalesce(source_event, $3), xmin::text
+		from text_links where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2 order by block_id
+	`, artifactID, issue, graphstore.NoEvent)
+	if err != nil {
+		t.Fatalf("read the mentions of %s in %s: %v", issue, artifactID, err)
+	}
+	mentions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mention storedMention, err error) {
+		err = row.Scan(&mention.block, &mention.version, &mention.at, &mention.seq, &mention.cause, &mention.transaction)
+		return mention, err
+	})
+	if err != nil {
+		t.Fatalf("read the mentions of %s in %s: %v", issue, artifactID, err)
+	}
+	return mentions
 }
 
 // publicationTransactions holds the transaction of each references.published event of the document.

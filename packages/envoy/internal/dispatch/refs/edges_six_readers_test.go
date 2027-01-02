@@ -94,7 +94,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 			union all select 'comment', md5('edges-six-target-comment')::uuid::text`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph',
+			select 'block', node_id, 'block',
 				case when artifact_id = md5('edges-six-citing-reserved')::uuid then 'author' else 'project' end,
 				'live', now(),
 				case when artifact_id = md5('edges-six-citing-reserved')::uuid then '{"kind":"user","id":"other-author"}'::jsonb else '{"kind":"user","id":"bob"}'::jsonb end,
