@@ -10,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultsCurrencyClientVersion = "17.1.0"
@@ -19,10 +21,11 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", checkkit.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightPath,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/issues/{key}/results",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightPath,
+	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
@@ -386,8 +389,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"and the URL on separate lines. Counts are zero, screenshots is [] and event_seq is absent. Dispatch " +
 		"stores no derived result. The same comparison rules determine commit_stands and pass_stands for " +
 		"recorded and derived results.\n\n" +
-		"A check with ci_check that does not meet the CI rules, or already has an ordinary result, reads as an " +
-		"ordinary check. An agent's record for a verified absent job does not make the check ordinary.\n\n" +
+		"A check with ci_check that does not meet the CI rules, or has an ordinary result recorded against its " +
+		"current words, reads as an ordinary check. A check that gained ci_check after results were recorded " +
+		"against its earlier words reads as CI: those results stay listed as its history, with their " +
+		"check_version and check_sha256, and do not stand. An agent's record for a verified absent job does not " +
+		"make the check ordinary.\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +

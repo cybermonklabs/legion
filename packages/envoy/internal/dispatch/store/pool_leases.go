@@ -26,7 +26,7 @@ import (
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-two names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-three names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
@@ -62,6 +62,8 @@ import (
 //   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
+//   - block-text-compaction: the paced past-text pass (docs.Service.RunBlockTextCompaction), whose
+//     own row says when it is due.
 //   - key-fill: the fill of the rows' keys (search.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (search.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
@@ -69,8 +71,8 @@ import (
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready and retire-plain-refresh-tokens: the two sequential boot
-//     repairs (bootRepairJobs in cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and rewrite-links: the three
+//     sequential boot repairs (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -80,9 +82,8 @@ import (
 // of them can be inside Exclusive at once.
 // The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
 // until its progress reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
-// takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
-// other caller.
+// skipped pass; an operator can pause the key fill and the meaning fill. Each connection goes back
+// once its pass is done, so each fill is counted like any other caller.
 // The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -139,15 +140,16 @@ import (
 // hold two more, the CI verify loop one more, the reference forms drain one more, the merge window
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
-// one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the object pass one more, the two sequential boot repairs one more, the three CI intake holds
+// one more, the key fill one more, the past-text pass one more, the check states settler one more,
+// the HNSW freeze one more, the delivery resume one more, the object pass one more, the two sequential boot repairs
+// one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 142 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -163,7 +165,7 @@ import (
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 51
+const LeasePoolSize = 52
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

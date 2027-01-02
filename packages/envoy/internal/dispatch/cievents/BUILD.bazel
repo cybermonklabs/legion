@@ -6,8 +6,10 @@ go_library(
     name = "cievents",
     srcs = [
         "apply.go",
+        "apply_group.go",
         "awaited_receipts.go",
         "build_target_reports.go",
+        "compare_queries.go",
         "copy_shape.go",
         "copy_token.go",
         "dispatch_checks.go",
@@ -82,7 +84,9 @@ go_library(
 go_test(
     name = "cievents_test",
     srcs = [
+        "apply_group_test.go",
         "apply_lock_conflict_test.go",
+        "apply_receipts_test.go",
         "apply_test.go",
         "awaited_receipts_test.go",
         "changed_test.go",
@@ -161,6 +165,7 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubbody",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/auth",
@@ -173,6 +178,7 @@ go_test(
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",

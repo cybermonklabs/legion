@@ -501,12 +501,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		issue := pair.Issue(t, "ROQ", siblingChecks)
 		var other string
 		pair.each(func(stack *parityStack) {
-			response := apitest.DispatchRequest(t, stack.rig.Handler, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": "ROQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("create the other issue on the stack of %s: status=%d body=%s", stack.who, response.Code, response.Body.String())
-			}
-			key := apitest.DecodeBody[model.Issue](t, response).Key
+			key := apitest.CreateIssue(t, stack.rig.Handler, map[string]any{"project": "ROQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice").Key
 			if other != "" && key != other {
 				t.Fatalf("the stack of %s made the other issue %s, want %s", stack.who, key, other)
 			}
@@ -1539,7 +1534,7 @@ func (s *parityStack) normalized(t *testing.T, body string) string {
 				switch member {
 				case "verification_artifact_id", "artifact_id", "check_artifact_id", "created_at", "event_seq":
 					value[member] = "cleared"
-				case "id":
+				case "id", "supersedes":
 					if id, isString := inner.(string); isString {
 						if index := slices.Index(s.ids, id); index >= 0 {
 							value[member] = fmt.Sprintf("result %d", index)

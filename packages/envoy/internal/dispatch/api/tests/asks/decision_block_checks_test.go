@@ -143,7 +143,7 @@ func TestDecisionBlockCheckHoldsUpNoOtherEdit(t *testing.T) {
 	first := apitest.InsertAtEnd(":::ask{#window}\n" + question + "\n:::")
 	first["precondition"] = map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token}
 	ctx := testwait.Context(t)
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/edits"
 	firstDone := apitest.StartJSONRequest(t, ctx, handler, http.MethodPost, target, first)
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
 	if got := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {

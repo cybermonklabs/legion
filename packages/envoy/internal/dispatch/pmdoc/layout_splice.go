@@ -179,7 +179,7 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 					return spliceChange{}, false
 				}
 				written := asWritten(node)
-				labels := FootnoteDefinitionLabels(written)
+				labels := definitionLabels(written)
 				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels})
 				change.labelsKept = change.labelsKept && len(labels) == 0
 				index++

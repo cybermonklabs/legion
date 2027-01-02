@@ -1,9 +1,8 @@
 import type {
+  CommentDelivery,
   CommentWithTrees,
   HandoffSummary,
   IssueAskThreadRow,
-  MessageRead,
-  MessageWithTrees,
 } from "@legion/contracts";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -27,28 +26,43 @@ export type Conversation =
       readonly replies: readonly CommentWithTrees[];
     })
   | (ConversationBase & {
-      readonly kind: "message";
-      readonly root: MessageWithTrees;
-      readonly replies: readonly MessageWithTrees[];
-    })
-  | (ConversationBase & {
-      readonly kind: "targeted-message";
-      readonly root: MessageWithTrees;
-      readonly replies: readonly MessageWithTrees[];
-      readonly answer?: MessageWithTrees;
-    })
-  | (ConversationBase & {
       readonly kind: "handoff";
       readonly handoff: HandoffSummary;
     });
 
-export type MessageConversation = Extract<Conversation, { kind: "message" | "targeted-message" }>;
-
 export interface ConversationInput {
   readonly asks: readonly IssueAskThreadRow[];
   readonly comments: readonly CommentWithTrees[];
-  readonly messages: readonly MessageRead[];
   readonly handoffs: readonly HandoffSummary[];
+}
+
+export function latestAttempts(
+  deliveries: readonly Pick<CommentDelivery, "attempt" | "target">[]
+): ReadonlyMap<string, number> {
+  const latest = new Map<string, number>();
+  for (const { attempt, target } of deliveries) {
+    latest.set(target, Math.max(latest.get(target) ?? 0, attempt));
+  }
+  return latest;
+}
+
+export type ThreadAnswer = Pick<CommentWithTrees, "answers" | "author" | "reply_to">;
+
+export function targetHasPost(
+  post: Pick<CommentWithTrees, "id">,
+  attempt: Pick<CommentDelivery, "accepted_as" | "reply_id" | "session_id" | "target">,
+  thread: readonly ThreadAnswer[]
+): boolean {
+  return (
+    attempt.accepted_as === "user_turn" ||
+    attempt.reply_id !== null ||
+    thread.some(
+      ({ answers, author, reply_to }) =>
+        author.kind === "session" &&
+        (author.id === attempt.session_id || attempt.target === `session:${author.id}`) &&
+        (answers === post.id || reply_to === post.id)
+    )
+  );
 }
 
 export function isClosedComment(comment: CommentWithTrees): boolean {
@@ -139,29 +153,6 @@ function commentConversations(comments: readonly CommentWithTrees[]): Conversati
   }));
 }
 
-function messageConversation(read: MessageRead): Conversation {
-  const replies = [...(read.replies ?? [])].sort(
-    (left, right) =>
-      compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-  );
-  let at = read.message.created_at;
-  for (const reply of replies) {
-    at = newest(at, reply.created_at);
-  }
-  const base = {
-    at,
-    closed: false,
-    id: conversationItemId("message", read.message.id),
-    replies,
-    root: read.message,
-  };
-  if (read.message.target === null) {
-    return { ...base, kind: "message" };
-  }
-  const answer = replies.find((reply) => reply.author.kind === "session");
-  return { ...base, kind: "targeted-message", ...(answer === undefined ? {} : { answer }) };
-}
-
 function handoffConversation(handoff: HandoffSummary): Conversation {
   return {
     at: handoff.created_at,
@@ -219,13 +210,11 @@ export function handoffFields(body: string): HandoffField[] | undefined {
 export function buildConversations({
   asks,
   comments,
-  messages,
   handoffs,
 }: ConversationInput): Conversation[] {
   const conversations = [
     ...asks.map(askConversation),
     ...commentConversations(comments),
-    ...messages.map(messageConversation),
     ...handoffs.map(handoffConversation),
   ];
   return conversations.sort(
@@ -254,33 +243,15 @@ export function sameConversation(left: Conversation, right: Conversation): boole
         left.root === right.root &&
         sameObjects(left.replies, right.replies)
       );
-    case "message":
-      return (
-        right.kind === "message" &&
-        left.root === right.root &&
-        sameObjects(left.replies, right.replies)
-      );
-    case "targeted-message":
-      return (
-        right.kind === "targeted-message" &&
-        left.root === right.root &&
-        left.answer === right.answer &&
-        sameObjects(left.replies, right.replies)
-      );
   }
 }
 
 export function listedReplies(
-  messages: readonly MessageRead[],
-  comments: readonly ({ readonly id: string } & DeletablePost)[] = []
+  posts: readonly ({ readonly id: string } & DeletablePost)[]
 ): ListedReplies {
   const listed = new Map<string, ListedReply>();
-  const list = (post: { readonly id: string } & DeletablePost) =>
+  for (const post of posts) {
     listed.set(post.id, postDeletion(post) === null ? "standing" : "deleted");
-  for (const comment of comments) list(comment);
-  for (const { message, replies } of messages) {
-    list(message);
-    for (const reply of replies ?? []) list(reply);
   }
   return listed;
 }
@@ -296,7 +267,7 @@ export interface ConversationFocus {
 
 export function focusConversation(
   itemId: string | undefined,
-  { asks, comments, handoffs, messages }: ConversationInput
+  { asks, comments, handoffs }: ConversationInput
 ): ConversationFocus | undefined {
   if (itemId === undefined) {
     return undefined;
@@ -319,14 +290,6 @@ export function focusConversation(
     return root.id === comment.id
       ? { id: conversationItemId("comment", root.id) }
       : { id: conversationItemId("comment", root.id), replyId: comment.id };
-  }
-  for (const { message, replies } of messages) {
-    if (message.id === itemId) {
-      return { id: conversationItemId("message", message.id) };
-    }
-    if ((replies ?? []).some((reply) => reply.id === itemId)) {
-      return { id: conversationItemId("message", message.id), replyId: itemId };
-    }
   }
   if (handoffs.some((handoff) => handoff.id === itemId)) {
     return { id: conversationItemId("handoff", itemId) };

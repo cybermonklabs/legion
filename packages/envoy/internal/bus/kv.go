@@ -156,7 +156,9 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
-	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
+	opened := KeyValue{legacy: kv, streams: js, owner: owner}
+	opened.watch = &judgedWrites{KeyValue: watch, streams: js, newestMarker: opened.newestMarkerWithin}
+	return opened, nil
 }
 
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {
@@ -536,7 +538,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	}
 	if ctx.Done() != nil {
 		var zero T
-		if err := awaitConnectedFor(ctx, conn); err != nil {
+		if err := awaitConnectedFor(ctx, conn, kv.owner); err != nil {
 			return zero, false, onHandle(err, conn)
 		}
 		if ctx.Err() != nil {
@@ -550,17 +552,17 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	return value, answered, onHandle(err, conn)
 }
 
-func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
+func awaitConnectedFor(ctx context.Context, conn *nats.Conn, opener *Client) error {
 	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
 		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
 		if !answered {
-			return (*Client)(nil).unreadBeforeSend(ctx, conn)
+			return opener.unreadBeforeSend(ctx, conn)
 		}
 		if reconnecting {
-			return (*Client)(nil).lostOrClosed(nil, true)
+			return opener.lostOrClosed(nil, true)
 		}
 		return nil
 	}
@@ -987,20 +989,13 @@ func (kv KeyValue) createOverMarker(ctx context.Context, key string, value []byt
 	update := func(last uint64) (uint64, error) {
 		return guardedWrite(ctx, kv, key, func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })()
 	}
-	revision, err := update(0)
-	if err == nil {
-		return revision, nil
-	}
-	if marker, readErr := kv.newestMarkerWithin(ctx, key); readErr == nil && marker > 0 {
-		if ctx.Err() == nil {
+	return createOverMarker(update, func() (uint64, error) {
+		marker, err := kv.newestMarkerWithin(ctx, key)
+		if err == nil && marker > 0 && ctx.Err() == nil {
 			kv.countSend(key)
 		}
-		return update(marker)
-	}
-	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
-		return 0, fmt.Errorf("%w: %w", err, jetstream.ErrKeyExists)
-	}
-	return 0, err
+		return marker, err
+	})
 }
 
 func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, error) {
@@ -1180,7 +1175,10 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
 		return guardedWrite(sends, kv, key, func() (struct{}, error) {
-			_, err := kv.streams.PublishMsg(sends, msg)
+			ack, err := kv.streams.PublishMsg(sends, msg)
+			if err == nil {
+				err = RefuseCrossedAck(ack, "KV_"+kv.Bucket(), revision)
+			}
 			return struct{}{}, err
 		})()
 	})
@@ -1332,7 +1330,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnectedFor(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, conn, nil); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {
@@ -1441,7 +1439,13 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, func() (jetstream.Stream, error) {
-		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
+		return AskTwice(func() (jetstream.Stream, error) {
+			stream, err := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
+			if err != nil {
+				return nil, err
+			}
+			return stream, RefuseCrossed("KV_"+kv.Bucket(), stream.CachedInfo().Config.Name)
+		})
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
@@ -1454,9 +1458,6 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, err
 	}
 	info := stream.CachedInfo()
-	if err := RefuseOtherStream("KV_"+kv.Bucket(), info.Config.Name); err != nil {
-		return StreamState{}, err
-	}
 	return StreamState{
 		Name:       info.Config.Name,
 		FirstSeq:   info.State.FirstSeq,
