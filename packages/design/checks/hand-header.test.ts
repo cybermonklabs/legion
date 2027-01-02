@@ -80,6 +80,19 @@ test("an inline map's byline reports the row rather than its surrounding section
   ).toEqual([2]);
 });
 
+test("a member read follows its object but never resolves its member name as a local", async () => {
+  expect(
+    await headerLines(`export function Card({ item }) {
+  const author = <AgentName />;
+  const parts = { who: <AgentName /> };
+  return <section>
+    <div>{item.author}<Timestamp /></div>
+    <div>{parts.who}<Timestamp /></div>
+  </section>;
+}`)
+  ).toEqual([6]);
+});
+
 test("ordinary app chrome, plain words, shadowing and cycles do not supply a byline", async () => {
   expect(
     await headerLines(`import { AgentName as Author } from "./AgentName";

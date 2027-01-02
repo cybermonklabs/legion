@@ -132,6 +132,7 @@ const rule: DesignRule = {
       if (ts.isJsxExpression(node))
         return node.expression === undefined ? 0 : attribution(node.expression);
       if (ts.isIdentifier(node)) {
+        if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) return 0;
         const declaration = binding(node);
         const scope = renderFunction(node);
         if (
