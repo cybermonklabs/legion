@@ -59,6 +59,7 @@ import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
+import { asUser as probeUser } from "./users";
 
 test.use({ viewport: { height: 900, width: 1280 } });
 
@@ -1242,3 +1243,86 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
   await expectHandoffInPlace(page, before, field, "the thread box's field");
 });
+
+for (const [width, height, touch] of [
+  [390, 844, true],
+  [1280, 900, false],
+] as const)
+  for (const act of ["Enter on Send", "Control+Enter in the box", "a press on Send"] as const) {
+    test(`PROBE7 ${width} px, ${act}`, async ({ browser }) => {
+      await seedProject();
+      const issue = await createIssue({ project: "CORE", title: "Mirror rollout" });
+      const thread = await seedCommentThread(
+        issue.key,
+        "Ship the mirror tonight?",
+        "Shipping it now."
+      );
+      const context = await probeUser(browser, "alice", {
+        hasTouch: touch,
+        viewport: { height, width },
+      });
+      try {
+        const page = await context.newPage();
+        const gate = Promise.withResolvers<void>();
+        let from = 0;
+        let sent = 0;
+        page.on("request", (request) => {
+          if (request.method() === "POST" && /\/comments$/.test(new URL(request.url()).pathname))
+            sent += 1;
+        });
+        await page.route(/\/api\/v1\/comments\//, async (route) => {
+          from ||= Date.now();
+          await gate.promise;
+          await route.continue().catch(() => {});
+        });
+        await page.goto("/");
+        await selectRow(page, replyRowId(thread));
+        const pane = inboxPane(page);
+        const field = pane.getByRole("textbox", { name: "Reply" });
+        const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+        const words = pane.getByText("Send waits until the thread loads.", { exact: true });
+        const read = async (when: string) => {
+          const button = await send.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return `${node.textContent} disabled=${node.getAttribute("aria-disabled")} opacity=${style.opacity} ground=${style.backgroundColor} ink=${style.color}`;
+          });
+          const line =
+            (await words.count()) === 0
+              ? "no line"
+              : await words.first().evaluate((node) => {
+                  const box = node.getBoundingClientRect();
+                  const inView =
+                    box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+                  return `line inView=${inView} top=${Math.round(box.top)} of ${window.innerHeight} role=${node.closest("[role]")?.getAttribute("role")}`;
+                });
+          console.log(
+            `PROBE7 ${width} | ${act} | ${when} | box=${JSON.stringify(await field.inputValue())} | sent=${sent} | ${button} | ${line}`
+          );
+          const shot = await page.screenshot({ quality: 45, type: "jpeg" });
+          console.log(`SHOT7 ${width}|${act}|${when}|${shot.toString("base64")}`);
+        };
+        await field.fill("Then I take it from six.");
+        await read("typed, thread loading");
+        if (act === "Enter on Send") {
+          await send.focus();
+          await page.keyboard.press("Enter");
+        } else if (act === "Control+Enter in the box") {
+          await field.press("Control+Enter");
+        } else {
+          const box = await send.boundingBox();
+          const at = [(box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2] as const;
+          await (touch ? page.touchscreen.tap(...at) : page.mouse.click(...at));
+        }
+        await page.waitForTimeout(250);
+        await read("pressed, thread loading");
+        await page.waitForTimeout(Math.max(0, 1500 - (Date.now() - from)));
+        console.log(`PROBE7 ${width} | ${act} | read held for ${Date.now() - from} ms`);
+        gate.resolve();
+        await expect(pane.getByText("Shipping it now.").first()).toBeVisible();
+        await page.waitForTimeout(1500);
+        await read("thread loaded");
+      } finally {
+        await context.close();
+      }
+    });
+  }
