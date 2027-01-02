@@ -258,6 +258,7 @@
       "packages/envoy/internal/fold/",
       "packages/envoy/internal/frameprojects/",
       "packages/envoy/internal/googleidentity/",
+      "packages/envoy/internal/iamidtoken/",
       "packages/envoy/internal/id/",
       "packages/envoy/internal/legionclaim/",
       "packages/envoy/internal/logging/",
