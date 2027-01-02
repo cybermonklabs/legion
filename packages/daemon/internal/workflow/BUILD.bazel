@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -142,4 +142,13 @@ go_srcs(
 exports_files(
     ["engine_dispatch.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+go_test_part(
+    name = "unhold_18584_control_test",
+    of = "workflow_test",
+    args = ["-test.run", "^(TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises)$$", "-test.v"],
+    tools = ["jj"],
+    deadline = 120,
+    shared = True,
 )
