@@ -249,6 +249,7 @@ export type ModStepPart =
 export interface ModWithdrawal {
   readonly token: string
   readonly withdrawn: readonly string[]
+  readonly letGo?: readonly string[]
   readonly error?: string
 }
 
@@ -260,7 +261,11 @@ export type ModEvent =
       readonly interactive: boolean
     }
   | { readonly kind: "session-id"; readonly sessionId: string }
-  | { readonly kind: "session-end"; readonly reason: ModSessionEndReason }
+  | {
+      readonly kind: "session-end"
+      readonly reason: ModSessionEndReason
+      readonly sessionId?: string
+    }
   | { readonly kind: "turn-start"; readonly turnId: string }
   | {
       readonly kind: "step"

@@ -10,6 +10,7 @@ import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 export interface ClaudeSessionWaySetup
   extends Omit<SessionTransportSetup, "mail" | "save" | "sessionId" | "startRelay" | "view"> {
   readonly runtime: ClaudeRecordRuntime
+  readonly isResumed: boolean
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
   readonly startRelay: (given: RelayStart) => Promise<{ close(): Promise<void> }>
 }
@@ -23,6 +24,7 @@ export interface ClaudeSessionWay {
 
 export function openClaudeSessionWay({
   runtime,
+  isResumed,
   recordOf,
   startRelay,
   ...setup
@@ -41,7 +43,7 @@ export function openClaudeSessionWay({
       records,
       hold,
       held: held && { reporter: held, rowsInRecords: false },
-      startsFirst: setup.replaces !== undefined || (await runtime.isFirstStart()),
+      startsFirst: setup.replaces !== undefined || (!isResumed && (await runtime.isFirstStart())),
       recordOf,
     }),
     async startRelay(given) {
