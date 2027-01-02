@@ -57,11 +57,14 @@ type TaskTeam struct {
 }
 
 // ReadTaskTeamOfArchitect is the team that session leads as an architect which project's daemon
-// published, and zero where it leads none. The run is that of the team's held plan task, and empty
-// where the team holds none.
+// published, and zero where it leads none. The run is that of the team's held plan task, else that of
+// the team's newest attempt on its own issue, and empty where the team has neither.
 func ReadTaskTeamOfArchitect(ctx context.Context, q store.Queryer, session, project string) (TaskTeam, error) {
 	var team TaskTeam
-	err := q.QueryRow(ctx, `select h.issue_key, coalesce(held.team_run::text, '')
+	err := q.QueryRow(ctx, `select h.issue_key, coalesce(held.team_run::text, (
+			select own.team_run::text from workflow_task_attempts own
+			where own.issue_key = i.key and own.team_project = $2 and coalesce(own.task->>'team_issue', i.key) = i.key
+			order by own.started_at desc, own.id desc limit 1), '')
 		from issue_role_session_holders h join issues i on i.key = h.issue_key
 		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $3
 		left join workflow_task_attempts held on held.issue_key = i.key and held.id = slot.attempt
