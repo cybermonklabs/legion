@@ -76,6 +76,20 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(past.words).toEqual(newestFirst(COMMENTS_AT_CUT));
     }, 60_000);
 
+    test("prints a comment that a person sent to this session alone, and to no other session", async () => {
+      const session = "session-answers-live-direct";
+      const issue = await createIssue(PROJECT, "Let a session write once");
+      const known = await runAs(session, "comment", ["--issue", issue.key, "--body", "I begin."]);
+      expect(known.code, known.stderr + known.stdout).toBe(0);
+      const before = await answers(SESSION);
+      await asPerson("POST", `/api/v2/agents/${session}/comments`, { body: "Comment number 7." });
+
+      const sent = await answers(session);
+      expect(sent.head).toStartWith("1 item people wrote to this session");
+      expect(sent.words).toEqual([7]);
+      expect(await answers(SESSION)).toEqual(before);
+    }, 60_000);
+
     test("says that no person wrote to a session that got nothing", async () => {
       const none = await answers("session-answers-live-none");
       expect(none).toEqual({
