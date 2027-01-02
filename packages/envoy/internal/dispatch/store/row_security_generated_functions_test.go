@@ -392,7 +392,7 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 // TestTheDatabaseHoldsWhatTheGeneratorRenders compares the functions and triggers of a migrated database with the
 // generator's own, where the test beside it compares files. A file can lose a body that the generator renders, and a later
 // migration can replace a function by hand. Each stamp and each propagation of the database has to be among them.
-// The controls empty the body of one function of each kind, and the comparison names that function alone.
+// The control empties the body of one function of each kind, and the comparison names those functions alone.
 func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -425,8 +425,14 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"} {
-		emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
+	kinds := []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"}
+	var want []string
+	for _, name := range kinds {
+		want = append(want, "function "+signatures[name])
+	}
+	slices.Sort(want)
+	emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
+		for _, name := range kinds {
 			var definition string
 			if err := tx.QueryRow(t.Context(), `select pg_get_functiondef($1::regprocedure)`, signatures[name]).Scan(&definition); err != nil {
 				t.Fatal(err)
@@ -436,9 +442,9 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 			if _, err := tx.Exec(t.Context(), `set local check_function_bodies = off; `+definition[:opened[1]]+quote); err != nil {
 				t.Fatalf("empty the body of %s: %v", name, err)
 			}
-		})
-		if want := []string{"function " + signatures[name]}; !slices.Equal(emptied, want) {
-			t.Errorf("control: with an empty body of %s the comparison names %q, want %q", name, emptied, want)
 		}
+	})
+	if !slices.Equal(emptied, want) {
+		t.Errorf("control: with the bodies of %q empty the comparison names %q", want, emptied)
 	}
 }
