@@ -6,13 +6,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -817,7 +817,8 @@
- 		case !info.grant.Names[chosen.name].Limited:
- 			return &cutCall{http.StatusServiceUnavailable, codeGrantUnreadable, credentialChanged}
- 		case call.channel != "":
--			if why := slackChannelRefused(name.Channels, call.channel); why != "" {
-+			// MUTANT: the post is held to the channels the call started with.
-+			if why := slackChannelRefused(info.grant.Names[chosen.name].Channels, call.channel); why != "" {
- 				return &cutCall{http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed + ": " + why}
- 			}
+@@ -985,7 +985,7 @@
+ 	case !info.grant.Names[chosen.name].Limited:
+ 		return &cutCall{http.StatusServiceUnavailable, codeGrantUnreadable, credentialChanged}
+ 	case call.channel != "":
+-		if why := slackChannelRefused(name.Channels, call.channel); why != "" {
++		if why := slackChannelRefused(info.grant.Names[chosen.name].Channels, call.channel); why != "" {
+ 			return &cutCall{http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed + ": " + why}
  		}
+ 	}

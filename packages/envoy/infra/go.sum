@@ -192,6 +192,8 @@ github.com/cpuguy83/dockercfg v0.3.2/go.mod h1:sugsbF4//dDlL/i+S+rtpIWp+5h0BHJHf
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
+github.com/cybermonklabs/nats.go v1.56.1-0.20261231161532-99719386c721 h1:FtT9pRtw/Xb/G6h2a/z3UotLERKQh67NGnz5Czc+uiA=
+github.com/cybermonklabs/nats.go v1.56.1-0.20261231161532-99719386c721/go.mod h1:y+DZoD1oBOYfZTU681eTUiUjI0vbqYGixNVFHcjHJ0k=
 github.com/cybermonklabs/ygo v1.55.1-legion.43 h1:MhRyRLvAA1lYI0dfQBgGgp31CdtvrJ679+FW2Pw09nI=
 github.com/cybermonklabs/ygo v1.55.1-legion.43/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
 github.com/danielgtaylor/huma/v2 v2.41.0 h1:LqEFny+YOmAsLMxXa5mfT9sHAjhOd65pihHU49NOgYU=
@@ -508,8 +510,6 @@ github.com/natefinch/atomic v1.0.1 h1:ZPYKxkqQOx3KZ+RsbnP/YsgvxWQPGxjC0oBt2AhwV0
 github.com/natefinch/atomic v1.0.1/go.mod h1:N/D/ELrljoqDyT3rZrsUmtsuzvHkeB/wWjHV22AZRbM=
 github.com/nats-io/jwt/v2 v2.9.1 h1:LR8ZF+fcRyMva3mhD9hPbS2biOY00lltFwEWTKGB82E=
 github.com/nats-io/jwt/v2 v2.9.1/go.mod h1:4vSurP5EQJuBLhMRyyn6BIrviDzS7NTdygvkW6Eqq9g=
-github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f h1:UjYBAH9GdTBK5bzvWvAWarUuP1VuR9M1h9dxKX4Kl6o=
-github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f/go.mod h1:y+DZoD1oBOYfZTU681eTUiUjI0vbqYGixNVFHcjHJ0k=
 github.com/nats-io/nkeys v0.5.1 h1:vO/05EdcfkZ7NgeGSSn3PQbeBqb/qAAjPIhDbxMAGg0=
 github.com/nats-io/nkeys v0.5.1/go.mod h1:uW11UJeGch9rq87bAJivzw0wB1ns6ZmaumlPpcJbFB8=
 github.com/nats-io/nuid v1.0.1 h1:5iA8DT8V7q8WK2EScv2padNa/rTESc1KdnPw4TC2paw=

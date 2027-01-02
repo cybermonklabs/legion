@@ -81,8 +81,9 @@ type podSessionResponse struct {
 // The refusals come in this order: the body; the pod token; the list (403
 // POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
 // (400 THUMBPRINT_INVALID, then 400 THUMBPRINT_REQUIRED for an OIDC workload's token); the
-// generation (400 GENERATION_INVALID); the policy's; and then the store's (409
-// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, then 409 GENERATION_SUPERSEDED).
+// generation (400 GENERATION_INVALID); the verified issuer's registration rule; the ends of the
+// registrar and the pod (403 service_ended); the caller again if the policy moved (whileListed);
+// and then the session binding's (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, then 409 GENERATION_SUPERSEDED).
 //
 // The body's token is verified at two audiences (podSessionToken): the broker's own, with the
 // verifier an enrolling pod's token is verified with (Deps.Enroll.Pod), which the serviceAuth
@@ -234,7 +235,15 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); issuerURL == "" && named {
 		verified.Issuer = issuer
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, serviceends.Origin{Pod: registrar.PodUID}, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	var stored oauthstore.PodSessionRegistration
+	listed, err := s.whileListed(w, r, &registrar, func() (err error) {
+		stored, err = s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Under, registrar.Subject,
+			serviceends.Origin{Pod: registrar.PodUID}, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+		return err
+	})
+	if !listed {
+		return
+	}
 	if refuseEndedRight(w, err) {
 		return
 	}
@@ -261,8 +270,9 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			"session", body.Session, "sent_generation", body.Generation, "later_generation", superseded.Later)
 		writeError(w, http.StatusConflict, "GENERATION_SUPERSEDED",
 			fmt.Sprintf("the session %s is registered for another instance at generation %d, later than this write's %d, so the session moved on from %s", superseded.Session, superseded.Later, superseded.Generation, superseded.Instance))
+	case writePolicyUnusable(w, "register the pod's session name", err):
 	case err != nil:
-		writeInternal(w, "register the pod's session name", err)
+		writeUnwritten(w, "register the pod's session name", err)
 	default:
 		attrs := []any{"service", registrar.Service, "account", claims.Subject, "pod", claims.PodUID, "session", body.Session}
 		if body.Thumbprint != "" || body.Generation != 0 || stored.JKT != "" || stored.Generation != 0 || stored.Replaced != "" {
@@ -451,7 +461,7 @@ type podSessionReleaseResponse struct {
 // the names are released, and anything else is "not released, try again".
 //
 // It revokes no access token: one minted before the release commits, or by an exchange that read
-// the registration just before, lives to its own expiry, at most BROKER_ACCESS_TOKEN_SECONDS (900
+// the registration just before, lives to its own expiry, at most BROKER_ACCESS_TOKEN_SECONDS (540
 // seconds by default) after the release.
 //
 // Each release is logged at Info, naming the service, the registrar, the number of names asked

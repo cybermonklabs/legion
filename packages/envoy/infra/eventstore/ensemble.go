@@ -83,7 +83,17 @@ func KeeperReadyCommand() []string {
 }
 
 func KeeperWaitCommand(keeperHosts []string) []string {
-	return []string{"/bin/bash", "-c", fmt.Sprintf(`quorum() {
+	return []string{"/bin/bash", "-c", keeperWaitScript(strings.Join(keeperHosts, " "))}
+}
+
+func KeeperWaitScript() string {
+	return `#!/bin/bash
+keepers=("$@")
+` + keeperWaitScript(`"${keepers[@]}"`) + "\n"
+}
+
+func keeperWaitScript(hosts string) string {
+	return fmt.Sprintf(`quorum() {
   for host in %s; do
     if timeout 5 bash -c '%s' keeper-check "$host" 2>/dev/null; then
       return 0
@@ -94,5 +104,5 @@ func KeeperWaitCommand(keeperHosts []string) []string {
 until quorum; do
   echo "waiting for a member of the Keeper ensemble to join its quorum"
   sleep 2
-done`, strings.Join(keeperHosts, " "), keeperInQuorum)}
+done`, hosts, keeperInQuorum)
 }

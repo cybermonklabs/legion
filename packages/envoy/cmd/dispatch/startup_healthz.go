@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -24,11 +25,12 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client       *bus.Client
-	outbox       outboxStatus
-	presence     *streamPresence
-	roleDelivery string
-	access       natsAccesses
+	client          *bus.Client
+	outbox          outboxStatus
+	presence        *streamPresence
+	roleDelivery    string
+	sessionDelivery string
+	access          natsAccesses
 }
 
 type outboxStatus interface {
@@ -112,7 +114,10 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 
 type issuers struct {
 	signIn        *oidc.CodeFlow
-	serviceTokens *oidc.VerifierSet
+	serviceTokens interface {
+		Discover(context.Context) error
+		Discovered() bool
+	}
 }
 
 type gitHubReads struct {
@@ -255,6 +260,8 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			MissingStreams     []string             `json:"missing_streams"`
 			RoleDelivery       string               `json:"role_delivery"`
 			RoleServiceReplies *envoybus.ReplyState `json:"role_service_replies"`
+			SessionDelivery    string               `json:"session_delivery"`
+			Refused            []string             `json:"refused"`
 			Files              *bool                `json:"files"`
 			SignIn             *bool                `json:"signin"`
 			ServiceTokens      *bool                `json:"service_tokens"`
@@ -267,6 +274,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
 			RoleDelivery: nats.roleDelivery, RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
+			SessionDelivery: nats.sessionDelivery, Refused: nats.access.refused(),
 			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,

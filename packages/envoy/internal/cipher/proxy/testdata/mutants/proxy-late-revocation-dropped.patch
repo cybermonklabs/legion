@@ -1,0 +1,16 @@
+# proxy-late-revocation-dropped: a read that finds a grant ended is dropped where a read that began later was
+# published first, so the calls of the ended grant go on until the next interval's read.
+# must fail: TestALateReadThatFindsTheGrantEndedIsNotDropped
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -571,7 +571,7 @@
+ 	w := s.carried
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+-	if g.closed {
++	if g.closed || g.connection != nil && g.connection.began > refused.began {
+ 		return
+ 	}
+ 	if g.ended == nil || g.ended.began < refused.began {

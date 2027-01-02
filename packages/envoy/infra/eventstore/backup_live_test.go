@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -180,6 +181,107 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 }
 
+func TestLifecycleBackupReadsBackFromAnIsolatedKeeper(t *testing.T) {
+	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
+	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
+		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+		require.NotEmpty(t, root)
+		binary = filepath.Join(root, filepath.FromSlash(runfile))
+	}
+	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the pinned ClickHouse binary")
+	version, err := exec.Command(binary, "--version").CombinedOutput()
+	require.NoError(t, err, "%s", version)
+	require.Contains(t, string(version), "version "+clickhouseRelease+" ")
+
+	t.Setenv("AWS_ACCESS_KEY_ID", "event-store-fixture-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "event-store-fixture-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "event-store-fixture-session")
+	bucket := newBucket(t)
+	authenticated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Authorization"), "Credential=event-store-fixture-key/") ||
+			r.Header.Get("X-Amz-Security-Token") != "event-store-fixture-session" {
+			http.Error(w, "the S3 operation needs the fixture's temporary credentials", http.StatusForbidden)
+			return
+		}
+		bucket.serve(w, r)
+	}))
+	defer authenticated.Close()
+	endpoint := authenticated.URL + "/backups/events/"
+	override := "<keeper_server><log_storage_path>{data}/coordination/log</log_storage_path>" +
+		"<snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>" + backupTestKeeperSettings + "</keeper_server>"
+	source := startServer(t, binary, serverFiles{
+		name: "aws-backup-source", replica: "source-0", config: eventstore.ConfigXML(),
+		backup:      eventstore.BackupEndpointXML(endpoint, "<use_environment_credentials>true</use_environment_credentials>"),
+		backupUsers: eventstore.LocalBackupUsersXML(endpoint), override: override,
+	})
+	source.exec(t, "default", "", createDatabase)
+	source.exec(t, "default", "", "CREATE TABLE events.backup_fixture (n UInt64) ENGINE=ReplicatedMergeTree ORDER BY n")
+	source.exec(t, "default", "", "INSERT INTO events.backup_fixture VALUES (7056)")
+	source.exec(t, "default", "", "CREATE ROLE aws_backup_trial")
+	source.exec(t, "default", "", "CREATE USER fixture_archive_reader IDENTIFIED BY 'fixture-only' HOST LOCAL")
+	source.exec(t, "default", "", "GRANT aws_backup_trial TO fixture_archive_reader")
+	require.Equal(t, "1", source.query(t, "fixture_archive_reader", "fixture-only", "SELECT 1"))
+	source.exec(t, "default", "", "CREATE USER `fixture\\` reader` HOST NONE")
+	userStatements := source.query(t, "default", "", `
+		WITH (name) -> concat(char(96), replaceAll(formatRowNoNewline('TabSeparated', name), char(96), concat(char(92), char(96))), char(96)) AS identifier
+		SELECT concat('CREATE USER IF NOT EXISTS ', identifier(name), ' HOST NONE;')
+		FROM system.users WHERE name != 'default' ORDER BY name FORMAT TabSeparatedRaw`)
+	require.Equal(t, "0", source.query(t, eventstore.BackupUser, "", "CHECK GRANT BACKUP ON system.users"))
+	require.Equal(t, "1", source.query(t, eventstore.BackupUser, "", "CHECK GRANT BACKUP ON system.roles"))
+	require.Equal(t, "1", source.query(t, eventstore.BackupUser, "", "CHECK GRANT BACKUP ON events.backup_fixture"))
+
+	dir := t.TempDir()
+	script, client := filepath.Join(dir, "backup.sh"), filepath.Join(dir, "client.xml")
+	require.NoError(t, os.WriteFile(script, []byte(eventstore.LifecycleBackupScript()), 0600))
+	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML("")), 0600))
+	_, err = runBackup(t, script, source, client, endpoint, authenticated.URL)
+	require.NoError(t, err)
+	names := bucket.names()
+	require.Len(t, names, 1)
+	require.Regexp(t, `^events/[0-9]{8}T[0-9]{6}Z\.tar$`, names[0])
+	archive, err := http.NewRequestWithContext(t.Context(), http.MethodGet, authenticated.URL+"/backups/"+names[0], nil)
+	require.NoError(t, err)
+	archive.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=event-store-fixture-key/test")
+	archive.Header.Set("X-Amz-Security-Token", "event-store-fixture-session")
+	response, err := http.DefaultClient.Do(archive)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	download, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	file := filepath.Join(dir, "download.tar")
+	require.NoError(t, os.WriteFile(file, download, 0600))
+	source.stop(t)
+
+	startDestination := func(name string) *server {
+		return startServer(t, binary, serverFiles{
+			name: name, replica: "readback-0", config: eventstore.ConfigXML(),
+			users:  "<clickhouse><users><default><access_management>1</access_management></default></users></clickhouse>",
+			backup: "<clickhouse/>", backupUsers: "<clickhouse/>",
+			override: override + "<backups><allowed_path>" + dir + "/</allowed_path></backups>",
+		})
+	}
+	restore := "RESTORE DATABASE events, TABLE system.roles FROM File('" + file + "')"
+	withoutUsers := startDestination("aws-backup-no-source-users")
+	status, result := withoutUsers.queryResponse(t, "default", "", restore)
+	require.NotEqual(t, http.StatusOK, status)
+	require.Contains(t, result, "Cannot resolve user `fixture_archive_reader`")
+	withoutUsers.stop(t)
+
+	destination := startDestination("aws-backup-readback")
+	createUsers := exec.CommandContext(t.Context(), binary, "client", "--host", "127.0.0.1",
+		"--port", fmt.Sprint(destination.nativePort), "--multiquery")
+	createUsers.Stdin = strings.NewReader(userStatements)
+	out, err := createUsers.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Equal(t, "1", destination.query(t, "default", "", "SELECT count() FROM system.users WHERE name = 'fixture` reader'"))
+	status, _ = destination.queryResponse(t, "fixture_archive_reader", "", "SELECT 1")
+	require.NotEqual(t, http.StatusOK, status, "the source name must be present without allowing login")
+	destination.exec(t, "default", "", restore)
+	require.Equal(t, "7056", destination.query(t, "default", "", "SELECT n FROM events.backup_fixture"))
+	require.Equal(t, "aws_backup_trial", destination.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
+}
+
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
 
 func migrateBackupStore(t *testing.T, s *server, password string) []int {
@@ -238,7 +340,7 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 type serverFiles struct {
 	name, replica         string
 	offset                int
-	config, backup        string
+	config, backup, users string
 	passwords             eventstore.Passwords
 	backupUsers, override string
 }
@@ -292,7 +394,7 @@ func startServer(t *testing.T, binary string, f serverFiles) *server {
 			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
 			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
 			"    <path>{data}/</path>\n    %s\n</clickhouse>\n", httpPort, nativePort, interserverPort, f.override)),
-		"users.d/" + eventstore.UsersFile:  eventstore.UsersXML(f.passwords),
+		"users.d/" + eventstore.UsersFile:  cmp.Or(f.users, eventstore.UsersXML(f.passwords)),
 		"users.d/" + eventstore.BackupFile: f.backupUsers,
 	}
 	writeFiles(t, dir, files)
@@ -391,6 +493,13 @@ func tail(s string, n int) string {
 
 func (s *server) query(t *testing.T, user, password, statement string, settings ...string) string {
 	t.Helper()
+	status, body := s.queryResponse(t, user, password, statement, settings...)
+	require.Equal(t, http.StatusOK, status, "%s on %s as %s: %s", statement, s.name, user, body)
+	return body
+}
+
+func (s *server) queryResponse(t *testing.T, user, password, statement string, settings ...string) (int, string) {
+	t.Helper()
 	params := url.Values{"wait_end_of_query": {"1"}}
 	for i := 0; i+1 < len(settings); i += 2 {
 		params.Set(settings[i], settings[i+1])
@@ -407,8 +516,7 @@ func (s *server) query(t *testing.T, user, password, statement string, settings 
 	var body strings.Builder
 	_, err = io.Copy(&body, response.Body)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode, "%s on %s as %s: %s", statement, s.name, user, body.String())
-	return strings.TrimSpace(body.String())
+	return response.StatusCode, strings.TrimSpace(body.String())
 }
 
 func (s *server) exec(t *testing.T, user, password, statement string, settings ...string) {

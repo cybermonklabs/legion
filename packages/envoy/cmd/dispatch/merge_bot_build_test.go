@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,28 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func buildTesterFile(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	job := filepath.Join(dir, "native.json")
-	if err := os.WriteFile(job, []byte(`{"spec":{}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := json.Marshal(map[string]any{
-		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
-		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"workers": map[string]any{
-			"dispatch":            map[string]any{"server": "https://worker.example.invalid"},
-			"theorem-us-central1": map[string]any{"server": "https://second-worker.example.invalid"},
-		},
-	})
-	path := filepath.Join(dir, "tester.json")
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
 
 func TestMergeBotBuildTesterSettings(t *testing.T) {
 	t.Parallel()

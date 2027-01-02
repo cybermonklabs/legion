@@ -327,4 +327,6 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 
+replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.56.1-0.20261231161532-99719386c721
+
 tool github.com/nats-io/nats-server/v2

@@ -132,8 +132,11 @@ func minting(secrets.MintRequest) (secrets.Minted, error) {
 // If this test fails because it is brittle, delete it.
 func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 	t.Parallel()
-	s := newProfileServerAdjusted(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("HUMAN_APP_KEY")), minting, appSources(),
-		func(d *api.Deps) { d.Machine.GitHubAppFieldOff = true }, "APP_KEY", "HUMAN_APP_KEY")
+	file := policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("HUMAN_APP_KEY"))
+	s := newProfileServerAdjusted(t, file, minting, appSources(),
+		func(d *api.Deps) {
+			rollPolicy(t, d, file, func(c *policy.Configuration) { c.GitHubAppFieldOff = true })
+		}, "APP_KEY", "HUMAN_APP_KEY")
 	grantID := s.grant(t)
 	s.take()
 

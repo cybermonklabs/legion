@@ -1,0 +1,17 @@
+# proxy-stale-read-ends-a-call: a read that finds this process behind the committed head ends the
+# calls that depend on the grant, as a refusal of the grant does.
+# must fail: TestAWatchReadThatFindsThePolicyStaleEndsNoCall
+# must fail: TestAnOpenCallTheNewPolicyAllowsLosesNoByteAtTheSwitch
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -472,7 +472,7 @@
+ 		})
+ 	case grantOver(err):
+ 		s.endGrantCalls(g, looking, refused)
+-	case refused.cut.endsCalls():
++	case refused.cut.endsCalls() || refused.cut.code == codePolicyStale: // MUTANT
+ 		s.refuseCalls(g, read, looking, &refused.cut)
+ 	}
+ 	return grant, refused

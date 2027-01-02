@@ -516,9 +516,7 @@ seconds (a GKE pod's metadata server answers for the pod's own Google service ac
 projected Kubernetes token is not one of them: the broker's exchange mints no launcher credential
 for a Kubernetes identity, so no session could be registered under it, and a pod enrolls through
 its launcher or `agent-secrets enroll --pod` instead. A GitHub Actions run's token is not one of
-them either, for the same reason. On EC2 with no such credential file the machine source has
-nothing, since the broker takes no AWS identity itself: such a machine reaches the broker through a
-launcher's key directory, a sign-in or the helper.
+them either, for the same reason.
 
 The credential file may take its subject token from a file, a URL, AWS, an executable (with
 `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`, as Google's libraries require) or an X.509
@@ -542,10 +540,16 @@ Which kind it is decides the token that mints the account's identity token with 
   federation's principal needs `iam.serviceAccounts.getOpenIdToken` on the account, which
   `roles/iam.workloadIdentityUser` carries, and the account needs no role on itself.
 
-`AGENT_SECRETS_MACHINE_IDENTITY` still names the one identity to trade (`metadata` or `pool`,
-with its own variables; `kubernetes`, `oidc` and `github-actions` are refused, exit 2, before
-anything is traded), and then
-nothing is detected. Because the cache sits below
+For an Amazon EC2 machine, the Go `agent-secrets` CLI can use the instance role in
+`BROKER_AWS_MACHINE_ROLES`. Set `AGENT_SECRETS_MACHINE_IDENTITY=aws` and
+`AGENT_SECRETS_MACHINE_AUDIENCE` to the broker's AWS exchange audience. The CLI uses the instance
+credentials to request a signed role token from the regional AWS Security Token Service. The
+TypeScript client's cloud identity sources are Google credentials and Google metadata.
+[AWS role identity](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/infra#aws-role-identity)
+
+An explicit `AGENT_SECRETS_MACHINE_IDENTITY` selects `aws`, `metadata` or `pool` with its
+corresponding settings and skips identity detection. `kubernetes`, `oidc` and `github-actions` are
+refused with exit 2 before the command trades a token. Because the cache sits below
 the sign-in, a person who runs `agent-secrets login` acts as themselves from their next command
 on, while the machine's session stays for every process no person signed in for. A machine
 session a client before this one kept in the key directory, marked `machine-session`, is moved to
@@ -2386,7 +2390,7 @@ All this keeps the name only for as long as its binding stands, which is until 9
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
@@ -2398,7 +2402,7 @@ holder by such a trade, not taken by the trader, unless Dispatch holds the perso
 deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
 takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
-lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
 everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
@@ -2754,7 +2758,7 @@ with what narrows it and how its credential goes in:
 | `elevenlabs` | an API key | swaps it in | `api.elevenlabs.io` | `xi-api-key` | 12 hours |
 | `anthropic` | an Anthropic organization's token by workload identity federation (`anthropic-federation`) | mints the token at Anthropic's token exchange and swaps it in; the kind's `allow` is `GET`, `POST` and `DELETE` under `/v1/organizations/` | `api.anthropic.com` | `Authorization` | 1 hour |
 | `evals` | a ClickHouse login's password | swaps it in, at a private destination | `transcript-store.<tailnet>.ts.net` | `X-ClickHouse-Key` | 12 hours |
-| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | 15 minutes |
+| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes |
 
 An `anthropic-federation` secret is minted as its type says ([Requests and grants](#requests-and-grants)):
 the broker reads the Google identity token of the account `BROKER_SERVICE_ACCOUNT_SECRETS` binds to
@@ -2899,7 +2903,8 @@ at start (`broker: the approve capability`, with the host and the grant digest, 
 A session on such a box trades the person's sign-in, asking for
 `requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`, and is answered a
 placeholder (`agent-secrets-placeholder-approve-…`) of a grant of that person and session that
-lasts 15 minutes, with the proxy's URL, its authority and the one host under `proxy`. Nobody
+lasts the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, with the proxy's URL, its
+authority and the one host under `proxy`. Nobody
 approves the grant: the sign-in is its authority, and revoking the sign-in ends it. Only a person's
 sign-in is granted the placeholder. The proxy mints a token for the grant on each broker pod, of
 the scope `approve` and the project scope person and bound to that pod's key, at the grant's first
@@ -3321,7 +3326,8 @@ What the airlock does not stop is as much of the design as what it does:
   minutes after the last read that answered. A call
   handled for another grant of its session is held to both grants
   ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
-  The idle limit ends a tunnel too, whatever its grant does. The first `407` of a request whose read took the grant's values out of a
+  The idle limit ends a tunnel too, whatever its grant does. A generation change that binds the tunnel's host for a name of the session also ends it.
+  The first `407` of a request whose read took the grant's values out of a
   pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
   same grant carries none.
 

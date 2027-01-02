@@ -204,6 +204,35 @@ func (c Config) Services() []string {
 	return slices.Compact(slices.Sorted(maps.Values(c.ServicesByAccount)))
 }
 
+// MachineServices is what the exchange policy lists each machine's account for, the actor pilot's
+// among them.
+func (c Config) MachineServices() map[string]string {
+	services := make(map[string]string, len(c.Machines))
+	for _, entry := range c.Machines {
+		services[entry.Account] = entry.Service
+	}
+	return services
+}
+
+func (c Config) WithMachinesOf(next identity.ProviderConfig) (merged identity.ProviderConfig, left []string) {
+	other, ok := next.(Config)
+	if !ok {
+		return c, nil
+	}
+	c.Machines = slices.Clone(c.Machines)
+	for _, entry := range other.Machines {
+		if slices.ContainsFunc(c.Machines, func(held GoogleEntry) bool { return held.Account == entry.Account }) {
+			continue
+		}
+		if entry.Session != "" && slices.ContainsFunc(c.Machines, func(held GoogleEntry) bool { return held.Session == entry.Session }) {
+			left = append(left, entry.Account)
+			continue
+		}
+		c.Machines = append(c.Machines, entry)
+	}
+	return c, left
+}
+
 func ParseAccount(setting, text, account string) (identity.Account, bool, error) {
 	address, tagged := strings.CutPrefix(account, AccountTag)
 	if !tagged {

@@ -30,7 +30,6 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 	t.Setenv(googleidentity.MetadataHostVar, out.Stands[standMetadata].Address)
 	at := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 	minter := &secrets.AnthropicFederation{
-		Accounts:      map[string]string{standsAnthropicSecret: standsAnthropicAccount},
 		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: out.Stands[standIAM].URL}).Read,
 		TokenURL:      out.Stands[standAnthropicToken].URL + "/v1/oauth/token",
 		Now:           func() time.Time { return at },
@@ -38,6 +37,7 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 	mint := func() (secrets.Minted, error) {
 		return minter.Mint(testwait.Context(t), secrets.MintRequest{
 			Name: standsAnthropicSecret, Source: standsAnthropicSecret, Type: "anthropic-federation", HumanTier: true, Value: standsAnthropicValue,
+			BoundAccount: standsAnthropicAccount,
 		})
 	}
 	minted, err := mint()

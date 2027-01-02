@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -331,6 +333,47 @@ func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 	order := ran.order()
 	if len(order) == 0 || order[len(order)-1] != theServingEnded {
 		t.Fatalf("the stop ran %s; want both shutdowns before %s", &ran, theServingEnded)
+	}
+}
+
+// TestStopSaysWhetherAHandlerStillRuns: before the serving context ends, which takes this process's
+// row off, the stop says whether anything of the process can still answer a caller. A call the proxy
+// cut in time cannot, and neither can the metrics port or a reread run after its answer.
+func TestStopSaysWhetherAHandlerStillRuns(t *testing.T) {
+	t.Parallel()
+	outlasted := func(context.Context) error { return context.DeadlineExceeded }
+	for _, row := range []struct {
+		name string
+		with func(*brokerStop)
+		all  bool
+	}{
+		{"every port drained", func(*brokerStop) {}, true},
+		{"a request of the API outlasted it", func(s *brokerStop) { s.Shutdown = outlasted }, false},
+		{"a request of the edge outlasted it", func(s *brokerStop) { s.ShutdownEdge = outlasted }, false},
+		{"the proxy cut a call", func(s *brokerStop) { s.ShutdownAirlock = outlasted }, true},
+		{"a call of the proxy still runs", func(s *brokerStop) {
+			s.ShutdownAirlock = func(context.Context) error {
+				return fmt.Errorf("%w: %w", proxy.ErrStillAnswering, context.DeadlineExceeded)
+			}
+		}, false},
+		{"a scrape and a reread outlasted it", func(s *brokerStop) { s.ShutdownMetrics, s.WaitDetached = outlasted, outlasted }, true},
+	} {
+		var said []bool
+		s := brokerStop{
+			DrainNow: make(chan struct{}),
+			Draining: func(bool) {},
+			Shutdown: func(context.Context) error { return nil },
+			Answered: func(all bool) { said = append(said, all) },
+			EndServing: func() {
+				if len(said) != 1 || said[0] != row.all {
+					t.Errorf("%s: as the serving context ends, the stop has said %v; want %t once", row.name, said, row.all)
+				}
+			},
+			CloseStore: func() {},
+			Log:        orderingLog(),
+		}
+		row.with(&s)
+		stop(t.Context(), s)
 	}
 }
 

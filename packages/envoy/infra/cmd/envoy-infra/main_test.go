@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -10,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 
@@ -146,7 +150,8 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, closed(t)); code != 2 {
+	args := []string{"--version", canary}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
@@ -158,6 +163,20 @@ func TestVersionStandsAlone(t *testing.T) {
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
+	stderr.Reset()
+	if code := run(t.Context(), args[:1], &stdout, &stderr, closed(t)); code != 0 ||
+		strings.TrimSpace(stdout.String()) == "" || stderr.Len() != 0 {
+		t.Fatalf("version with the extra argument removed exited %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestECSTaskARNRefusesMissingMetadata(t *testing.T) {
+	t.Setenv("ECS_CONTAINER_METADATA_URI_V4", "")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"ecs-task-arn"}, &stdout, &stderr, closed(t))
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "ECS_CONTAINER_METADATA_URI_V4") {
+		t.Fatalf("ecs-task-arn outside ECS = exit %d, stdout %q, stderr %q, want exit 1 with a missing metadata error", code, stdout.String(), stderr.String())
+	}
 }
 
 func TestHelpNamesVersion(t *testing.T) {
@@ -166,7 +185,6 @@ func TestHelpNamesVersion(t *testing.T) {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
-		"usage: envoy-infra --version\n",
 		"usage: envoy-infra seed {check|generate|verify}",
 		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
@@ -183,8 +201,139 @@ func TestHelpNamesVersion(t *testing.T) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
 		}
 	}
+	if !slices.Contains(strings.Fields(stderr.String()), "--version") {
+		t.Error("root help does not advertise the version option")
+	}
 	if strings.Contains(stderr.String(), "the command is seed") {
 		t.Errorf("--help reports a usage error: %q", stderr.String())
+	}
+
+	rootHelp := stderr.String()
+	commandHelp := func(help, command string) []string {
+		for line := range strings.Lines(help) {
+			words := strings.Fields(line)
+			if i := slices.Index(words, command); i >= 0 {
+				return words[i:]
+			}
+		}
+		return nil
+	}
+	t.Run("Cloud SQL backup probe", func(t *testing.T) {
+		const command = "cloudsql-backup-probe"
+		rootFlags := commandHelp(rootHelp, command)
+		if len(rootFlags) == 0 {
+			t.Fatalf("root help does not advertise %s", command)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, closed(t))
+		if code != 0 || stdout.Len() != 0 {
+			t.Fatalf("%s help exited %d, stdout %q, stderr %q", command, code, stdout.String(), stderr.String())
+		}
+		flags := commandHelp(stderr.String(), command)
+		args := []string{command}
+		for _, flag := range []struct{ name, value string }{
+			{"--project", "fixture-sql"}, {"--instance", "fixture-db"}, {"--backup-start-time", "25:00"},
+		} {
+			if !slices.Contains(rootFlags, flag.name) || !slices.Contains(flags, flag.name) {
+				t.Fatalf("%s help did not advertise %s", command, flag.name)
+			}
+			args = append(args, flag.name, flag.value)
+		}
+		stderr.Reset()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		code = run(ctx, args, &stdout, &stderr, closed(t))
+		var result struct{ Result, Stage string }
+		err := json.Unmarshal(stdout.Bytes(), &result)
+		if code != 2 || stderr.Len() != 0 || err != nil || result.Result != "unknown" || result.Stage != "configuration" {
+			t.Fatalf("invalid time must reach the advertised probe's configuration check, got exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("ECS task ARN", func(t *testing.T) {
+		const command = "ecs-task-arn"
+		if len(commandHelp(rootHelp, command)) == 0 {
+			t.Fatalf("root help does not advertise %s", command)
+		}
+		t.Setenv("ECS_CONTAINER_METADATA_URI_V4", "")
+		for _, row := range []struct {
+			extra []string
+			code  int
+		}{
+			{[]string{"--help"}, 0},
+			{[]string{"fixture-unexpected-argument"}, 2},
+			{nil, 1},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{command}, row.extra...), &stdout, &stderr, closed(t))
+			if code != row.code || stdout.Len() != 0 {
+				t.Fatalf("%s %v exited %d, want %d without a task ARN, stdout %q, stderr %q", command, row.extra, code, row.code, stdout.String(), stderr.String())
+			}
+		}
+	})
+}
+
+func TestHelpFindsAWSRoleToken(t *testing.T) {
+	const command = "aws-role-token"
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr, closed(t)); code != 0 {
+		t.Fatalf("root help exited %d, want 0", code)
+	}
+	if !slices.Contains(strings.Fields(stderr.String()), command) {
+		t.Errorf("root help omits %s", command)
+	}
+	stderr.Reset()
+	if code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, closed(t)); code != 0 {
+		t.Fatalf("%s help exited %d, want 0", command, code)
+	}
+	const audience, token = "help-fixture", "fixture.help.role-token"
+	path := filepath.Join(t.TempDir(), "token")
+	var mintArgs, checkArgs []string
+	for line := range strings.Lines(stderr.String()) {
+		words := strings.Fields(line)
+		for i, word := range words {
+			if word != command || !slices.Contains(words[i:], "--file") {
+				continue
+			}
+			switch {
+			case slices.Contains(words[i:], "--audience"):
+				mintArgs = []string{word, "--audience", audience, "--file", path}
+			case slices.Contains(words[i:], "--check"):
+				checkArgs = []string{word, "--check", "--file", path}
+			}
+		}
+	}
+	if len(mintArgs) == 0 || len(checkArgs) == 0 {
+		t.Fatalf("%s help must describe both minting and checking a token file", command)
+	}
+	var calls atomic.Int32
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("Audience.member.1") != audience {
+			t.Error("the documented mint command did not send its audience")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		writeRoleTokenFixture(w, token, time.Now().Add(5*time.Minute))
+	}))
+	t.Cleanup(sts.Close)
+	setRoleTokenFixtureEnv(t, sts.URL)
+	check := func(want int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), checkArgs, &stdout, &stderr, closed(t)); code != want ||
+			stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("documented readiness command exited %d, want %d and no output", code, want)
+		}
+	}
+	check(1)
+	if calls.Load() != 0 {
+		t.Fatal("the documented readiness check for a missing token contacted STS")
+	}
+	runRoleTokenUntilPublished(t, mintArgs, path, token)
+	check(0)
+	if calls.Load() != 1 {
+		t.Fatalf("the documented mint and check commands made %d STS calls, want one", calls.Load())
 	}
 }
 
@@ -231,7 +380,7 @@ func TestRenderPrintsToStdout(t *testing.T) {
 }
 
 const calloutUsers = `"users": [
-    {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
+    {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
     {"name": "example-sessions", "nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}},
     {"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}, "hasSeed": true}
   ]`
@@ -242,7 +391,7 @@ const startScriptWithout = `set -eu; printf '%s' '# x
 authorization {
   users: [
     # example-hub
-    {"nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "permissions": {"publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
+    {"nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "permissions": {"publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
     # example-sessions
     {"nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "permissions": {"publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
     # example-auth
@@ -316,7 +465,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`privateProjects: users[1] "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`)
 	})
 	t.Run("private projects beside a service user granted everything are refused, naming the entry", func(t *testing.T) {
-		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
+		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
 			calloutJSON+`, "privateProjects": true}`,
 			`privateProjects: callout.serviceUser "example-auth": publish.allow[0] ">" is wider than the auth service's grant, which subscribes $SYS.REQ.USER.AUTH and publishes only its replies under $SYS._INBOX.; with a wider grant the service user is a client that connects past the auth service`)
 	})

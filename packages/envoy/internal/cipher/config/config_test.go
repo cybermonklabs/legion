@@ -608,7 +608,7 @@ func TestLoadDefaultsTheIntegerSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.LeaseSeconds != 900 || cfg.ProofSkewSeconds != 60 || cfg.AccessTokenSeconds != 900 ||
+	if cfg.LeaseSeconds != 900 || cfg.ProofSkewSeconds != 60 || cfg.AccessTokenSeconds != 540 ||
 		cfg.LauncherCredentialSeconds != 2592000 || cfg.SweepSeconds != 5 || cfg.DrainSeconds != 5 ||
 		cfg.SessionCarrySeconds != 43200 {
 		t.Fatalf("defaults wrong: LeaseSeconds=%d ProofSkewSeconds=%d AccessTokenSeconds=%d LauncherCredentialSeconds=%d SweepSeconds=%d DrainSeconds=%d SessionCarrySeconds=%d",
@@ -877,6 +877,50 @@ func TestLoadReadsTheProfilesFileOptionally(t *testing.T) {
 	}
 	if cfg.ProfilesFile != "/etc/broker/profiles.json" {
 		t.Fatalf("ProfilesFile = %q, want /etc/broker/profiles.json", cfg.ProfilesFile)
+	}
+}
+
+func TestLoadReadsTheRolloutSettingsOutsideThePolicyDescriptor(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CandidateProfilesFile != "" || cfg.CandidatePolicySettingsFile != "" || cfg.PolicyActivationFile != "" || cfg.ProcessLockDir != "" {
+		t.Fatalf("Load with no rollout setting = %q, %q, %q, %q; want all four empty",
+			cfg.CandidateProfilesFile, cfg.CandidatePolicySettingsFile, cfg.PolicyActivationFile, cfg.ProcessLockDir)
+	}
+	_, before, err := cfg.PolicyConfiguration.Descriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := validEnv()
+	e["BROKER_CANDIDATE_PROFILES_FILE"] = " /etc/broker/candidate/profiles.json\n"
+	e["BROKER_CANDIDATE_POLICY_SETTINGS_FILE"] = "\t/etc/broker/candidate/settings.json "
+	e["BROKER_POLICY_ACTIVATION_FILE"] = " /etc/broker/activation/request.json"
+	e["BROKER_PROCESS_LOCK_DIR"] = " /var/run/broker-process\n"
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CandidateProfilesFile != "/etc/broker/candidate/profiles.json" || cfg.CandidatePolicySettingsFile != "/etc/broker/candidate/settings.json" ||
+		cfg.PolicyActivationFile != "/etc/broker/activation/request.json" || cfg.ProcessLockDir != "/var/run/broker-process" {
+		t.Fatalf("Load = %q, %q, %q, %q; want each path trimmed",
+			cfg.CandidateProfilesFile, cfg.CandidatePolicySettingsFile, cfg.PolicyActivationFile, cfg.ProcessLockDir)
+	}
+	if _, after, err := cfg.PolicyConfiguration.Descriptor(); err != nil || after != before {
+		t.Fatalf("the configuration digest with the rollout settings = %s, %v; want %s, the one without them", after, err, before)
+	}
+	for _, name := range []string{"BROKER_CANDIDATE_PROFILES_FILE", "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", "BROKER_POLICY_ACTIVATION_FILE", "BROKER_PROCESS_LOCK_DIR"} {
+		if slices.Contains(PolicySettings(), name) {
+			t.Errorf("PolicySettings lists %s; want it out of the policy inputs", name)
+		}
+	}
+
+	delete(e, "BROKER_CANDIDATE_PROFILES_FILE")
+	_, err = Load(env(e))
+	if err == nil || !strings.Contains(err.Error(), "BROKER_CANDIDATE_POLICY_SETTINGS_FILE") || !strings.Contains(err.Error(), "BROKER_CANDIDATE_PROFILES_FILE") {
+		t.Fatalf("Load with candidate settings and no candidate profiles file = %v; want a refusal naming both", err)
 	}
 }
 
@@ -1613,6 +1657,10 @@ func TestTheVMSettingsLeaveEveryOtherFieldAlone(t *testing.T) {
 	if len(machines.Machines) == 0 {
 		t.Fatal("the VM settings were not read")
 	}
+	if got.AccessDigest == want.AccessDigest {
+		t.Fatal("listing a machine account left the broker access digest unchanged")
+	}
+	want.AccessDigest = got.AccessDigest
 	got.Identity, want.Identity = boot.Settings{}, boot.Settings{}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the VM settings changed another field:\n got %+v\nwant %+v", got, want)

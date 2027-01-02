@@ -178,7 +178,7 @@ func TestAWatchsCheckEndsACarriedCallItsGrantNoLongerPasses(t *testing.T) {
 			if checks := c.grants.checkReads(testGrantID); checks != 1 {
 				t.Fatalf("the watch checked the grant %d times before its second check; want once", checks)
 			}
-			c.grants.refuseValues(row.why)
+			c.grants.refuseRelease(row.why)
 			exchange(t, c.conn, websocket.TextMessage, "a message after the release checks refused the grant")
 			c.r.watchTick(t)
 			c.ended(t, http.StatusProxyAuthRequired, row.why.Error())
@@ -191,7 +191,7 @@ func TestAWatchsCheckEndsACarriedCallItsGrantNoLongerPasses(t *testing.T) {
 	t.Run("a check the database does not answer", func(t *testing.T) {
 		c := carryToken(t, nil)
 		c.carryUntil(t, c.firstCheck().Add(-watchInterval))
-		c.grants.refuseValues(databaseDown)
+		c.grants.refuseRelease(databaseDown)
 		c.carryUntil(t, c.firstCheck())
 		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 1 || reads != 1 {
 			t.Fatalf("the watch checked the grant %d times and read its values %d times; want one failed check after the call's own read", checks, reads)
@@ -203,7 +203,7 @@ func TestAWatchsCheckEndsACarriedCallItsGrantNoLongerPasses(t *testing.T) {
 		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 2 || reads != 1 {
 			t.Errorf("the watch checked the grant %d times and read its values %d times; want its next read a second check, with no values read", checks, reads)
 		}
-		c.grants.refuseValues(nil)
+		c.grants.refuseRelease(nil)
 		c.carryUntil(t, c.firstCheck().Add(3*watchInterval))
 		exchange(t, c.conn, websocket.TextMessage, "a message after the database answered again")
 		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 3 || reads != 1 {

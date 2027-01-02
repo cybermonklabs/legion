@@ -201,6 +201,16 @@ tool_harness_test(
     ],
 )
 
+filegroup(
+    name = "actions_refusal_collector_sources",
+    testonly = True,
+    srcs = [
+        "actions-refusal-reader/actions_refusal_collector.py",
+        "actions-refusal-reader/actions_refusal_inputs.py",
+    ],
+    visibility = ["//packages/envoy/internal/cipher/answer:__pkg__"],
+)
+
 harness_test(
     name = "actions_refusal_collector_test",
     size = "small",
@@ -211,9 +221,8 @@ harness_test(
         "test_collector",
     ],
     data = [
-        "actions-refusal-reader/actions_refusal_collector.py",
-        "actions-refusal-reader/actions_refusal_inputs.py",
         "actions-refusal-reader/test_collector.py",
+        ":actions_refusal_collector_sources",
         "//packages/envoy/cmd/event-jobs",
     ],
     env = {"ACTIONS_TEST_SCANNER_RUNFILE": "$(rlocationpath //packages/envoy/cmd/event-jobs)"},
@@ -548,6 +557,9 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
+    "native-running",
+    "native-stopped",
+    "native-private",
 ]
 
 # keep
@@ -557,6 +569,7 @@ bun_build(
         "e2e/dispatch-delivery-intents.ts",
         "//scripts/e2e/lib:dispatch-log-line.ts",
         "//scripts/e2e/lib:dispatch-request-line.ts",
+        "//scripts/e2e/lib:scoped-sessions.ts",
     ],
     command = [
         "bun",

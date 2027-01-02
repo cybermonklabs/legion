@@ -763,11 +763,34 @@ func main() {
 	}
 	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
-	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
+	issuers, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
 		fatalListener(err)
 	}
-	oidcAccounts, err := resolveListenerOIDCAccounts(os.Getenv, oidcIssuer)
+	awsCallers, err := newListenerAWSIdentity(os.Getenv)
+	if err != nil {
+		fatalListener(err)
+	}
+	for _, issuer := range issuers {
+		if awsCallers != nil && issuer.URL == awsCallers.issuer {
+			fatalListener(fmt.Errorf("an issuer is named by both ENVOY_OIDC_ISSUER and %s", listenerAWSIssuer))
+		}
+	}
+	var apiVerifier *oidc.LazyVerifier
+	var oidcIssuer string
+	var oidcAccounts []string
+	var namedCallers *namedListenerIdentities
+	if len(issuers) != 0 && issuers[0].Name != "" {
+		namedCallers, err = newNamedListenerIdentities(os.Getenv, issuers, oidcAudience)
+	} else {
+		if len(issuers) != 0 {
+			oidcIssuer = issuers[0].URL
+		}
+		oidcAccounts, err = resolveListenerOIDCAccounts(os.Getenv, oidcIssuer)
+		if oidcIssuer != "" {
+			apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
+		}
+	}
 	if err != nil {
 		fatalListener(err)
 	}
@@ -775,14 +798,18 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	dispatchPrincipal, err := listenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts, awsCallers, namedCallers)
 	if err != nil {
 		fatalListener(err)
 	}
-	var apiVerifier *oidc.LazyVerifier
-	if oidcIssuer != "" {
-		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
+	if apiVerifier != nil {
 		go apiVerifier.Run(context.Background())
+	}
+	if namedCallers != nil {
+		go namedCallers.verifier.Run(context.Background())
+	}
+	if awsCallers != nil {
+		go awsCallers.verifier.Run(context.Background())
 	}
 	var googleCallers *googleIdentities
 	if googleAudience != "" {
@@ -810,6 +837,8 @@ func main() {
 		token:          apiToken,
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
+		named:          namedCallers,
+		aws:            awsCallers,
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
 		edgeProjects:   cfg.EdgeProjects,

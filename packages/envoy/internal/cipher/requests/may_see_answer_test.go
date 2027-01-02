@@ -53,7 +53,7 @@ func TestAnAnswerTheListOrTheClientHoldsIsStillAnsweredOnceTheClockHasEnded(t *t
 			dispatch := projectaccesstest.NewServer(t, dispatchRows(publicTeam), nil)
 			m := &Machine{Projects: projectaccess.New(dispatch.URL, dispatch.Account, nil)}
 			warm := c.warm(t.Context())
-			if shown, _, err := m.maySee(warm, outsider, nil, held); !shown || err != nil {
+			if shown, _, err := m.maySee(warm, nil, outsider, nil, held); !shown || err != nil {
 				t.Fatalf("maySee(%s, %q) on a live context = %v, %v; want true, nil", outsider, held, shown, err)
 			}
 			if dispatch.Calls() == 0 {
@@ -70,10 +70,10 @@ func TestAnAnswerTheListOrTheClientHoldsIsStillAnsweredOnceTheClockHasEnded(t *t
 				t.Fatal("the context's deadline has passed and it has not ended: the test is blind")
 			}
 
-			if shown, _, err := m.maySee(ended, outsider, nil, held); !shown || err != nil {
+			if shown, _, err := m.maySee(ended, nil, outsider, nil, held); !shown || err != nil {
 				t.Errorf("maySee(%s, %q) once the clock has ended = %v, %v; want true, nil: %s holds TEAM's answer", outsider, held, shown, err, c.name)
 			}
-			if shown, _, err := m.maySee(ended, outsider, nil, unheld); shown || !errors.Is(err, ErrProjectAccessUnavailable) {
+			if shown, _, err := m.maySee(ended, nil, outsider, nil, unheld); shown || !errors.Is(err, ErrProjectAccessUnavailable) {
 				t.Errorf("maySee(%s, %q) once the clock has ended = %v, %v; want ErrProjectAccessUnavailable: nothing holds PRIV's answer, and Dispatch can no longer be asked", outsider, unheld, shown, err)
 			}
 			if calls := dispatch.Calls() - before; calls != 0 {
@@ -155,7 +155,7 @@ func TestARowIsShownOnlyOnAnAnswerForEachOfItsProjects(t *testing.T) {
 			dispatch := projectaccesstest.NewServer(t, dispatchRows(publicTeam), nil)
 			log := &fanOutLog{inner: c.source(projectaccess.New(dispatch.URL, dispatch.Account, nil))}
 			m := &Machine{Projects: log}
-			if got, _, err := m.maySee(t.Context(), outsider, nil, reason); !got || err != nil {
+			if got, _, err := m.maySee(t.Context(), nil, outsider, nil, reason); !got || err != nil {
 				t.Errorf("maySee(%s, %q) = %v, %v; want true, nil: a project Dispatch does not hold hides nothing", outsider, reason, got, err)
 			}
 			for _, project := range []string{goneProject, teamProject} {

@@ -1,0 +1,58 @@
+kind: Fixed
+body: |-
+  `envoy-broker` activates a profile generation above the committed one only in one explicit
+  transaction, which a serving process runs for the activation request the deployment mounts
+  (`BROKER_POLICY_ACTIVATION_FILE`); no start, refresh or reread raises the generation. Before this,
+  a starting process committed the new generation once each address had one process ready for it,
+  and the older processes beside those refused each decision `503 POLICY_STALE` until they were
+  replaced. Now each process serves the active generation and holds the candidate beside it, a
+  second complete policy under the greater generation that it publishes nowhere, and when the head
+  moves it switches to that candidate with no restart and no refusal, and asks the secret store for
+  it only in two rare cases. Each process records in `policy_replicas` the policy it serves and the
+  candidate it holds, before it serves. The activation commits only when the request names exactly
+  the recorded addresses, every process registered at them, a draining one included, holds that very
+  candidate and one snapshot of it, one of them at each address serves, and those at one address
+  were started with the same access settings, which no digest of the policy covers; otherwise it
+  commits nothing and the active generation does not move. It leaves a receipt (migration
+  `0093_policy_activation`), and the same request again answers that receipt. A process that starts
+  after the commit with that policy still mounted as its candidate must have the access settings the
+  receipt holds for its address, or its start fails, so a rollback of a Deployment brings back no
+  entry that the activated roll had taken away; once the policy is the Deployment's own, those
+  settings change without a new generation. A process whose row is gone while it runs takes no
+  request until it has registered again with the same checks, and the NATS auth service subscribes
+  only once its process has registered. The database refuses a raised generation without a receipt,
+  so a process of an earlier release that starts at a higher generation fails its start and raises
+  nothing. No row ages out, and no command takes one off: it leaves when its process stops cleanly,
+  or when the next process of its pod proves that it has exited, by the lock each process holds in
+  the new `BROKER_PROCESS_LOCK_DIR`, a directory that lasts as long as the pod. Without that
+  setting, or once a pod is lost as a whole, the row of a process that crashed blocks every later
+  activation. Migration `0093_policy_activation` does not run while a recorded process is silent.
+  Allow one more PostgreSQL `LISTEN` connection per broker process for activation notifications.
+  `envoy-broker policy-addresses` now lists silent processes too. Its new `--json` prints
+  every process as one document, with each one that has ended and the time that list covers,
+  `--prepared-for <request file>` answers whether they hold the request's candidate, and `--served
+  <request file>` whether every process serves it. `--retire <address>` takes off only an address
+  with no process at all, and its `--force` is gone. The new `envoy-broker policy-activation` prints
+  a request's receipt. Each answer that the policy decides, on the API port, on the airlock's
+  proxy port and, for a token request, on the edge, now writes one more line at INFO, `broker:
+  policy request completed`. It names the route, the outcome and its code, the policy revision and
+  generation that decided it, the process
+  and its pod, when the answer started and under which revision, the request's id where it has one,
+  a `number` counted from 1 over the process, and a `cut` where the broker ended a call it carried.
+  `broker: policy requests ended` names the last number at a clean stop. The candidate is mounted
+  beside the active policy: `BROKER_CANDIDATE_PROFILES_FILE`,
+  `BROKER_CANDIDATE_POLICY_SETTINGS_FILE` where the configuration changes, and, for a deployment
+  whose certificate authority signs for named hosts, `BROKER_CANDIDATE_PROXY_CA_POOL` or
+  `BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE` with `BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE`. A stop now
+  also takes the process's row off, so `terminationGracePeriodSeconds` must cover 15 seconds more.
+  With `CIPHER_POLICY_STALE_RETRY_BUDGET=0`, `agent-secrets` asks a grant request or release once and
+  exits 79 on `POLICY_STALE`, so a probe sees each refusal. No route answers a code it did not
+  answer before. A secret of a grant that is slow to read no longer delays the reads that end the
+  grant's open calls through the airlock's proxy. Every serving process must run this release before
+  a roll that changes the profiles or the configuration. Before the first broker takes this release,
+  give each broker's pod the `BROKER_PROCESS_LOCK_DIR` directory and the longer grace period, and
+  list the broker pods that run: the record of ended processes starts with migration
+  `0093_policy_activation` and names none that ended before it.
+time: 2026-12-28T06:12:34Z
+custom:
+    Issue: INFRA-8232

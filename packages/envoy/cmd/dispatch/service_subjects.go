@@ -1,45 +1,71 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
 
-func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (core.PrivacyStores, error) {
+func commaDelimitedServiceEntries(setting, raw string) ([]string, error) {
+	if !strings.HasPrefix(strings.TrimSpace(raw), "[") {
+		return strings.Split(raw, ","), nil
+	}
+	var entries []string
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, fmt.Errorf("%s must be a comma-separated list or a JSON array of strings", setting)
+	}
+	for i, entry := range entries {
+		if strings.TrimSpace(entry) == "" {
+			return nil, fmt.Errorf("%s JSON array entry %d is empty", setting, i+1)
+		}
+	}
+	return entries, nil
+}
+
+func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged, awsConfigured bool) (core.PrivacyStores, error) {
+	items, err := commaDelimitedServiceEntries(privacyStoresSetting, raw)
+	if err != nil {
+		return nil, err
+	}
 	var names, entries []string
-	for index, item := range strings.Split(raw, ",") {
+	for index, item := range items {
 		item = strings.TrimSpace(item)
 		if item == "" {
 			continue
 		}
 		name, entry, found := strings.Cut(item, "/")
 		entry = strings.TrimSpace(entry)
-		subject, _, _ := strings.Cut(entry, "=")
-		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
-			return nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
+		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || entry == "" || strings.HasPrefix(entry, "=") {
+			return nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>; use a JSON array for entries containing a comma", privacyStoresSetting, index+1)
 		}
 		names, entries = append(names, name), append(entries, entry)
 	}
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	if !issuersJudged {
-		return nil, refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
-			_, err := assignedStores(names, entries, issuers)
-			return err
-		})
+	if issuersJudged {
+		return assignedStores(names, entries, issuers, awsConfigured)
 	}
-	return assignedStores(names, entries, issuers)
+	var stores core.PrivacyStores
+	err = refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
+		var err error
+		stores, err = assignedStores(names, entries, issuers, awsConfigured)
+		return err
+	})
+	maps.DeleteFunc(stores, func(subject core.ServiceSubject, _ string) bool { return subject.Issuer != dispatchAWSServiceIssuer })
+	return stores, err
 }
 
-func assignedStores(names, entries []string, issuers []oidc.NamedIssuer) (core.PrivacyStores, error) {
-	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
+func assignedStores(names, entries []string, issuers []oidc.NamedIssuer, awsConfigured bool) (core.PrivacyStores, error) {
+	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers, awsConfigured)
 	if err != nil {
 		return nil, err
 	}
@@ -54,14 +80,17 @@ func assignedStores(names, entries []string, issuers []oidc.NamedIssuer) (core.P
 	return stores, nil
 }
 
-func judgedServiceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, issuersJudged bool) ([]core.ServiceSubject, error) {
-	if !issuersJudged {
-		return nil, refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
-			_, err := serviceSubjects(setting, entries, issuers)
-			return err
-		})
+func judgedServiceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, issuersJudged, awsConfigured bool) ([]core.ServiceSubject, error) {
+	if issuersJudged {
+		return serviceSubjects(setting, entries, issuers, awsConfigured)
 	}
-	return serviceSubjects(setting, entries, issuers)
+	var subjects []core.ServiceSubject
+	err := refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
+		var err error
+		subjects, err = serviceSubjects(setting, entries, issuers, awsConfigured)
+		return err
+	})
+	return slices.DeleteFunc(subjects, func(subject core.ServiceSubject) bool { return subject.Issuer != dispatchAWSServiceIssuer }), err
 }
 
 func refusedUnderEveryIssuer(entries []string, judge func([]oidc.NamedIssuer) error) error {
@@ -70,6 +99,9 @@ func refusedUnderEveryIssuer(entries []string, judge func([]oidc.NamedIssuer) er
 		return nil
 	}
 	for _, text := range entries {
+		if strings.HasPrefix(text, "arn:") {
+			continue
+		}
 		_, name, _ := strings.Cut(text, "=")
 		parsed, err := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", name+"=https://issuer.example")
 		anIssuerCanHaveTheName := err == nil && parsed[0].Name == name
@@ -80,13 +112,20 @@ func refusedUnderEveryIssuer(entries []string, judge func([]oidc.NamedIssuer) er
 	return judge(issuersOfEveryNameUsed)
 }
 
-func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]core.ServiceSubject, error) {
+func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, awsConfigured bool) ([]core.ServiceSubject, error) {
 	if err := serviceSubjectShapes(setting, entries); err != nil {
 		return nil, err
 	}
 	named := len(issuers) > 0 && issuers[0].Name != ""
 	var subjects []core.ServiceSubject
 	for _, text := range entries {
+		if strings.HasPrefix(text, "arn:") {
+			if !awsConfigured || !awsoidc.ValidRoleARN(text) {
+				return nil, fmt.Errorf("%s requires an exact IAM role ARN for callers of %s; use a JSON array in comma-separated settings for ARNs containing a comma", setting, dispatchAWSIssuer)
+			}
+			subjects = append(subjects, core.ServiceSubject{Issuer: dispatchAWSServiceIssuer, Subject: text})
+			continue
+		}
 		subject, issuer, names := strings.Cut(text, "=")
 		switch {
 		case names && !named:

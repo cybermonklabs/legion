@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -109,6 +110,36 @@ func TestAMailReaderWithNoDispatchAnswerKeepsTheProjectWithoutATime(t *testing.T
 	}
 	if answer.IssuedProjects == nil {
 		t.Error("an opted-in answer omitted its issued claim")
+	}
+}
+
+func TestMailIntrospectionUsesTheSelectedProjectReader(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}}, person)
+	var checkProjects atomic.Bool
+	checkProjects.Store(true)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.Exchange.ProjectsUnder = func(_ *policy.Set, access projectaccess.Access) projectaccess.Access {
+			if checkProjects.Load() {
+				return access
+			}
+			return nil
+		}
+	})
+	const session = "selected-mail-reader"
+	f.registers(t, account, "selected-mail-pod", session)
+	token := f.exchanged(t, exchangeForm(f.podToken(t, "selected-mail-pod", nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
+	ctx := oauth.WithMailProjects(t.Context())
+	checked, err := f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !checked.Active || checked.ProjectsCheckedAt == 0 {
+		t.Fatalf("selected reader = %+v, %v; want an active token with a check time", checked, err)
+	}
+	checkProjects.Store(false)
+	unchecked, err := f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !unchecked.Active || unchecked.ProjectsCheckedAt != 0 ||
+		!slices.Equal(unchecked.Projects, []string{project}) || !slices.Equal(unchecked.IssuedProjects, []string{project}) {
+		t.Fatalf("disabled reader = %+v, %v; want issued and effective projects without a check time", unchecked, err)
 	}
 }
 

@@ -1,0 +1,16 @@
+# proxy-switch-not-followed: a policy the head has moved past leaves its open calls to the next read
+# of their grant, as before they followed the head.
+# must fail: TestAnOpenCallTheNewPolicyRefusesForwardsNothingMoreFromTheSwitch
+# must fail: TestAnOpenTunnelEndsWhereTheNewPolicyBindsItsHost
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -205,7 +205,6 @@
+ 				continue
+ 			}
+ 		}
+-		s.decideAgain(ctx, p)
+ 		return
+ 	}
+ }

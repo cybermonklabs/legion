@@ -263,6 +263,12 @@ func New(cfg Config) (*Client, error) {
 	case cfg.Subject == nil:
 		return nil, errors.New("brokerclient: no subject token source: nothing names the identity to trade")
 	}
+	switch cfg.Subject.(type) {
+	case awsIdentity, AWSTokenFile, *AWSTokenFile:
+		if !TrustedBrokerURL(brokerURL.Raw()) {
+			return nil, errors.New("brokerclient: the broker for an AWS identity must use HTTPS or loopback HTTP")
+		}
+	}
 	if oauthwire.ValidProjects(cfg.Projects) != nil {
 		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
 	}

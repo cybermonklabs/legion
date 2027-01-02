@@ -483,7 +483,7 @@ func TestANameThatIsTakenMeanwhileGetsNoToken(t *testing.T) {
 	t.Parallel()
 	for name, take := range map[string]func(context.Context, *outsideAgent) error{
 		"a pod's registration": func(ctx context.Context, a *outsideAgent) error {
-			_, err := a.provider.RegisterPodSession(ctx, registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, "pod-uid-1", outsideSession, "", 0)
+			_, err := a.provider.RegisterPodSession(ctx, nil, registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, "pod-uid-1", outsideSession, "", 0)
 			return err
 		},
 		"a pane's registration": func(ctx context.Context, a *outsideAgent) error {

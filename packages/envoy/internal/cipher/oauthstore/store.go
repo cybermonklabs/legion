@@ -245,6 +245,8 @@ func (s *Store) db(ctx context.Context) Querier {
 	return s.pool
 }
 
+// BeginTX joins the transaction ctx carries, or begins one at read committed, which Commit and
+// Rollback of the answered context end.
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
 		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence, held: state.held}), nil

@@ -7,12 +7,12 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -37,6 +37,40 @@ func twoGenerations(t *testing.T, m *Machine, file string, projectChecks bool, c
 		t.Fatalf("the new process is at generation %d, the old one at %d; want it higher", got, old)
 	}
 	return young
+}
+
+func TestARevokeRefusesTheDecidingGenerationAfterTheHeadIsRestored(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	old, enr, key, _ := newFixture(t)
+	first := old.Policy.Get().Head
+	young := twoGenerations(t, old, policytest.ProfilesFile(), false, nil)
+	second := young.Policy.Get().Head
+	_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
+	requireGrantLive(t, young, grantID)
+
+	restored := false
+	young.testRevokeHook = func() {
+		young.testRevokeHook = nil
+		if _, err := young.Store.Pool.Exec(ctx, `update policy_head set revision=$1, validated_revision=$1, validated_at=$2 where singleton`,
+			first.Revision, first.ValidatedAt); err != nil {
+			t.Fatalf("restore the earlier head: %v", err)
+		}
+		restored = true
+	}
+	actor := record.HumanActor(fixtureOperator)
+	if err := young.RevokeByApprover(ctx, grantID, fixtureOperator, actor); !restored || !errors.Is(err, policy.ErrPolicyStale) {
+		t.Errorf("revoke under the later generation after restore = %v, restore ran %t; want ErrPolicyStale after the restore", err, restored)
+	}
+	requireGrantLive(t, young, grantID)
+	if _, err := young.Store.Pool.Exec(ctx, `update policy_head set revision=$1, validated_revision=$1, validated_at=$2 where singleton`,
+		second.Revision, second.ValidatedAt); err != nil {
+		t.Fatalf("reinstate the committed head: %v", err)
+	}
+	if err := young.RevokeByApprover(ctx, grantID, fixtureOperator, actor); err != nil {
+		t.Fatalf("revoke with the deciding generation restored: %v", err)
+	}
+	requireRevokedBy(t, young, grantID, fixtureOperator)
 }
 
 // asRestricted has m ask a fresh Dispatch stand-in, which calls the fixture's operator a
@@ -191,7 +225,7 @@ func staleEndRows() []staleEndRow {
 						return
 					}
 					loader.Profiles = profiles
-					_, rolled = policy.NewCurrentOn(ctx, policytest.Bind(loader, m.Store), 24*time.Hour, nil)
+					rolled = policytest.ActivateGeneration(ctx, loader, m.Store, nil)
 				})
 			}}
 			return m, grantID, func(ctx context.Context) error {

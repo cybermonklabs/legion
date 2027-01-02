@@ -101,7 +101,9 @@ func (s *server) revokeByApprover(w http.ResponseWriter, r *http.Request, caller
 // is 503 REQUEST_ENDED, writes no line and is counted cancelled, as one that hung up during the
 // read is. When the operator revokes a grant the session got without asking, its secrets are
 // withheld from that session, even when the grant had already ended: its other grants that got
-// them without asking end too, and its later requests for them ask their owner.
+// them without asking end too, and its later requests for them ask their owner. A process that
+// cannot reach the committed policy, which says who may end the grant, is 500 INTERNAL, revoking
+// nothing.
 func (s *server) revokeGrantAs(w http.ResponseWriter, r *http.Request, id, login, actor string) {
 	if err := s.deps.Machine.RevokeByApprover(r.Context(), id, login, actor); err != nil {
 		writeRevokeRefusal(w, err)
@@ -123,6 +125,7 @@ func writeRevokeRefusal(w http.ResponseWriter, err error) {
 	case errors.Is(err, requests.ErrNotApprover):
 		writeError(w, http.StatusForbidden, "NOT_APPROVER", err.Error())
 	case writeMemberKindUncheckable(w, "the revoke", err):
+	case writePolicyUnusable(w, "revoke grant", err):
 	case errors.Is(err, requests.ErrGrantMoving):
 		slog.Warn("broker: revoke grant: the grant kept moving", "error", err)
 		writeError(w, http.StatusConflict, "GRANT_MOVING", grantMoving)

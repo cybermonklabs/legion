@@ -411,60 +411,58 @@ func TestValidateListenerAPIAuth(t *testing.T) {
 
 func TestResolveListenerOIDCConfig(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name         string
-		env          map[string]string
-		wantIssuer   string
-		wantAudience string
-		wantMissing  string
-	}{
-		{
-			name: "neither variable set leaves the verifier unconfigured",
-			env:  map[string]string{},
-		},
-		{
-			name: "both variables set configure the verifier",
-			env: map[string]string{
-				"ENVOY_OIDC_ISSUER":   "https://oidc.eks.example/id/CLUSTER",
-				"ENVOY_OIDC_AUDIENCE": "envoy",
-			},
-			wantIssuer:   "https://oidc.eks.example/id/CLUSTER",
-			wantAudience: "envoy",
-		},
-		{
-			name:        "issuer without audience names the missing audience",
-			env:         map[string]string{"ENVOY_OIDC_ISSUER": "https://oidc.eks.example/id/CLUSTER"},
-			wantMissing: "ENVOY_OIDC_AUDIENCE",
-		},
-		{
-			name:        "audience without issuer names the missing issuer",
-			env:         map[string]string{"ENVOY_OIDC_AUDIENCE": "envoy"},
-			wantMissing: "ENVOY_OIDC_ISSUER",
-		},
-		{
-			name:        "an issuer holding a credential is refused by its name",
-			env:         map[string]string{"ENVOY_OIDC_ISSUER": "https://" + "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@oidc.eks.example/id/CLUSTER", "ENVOY_OIDC_AUDIENCE": "envoy"},
-			wantMissing: "ENVOY_OIDC_ISSUER cannot be read: it holds a user name or a password, which no issuer URL has",
-		},
-	}
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "listener-test-key")
+	token := issuer.Mint(t, key, issuer.Claims(listenerTestSubject, listenerTestAudience))
+	wrongAudience := issuer.Mint(t, key, issuer.Claims(listenerTestSubject, "other-listener"))
+	const issuerSetting = "ENVOY_OIDC_ISSUER"
+	const audienceSetting = "ENVOY_OIDC_AUDIENCE"
+	const user = "madeUpIssuerUser0123"
+	const password = "madeUpIssuerSecret0123"
+	userinfoURL := "http://" + user + ":" + password + "@" + strings.TrimPrefix(issuer.URL(), "http://")
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			issuer, audience, err := resolveListenerOIDCConfig(func(key string) string { return tc.env[key] })
-			if tc.wantMissing != "" {
-				if err == nil {
-					t.Fatalf("resolveListenerOIDCConfig(%v) error = nil, want one naming %s", tc.env, tc.wantMissing)
-				}
-				if !strings.Contains(err.Error(), tc.wantMissing) {
-					t.Fatalf("resolveListenerOIDCConfig(%v) error = %q, want it to name %s", tc.env, err, tc.wantMissing)
-				}
-				return
+	if issuers, audience, err := resolveListenerOIDCConfig(func(string) string { return "" }); err != nil || len(issuers) != 0 || audience != "" {
+		t.Fatalf("with neither setting, got issuers %v, audience %q and error %v", issuers, audience, err)
+	}
+	for _, row := range []struct{ name, setting, broken string }{
+		{"issuer without an audience", audienceSetting, ""},
+		{"audience without an issuer", issuerSetting, ""},
+		{"credentials in the issuer URL", issuerSetting, userinfoURL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{issuerSetting: issuer.URL(), audienceSetting: listenerTestAudience}
+			valid := env[row.setting]
+			env[row.setting] = row.broken
+			issuers, _, err := resolveListenerOIDCConfig(func(key string) string { return env[key] })
+			if err == nil || len(issuers) != 0 {
+				t.Fatal("invalid settings produced a usable issuer or went unrefused")
 			}
-			if err != nil {
-				t.Fatalf("resolveListenerOIDCConfig(%v) error = %v, want nil", tc.env, err)
+			if strings.Contains(err.Error(), user) || strings.Contains(err.Error(), password) {
+				t.Fatal("the refusal exposed the issuer URL credentials")
 			}
-			if issuer != tc.wantIssuer || audience != tc.wantAudience {
-				t.Fatalf("resolveListenerOIDCConfig(%v) = (%q, %q), want (%q, %q)", tc.env, issuer, audience, tc.wantIssuer, tc.wantAudience)
+
+			env[row.setting] = valid
+			issuers, audience, err := resolveListenerOIDCConfig(func(key string) string { return env[key] })
+			if err != nil || len(issuers) != 1 || issuers[0] != (oidc.NamedIssuer{URL: issuer.URL()}) || audience != listenerTestAudience {
+				t.Fatalf("repaired settings produced issuers %v, audience %q and error %v", issuers, audience, err)
+			}
+			auth := listenerAPIAuth{
+				verifier: oidc.NewLazyVerifier(issuers[0].URL, audience, oidc.WithWaitArm(testwait.BoundArm(t))),
+				logger:   logging.NewWithWriter("test-machine", io.Discard),
+			}
+			handler := apiAuth(auth, served)
+			for _, caller := range []struct {
+				token string
+				want  int
+			}{
+				{token, http.StatusNoContent},
+				{wrongAudience, http.StatusUnauthorized},
+			} {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+caller.token))
+				if recorder.Code != caller.want {
+					t.Fatalf("HTTP response with repaired settings = %d, want %d", recorder.Code, caller.want)
+				}
 			}
 		})
 	}

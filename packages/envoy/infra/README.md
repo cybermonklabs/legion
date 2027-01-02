@@ -9,13 +9,14 @@
 | `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
-| <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awssecretsbroker"></a>[`aws:SecretsBroker`](docs/aws-secrets-broker.md) | The secrets broker on Fargate, with Aurora PostgreSQL, nightly dumps, and optional Airlock and NATS authorization. |
 | <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
-| <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
+| <a name="awseventstore"></a>[`aws:EventStore`](docs/aws-event-store.md) | ClickHouse and its event reader on Amazon EC2, with retained disks, scheduled S3 backups, and optional replicas. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
 | `gcp:WebhookIntake` | A public webhook receiver on Cloud Run, three Pub/Sub topics with pull subscriptions, and alerts. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
+| <a name="gcpsecretsbroker"></a>[`gcp:SecretsBroker`](docs/gcp-secrets-broker.md) | The secrets broker on GKE with a dedicated or existing Cloud SQL instance. |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 | <a name="gcpfanout"></a>`gcp:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on GKE, which copies each message of the log into the mailboxes of its sessions. See [how to deploy it](#deploy-fan-out). |
 
@@ -65,11 +66,11 @@ Run `aws iam enable-outbound-web-identity-federation` once in the AWS account th
 `envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
 Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
 Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
+These two settings are enough for the hub. The broker then takes a role in `BROKER_NATS_SERVICES` alone, and `BROKER_AWS_OIDC_AUDIENCE` lets its HTTPS routes take roles too.
 An entry admits every task that runs as the role, because the token names the role and not the task.
 To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
-Its open connections end with their logins, 10 to 15 minutes after each login began.
+Its open connections end with their logins: 10 to 15 minutes after each login began, or sooner where its token ends sooner.
 To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
-A role whose name or path holds `=` or `,` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
 The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
 No test has signed in with a token that AWS made.
 Before a stack depends on this way, start one listener with it on your account and check that it connects.
@@ -188,7 +189,7 @@ Keep the store directory under `/data`, retain client port `4222` and monitor po
 The component exposes no monitor port through its service.
 Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
 Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
-For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to `publish.deny`.
 Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
 
 For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.
@@ -211,6 +212,30 @@ Set `notificationChannels` to receive incidents. The metrics count matching entr
 On the `gcp:NatsHub` virtual machine, use [`listener.alarms`](docs/nats-hub.md#the-vm-listeners-log-alarms) with optional `notificationChannels`.
 The Google components expose no webhook signing inputs for these listeners. The webhook refusal policy only receives matching logs from a listener that handles signed webhooks.
 Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closure timing.
+
+### AWS role identity
+
+An AWS administrator enables outbound identity federation once in each account whose roles call Envoy or Dispatch.
+Use that account's administrator credentials to run `aws iam enable-outbound-web-identity-federation`.
+This is an account-wide setting. The Pulumi components leave it in place when you delete a stack.
+Read the issuer URL returned by the command or by `aws iam get-outbound-web-identity-federation-info`.
+
+Allow the calling role to use `sts:GetWebIdentityToken` at its regional Security Token Service endpoint.
+Use `RS256`, `AWSIdentity` subject mode, and the audience configured for that recipient.
+Each recipient matches the full, case-sensitive IAM role ARN, including its path.
+Use distinct audiences for the broker's HTTPS and NATS interfaces, the listener and Dispatch.
+
+| Recipient | Configured issuers and roles |
+| --- | --- |
+| Broker | `eksOidcIssuerUrl` accepts a comma-separated list of `name=https://issuer` entries for projected service accounts. Set `awsOidcIssuer` and `awsOidcAudience` for AWS. List role ARNs in `apiAccounts`, `apiAccountBindings` or `awsMachineRoles` for the operations each role needs. |
+| Listener | The `oidcIssuer` input (`ENVOY_OIDC_ISSUER`) accepts a comma-separated list of `name=https://issuer` entries. Set `awsOidcIssuer`, `awsOidcAudience` and `awsOidcRoles` for AWS. |
+| Dispatch | `DISPATCH_OIDC_ISSUER` accepts a comma-separated list of `name=https://issuer` entries. Set the AWS issuer and audience in `DISPATCH_OIDC_AWS_ISSUER` and `DISPATCH_OIDC_AWS_AUDIENCE`. List the AWS role ARN in the route's service account setting, such as `DISPATCH_ACCESS_ACCOUNTS` for project access. |
+
+For role ARNs containing commas, set `ENVOY_OIDC_AWS_ROLES`, `DISPATCH_ACCESS_ACCOUNTS` or `DISPATCH_PRIVACY_STORES` to a JSON array of complete entries.
+In `DISPATCH_PRIVACY_STORES`, keep `<store>/` before the full ARN in each entry.
+The listener component takes `awsOidcRoles` as a list and handles the serialization.
+
+[AWS outbound identity federation setup](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_getting_started.html)
 
 ### Webhook intake
 

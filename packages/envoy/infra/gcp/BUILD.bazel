@@ -2,22 +2,25 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
-_PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
-    {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-        }],
-        "command": "envoy-dispatch",
-    },
-    {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
-        }],
-        "command": "envoy-infra",
-    },
-])}
+_TEST_ENV = {
+    "ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+            }],
+            "command": "envoy-infra",
+        },
+    ]),
+    "PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)",
+}
 
 # gazelle:build_tags gcpautomation
 # gazelle:build_tags hubkind
@@ -69,6 +72,13 @@ go_library(
         "natshub.go",
         "natshub_protected.go",
         "networkpolicy.go",
+        "secretsbroker.go",
+        "secretsbroker_backup_probe.go",
+        "secretsbroker_cloud.go",
+        "secretsbroker_kube.go",
+        "secretsbroker_monitoring.go",
+        "secretsbroker_runtime.go",
+        "secretsbroker_tls.go",
         "tailnet_identity.go",
         "tailnet_service.go",
         "url_extras.go",
@@ -84,16 +94,20 @@ go_library(
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/core/brokersettings",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/roles",
@@ -107,6 +121,7 @@ go_library(
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/cloudrunv2",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/kms",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/logging",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/monitoring",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
@@ -139,6 +154,7 @@ go_library(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_pulumi_pulumi_tailscale_sdk//go/tailscale",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_apimachinery//pkg/util/validation",
         "@org_golang_x_net//http/httpguts",
         "@org_golang_x_net//idna",
     ],
@@ -230,6 +246,7 @@ go_test(
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
+        "dispatch_session_delivery_test.go",
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
@@ -258,6 +275,13 @@ go_test(
         "private_projects_test.go",
         "production_render_test.go",
         "secret_key_test.go",
+        "secretsbroker_activation_runtime_test.go",
+        "secretsbroker_activation_test.go",
+        "secretsbroker_adoption_test.go",
+        "secretsbroker_backup_probe_test.go",
+        "secretsbroker_construct_test.go",
+        "secretsbroker_monitoring_test.go",
+        "secretsbroker_producers_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
         "shell_test.go",
@@ -280,10 +304,11 @@ go_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
+        "@promtool_linux_amd64//:promtool",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
-    env = _PROGRAMS_ENV,  # keep
+    env = _TEST_ENV,  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     tools = [
@@ -306,6 +331,10 @@ go_test(
         "//packages/envoy/infra/routes",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/brokerstop",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
@@ -352,6 +381,9 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_api//networking/v1:networking",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/labels",
         "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/emptypb",
@@ -633,7 +665,7 @@ go_control_run_test(
     name = "control_static_user_without_denies",
     size = "small",
     timeout = "short",
-    env = _PROGRAMS_ENV,
+    env = _TEST_ENV,
     filter = "TestNoStaticUserReachesFanout",
     library = "//packages/envoy/infra/core",
     message = ["TestNoStaticUserReachesFanout/%s/denies_in_the_user's_rules\tfanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps" % step for step in ("first-hold", "containment")],
@@ -648,7 +680,7 @@ go_control_run_test(
     name = "control_step_down_refused",
     size = "small",
     timeout = "short",
-    env = _PROGRAMS_ENV,
+    env = _TEST_ENV,
     filter = "TestNoStaticUserReachesFanout",
     library = "//packages/envoy/natsgrant",
     message = ["TestNoStaticUserReachesFanout/%s/denies_in_the_user's_rules\tfanout-static-user: CLIENTS: static/static-step-down: a static user may change what fan-out keeps" % step for step in ("first-hold", "containment")],

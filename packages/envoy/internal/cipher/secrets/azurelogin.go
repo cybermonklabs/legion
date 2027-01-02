@@ -19,7 +19,6 @@ const DefaultAzureTokenFile = "/var/run/secrets/azure/tokens/azure-identity-toke
 
 type AzureLogin struct {
 	TokenFile  string
-	SecretName string
 	Issuer     string
 	Kubernetes *KubernetesAPI
 	Retry      *Retry
@@ -45,7 +44,7 @@ func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if err != nil {
 		return Minted{}, err
 	}
-	if !m.releasesProjectedToken(req) {
+	if !releasesProjectedToken(req) {
 		return m.mintServiceAccountToken(ctx, req, identity)
 	}
 	token, err := projectedToken(cmp.Or(m.TokenFile, DefaultAzureTokenFile), "Azure")
@@ -106,19 +105,19 @@ func (m AzureLogin) Metadata(_ context.Context, req MintRequest) (Metadata, erro
 }
 
 // releasesProjectedToken reports whether req's release takes the projected token's path: the
-// stored secret it reads is the one SecretName names.
-func (m AzureLogin) releasesProjectedToken(req MintRequest) bool {
-	return m.SecretName != "" && req.Source == m.SecretName
+// stored secret it reads is the one req.AzureLoginSecret names.
+func releasesProjectedToken(req MintRequest) bool {
+	return req.AzureLoginSecret != "" && req.Source == req.AzureLoginSecret
 }
 
 // identity is req's stored Entra identity, with every refusal Mint makes before it reads the
-// projected token file or asks the cluster for anything: the secret SecretName names, and each
+// projected token file or asks the cluster for anything: the secret req.AzureLoginSecret names, and each
 // profile of it, is refused at any tier but human; every other secret is refused under a stored
 // name Kubernetes takes for no ServiceAccount, while BROKER_AZURE_ISSUER names no issuer, and on a
 // broker that reaches no Kubernetes API; and a stored value that does not decode is refused as
 // the stored value.
 func (m AzureLogin) identity(req MintRequest) (AzureLoginValue, error) {
-	if m.releasesProjectedToken(req) {
+	if releasesProjectedToken(req) {
 		if !req.HumanTier {
 			return AzureLoginValue{}, fmt.Errorf("%w: Azure login requires the configured human-tier secret", ErrMintRefused)
 		}
@@ -185,7 +184,7 @@ type kubernetesTokenAnswer struct {
 	} `json:"status"`
 }
 
-// mintServiceAccountToken is Mint's path for every secret but the one SecretName names, for req
+// mintServiceAccountToken is Mint's path for every secret but the one req.AzureLoginSecret names, for req
 // and the identity Mint read for it once identity's refusals passed.
 func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest, identity AzureLoginValue) (Minted, error) {
 	name := req.Source
