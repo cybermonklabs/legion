@@ -77,7 +77,9 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - base-chain: 20270102T052317Z-454c76d70479-f41d
 - last-reader: 
 - about 05:29Z: packages/pi-shared/src/goal-context.ts is INFRA-10464's move (its table: dispatch://INFRA-10464/comment/27b5ca65-b6db-465f-b63a-a96b223eb9ce); nothing to raise. Both heads merge cleanly onto main 27891442ab, no new /api/v1 line there.
-- 05:33Z: daemon_step_models_chain_test fails on main 454c76d704 alone (base-chain, run 20270102T052317Z-454c76d70479-f41d: "did not hold its 5 records, each ended, within 30s: planner record still running"), and on last-all2 with the same words: NOT this change. first-all2 failed there by its 55 s budget. It passed with the change on main d61a40279a (4 runs).
+- between 05:31Z and 05:34Z: daemon_step_models_chain_test fails on main 454c76d704 alone (base-chain, run 20270102T052317Z-454c76d70479-f41d: "did not hold its 5 records, each ended, within 30s: planner record still running"), and on last-all2 with the same words: NOT this change. first-all2 failed there by its 55 s budget. It passed with the change on main d61a40279a (4 runs).
 - first-message-phase.sh fails on last-five and on base-five too (126 s and 119 s): compare the lines when the runs end.
-- 05:36Z: chain-before (parent of 12f49adb41) and chain-at (12f49adb41 = #22009, dispatch steps reads the runs in one request) look for the change that broke daemon_step_models_chain_test on main. Report it on INFRA-9769 when they end.
-- 05:38Z: base-cycle ended: TestComposedWorkflowReturnLifecycleLive fails on main 454c76d704 in the same five cases with the same words (four wait for issue.pull_request_attribution_changed, standalone-planner gets 400 PLAN_INPUT): NOT this change.
+- between 05:31Z and 05:34Z: chain-before (parent of 12f49adb41) and chain-at (12f49adb41 = #22009, dispatch steps reads the runs in one request) look for the change that broke daemon_step_models_chain_test on main. Report it on INFRA-9769 when they end.
+- between 05:31Z and 05:34Z: base-cycle ended: TestComposedWorkflowReturnLifecycleLive fails on main 454c76d704 in the same five cases with the same words (four wait for issue.pull_request_attribution_changed, standalone-planner gets 400 PLAN_INPUT): NOT this change.
+- 05:34Z: first-chain FAILED (57.2 s, alone), as base-chain on main. first-message-scope.sh fails on last-five and base-five.
+- Files in the first change whose proof is open: left_session_claims_live_test.go only. role_holders, return_lifecycle and step_models are in the last change.
