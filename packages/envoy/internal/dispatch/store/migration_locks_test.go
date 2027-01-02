@@ -89,6 +89,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101153000_graph_tuples_left_out_rows": {
 			"graph_tuples": {"AccessExclusiveLock"},
 		},
+		"20270102040242_merge_bot_staging_full_pages": {
+			"merge_bot_stagings": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

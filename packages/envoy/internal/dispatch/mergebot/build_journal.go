@@ -124,6 +124,7 @@ type BuildEvent struct {
 	MainBase            string            `json:"main_base,omitempty"`
 	MainTree            string            `json:"main_tree,omitempty"`
 	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
+	ServiceFull         bool              `json:"service_full,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
 	ID                  int64     `json:"-"`
@@ -211,6 +212,7 @@ type buildRunState struct {
 	order  []string
 	lost   string
 	lostAt time.Time
+	full   string
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -291,6 +293,9 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 				}
 				r.lost = fmt.Sprintf("job %s is %s: %s", e.Job, verdict, e.Reason)
 				r.lostAt = e.At
+			}
+			if e.ServiceFull && r.full == "" {
+				r.full = fmt.Sprintf("the build service is full: job %s is lost: %s", e.Job, e.Reason)
 			}
 		case BuildJobDeleted:
 			j.deleted = true

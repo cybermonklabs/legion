@@ -92,6 +92,8 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "added_build_test.go",
+        "admission_full_export_test.go",
+        "admission_full_test.go",
         "allocation_isolation_test.go",
         "audit_record_test.go",
         "background_pass_test.go",

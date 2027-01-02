@@ -63,12 +63,12 @@ func (s BuildSettings) jobLimits() BuildJobLimits {
 	return BuildJobLimits{AdmitLimit: s.AdmitLimit, Deadline: s.Deadline, EndGrace: s.EndGrace}
 }
 
-func (b *Bot) unrecordedJobLimits() BuildJobLimits {
+func unrecordedJobLimits(t *BuildTester) BuildJobLimits {
 	limits := BuildSettings{}.WithDefaults().jobLimits()
-	if b.BuildTester == nil {
+	if t == nil {
 		return limits
 	}
-	own := b.BuildTester.Settings.WithDefaults().jobLimits()
+	own := t.Settings.WithDefaults().jobLimits()
 	return BuildJobLimits{AdmitLimit: max(limits.AdmitLimit, own.AdmitLimit), Deadline: max(limits.Deadline, own.Deadline),
 		EndGrace: max(limits.EndGrace, own.EndGrace)}
 }
@@ -142,7 +142,7 @@ func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (
 		work, reason = BuildServiceWork, PushRunsAgain
 		build = &UnendedBuild{
 			Result:     BuildEvent{Kind: BuildResult, Result: "none", Reason: unendedBuildReason, At: dbNow},
-			Unrecorded: b.unrecordedJobLimits(),
+			Unrecorded: unrecordedJobLimits(b.BuildTester),
 		}
 		events, err := b.buildEvents(ctx, s, push.N)
 		if err != nil {
