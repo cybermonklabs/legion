@@ -614,9 +614,12 @@ broker's database must not take the login's tables back, or an ended pod is let 
 alone. While they stand in the broker's database, restore the backup beside it and copy the broker's
 tables alone from there. Do not roll the shared database back. Either way, follow
 [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) before a broker
-process starts on it. After a restore of the login's own
-database, send each request again that ended a pod since the backup, and each that ended an account at most
-two hours ago: the log has them, `login: an operator's act was stored` with `act`, `pod_uid` or `account`,
+process starts on it. The login's own database is never restored. Where it is lost, the login gets a new,
+empty one, which knows no end at all
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path)
+has the steps). So send the end of each pod again that is ended and not yet deleted, also one from before
+the backup, and that of each account where it is at most two hours old. The broker's table `service_ends`
+has them, and so has the log: `login: an operator's act was stored` with `act`, `pod_uid` or `account`,
 `at`, and in `confirms` the halves that stood then. The end of an account then counts from the new request,
 so each of its machines needs a token from after it.
 
@@ -6265,9 +6268,13 @@ Dispatch tells the broker once when a person loses a project or becomes a restri
 The broker then ends the tokens that this concerns.
 A backup from before that still holds these tokens as good ones, and nothing in it says that they have to end.
 It also brings back each token, machine login, sign-in and grant that was revoked since, and has lost each end of a pod or an account since.
+If the login loses its database too, begin with "After a restore of the database that holds the paths" in `packages/envoy/infra/docs/nats-hub.md`.
+Its step 2 sends you here.
+
 So do this each time that you restore the broker's database:
 
 1. Delete each pod that has been ended since the backup, if it still runs.
+   If the login gets a new, empty database too, also delete each ended pod from before the backup that still runs.
 2. Stop every broker process, and start none before step 7.
 3. Restore the database.
 4. Run `envoy-broker after-restore` in a one-off pod, job or container of the image that serves after the restore, with the `BROKER_DATABASE_URL` of the restored database.
@@ -6275,9 +6282,12 @@ So do this each time that you restore the broker's database:
 5. Run the statement below on the restored database. It ends every other right that the backup brought back.
 6. Store each sign-in that was made and revoked after the backup, as below.
 7. Start the broker.
+   If the login got a new, empty database too, start it only with the settings of that step 2: the new address, `restore`, and hub addresses at which nothing listens.
 8. Send each end of a pod since the backup again, with `POST /v1/nats/ends`, and each end of an account that is at most two hours old, until each one has its 200.
+   If the login got a new, empty database too, also send the end of each pod from before the backup that is not yet deleted.
    The tokens from before an older end of an account have run out, and sent again it would end the sessions that its machines have enrolled since.
-   The log has them: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
+   The log has the ends since the backup: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
+   The restored table `service_ends` has those from before it.
    A line whose `confirms` has one half alone is of an end that was answered with 503 or 409, and that end is sent again too.
    An end of which neither half was confirmed has no such line, so whoever sent it sends it again.
 
