@@ -1399,7 +1399,7 @@ func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordLis
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers compares fused keyword and meaning
-// answers with the vector arms on and small slices read exactly, on every search route but
+// answers with small slices read exactly, on every search route but
 // /api/v1/search/results.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers(t *testing.T) {
 	t.Parallel()
@@ -1457,7 +1457,7 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeyword
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes compares the
-// meaning lists with the vector arms on and small slices read exactly, on every other search route.
+// meaning lists with small slices read exactly, on every other search route.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false, kindLists)

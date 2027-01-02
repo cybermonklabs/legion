@@ -878,8 +878,7 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // so a search of B at the cut, which reads the windows of B alone, does not find it, as main's
 // statement of one project does not (searchAsOfAskWindowProject). A search of every project reads
 // them and finds it. A search of A reads them and drops it, since it is not of A at the cut. The
-// server has its vector arms on, but no search at a past time runs them, on one connection or on two:
-// none of its statements reads meaning_vectors by itself, as one of a search of the present does, and its
+// search at a past time runs no arm over meaning_vectors, on one connection or on two: none of its statements reads meaning_vectors by itself, as one of a search of the present does, and its
 // record says so. Such a search compares the copies in search_texts_copied alone, each text under its own
 // project.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {

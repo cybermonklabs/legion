@@ -1581,8 +1581,8 @@ It needs no command: a `worker` process begins it once the migrations have run, 
 Until it is done, a search of the present and the related-item check find items by their words alone.
 A fill that is done stays done, and a database without vectors has nothing to copy.
 
-The fill and the graphs take disk: about 5 KB for each vector with its entry in the table's own index, and the graphs on top.
-So before the first start of a release with this table on a database that holds many vectors, read `select count(*) from embeddings where embedding is not null;` and have that much free, beside the write-ahead log that the copies make.
+The fill and the graphs take about 5 KB of disk for each vector, and the write-ahead log grows with the copies.
+So before the first start of a release with this table on a database that holds many vectors, read `select count(*) from embeddings where embedding is not null;` and have that much free.
 A batch holds 200 vectors, and after each one the worker waits three times as long as the batch took, and longer where the batches would write more than 2 MiB of log a second (`DISPATCH_MEANING_FILL_DUTY`, `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`).
 
 To watch it, read `select done, paused, kind, id, progress_at from meaning_vectors_fill;` and the `worker` processes' log lines that hold `meaning vector fill`.
