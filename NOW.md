@@ -9,7 +9,7 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
 - **Form:** SQL function `check_run_attempts_in_turn(ids bigint[])` locks the old rows in order of id and returns the ids. `inTurn(condition)` in `mergewindow/publisher.go`, 14 places. The window's test harness has a trigger that refuses a write out of turn.
 - **Controls:** `k1.message` (locks nothing; branch `scratch/INFRA-10507-turn-k1`) and `k2.message` (locks the first row alone and brings back the limit of one idle second; `-k2`). k1 has to fail `TestTwoBuildsWriteOneAttemptInTurn` and most window tests (by the harness's trigger). k2 has to fail its deferral, its last check, and the stalled recovery in `TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice`.
 - **Next:** run the six labels at `c4de7292`, then the controls. Ask implementer-9 and implementer-8 for the launch slot first. Use `LEGION_REMOTE_TEST_SRC_BUNDLE=off`, and `--request-limits --cpus 32` against the 45 s limits of the store targets.
-- **The train:** g0102-5 does not compile and never lands. g0102-5b replaces it, final commit at about 11:20Z. Commands at the top of dispatch://INFRA-10507/comment/90888498-3bc2-487d-bd6a-b6ad5e24059b. Join `c4de7292` with that group on a scratch branch (`tools/join_g5.py` needs no `advisorystore` part now, and `running_holder_test.go` goes), run it, and send its id to tester-4 (their long list runs on it) and reviewer-4.
+- **The train:** g0102-5 does not compile and never lands. g0102-5b replaces it, final commit at about 11:20Z. Commands at the top of dispatch://INFRA-10507/comment/90888498-3bc2-487d-bd6a-b6ad5e24059b. Join `c4de7292` with that group on a scratch branch (`bash tools/join_g5b.sh <folder> <repository> <head> <group>`; it worked on the interim commit `cface243`; `running_holder_test.go` stays), run it, and send its id to tester-4 (their long list runs on it) and reviewer-4.
 - **Push** to `legion/INFRA-10507.check-journal` once, when that group is on `main`: merge `main` with the same solution. Then the description from `notes/body.m8.md` (places `@@...@@`), and tell the architect, tester-4 and reviewer-4.
 
 ## 2. The deletion (plan task `second-wave`)
@@ -20,3 +20,10 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
 ## 3. The older lock's controls
 
 - Run `20270102T101601Z-7d5b59ea82b7-1d42` (`notes/lkc.count`): both new tests of that form passed 49 of 49, the three broken forms failed. `store_test_shard_7` ran 1,765 s because one broken form hung. All of this is history now.
+
+## 11:22Z
+
+- tester-4, reviewer-4, the architect and the outside reviewer have read `c4de7292` and find nothing that blocks it.
+- At the final head the outside reviewer wants green, each by name: `go_vet_linux`, `go_vet_darwin`, `store`, `store/advisorystore`, `mergewindow`, `mergebot/mergebotgithub`, and a result of `c-values-kept`. `tools/run.sh <folder> <name> <commit> all` runs these; `controls` instead of `all` runs the two for k1 and k2.
+- tester-4 wants with the joined commit: the newest release inside it, and whether it still has exactly two migrations of this change (it has: 20270101063132 and 20270101063133).
+- The deletion on `c4de7292` is `ec1eed28`, made with `tools/w6.sh`, not compiled, not pushed. Make it again on the final head. Comment: `notes/w5.comment.md`.

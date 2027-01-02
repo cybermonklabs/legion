@@ -7,8 +7,11 @@ copies.
 
 Two migrations delete one table each. Each first compares it with the table that stays and fails where the
 old one holds a row or a value that the new one lacks. The second also takes "mirrored:" off the
-installation of a copied attempt and drops the advisory lock that the triggers took. So the budget counts an
-installation under one name.
+installation of a copied attempt, so the budget counts an installation under one name.
+
+The release before this one calls check_run_attempts_in_turn before each write of an attempt, to lock the
+row of the table that goes here. That release can still run while the second migration is applied, so the
+function stays and only returns its argument. This change no longer calls it, and a later one can drop it.
 
 The release in both waivers and in the changelog is the placeholder vX.Y.Z until the release of the copying
 migration has its number.
