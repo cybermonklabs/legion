@@ -424,8 +424,9 @@ export async function saveRepeatedAsk(
       const change = { operation: "change", added: { asked: [name] }, removed: {} } as const;
       const line = hostRecord(binding, "follow-change", change, askedAt);
       const saved = await records.appendIf(binding, [line], (view) => {
-        const { asked, lastAskAt } = savedFollows(view);
-        return asked.includes(name) && (lastAskAt.get(name) ?? 0) < askedAt;
+        const { asked, lastAskAt, leftSinceAsked } = savedFollows(view);
+        const isStillAsked = asked.includes(name) && !leftSinceAsked.has(name);
+        return isStillAsked && (lastAskAt.get(name) ?? 0) < askedAt;
       });
       if (saved.kind === "unavailable") throw new Error(saved.reason);
     })

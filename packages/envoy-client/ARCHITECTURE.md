@@ -442,7 +442,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the native path an ask for names that the session was asked for before saves one more such line for each of them (`saveRepeatedAsk`), and so does one on Oh My Pi's relay (`followAlways`).
   Claude Code saves none on the relay, so there only the first ask counts after a start and for another process.
   Claude Code and Codex save such a line also where only another process had saved the name, since a request from between the two asks would otherwise end the topic there.
-  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name and no line has the time of that ask for it yet.
+  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name, its topic was not left since its last saved ask and no line has the time of that ask for it yet.
   No such ask is left out because another one was saved shortly before, since a request from between the two would end the topic after a start.
   A topic that a role asked for has no name, so its line lists it as `unnamed`, and the time counts in the same way.
   On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
