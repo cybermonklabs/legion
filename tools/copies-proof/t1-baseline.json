@@ -1,0 +1,38 @@
+{
+  "main": "5a55456c3847170b8a498fc9447b1a4e945c675a",
+  "jj": "jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e",
+  "filesystem": "gVisor pod, issue volume (v9fs)",
+  "source_receipt_sha256": "dc95f9174f2573a80bd1a1852db3ce191bb6b5b9cde783bac7428d8ca35fb247",
+  "reviewer_probe_sha256": "872a6caf56f228788a3381d1201e41fa3f42effbc7b5402acbf586ede651be2b",
+  "reviewer_log_sha256": "efd40ca103a2b9be978c9b11c985fcca1d54b0e8a3db0f5ddccfffb462a633e8",
+  "rows": [
+    {
+      "case": "issue/describe",
+      "source_line": "ROW | issue copy, at pod init | @ described | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents left; | logged [] | jj says: The working copy has no changes."
+    },
+    {
+      "case": "working-copy/merge-describe",
+      "source_line": "ROW | legion working-copy | resolved merge, @ described | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents right; left; | logged [] | jj says: The working copy has no changes."
+    },
+    {
+      "case": "working-copy/merge-rebase",
+      "source_line": "ROW | legion working-copy | resolved merge, @ rebased | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents left, next; right; | logged [] | jj says: The working copy has no changes."
+    },
+    {
+      "case": "working-copy/parent-rewritten",
+      "source_line": "ROW | legion working-copy | parent rewritten | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents left; | logged [] | jj says: The working copy has no changes."
+    },
+    {
+      "case": "working-copy/rebase",
+      "source_line": "ROW | legion working-copy | @ rebased | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents left, next; | logged [] | jj says: The working copy has no changes."
+    },
+    {
+      "case": "working-copy/describe",
+      "source_line": "ROW | legion working-copy | @ described | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents left; | logged [] | jj says: The working copy has no changes."
+    },
+    {
+      "case": "issue/merge-parent-rewritten",
+      "source_line": "ROW | issue copy, at pod init | resolved merge, parent rewritten | LOST FROM DISK | refused=false | on disk 0 of 2 | edits whole in: visible head, divergent=true | internal files: \"\" | parents left; right; | logged [] | jj says: The working copy has no changes."
+    }
+  ]
+}

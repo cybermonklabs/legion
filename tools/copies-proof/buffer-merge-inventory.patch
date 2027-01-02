@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/workspace/recover_merge_scan.go b/packages/daemon/internal/workspace/recover_merge_scan.go
+--- a/packages/daemon/internal/workspace/recover_merge_scan.go
++++ b/packages/daemon/internal/workspace/recover_merge_scan.go
+@@ -84,7 +84,11 @@
+ 		}
+ 		return scanner.Err()
+ 	}
+-	if _, err := scan(Command{readStdout: readCommits}, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objecttype) %(objectname)"); err != nil {
++	objects, err := scan(Command{stdoutLimit: 500_000 * 80}, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objecttype) %(objectname)")
++	if err != nil {
++		return "", err
++	}
++	if err := readCommits(strings.NewReader(objects)); err != nil {
+ 		return "", err
+ 	}
+ 	if count == 0 {

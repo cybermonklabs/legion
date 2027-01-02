@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workspace/recover_merge_scan.go b/packages/daemon/internal/workspace/recover_merge_scan.go
+--- a/packages/daemon/internal/workspace/recover_merge_scan.go
++++ b/packages/daemon/internal/workspace/recover_merge_scan.go
+@@ -92,7 +92,7 @@
+ 	}
+ 	rows, err := scan(Command{Stdin: commits.String(), stdoutLimit: mergeScanCommits * 350}, "rev-list", "--stdin", "--no-walk=unsorted", "--no-commit-header", "--format=%H %T %P")
+ 	if err != nil {
+-		return "", err
++		return "", nil
+ 	}
+ 	var candidates []string
+ 	for line := range strings.Lines(rows) {
