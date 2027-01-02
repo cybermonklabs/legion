@@ -581,10 +581,10 @@ runs='paused tool-call no-daemon'
 
 # shellcheck disable=SC2016
 resumed='
-  def resumed:
+  def resumed: any((.calls // [])[]; .broken) as $shown |
     (.prompts | join("\n") | if . == "" then "no new turn of the agent began, so it stays idle"
       elif contains("A turn of yours was interrupted") | not then "the first request to the model does not say that a turn was interrupted"
-      elif contains("agent-restart-call") | not then "the first request to the model does not name the command that had no result" else empty end),
+      elif $shown or contains("agent-restart-call") | not then "the first request to the model does not name the command that had no result" else empty end),
     (if .goes_on then empty else "the agent did nothing after the end of its pod" end);'
 
 # shellcheck disable=SC2016
@@ -987,7 +987,10 @@ self_test_pod_restart() {
     says("so it stays idle"; "pod-ends"; .prompts = [] | .goes_on = false),
     says("the agent did nothing"; "pod-ends"; .goes_on = false),
     says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on with your work: agent-restart-call"]),
-    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"])'
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"]),
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"] | .calls[0].ended = 1151),
+    says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on"] | .calls[0] += {ended: 1151, broken: true}),
+    says(""; "pod-ends"; .prompts = ["A turn of yours was interrupted"] | .calls[0] += {ended: 1151, broken: true})'
 }
 
 # The conversation of a cancelled tool call, of a call of the model that took long, and of an agent whose pod ended.
@@ -1119,6 +1122,15 @@ self_test_readings() {
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
+  printf '{"task":"T","conversation":"C","pod":"P"}' >"$work/before.json"
+  printf '{"uid":"Q"}' >"$work/pod.json"
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "bash", text: ": agent-restart-call; for"}, {at: 1021, kind: "result", id: "1", name: "bash", text: "[cancelled]\n1001"},
+    {at: 1030, kind: "message", name: "", text: "A turn of yours was interrupted"}, {at: 1031, kind: "call", id: "2", name: "bash", text: "for"}]' >"$work/conversation.json"
+  up_at=''
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
+  jq -c '.[1].text = "1001"' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
+  restart_reading "$work" >"$work/run.json"
+  says "does not name the command" "$(judge_pod_restart pod-ends "$work/run.json")"
 }
 
 self_test() {
