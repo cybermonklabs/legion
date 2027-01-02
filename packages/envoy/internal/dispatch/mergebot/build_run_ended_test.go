@@ -53,6 +53,28 @@ func TestBuildServiceStartsNoJobOfAPushWhoseRunEnded(t *testing.T) {
 	}
 }
 
+// TestBuildUnendedRunKeepsNoPlanningJob: a run lost at its test limit deletes its plan Job and its
+// inventory Job, which have not ended, from the manager.
+func TestBuildUnendedRunKeepsNoPlanningJob(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	plans, inventories := r.jobsOf(BuildRolePlan), r.jobsOf(BuildRoleInventory)
+	if len(plans) != 1 || len(inventories) != 1 {
+		t.Fatalf("the first read made plan Jobs %v and inventory Jobs %v; want one of each", plans, inventories)
+	}
+	events, err := r.jr.BuildEvents(t.Context(), r.s.Repo, r.s.ID, r.push.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.tester.abandonUnended(t.Context(), r.s, r.push.N, foldBuildEvents(events))
+	for role, job := range map[string]string{BuildRolePlan: plans[0], BuildRoleInventory: inventories[0]} {
+		if _, found, err := r.mgr.GetJob(t.Context(), r.jobName(job)); found || err != nil {
+			t.Errorf("the %s Job %s is on the manager (read error %v) after the run was lost at its test limit; want it deleted", role, r.jobName(job), err)
+		}
+	}
+}
+
 type lossCommitStagings struct {
 	*buildStagings
 	beforeCommit func()
