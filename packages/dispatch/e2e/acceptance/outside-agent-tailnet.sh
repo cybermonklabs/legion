@@ -827,7 +827,8 @@ if [ -z "$control_helper_problem" ]; then
     if [ "$looked" != 200 ] || [ -z "$record" ]; then
       approved="the lookup of its code answered $looked: $(text_of "$work/lookup.json")"
     else
-      approved=$(browser POST "/api/v1/credential-requests/$record/approve" "$work/approve.json" "$work/code-body.json")
+      printf '{"state":"approved","code":"%s"}\n' "$login_code" >"$work/approve-body.json"
+      approved=$(browser PUT "/api/v2/credential-requests/$record/state" "$work/approve.json" "$work/approve-body.json")
       control_credential=$(json_field credential_id "$(tr -d ' \n' <"$work/approve.json" 2>/dev/null)")
       [ -n "$control_credential" ] || approved="$approved, with no credential_id: $(text_of "$work/approve.json")"
     fi

@@ -1,4 +1,5 @@
 /** @stack real the reference closure is the server's graph walk */
+import type { Result } from "../web/src/api/paths";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,
@@ -578,7 +579,7 @@ test("after a gap the view Done names its project by the key in its address unti
     let held: Promise<void> | undefined;
     let withProject = true;
     await page.route(
-      (url) => url.pathname === "/api/v1/projects",
+      (url) => url.pathname === "/api/v2/projects",
       async (route) => {
         if (route.request().method() !== "GET") {
           await route.fallback();
@@ -586,9 +587,10 @@ test("after a gap the view Done names its project by the key in its address unti
         }
         await held;
         const response = await route.fetch();
-        const projects = (await response.json()) as readonly { readonly key: string }[];
+        const listed = (await response.json()) as Result<"/api/v2/projects", "get">;
+        const others = (listed.items ?? []).filter(({ key }) => key !== "NAMED");
         await route.fulfill({
-          json: withProject ? projects : projects.filter(({ key }) => key !== "NAMED"),
+          json: withProject ? listed : { ...listed, items: others, total: others.length },
           response,
         });
       }

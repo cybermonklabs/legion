@@ -695,8 +695,8 @@ async function consent() {
       const approving = activePage.waitForResponse(
         (response) =>
           new URL(response.url()).pathname ===
-            `/api/v1/credential-requests/${recordData.record_id}/approve` &&
-          response.request().method() === "POST"
+            `/api/v2/credential-requests/${recordData.record_id}/state` &&
+          response.request().method() === "PUT"
       );
       await activePage.getByRole("button", { name: "Approve", exact: true }).click();
       const approved = await approving;

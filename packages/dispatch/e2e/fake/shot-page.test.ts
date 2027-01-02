@@ -254,7 +254,7 @@ test("a settled page can finish a background API request during capture", async 
     const screenshot = page.screenshot.bind(page);
     page.screenshot = async (options) => {
       await page.evaluate(async () => {
-        const response = await fetch("/api/v1/projects", { cache: "no-store" });
+        const response = await fetch("/api/v2/projects", { cache: "no-store" });
         if (!response.ok) throw new Error(`projects returned ${response.status}`);
         await response.json();
       });
@@ -270,12 +270,12 @@ for (const [stream, description, failure] of [
   [
     "error",
     "a server error during capture fails even if its body never finishes",
-    "GET /api/v1/projects?shot-stream=error 503",
+    "GET /api/v2/projects?shot-stream=error 503",
   ],
   [
     "broken",
     "a broken response body fails even after the page has settled",
-    "the body could not be read for GET /api/v1/projects?shot-stream=broken 200",
+    "the body could not be read for GET /api/v2/projects?shot-stream=broken 200",
   ],
 ] as const) {
   test(description, async () => {
@@ -284,7 +284,7 @@ for (const [stream, description, failure] of [
       page.screenshot = async (options) => {
         await page.evaluate(async (kind) => {
           const controller = new AbortController();
-          const response = await fetch(`/api/v1/projects?shot-stream=${kind}`, {
+          const response = await fetch(`/api/v2/projects?shot-stream=${kind}`, {
             signal: controller.signal,
           });
           if (response.status !== (kind === "error" ? 503 : 200)) {
@@ -422,7 +422,7 @@ test("an open request of the document the page came back to keeps the page busy,
         );
         return session;
       };
-      await page.route("**/api/v1/projects", async (route) => {
+      await page.route("**/api/v2/projects", async (route) => {
         if (route.request().frame() !== page.mainFrame()) return route.fulfill({ json: {} });
         order.push("projects");
         await page.evaluate(() => {

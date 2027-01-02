@@ -1409,7 +1409,7 @@ async function iapProjectNaming(
   origin: string,
   repo: string
 ): Promise<void> {
-  const create = await browser.request.post(`${origin}/api/v1/projects`, {
+  const create = await browser.request.post(`${origin}/api/v2/projects`, {
     data: { key: "VAULT", name: "Vault" },
     headers: { Origin: origin },
   });
@@ -1772,7 +1772,7 @@ test("an existing link is not inherited by another issuer's same email and subje
   const { commit, repo } = await seedPrivateSource([alice], [alice]);
   const twin = await verifiedBrowser(page, verifiedPeople.iapTwin);
   try {
-    const create = await twin.request.post(`${dispatchOrigin()}/api/v1/projects`, {
+    const create = await twin.request.post(`${dispatchOrigin()}/api/v2/projects`, {
       data: { key: "VAULT", name: "Vault" },
       headers: { Origin: dispatchOrigin() },
     });

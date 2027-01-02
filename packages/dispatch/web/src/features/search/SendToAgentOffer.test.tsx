@@ -135,9 +135,7 @@ function openBar(
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as CommentWithTrees);
   const createComment = spyOn(api, "createComment").mockResolvedValue({} as CommentWithTrees);
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_change: false,
+  const capability = spyOn(api, "getTextModelSetting").mockResolvedValue({
     model_configured: false,
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -14,7 +14,7 @@ import {
   replyField,
 } from "./__tests__/draft-matrix-fixture";
 import { settle } from "./__tests__/fake-clock";
-import { answerRequests } from "./__tests__/network";
+import { answerRequests, listPage } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
@@ -133,9 +133,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
-  );
+  answerRequests(http.get("/api/v2/projects/:project/architecture-sources", () => listPage([])));
   return () => {
     for (const read of reads) read.mockRestore();
   };

@@ -3,7 +3,7 @@ import type { PlanFacts } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
 import { issueStatuses } from "../lib/issue-status";
 import { issueSummary } from "./issue-picks";
-import { answerRequests } from "./network";
+import { answerRequests, listPage } from "./network";
 
 const HOUR_MS = 3_600_000;
 const NEWEST_CLOSE = Date.parse("2026-12-01T12:00:00Z");
@@ -135,13 +135,13 @@ export function answerDoneReads(
         );
   };
   answerRequests(
-    http.get("/api/v1/projects", async () => {
+    http.get("/api/v2/projects", async () => {
       server.projectReads.push(Date.now());
       await server.hold.projects;
       if (server.failingProjects) return broken();
-      return Response.json(server.access === "hidden" ? [OPS] : [CORE, OPS]);
+      return listPage(server.access === "hidden" ? [OPS] : [CORE, OPS]);
     }),
-    http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
+    http.get("/api/v2/projects/:key/architecture-sources", () => listPage([])),
     http.get("/api/v1/me/state", () => Response.json({})),
     http.get("/api/v2/dashboard-builds", () => {
       return Response.json({

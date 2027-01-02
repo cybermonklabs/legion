@@ -5,7 +5,6 @@ export const GONE_ANSWERS = {
   "/api/v1/artifacts/{id}": "ARTIFACT_NOT_FOUND",
   "/api/v1/asks/{id}/followers/{session_id}": "FOLLOWER_NOT_FOUND",
   "/api/v1/issues/{key}/claim": null,
-  "/api/v1/projects/{key}/legion/daemon": "NOT_FOUND",
   "/api/v2/artifacts/{id}": "ARTIFACT_NOT_FOUND",
   "/api/v2/artifacts/{id}/subscribers/{session_id}": null,
   "/api/v2/comments/{id}": null,
@@ -17,6 +16,7 @@ export const GONE_ANSWERS = {
   "/api/v2/me/signins/{id}": null,
   "/api/v2/projects/{key}/access/persons/{email}": null,
   "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}": "SOURCE_NOT_FOUND",
+  "/api/v2/projects/{key}/legion/daemon": "NOT_FOUND",
   "/api/v2/tokens/{id}": null,
 } as const satisfies Partial<Record<PathsOf<"delete">, string | null>>;
 

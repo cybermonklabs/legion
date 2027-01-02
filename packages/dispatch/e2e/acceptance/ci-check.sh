@@ -348,10 +348,10 @@ SQL
 }
 
 
-get "/api/v1/projects"
+get_projects
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
-  'first(.[] | select(.key == $p) | .default_repo // empty) // ""' "$work/body")" ||
+  'first(.items[] | select(.key == $p) | .default_repository // empty) // ""' "$work/body")" ||
   fail setup "read $project's default repository" "$(body)"
 driven_repo="${default_repo:-acme/ci-check-$run_tag}"
 readonly driven_repo

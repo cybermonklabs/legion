@@ -15,11 +15,13 @@ export let preview: Server<undefined>;
 export let made = 0;
 export const held: {
   edges: unknown[];
+  projects: readonly string[];
   blocks: Record<string, number>;
   specs: Record<string, string>;
 } = {
   blocks: {},
   edges: [],
+  projects: ["ACME"],
   specs: {},
 };
 
@@ -47,8 +49,12 @@ function start(): void {
         path: `${url.pathname}${url.search}`,
       });
       made += 1;
-      if (request.method === "GET" && url.pathname === "/api/v1/projects") {
-        return Response.json([{ key: "ACME", name: "Stand-in ACME" }]);
+      if (request.method === "GET" && url.pathname === "/api/v2/projects") {
+        const offset = Number(url.searchParams.get("offset"));
+        const end = offset + Number(url.searchParams.get("limit"));
+        const page = held.projects.slice(offset, end);
+        const items = page.map((key) => ({ key, name: `Stand-in ${key}` }));
+        return Response.json({ items, total: held.projects.length });
       }
       if (request.method === "GET" && url.pathname === "/api/v1/references") {
         return Response.json({ edges: held.edges, node: { id: url.searchParams.get("to") } });
@@ -106,6 +112,7 @@ function stop(): void {
 function forget(): void {
   seen.length = 0;
   held.edges = [];
+  held.projects = ["ACME"];
   held.blocks = {};
   held.specs = {};
 }

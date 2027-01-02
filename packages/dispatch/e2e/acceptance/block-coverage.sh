@@ -45,8 +45,12 @@ documents_of() {
 if [[ -n "${PROJECT:-}" ]]; then
   printf '%s\n' "$PROJECT" >"$work/projects"
 else
-  get /api/v1/projects "$work/body"
-  jq -r '.[].key' "$work/body" >"$work/projects"
+  get_projects
+  [[ "$status" == 200 ]] || {
+    printf 'GET /api/v2/projects: HTTP %s: %s\n' "$status" "$(body)" >&2
+    exit 1
+  }
+  jq -r '.items[].key' "$work/body" >"$work/projects"
 fi
 while read -r project; do
   get "/api/v1/projects/$(q "$project")/artifacts" "$work/body"

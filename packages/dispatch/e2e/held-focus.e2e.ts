@@ -245,15 +245,12 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
+const machineLoginState = new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`);
+
 for (const [label, busy, method, url] of [
   ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
-  [
-    "Approve",
-    /Approving/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
-  ],
-  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
+  ["Approve", /Approving/, "PUT", machineLoginState],
+  ["Deny", /Denying/, "PUT", machineLoginState],
 ] as const) {
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);

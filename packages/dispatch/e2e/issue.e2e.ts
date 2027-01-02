@@ -1825,7 +1825,7 @@ test("issue header suggests its project's default repository, and a child resolv
     expect(bare.resolved_repo).toBeNull();
     const projectsRead = page.waitForResponse(
       (response) =>
-        new URL(response.url()).pathname === "/api/v1/projects" &&
+        new URL(response.url()).pathname === "/api/v2/projects" &&
         new URL(page.url()).pathname === `/issues/${bare.key}`
     );
     await page.goto(`/issues/${bare.key}`);

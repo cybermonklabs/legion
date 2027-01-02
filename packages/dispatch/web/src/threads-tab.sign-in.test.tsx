@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import { commentB } from "./__tests__/draft-matrix-fixture";
-import { answerRequests } from "./__tests__/network";
+import { answerRequests, listPage } from "./__tests__/network";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { renderApp } from "./app-sign-out-fixture";
@@ -45,9 +45,7 @@ function answerThreadsReads() {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
-  );
+  answerRequests(http.get("/api/v2/projects/:project/architecture-sources", () => listPage([])));
   return {
     replies,
     restore: () => {

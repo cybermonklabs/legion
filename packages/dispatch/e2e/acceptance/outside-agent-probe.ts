@@ -700,8 +700,9 @@ async function main(): Promise<void> {
     case "approve":
       print(
         flat(
-          await call("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
+          await call("PUT", dispatch(`/api/v2/credential-requests/${"0".repeat(64)}/state`), {
             code: "ABCD-EFGH",
+            state: "approved",
           })
         )
       );

@@ -2278,7 +2278,7 @@ test("a route that keeps answering 503 backs off to its cap while other requests
       return Promise.reject(unavailable);
     }).catch(() => {});
     for (let elapsed = 0; elapsed < 91_500; elapsed += 500) {
-      reachable("answer", routeOf("GET", "/api/v1/projects"));
+      reachable("answer", routeOf("GET", "/api/v2/projects"));
       await tick(500);
     }
     const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0));
@@ -2298,6 +2298,12 @@ test("a route that keeps failing at the connection backs off to its cap while ot
     const times: number[] = [];
     const start = Date.now();
     let projectsUp = false;
+    const projectReads: string[] = [];
+    const readProjects = () =>
+      void api.listProjects().then(
+        () => projectReads.push("answered"),
+        (error: Error) => projectReads.push(error.name)
+      );
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
       input: RequestInfo | URL,
       init?: RequestInit
@@ -2308,7 +2314,10 @@ test("a route that keeps failing at the connection backs off to its cap while ot
         times.push(Date.now() - start);
         throw new TypeError("Failed to fetch");
       }
-      if (path === "/api/v1/projects" && !projectsUp) throw new TypeError("Failed to fetch");
+      if (new URL(path, "http://dispatch.test").pathname === "/api/v2/projects") {
+        if (!projectsUp) throw new TypeError("Failed to fetch");
+        return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
+      }
       return new Response("{}", { headers: { "Content-Type": "application/json" }, status: 200 });
     }) as typeof fetch);
     try {
@@ -2324,7 +2333,7 @@ test("a route that keeps failing at the connection backs off to its cap while ot
         .catch(() => {});
       for (let elapsed = 0; elapsed < 91_500; elapsed += 500) {
         projectsUp = !projectsUp;
-        void api.listProjects().catch(() => {});
+        readProjects();
         await tick(500);
       }
       const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0));
@@ -2336,11 +2345,13 @@ test("a route that keeps failing at the connection backs off to its cap while ot
       expect(times.length).toBe(capped);
 
       projectsUp = false;
-      void api.listProjects().catch(() => {});
+      readProjects();
       await settle();
       projectsUp = true;
-      void api.listProjects().catch(() => {});
+      readProjects();
       await settle();
+      expect(new Set(projectReads)).toEqual(new Set(["answered", "NetworkError"]));
+      expect(projectReads.slice(-2)).toEqual(["NetworkError", "answered"]);
       const made = times.length;
       void api
         .send(patch, { deadlineMs: KEYED_SEND_ATTEMPT_MS, key: "another press" })

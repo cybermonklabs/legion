@@ -28,13 +28,8 @@ for (const [name, text] of [
           writes.push(request.url());
         }
       });
-      await page.route("**/api/v1/going/capability", (route) =>
-        route.fulfill({
-          json: {
-            answer: { configured: true, kind: "anthropic", model: "fixture" },
-            decision: { configured: false },
-          },
-        })
+      await page.route("**/api/v2/settings/text-model", (route) =>
+        route.fulfill({ json: { model_configured: true } })
       );
       await page.route("**/api/v2/going-requests", (route) =>
         route.fulfill({

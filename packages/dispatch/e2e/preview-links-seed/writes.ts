@@ -70,6 +70,27 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  async projects(): Promise<readonly unknown[]> {
+    const rows: unknown[] = [];
+    for (;;) {
+      const answer = await this.request("GET", `/api/v2/projects?limit=200&offset=${rows.length}`);
+      if (
+        typeof answer !== "object" ||
+        answer === null ||
+        !("items" in answer && Array.isArray(answer.items)) ||
+        !("total" in answer && typeof answer.total === "number")
+      ) {
+        throw new Error("the preview's project list holds no projects");
+      }
+      rows.push(...answer.items);
+      if (answer.items.length === 0 || rows.length >= answer.total) return rows;
+    }
+  }
+
+  createProject(project: object): Promise<unknown> {
+    return this.request("POST", "/api/v2/projects", project);
+  }
+
   writeLens(issue: string, lens: object): Promise<unknown> {
     return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
   }
@@ -482,10 +503,9 @@ export async function topUpSpec(
 }
 
 export async function ensureProjects(preview: Preview, projects: readonly string[]): Promise<void> {
-  const answer = await preview.send("GET", "projects");
-  if (!Array.isArray(answer)) throw new Error("the preview's project list holds no projects");
+  const rows = await preview.projects();
   const held = new Set(
-    answer.flatMap((row: unknown) =>
+    rows.flatMap((row: unknown) =>
       typeof row === "object" && row !== null && "key" in row && typeof row.key === "string"
         ? [row.key]
         : []
@@ -493,7 +513,7 @@ export async function ensureProjects(preview: Preview, projects: readonly string
   );
   for (const project of projects) {
     if (project === "-" || held.has(project)) continue;
-    await preview.send("POST", "projects", { key: project, name: `Stand-in ${project}` });
+    await preview.createProject({ key: project, name: `Stand-in ${project}` });
   }
 }
 

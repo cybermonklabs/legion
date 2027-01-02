@@ -1,6 +1,7 @@
 /** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
 
+import type { Result } from "../web/src/api/paths";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { badgeLow } from "../web/src/theme/classes";
 import {
@@ -23,7 +24,7 @@ import {
   runClockUntil,
   watchWrites,
 } from "./keyed-writes";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 function listOf(page: Page, label: string): Locator {
@@ -53,6 +54,15 @@ const coreProject = "/api/v2/projects/CORE";
 function readsDefaultAssignees(url: URL): boolean {
   return (
     url.pathname === "/api/v2/projects" && url.searchParams.get("include") === "default_assignee"
+  );
+}
+
+function readsProjects(response: Response): boolean {
+  const url = new URL(response.url());
+  return (
+    response.request().method() === "GET" &&
+    url.pathname === "/api/v2/projects" &&
+    !url.searchParams.has("include")
   );
 }
 
@@ -247,24 +257,17 @@ test("a late answer to a default repository save does not undo a default another
     await savedOnServer.promise;
     const heard = page.waitForResponse(
       async (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/projects" &&
-        ((await response.json()) as { default_repo?: string; key: string }[]).some(
-          (project) => project.key === "CORE" && project.default_repo === "acme/widgets"
-        )
+        readsProjects(response) &&
+        ((await response.json()) as Result<"/api/v2/projects", "get">).items?.some(
+          (project) => project.key === "CORE" && project.default_repository === "acme/widgets"
+        ) === true
     );
     await putProjectDefaultRepository("CORE", "acme/widgets");
     await heard;
     await expect(box).toHaveValue("acme/gadgets");
 
     const answered = answerTo(page, "PATCH", coreProject);
-    const readAgain = answered.then(() =>
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" &&
-          new URL(response.url()).pathname === "/api/v1/projects"
-      )
-    );
+    const readAgain = answered.then(() => page.waitForResponse(readsProjects));
     held.resolve();
     await answered;
     await readAgain;

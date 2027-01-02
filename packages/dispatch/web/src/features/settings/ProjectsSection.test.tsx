@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AuthenticatedUser, Project } from "@legion/contracts";
+import type { AuthenticatedUser } from "@legion/contracts";
 import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
@@ -27,7 +27,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const core: Project = {
+const core: ProjectV2 = {
   created_at: "2026-09-01T00:00:00Z",
   key: "CORE",
   name: "Core",
@@ -38,10 +38,9 @@ const core: Project = {
 
 type ProjectPatch = Parameters<typeof api.patchProject>[1];
 
-function savedProject({ default_repo: repo, ...row }: Project, patch: ProjectPatch): ProjectV2 {
+function savedProject(row: ProjectV2, patch: ProjectPatch): ProjectV2 {
   return {
     ...row,
-    ...(repo === undefined ? {} : { default_repository: repo }),
     ...(patch.default_assignee == null ? {} : { default_assignee: patch.default_assignee }),
   };
 }
@@ -304,18 +303,19 @@ test("with no default assignee picked, New project files nothing", async () => {
 });
 
 interface ProjectServer {
-  list: () => Promise<Project[]>;
+  list: () => Promise<ProjectV2[]>;
   patch: (project: string, input: ProjectPatch) => Promise<ProjectV2>;
 }
 
-function projectServer(initial: Project[]): ProjectServer {
+function projectServer(initial: ProjectV2[]): ProjectServer {
   let rows = initial.map((row) => ({ ...row }));
   return {
     list: async () => rows.map((row) => ({ ...row })),
     patch: async (project, input) => {
-      const { default_repo: _previous, ...rest } = rows.find(({ key }) => key === project) ?? core;
+      const { default_repository: _previous, ...rest } =
+        rows.find(({ key }) => key === project) ?? core;
       const stored = input.default_repository?.toLowerCase();
-      const row = stored === undefined ? rest : { ...rest, default_repo: stored };
+      const row = stored === undefined ? rest : { ...rest, default_repository: stored };
       rows = rows.map((candidate) => (candidate.key === project ? row : candidate));
       return savedProject(row, input);
     },
@@ -346,8 +346,8 @@ function renderOverServer(server: ProjectServer) {
   };
 }
 
-const withDefault: Project[] = [
-  { ...core, default_repo: "acme/widgets" },
+const withDefault: ProjectV2[] = [
+  { ...core, default_repository: "acme/widgets" },
   { ...core, key: "OPS", name: "Operations" },
 ];
 
@@ -704,7 +704,7 @@ test.each(lateEndings)(
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
     const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
     const createProject = spyOn(api, "createProject").mockRejectedValue(
-      new NetworkError("/api/v1/projects", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/projects", new TypeError("Failed to fetch"))
     );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
