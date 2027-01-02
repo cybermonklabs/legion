@@ -225,7 +225,25 @@ function FolderRow({
             </DisclosureButton>
           )}
         </div>
-        {rename.draft === undefined ? (
+        <TitleForm
+          busyLabel={FOLDER_WORDS.saving}
+          cancelOnEscape
+          fieldLabel={FOLDER_WORDS.folderName}
+          formLabel={`${FOLDER_WORDS.rename} ${folder.name}`}
+          onCancel={rename.close}
+          onSubmit={(event) => {
+            event.preventDefault();
+            rename.submit();
+          }}
+          onTitleChange={rename.setDraft}
+          open={rename.draft !== undefined}
+          pending={rename.pending}
+          problem={rename.problem}
+          refusal={acts.refusal?.words ?? null}
+          refusalShownBy={acts.refusal?.id}
+          submitLabel={FOLDER_WORDS.save}
+          title={rename.draft ?? folder.name}
+        >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <Button onClick={rename.open} refused={acts.refusal}>
               {FOLDER_WORDS.rename}
@@ -239,26 +257,7 @@ function FolderRow({
               {remove.pending ? FOLDER_WORDS.deleting : FOLDER_WORDS.delete}
             </Button>
           </div>
-        ) : (
-          <TitleForm
-            busyLabel={FOLDER_WORDS.saving}
-            cancelOnEscape
-            fieldLabel={FOLDER_WORDS.folderName}
-            formLabel={`${FOLDER_WORDS.rename} ${folder.name}`}
-            onCancel={rename.close}
-            onSubmit={(event) => {
-              event.preventDefault();
-              rename.submit();
-            }}
-            onTitleChange={rename.setDraft}
-            open
-            pending={rename.pending}
-            problem={rename.problem}
-            refusal={acts.refusal?.words ?? null}
-            submitLabel={FOLDER_WORDS.save}
-            title={rename.draft}
-          />
-        )}
+        </TitleForm>
         {problem === undefined ? null : (
           <p className={`w-full text-sm ${dangerText}`} role="alert">
             {problem}

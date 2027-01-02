@@ -41,10 +41,9 @@ export const moveTitle = (items: { documents: number; folders: number }) =>
 export const pathWords = (path: readonly string[]) =>
   path.length === 0 ? FOLDER_WORDS.top : path.join(" / ");
 
-export const inPath = (path: readonly string[]) => `In ${pathWords(path)}`;
+export const inPath = (path: readonly string[]) =>
+  path.length === 0 ? "At the top of the list" : `In ${pathWords(path)}`;
 
 export const selectWords = (name: string) => `Select ${name}`;
 
 export const dragWords = (name: string) => `Drag ${name} into a folder`;
-
-export const foldWords = (name: string) => `Folder ${name}`;
