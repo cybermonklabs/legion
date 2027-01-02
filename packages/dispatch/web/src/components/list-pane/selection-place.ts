@@ -19,14 +19,16 @@ export interface PlacedRow<Row extends ListRow> {
   section: InboxSection;
 }
 
-interface Neighbours {
+export interface Neighbours {
   above: string | undefined;
   below: string | undefined;
+  of: string | undefined;
 }
 
 export interface SelectionPlace<Row extends ListRow> {
   notePlace: (held: boolean) => void;
-  stoodAt: (visible: readonly PlacedRow<Row>[]) => number;
+  placeOfSelected: () => Neighbours | undefined;
+  stoodAt: (visible: readonly PlacedRow<Row>[], between?: Neighbours) => number;
   neighbourOfSelected: () => string | undefined;
   movedSelected: () => string | undefined;
   nextAfterSelected: () => string | undefined;
@@ -38,7 +40,7 @@ export function useSelectionPlace<Row extends ListRow>(
   keepBegun: (id: string) => KeepBegun | undefined,
   idOf: (row: Row) => string
 ): SelectionPlace<Row> {
-  const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
+  const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined, of: undefined });
   const selectedAsk = useRef<string | undefined>(undefined);
   const neighbourOfSelected = (): string | undefined =>
     stoodBetween.current.below ?? stoodBetween.current.above;
@@ -58,7 +60,7 @@ export function useSelectionPlace<Row extends ListRow>(
   };
   const notePlace = (held: boolean): void => {
     if (selectedId === undefined) {
-      stoodBetween.current = { above: undefined, below: undefined };
+      stoodBetween.current = { above: undefined, below: undefined, of: undefined };
       selectedAsk.current = undefined;
       return;
     }
@@ -69,15 +71,27 @@ export function useSelectionPlace<Row extends ListRow>(
     stoodBetween.current = {
       above: visible[at - 1] === undefined ? undefined : idOf(visible[at - 1].row),
       below: visible[at + 1] === undefined ? undefined : idOf(visible[at + 1].row),
+      of: selectedId,
     };
     const placed = visible[at];
     selectedAsk.current = placed === undefined ? undefined : changedAskOf(placed.row);
   };
-  const stoodAt = (visible: readonly PlacedRow<Row>[]): number => {
-    const { above, below } = stoodBetween.current;
+  const placeOfSelected = (): Neighbours | undefined =>
+    stoodBetween.current.of === selectedId ? stoodBetween.current : undefined;
+  const stoodAt = (
+    visible: readonly PlacedRow<Row>[],
+    { above, below }: Neighbours = stoodBetween.current
+  ): number => {
     const belowAt = visible.findIndex((placed) => idOf(placed.row) === below);
     const aboveAt = visible.findIndex((placed) => idOf(placed.row) === above);
     return belowAt !== -1 ? belowAt : aboveAt !== -1 ? aboveAt + 1 : -1;
   };
-  return { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt };
+  return {
+    movedSelected,
+    neighbourOfSelected,
+    nextAfterSelected,
+    notePlace,
+    placeOfSelected,
+    stoodAt,
+  };
 }

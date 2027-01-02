@@ -484,6 +484,8 @@ Each concern goes through one module (paths under `web/src/`):
   Elsewhere the pane hands its focus on after the reader's own save: to the pane drawn in its place, also the one that says that the item can no longer be seen, else to the tab's own section, and from there to the next pane that is drawn in the time of that save (`passFocusGiven`).
   The focus of a new thread's box waits on the page's `main` until the thread is drawn.
   In the single-item layout a key on a row that opens the item puts the focus in its pane at once, also while the item is read (`useReadingViewLanding` in `components/list-pane/ReadingView.tsx`).
+  The reader's own Back or Escape from an item that left the list puts the focus on the row at that item's place, else on the list (`components/list-pane/pane-selection.ts`).
+  Where the page leaves the item by itself, the focus stays where it fell.
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 
 - A press or a key that takes its own control off the page and writes nothing hands the focus on too, through `useFocusAfterPress` (`components/press-focus.ts`), which the shell installs once; the sign-in page has no shell, and its kept changes hand the focus on themselves (`features/writes/KeptWrites.tsx`).
