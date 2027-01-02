@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In the sandbox runtime, the stop of an agent whose launcher is not connected no longer waits out the
+  boot timeout when its pod goes away meanwhile. The stop answers as soon as the daemon sees the pod gone,
+  failed or replaced. Before, work that a person stopped and moved back to Todo could start more than
+  5 minutes late. A pod that was only asked to end still counts as running.
+time: 2027-01-02T14:44:17Z
+custom:
+  Issue: INFRA-8609

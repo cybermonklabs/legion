@@ -12,6 +12,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -19,9 +24,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func runtimeOfARunningPod(t *testing.T) *Runtime {
+	t.Helper()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "root", UID: "pod"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	r := &Runtime{
+		namespace: testNamespace, launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second,
+		clock: clock.Real(), changed: make(chan struct{}), pods: cache.NewSharedIndexInformer(nil, pod, 0, nil),
+	}
+	if err := r.pods.GetStore().Add(pod); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	t.Parallel()
-	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
+	r := runtimeOfARunningPod(t)
 	connect := func() (*launcherconn.Session, *shimwire.Reader, *shimwire.Writer) {
 		session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 		server, peer := net.Pipe()
@@ -48,7 +66,7 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 		stopped := make(chan error, 1)
 		go func() {
 			if attempt == 1 {
-				stopped <- r.stopIssuedChild(ctx, rootToken, "pod", 7, errors.New("lost Start reply"))
+				stopped <- r.stopIssuedChild(ctx, rootToken, "root", "pod", 7, errors.New("lost Start reply"))
 				return
 			}
 			stopped <- retry(ctx)
@@ -107,8 +125,8 @@ func TestTheStopOfAnUnansweredStartWaitsForItsLauncherUntilLaunchersCanNoLongerC
 			supervising, halt := context.WithCancel(context.Background())
 			halt()
 			launchersClosed := make(chan struct{})
-			r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second,
-				lifetime: supervising, launchersClosed: launchersClosed}
+			r := runtimeOfARunningPod(t)
+			r.lifetime, r.launchersClosed = supervising, launchersClosed
 			stopped := stopUnansweredStart(r)
 			synctest.Wait()
 			stillStopping(t, stopped, "before any launcher connected, while launchers can still connect")
@@ -133,7 +151,8 @@ func TestTheStopOfAnUnansweredStartWaitsForItsLauncherUntilLaunchersCanNoLongerC
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			launchersClosed := make(chan struct{})
-			r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second, launchersClosed: launchersClosed}
+			r := runtimeOfARunningPod(t)
+			r.launchersClosed = launchersClosed
 			stopped := stopUnansweredStart(r)
 			synctest.Wait()
 			stillStopping(t, stopped, "while launchers can still connect")
@@ -158,7 +177,9 @@ func stopUnansweredStart(r *Runtime) <-chan error {
 	launch, endLaunch := context.WithCancel(context.Background())
 	endLaunch()
 	stopped := make(chan error, 1)
-	go func() { stopped <- r.stopIssuedChild(launch, rootToken, "pod", 7, errors.New("lost Start reply")) }()
+	go func() {
+		stopped <- r.stopIssuedChild(launch, rootToken, "root", "pod", 7, errors.New("lost Start reply"))
+	}()
 	return stopped
 }
 

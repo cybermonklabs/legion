@@ -919,10 +919,44 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	ended := func(context.Context) bool {
+		if r.podEnded(loc.Sandbox.Name, loc.Sandbox.PodUID) {
+			return true
+		}
+		s, err := r.storedSandbox(loc.Sandbox.Name)
+		return err == nil && s != nil && endAskedFor(s, loc)
+	}
+	if err := r.stopUnlessEnded(stopping, stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation), ended); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
+	return nil
+}
+
+func (r *Runtime) podEnded(name, uid string) bool {
+	pod := r.storedPod(name)
+	return pod == nil || string(pod.UID) != uid || terminal(pod)
+}
+
+func (r *Runtime) stopUnlessEnded(awaiting, stopping context.Context, token claim.Token, podUID string, stop shimwire.LauncherStop,
+	ended func(context.Context) bool,
+) error {
+	awaiting, endAwait := context.WithCancel(awaiting)
+	defer endAwait()
+	stopping, cancel := context.WithCancel(stopping)
+	defer cancel()
+	var seen atomic.Bool
+	go func() {
+		look := func(ctx context.Context) (bool, error) { return ended(ctx), nil }
+		if r.awaitChange(stopping, r.bootTimeout+r.terminationGrace, "the end of pod "+podUID, false, look) == nil {
+			seen.Store(true)
+			endAwait()
+			cancel()
+		}
+	}()
+	if err := r.launchers.StopAwaiting(awaiting, stopping, token, podUID, stop); err != nil && !seen.Load() {
+		return err
+	}
 	return nil
 }
 
@@ -937,6 +971,10 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if connected {
 		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
 	}
+	return r.podScopeEnd(ctx, loc)
+}
+
+func (r *Runtime) podScopeEnd(ctx context.Context, loc runtime.Locator) (bool, error) {
 	pod, err := r.recordedPod(ctx, loc)
 	if errors.Is(err, runtime.ErrPodGone) {
 		return true, nil
@@ -1069,7 +1107,14 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	command := r.stopFrame(generation)
 	command.ID = rand.Text()
 	command.ProveScope = true
-	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
+	proven := func(ctx context.Context) bool {
+		if !r.podEnded(loc.Sandbox.Name, loc.Sandbox.PodUID) {
+			return false
+		}
+		ended, err := r.podScopeEnd(ctx, loc)
+		return err == nil && ended
+	}
+	if err := r.stopUnlessEnded(stopping, stopping, loc.Claim, loc.Sandbox.PodUID, command, proven); err != nil {
 		return err
 	}
 	r.forgetIf(loc)
