@@ -1,0 +1,11 @@
+Fault: collect skips the retro steps that the step-tasks route returns, so the seeded retro task's return is not read
+Expect: [-][ ]+"retro": [{]
+diff --git a/packages/pi-legion/scripts/forward-count/forward-count.ts b/packages/pi-legion/scripts/forward-count/forward-count.ts
+index df4e732ef81..64dfb86f70b 100755
+--- a/packages/pi-legion/scripts/forward-count/forward-count.ts
++++ b/packages/pi-legion/scripts/forward-count/forward-count.ts
+@@ -1212,3 +1212,3 @@ export async function collect(args: CollectArgs): Promise<void> {
+         for (const record of steps) {
+-          if (record.kind !== "retro" && record.kind !== "merge") continue;
++          if (record.kind !== "merge") continue;
+           if (record.session !== "")

@@ -1,0 +1,11 @@
+Fault: a frozen round member whose launch ended cannot restart: Dispatch refuses its next launch, so the round never settles
+Expect: confirm owed's launch 2 once launch 1 ended: status=409
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1..d49d5bbe820 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -84,3 +84,3 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
+ 	}) {
+-		return true
++		return a.LatestLaunch() == nil || !a.LatestLaunch().Retired
+ 	}

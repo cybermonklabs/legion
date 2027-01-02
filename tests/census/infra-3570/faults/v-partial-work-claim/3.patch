@@ -1,0 +1,11 @@
+Fault: a task report is accepted without the reporting team's current claim, so a worker whose team released its grant still completes the task
+Expect: status=200 body=.*"session":"session-foreign-reporter".*"status":"accepted"
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97a..f2f74c0b2a4 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -192,3 +192,3 @@ func requireTaskReportTeam(ctx context.Context, tx pgx.Tx, workflow *workflowsto
+ 	}
+-	return legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
++	return nil
+ }

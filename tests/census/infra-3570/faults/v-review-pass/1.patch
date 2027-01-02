@@ -1,0 +1,11 @@
+Fault: a GitHub approval of the reported head, given after the reviewer's failed report, decides the review round (spec v129: the round decided by GitHub's reviews)
+Expect: the authored failure did not retain its original verdict or held acceptance: .*Decision:pass
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..e9ab34d6069 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -602,3 +602,3 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 		       coalesce(h.id::text, ''),
+-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
++		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), case when r.verdict = 'fail' and exists (select from pull_request_reviews g where g.commit_sha = r.commit_id and g.state = 'APPROVED' and g.submitted_at > r.received_at) then 'pass' else coalesce(r.task_decision, '') end,
+ 		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,

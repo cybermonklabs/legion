@@ -1,0 +1,11 @@
+Fault: A producer result counts as a dependency input only while its own task still holds it, so after the producer is released and readiness returns the held dependent task is left unable to start.
+Expect: held attempt [0-9a-f-]+ launch_ready = [^,]*, want an explicit true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..fe3d0101042 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -620,3 +620,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		a := w.TaskResultAttempt(slot)
+-		if a == nil || !a.PassStands && !a.Delivered {
++		if a == nil || !a.PassStands && !a.Delivered || slot.Attempt != a.ID {
+ 			return false

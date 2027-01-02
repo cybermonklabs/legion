@@ -5,3 +5,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 7ffc32e296d911885825477258f414590a4f303adad12f88b196063cb4d2c9cd	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test	TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole	-	treatment	-	-
 7ffc32e296d911885825477258f414590a4f303adad12f88b196063cb4d2c9cd	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles	-	treatment	-	-
 7ffc32e296d911885825477258f414590a4f303adad12f88b196063cb4d2c9cd	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace	-	treatment	-	-
+7ffc32e296d911885825477258f414590a4f303adad12f88b196063cb4d2c9cd	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles	-	control	1	tests/census/infra-3570/faults/v-ci-job-absent/1.patch
