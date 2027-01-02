@@ -11,7 +11,7 @@ body: |-
   `Lease` answers the enrollment and the end of its lease only while the keeper holds a live lease: it answers none once the keeper's clock reaches that end, also while renewals fail, from `ENROLLMENT_NOT_LIVE` until an enrolment succeeds again, and once the keeper stops.
   `Key` answers the key the keeper enrols, the same key for the keeper's whole life. A caller signs with it, not with `key.pem`, which another enrolment can replace or remove while the keeper's lease is live.
   When the broker refuses an enrolment again with `ALREADY_ENROLLED`, because another key's enrollment of the pod is live, the keeper asks again once a minute, as `agent-secrets enroll --pod` does, rather than after its backoff.
-  When a restarted keeper or `agent-secrets enroll --pod` takes up a live enrollment and the broker's renewal names no lease end, the lease end that the broker's enrolment answer named is kept.
+  When a restarted keeper takes up a live enrollment and the broker's renewal names no lease end, the keeper keeps the lease end that the broker's enrolment answer named.
   `agent-secrets enroll --pod` and `agent-secrets renew` now run the same enrolment and renewal code, and their flags, lines, exit codes and files do not change.
   `agent-secrets renew` now waits 2 seconds after a renewal whose answer names a lease that has ended, ends within a few seconds or has no end, where it renewed again about three times a second, and the wait doubles up to 10 seconds while renewals answer so.
 time: 2027-01-02T06:46:42Z

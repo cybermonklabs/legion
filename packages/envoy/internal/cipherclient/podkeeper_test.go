@@ -787,19 +787,26 @@ func TestAPodKeeperHoldsNoLeaseOnceItsLeaseEndsWhileItsRenewalsFail(t *testing.T
 	requireLease(t, keeper, "", time.Time{}, "a keeper that has not started holds no lease")
 	startKeeper(t, keeper)
 
-	awaitRenewal(t, fake, keeperStart.Add(2*time.Second), "the wait after the first renewal failed")
+	// Each move goes to exactly the time of the keeper's one armed wait: a move past it fires the
+	// wait on the way, and the keeper could then act at any time between the two.
+	retry := keeperStart.Add(2 * time.Second)
+	awaitRenewal(t, fake, retry, "the wait after the first renewal failed")
 	requireLease(t, keeper, "enrollment-1", keeperStart.Add(time.Hour), "the keeper holds the lease its enrolment named, while its renewals fail")
 	broker.failRenewals(false)
-	fake.Set(keeperStart.Add(30 * time.Minute))
-	awaitRenewal(t, fake, keeperStart.Add(50*time.Minute), "the wait after a renewal at 30 minutes")
-	requireLease(t, keeper, "enrollment-1", keeperStart.Add(90*time.Minute), "a renewal moves the lease's end to the end it names")
+	fake.Set(retry)
+	renewal := retry.Add(20 * time.Minute)
+	awaitRenewal(t, fake, renewal, "the wait after the renewal at 2 seconds")
+	ends := retry.Add(time.Hour)
+	requireLease(t, keeper, "enrollment-1", ends, "a renewal moves the lease's end to the end it names")
 
 	broker.failRenewals(true)
-	fake.Set(keeperStart.Add(50 * time.Minute))
-	awaitRenewal(t, fake, keeperStart.Add(50*time.Minute).Add(2*time.Second), "the wait after the renewal at 50 minutes failed")
-	requireLease(t, keeper, "enrollment-1", keeperStart.Add(90*time.Minute), "a failed renewal takes no lease away while the lease lasts")
-	fake.Set(keeperStart.Add(90 * time.Minute))
-	awaitRenewal(t, fake, keeperStart.Add(90*time.Minute).Add(4*time.Second), "the wait after the renewal at the lease's end failed")
+	fake.Set(renewal)
+	awaitRenewal(t, fake, renewal.Add(2*time.Second), "the wait after the renewal at 20 minutes 2 seconds failed")
+	requireLease(t, keeper, "enrollment-1", ends, "a failed renewal takes no lease away while the lease lasts")
+	// Only the keeper's clock reaches the lease's end, and its retry still waits, so nothing but
+	// Lease's own reading of the clock can take the lease away.
+	fake.StepWall(ends.Sub(fake.Now()))
+	awaitRenewal(t, fake, renewal.Add(2*time.Second), "the keeper's retry, which still waits once its clock reaches the lease's end")
 	requireLease(t, keeper, "", time.Time{}, "the keeper holds no lease once its clock reaches the lease's end")
 	require.Equal(t, "enrollment-1", keeper.EnrollmentID(), "the directory still names the enrollment")
 	require.Len(t, broker.enrolments(), 1, "the keeper did not enrol again: the broker never said the enrollment was not live")
@@ -902,7 +909,7 @@ func TestAPodKeeperRefusedBesideAnotherKeyLeavesThatKeysFilesAsTheyAre(t *testin
 	broker.holdSlot()
 	broker.end("enrollment-1")
 	fake.Set(keeperStart.Add(20 * time.Minute))
-	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute).Add(PodLostKeyPoll), "the keeper's wait after the broker refused its enrolment: a minute, as enroll --pod waits for a lost key")
+	awaitRenewal(t, fake, keeperStart.Add(21*time.Minute), "the keeper's wait after the broker refused its enrolment: a minute, as enroll --pod waits for a lost key")
 
 	require.Len(t, broker.enrolments(), 2, "the keeper asked to enrol its key again, and was refused")
 	keyPEM, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
@@ -913,6 +920,14 @@ func TestAPodKeeperRefusedBesideAnotherKeyLeavesThatKeysFilesAsTheyAre(t *testin
 	require.Equal(t, "enrollment-of-another-key\n", string(enrollment))
 	_, err = os.Stat(filepath.Join(dir, PodEnrollmentErrorFile))
 	require.ErrorIs(t, err, os.ErrNotExist, "the keeper recorded its refusal beside another key, whose readers would take it for theirs")
+
+	// The refusal left the keeper's backoff as it was. An enrolment that then fails for another
+	// reason, here a token file that is gone, waits the first backoff; after a doubled one it
+	// would wait 4 seconds.
+	require.NoError(t, os.Remove(tokenFile))
+	fake.Set(keeperStart.Add(21 * time.Minute))
+	awaitRenewal(t, fake, keeperStart.Add(21*time.Minute).Add(keeper.model.BackoffInitial), "the keeper's wait after an enrolment that failed for want of its token")
+	require.Len(t, broker.enrolments(), 2, "an enrolment that failed for want of its token asked the broker nothing")
 }
 
 func TestAPodKeeperStopsWithItsContext(t *testing.T) {
