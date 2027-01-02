@@ -951,7 +951,8 @@ for (const [width, height] of [
         if (path.endsWith("=new")) {
           await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
         }
-        const folds = page.getByTestId("main-content").getByRole("button", {
+        const main = page.getByTestId("main-content");
+        const folds = main.getByRole("button", {
           name: /^(Steps and runs|Other task runs|References \(|Referenced by)/,
         });
         for (const turn of ["none", "90deg"]) {
@@ -967,7 +968,12 @@ for (const [width, height] of [
             expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
-          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
+          if (turn === "90deg") continue;
+          for (const fold of await folds.all()) {
+            await fold.tap();
+            await expect(fold).toHaveAttribute("aria-expanded", "true");
+            await expect(main.getByText(/^Loading /), "a list still moves the folds").toHaveCount(0);
+          }
         }
       }
       await page.goto(`/issues/${unplanned.key}/plan`);
