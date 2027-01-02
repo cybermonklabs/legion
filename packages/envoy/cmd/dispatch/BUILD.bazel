@@ -2335,6 +2335,17 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
+    [
+        "TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+        "TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest",
+        "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
+        "TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish",
+        "TestBothBuildsWriteOneDatabaseAtOnce",
+        "TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    ],
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
     ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
