@@ -25,6 +25,7 @@ go_library(
         "plans.go",
         "project_plans.go",
         "pull_request_acceptance.go",
+        "push_locks.go",
         "qualified_need_edges.go",
         "read.go",
         "reports.go",
