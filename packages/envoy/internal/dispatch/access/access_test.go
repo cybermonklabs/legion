@@ -280,6 +280,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"PartyClause":                  PartyClause("n.parties", "$1"),
 		"DirectProjectClause":          DirectProjectClause("messages", "m.id::text", "$1"),
 		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),
+		"ReceiptClause":                ReceiptClause("e.type", "d.target", "d.session_id", "d.state", "$1"),
 		"HiddenProjectsCTE":            HiddenProjectsCTE,
 		"ProtectedProjectsSQL":         ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 		"LimitedPeopleCTE":             LimitedPeopleCTE,

@@ -276,6 +276,10 @@ func (d *socketEventDelivery) readAgain(page []events.RelayedEvent, readFor *mod
 
 func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []events.RelayedEvent) error {
 	caller, _ := model.SocketReader(ctx)
+	agents, err := messagedAgents(ctx, s.Database(), page, viewer)
+	if err != nil {
+		return err
+	}
 	places := make(map[int64]int, len(page))
 	var asReader, asOwner []int64
 	for index, relayed := range page {
@@ -283,7 +287,7 @@ func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []ev
 		switch {
 		case access.SeesEveryRow(viewer), !held && givenPastTheRowRules(caller, viewer, event):
 			asOwner = append(asOwner, event.ID)
-		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event) == eventHidden):
+		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event, agents) == eventHidden):
 			continue
 		default:
 			asReader = append(asReader, event.ID)
@@ -296,7 +300,6 @@ func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []ev
 	`
 	var rows []model.Event
 	if len(asReader) > 0 {
-		var err error
 		if rows, err = s.ReadEventRowsFor(ctx, viewer, byID, asReader); err != nil {
 			return err
 		}
@@ -399,11 +402,13 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
 	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
-	if err := errors.Join(unread, unasked); err != nil {
+	agents, unaddressed := access.ReadAddressedAgents(d.ctx, d.server.Database(), sessions, viewer)
+	if err := errors.Join(unread, unasked, unaddressed); err != nil {
 		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, or give each run of a step the attempt 1, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
+	names.Agents = agents
 	names.SeesSession = func(session string) bool {
 		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
@@ -468,6 +473,10 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	seesAll := access.SeesEveryRow(d.viewer)
 	var hidden, asked []int64
 	var written []time.Time
+	agents, err := messagedAgents(d.ctx, d.server.Database(), page, d.viewer)
+	if err != nil {
+		return nil, err
+	}
 	for _, relayed := range page {
 		event := relayed.Event
 		sight := eventSeen
@@ -475,7 +484,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		case relayed.Encoded == nil, event.Type == model.ControllerFeedEventType:
 			sight = eventHidden
 		case !seesAll:
-			sight = seesEvent(caller, d.viewer, event)
+			sight = seesEvent(caller, d.viewer, event, agents)
 		}
 		switch {
 		case sight == eventHidden:
@@ -545,11 +554,21 @@ const (
 
 var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
 
-func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
+func messagedAgents(ctx context.Context, q core.Queryer, page []events.RelayedEvent, viewer model.Viewer) (access.AddressedAgents, error) {
+	var messaged []string
+	for _, relayed := range page {
+		if agent := core.MessagedAgent(relayed.Event); agent != "" {
+			messaged = append(messaged, agent)
+		}
+	}
+	return access.ReadAddressedAgents(ctx, q, messaged, viewer)
+}
+
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event, agents access.AddressedAgents) eventSight {
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
 	}
-	if !core.ReadsReceipt(viewer, event) {
+	if !core.ReadsReceipt(viewer, event, agents) {
 		return eventHidden
 	}
 	switch event.Type {
