@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -223,17 +224,18 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 }
 
 type turnProcess struct {
-	application string
-	handler     http.Handler
-	served      *api.ServerForTest
-	documents   *docs.Service
-	subscribe   func() (<-chan model.Event, func())
-	store       *store.Store
-	seen        *store.Store
-	observer    *turnObserver
-	metrics     *metrics.Registry
-	requests    *accesslog.Observer
-	holds       []*commitHold
+	application   string
+	handler       http.Handler
+	served        *api.ServerForTest
+	documents     *docs.Service
+	subscribe     func() (<-chan model.Event, func())
+	store         *store.Store
+	seen          *store.Store
+	observer      *turnObserver
+	metrics       *metrics.Registry
+	requests      *accesslog.Observer
+	holds         []*commitHold
+	documentClock *clocktest.Fake
 }
 
 func newTurnProcess(t *testing.T, database *store.Store, application string, connections int32) *turnProcess {

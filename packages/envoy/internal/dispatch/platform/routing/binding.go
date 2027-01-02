@@ -159,7 +159,9 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // now, before the server answers it from what it stored under the key. The first runs before the check of the
 // command bar's run that the write names, and not at all where it names none. The second runs before the key is
 // looked up. The third gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing.
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing,
+// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
+// AuthorizeStoredSuccess, and is refused where that is nil.
 //
 // KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
 // did not store. A write whose run is over, or is another person's, is answered from that decision.
@@ -325,8 +327,9 @@ type Layer struct {
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, one
+// whose input its reader at a version cannot read, and one whose Recovery cannot answer a repeat of its
+// operation.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of

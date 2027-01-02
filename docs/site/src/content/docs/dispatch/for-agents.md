@@ -839,7 +839,8 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
+`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, `dispatch delete-comment`, `dispatch resolve-comment`,
+`dispatch reopen-comment`, `dispatch accept-suggestion`, `dispatch reject-suggestion`, `dispatch follow` and `dispatch unfollow` send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.
@@ -927,9 +928,7 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
-`dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment`, are not repeated under a key.
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, and the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, are not repeated under a key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.

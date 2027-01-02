@@ -20,7 +20,7 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Description: "Close the issue with {request_id, expected_revision, reason?, comment?}. The request_id is a UUID and expected_revision " +

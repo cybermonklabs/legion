@@ -17,6 +17,10 @@ export function dispatch_check_in() {
       "To change a report, edit its comment. " +
       "On 400 INVALID_INPUT Dispatch writes nothing, and the command prints what is missing. " +
       "After a report, the command prints the advice that Dispatch gives. The report stays as you sent it.",
+    nearest: {
+      name: "dispatch_comment",
+      why: "a comment carries free text, and a check-in report carries the fields of the check-in's form, answers the one reminder its form was made for, and only the session the check-in names may send it",
+    },
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       form: z

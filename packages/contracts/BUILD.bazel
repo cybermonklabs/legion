@@ -421,6 +421,15 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/dispatch-events/project-rank-order-late.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "fixtures/dispatch-events/plan-recorded.json",
         "fixtures/dispatch-events/step-recorded.json",
