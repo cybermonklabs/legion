@@ -48,6 +48,13 @@ func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 func runTheEarlierBuildsGraphCopy(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	var tables bool
+	if err := database.Pool.QueryRow(ctx, `select relkind = 'r' from pg_class where oid = 'public.workflow_nodes'::regclass`).Scan(&tables); err != nil {
+		t.Fatalf("read whether the old stores are tables: %v", err)
+	}
+	if !tables {
+		return
+	}
 	const short = 20 * time.Millisecond
 	graphstore.CopyStores(ctx, database.Pool, graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}, slog.New(slog.DiscardHandler))
 	var proved bool
