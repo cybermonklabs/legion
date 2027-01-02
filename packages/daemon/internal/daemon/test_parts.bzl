@@ -69,6 +69,7 @@ _STATE_EVENT_WIRE = [
 _TASK_LAUNCH_ROLES = [
     "TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect",
     "TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart",
+    "TestCommittedTaskImportRestoresOnlyItsRecordedRole",
 ]
 
 _HELD_CHILD_START = [

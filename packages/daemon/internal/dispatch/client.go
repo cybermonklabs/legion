@@ -36,16 +36,17 @@ const unstampedUserAgent = "legion-daemon/(devel)"
 const dispatchServer = "Dispatch"
 
 type HTTPClient struct {
-	baseURL      string
-	userAgent    string
-	timeout      time.Duration
-	requestClock func(method, path string) clock.Clock
-	httpClient   *http.Client
-	readBack     *http.Client
-	session      string
-	contract     string
-	encode       func(any) ([]byte, error)
-	decode       func([]byte, any) error
+	baseURL              string
+	userAgent            string
+	timeout              time.Duration
+	requestClock         func(method, path string) clock.Clock
+	httpClient           *http.Client
+	readBack             *http.Client
+	session              string
+	contract             string
+	encode               func(any) ([]byte, error)
+	decode               func([]byte, any) error
+	restoreImportedRoles func(context.Context, *WorkflowSnapshot) error
 }
 
 type Option func(*HTTPClient)
@@ -68,6 +69,11 @@ func Release(release string) Option {
 // A nil selector or nil result uses the real clock.
 func WithRequestClock(selectClock func(method, path string) clock.Clock) Option {
 	return func(c *HTTPClient) { c.requestClock = selectClock }
+}
+
+// WithImportedWorkflowRoles restores missing role definitions from the local import receipt on workflow reads.
+func WithImportedWorkflowRoles(restore func(context.Context, *WorkflowSnapshot) error) Option {
+	return func(c *HTTPClient) { c.restoreImportedRoles = restore }
 }
 
 func New(baseURL string, contract int, transport http.RoundTripper, options ...Option) *HTTPClient {
