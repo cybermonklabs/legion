@@ -21,7 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
 			"(a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller), session a session id of at most %d bytes, claim the "+
 			"Legion claim token of an agent of the issue it holds the role by (named at most once, left out for a "+
-			"holder with none) and works_step whether that claim works the role's step, or [] for an issue where no "+
+			"holder with none), works_step whether that claim works the role's step and, for an architect alone, team_run the "+
+			"run of the issue's team, which a take that the architect makes itself stands on, or [] for an issue where no "+
 			"session holds a role. This is the whole set with each holder's claim; the one-session-per-role "+
 			"/api/v2/issues/{key}/role-holder-set and /api/v1/issues/{key}/role-holders answer the fold of it, the "+
 			"holder whose claim works the role's step, else the newest, with no claim. legion-daemon:<project> is "+
@@ -46,12 +47,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"appends one issue event, issue.role_holders_changed, in the fold's one-session-per-role shape; a write "+
 			"that keeps every fold pair appends nothing. The event is quiet and notifies nobody, and the write takes "+
 			"a closed issue. Answers 200 the stored set by session, %s, each {role, session, claim, works_step, "+
-			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, "+
+			"team_run where it has one, recorded_at} ordered by role then session; a body naming the stored set already, in any order, "+
 			"answers that set and writes nothing where the publisher proof also matches. Compared with a "+
 			"shared-token publication, a proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a session that is not a session id or is "+
-			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
-			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
+			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session, "+
+			"works_step with no claim and a team_run that is no UUID or is another role's are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  (&Server{Server: s}).putIssueRoleHolderSessionSet,

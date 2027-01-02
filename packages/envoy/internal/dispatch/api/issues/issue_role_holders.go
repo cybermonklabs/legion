@@ -161,6 +161,15 @@ func putIssueRoleHoldersFrom[A any](
 				"the session of %s sets works_step with no claim. works_step says whether a holder's claim works the role's step, so it names a claim.", holder.Role))
 			return
 		}
+		if holder.TeamRun != "" {
+			run, err := core.RunReportUUID("team_run", holder.TeamRun)
+			if err != nil || holder.Role != "architect" {
+				core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
+					"the session of %s sets team_run to %q. team_run is the UUID of the run of the issue's team, and only an architect names it.", holder.Role, holder.TeamRun))
+				return
+			}
+			entries[index].TeamRun = run
+		}
 		if strings.TrimSpace(holder.Session) == "" {
 			core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"the session of %s is empty.", holder.Role))
@@ -268,15 +277,17 @@ func putIssueRoleHoldersFrom[A any](
 		claims := make([]string, len(records))
 		works := make([]bool, len(records))
 		ats := make([]time.Time, len(records))
+		runs := make([]string, len(records))
 		for index, record := range records {
 			roles[index], sessions[index], claims[index] = record.Role, record.Session, record.Claim
-			works[index], ats[index] = record.WorksStep, record.RecordedAt
+			works[index], ats[index], runs[index] = record.WorksStep, record.RecordedAt, record.TeamRun
 		}
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
-			select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $7::boolean
-			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
-		`, issue, roles, sessions, claims, works, ats, writer.Actor.Proven); err != nil {
+			insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven, team_run)
+			select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $7::boolean, nullif(u.team_run, '')::uuid
+			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[], $8::text[])
+				as u(role, session, claim, works_step, recorded_at, team_run)
+		`, issue, roles, sessions, claims, works, ats, writer.Actor.Proven, runs); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -313,7 +324,7 @@ func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []le
 		if !ok {
 			at = now
 		}
-		records[index] = legionkit.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
+		records[index] = legionkit.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, TeamRun: holder.TeamRun, RecordedAt: at}
 	}
 	slices.SortFunc(records, func(a, b legionkit.IssueRoleHolderSetRecord) int {
 		return legionkit.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)

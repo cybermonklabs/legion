@@ -23,6 +23,7 @@ type IssueRoleHolderSetEntry struct {
 	Session   string `json:"session" required:"true"`
 	Claim     string `json:"claim,omitempty"`
 	WorksStep bool   `json:"works_step,omitempty"`
+	TeamRun   string `json:"team_run,omitempty"`
 }
 
 type IssueRoleHolderSetRecord struct {
@@ -30,6 +31,7 @@ type IssueRoleHolderSetRecord struct {
 	Session      string    `json:"session"`
 	Claim        string    `json:"claim"`
 	WorksStep    bool      `json:"works_step"`
+	TeamRun      string    `json:"team_run,omitempty"`
 	RecordedAt   time.Time `json:"recorded_at"`
 	DaemonProven bool      `json:"-" dispatch:"private"`
 }
@@ -58,7 +60,7 @@ func (in IssueRoleHolderSetInput) Sorted() IssueRoleHolderSetInput {
 func (set IssueRoleHolderSet) AsInput(actor *model.Actor) IssueRoleHolderSetInput {
 	holders := make([]IssueRoleHolderSetEntry, len(set.Holders))
 	for index, holder := range set.Holders {
-		holders[index] = IssueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep}
+		holders[index] = IssueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, TeamRun: holder.TeamRun}
 	}
 	return IssueRoleHolderSetInput{Holders: &holders, Actor: actor}
 }
@@ -106,7 +108,8 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 
 const issueRoleHolderSetStatement = `
 	select i.key, coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = i.key), 0),
-		h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
+		h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false),
+		coalesce(h.team_run::text, '')
 	from issues i
 	left join issue_role_session_holders h on h.issue_key = i.key
 	where i.key = $1
@@ -134,15 +137,16 @@ func ReadIssueRoleHolderSetRevised(ctx context.Context, q core.Queryer, issueKey
 		var role, session, claim *string
 		var worksStep *bool
 		var daemonProven bool
+		var teamRun string
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &revision, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
+		if err := rows.Scan(&read.Issue, &revision, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven, &teamRun); err != nil {
 			return IssueRoleHolderSet{}, 0, false, err
 		}
 		found = true
 		if role != nil {
 			read.Holders = append(read.Holders, IssueRoleHolderSetRecord{
 				Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt,
-				DaemonProven: daemonProven,
+				DaemonProven: daemonProven, TeamRun: teamRun,
 			})
 		}
 	}

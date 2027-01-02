@@ -15,6 +15,9 @@
     "session": {
       "type": "string"
     },
+    "team_run": {
+      "type": "string"
+    },
     "works_step": {
       "type": "boolean"
     }

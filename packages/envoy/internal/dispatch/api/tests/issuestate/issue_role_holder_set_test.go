@@ -112,6 +112,34 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 // the fold hides. Both testers have no claim and do not work the step; ses-b wins the session
 // tie-break, so publishing ses-b alone changes no visible fold member or claim metadata but must
 // still remove ses-a. A check that compares the fold alone leaves ses-a.
+func TestTheRoleHolderSetKeepsTheRunOfAnArchitectsTeam(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.RoleHolderIssue(t, handler)
+	const first, second = "0f4b1f9e-62f5-4f43-9d0c-5b9d2a2c7b11", "7b0e0f8e-7f3d-4a53-8a52-8f3a7a0c4d22"
+	publish := func(run string) legionkit.IssueRoleHolderSetForTest {
+		t.Helper()
+		testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
+			{Role: "architect", Session: "ses-arch", TeamRun: run}, {Role: "tester", Session: "ses-tester"},
+		})
+		return testserver.ReadRoleHolderSessionSet(t, handler, issue)
+	}
+	before := publish("")
+	for _, run := range []string{first, second, ""} {
+		set := publish(run)
+		if len(set.Holders) != 2 || set.Holders[0].TeamRun != run || set.Holders[1].TeamRun != "" || !set.Holders[0].RecordedAt.Equal(before.Holders[0].RecordedAt) {
+			t.Fatalf("publishing run %q of the team stored %+v, want it with the architect of %s alone", run, set.Holders, before.Holders[0].RecordedAt)
+		}
+	}
+	for _, refused := range []legionkit.IssueRoleHolderSetEntryForTest{
+		{Role: "architect", Session: "ses-arch", TeamRun: "no-uuid"}, {Role: "tester", Session: "ses-tester", TeamRun: first},
+	} {
+		response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+			map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{refused}, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))})
+		apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ROLE_HOLDER")
+	}
+}
+
 func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

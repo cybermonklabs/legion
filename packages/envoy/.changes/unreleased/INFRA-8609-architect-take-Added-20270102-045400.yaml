@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  An architect takes a task of another issue for its own team with its own login. `POST /api/v2/issues/{key}/tasks/{task}/take` now also takes the proven current architect of an issue, which sends `request_id` alone. Dispatch fills in the team, its run, the repository, the role and the saved readiness, and judges the take as it judges the daemon's. A repeat is answered with the grant that the team holds. The team's own issue is told of the take as well.
+
+  A holder in `PUT /api/v2/issues/{key}/role-holder-session-set` can name `team_run`, the run of the team that an architect leads. A take that the architect makes stands on it while the team holds no plan task of its own.
+time: 2027-01-02T04:54:00Z
+custom:
+  Issue: INFRA-8609
