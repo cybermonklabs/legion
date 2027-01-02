@@ -56,6 +56,21 @@ func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 	return workers, nil
 }
 
+// OpenRetroWorkers reads the claim of each retro task of the issue whose launch has not ended.
+func OpenRetroWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
+	rows, err := tx.Query(ctx, `select distinct l.claim_token from task_agent_launches l
+		join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+		where l.issue = $1 and starts_with(l.task_key, $2) and l.ended_at is null order by l.claim_token`, issue, claim.RetroTaskPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("read the open retros of %s: %w", issue, err)
+	}
+	retros, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
+	if err != nil {
+		return nil, fmt.Errorf("read the open retros of %s: %w", issue, err)
+	}
+	return retros, nil
+}
+
 // ServesTask answers whether worker's process runs an open launch of one of issue's own tasks.
 func (s *Postgres) ServesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error) {
 	return servesTask(ctx, tx, issue, worker, "")
