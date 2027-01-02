@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -62,6 +63,34 @@ func TestSlowStatementsCountTheWindowsStatementsOfASecondOrMore(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("the reading holds the verbs %v, want %v", sortedKeys(got), sortedKeys(want))
+	}
+}
+
+// TestSlowStatementsOfALogThatLeavesEntriesOutAreTheWholeLogs: the run saves the log without its
+// DETAIL and STATEMENT entries, each long statement cut, and a last line that counts what it left out.
+func TestSlowStatementsOfALogThatLeavesEntriesOutAreTheWholeLogs(t *testing.T) {
+	t.Parallel()
+	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	const (
+		stamp     = "2026-12-01 12:04:55.000 UTC [82] "
+		head      = stamp + "LOG:  duration: 1600.000 ms  execute s1: -- a long note\n\tupdate t set a = '"
+		detail    = "2026-12-01 12:01:05.000 UTC [73] DETAIL:  Parameters: $1 = '1', $2 = 'commit'\n"
+		statement = stamp + "STATEMENT:  select 1\n"
+	)
+	long := strings.Repeat("x", 3*pgLogVerbText)
+	whole := pgLogFixture + head + long + "'\n" + stamp + "LOG:  temporary file: path \"a\", size 8192\n" + statement
+	kept := strings.Replace(pgLogFixture, detail, "", 1) + head + long[:pgLogVerbText] + "\n" + stamp + "LOG:  temporary file: path \"a\", size 8192\n" +
+		`{"read_bytes": 1, "kept_bytes": 1, "messages": [{"message": "LOG: duration", "entries": 12}], "functions": []}` + "\n"
+	if strings.Contains(kept, "DETAIL") {
+		t.Fatal("the fixture's DETAIL entry is not the one that the kept log leaves out")
+	}
+	want, err := readPGSlowStatements(strings.NewReader(whole), ws, ws.Add(5*time.Minute))
+	if err != nil {
+		t.Fatalf("the whole log was not read: %v", err)
+	}
+	got, err := readPGSlowStatements(strings.NewReader(kept), ws, ws.Add(5*time.Minute))
+	if err != nil || !reflect.DeepEqual(got, want) || want.Verbs["update"].Count != 2 {
+		t.Errorf("the log without what it leaves out gives %+v (%v), want the whole log's %+v with two updates", got, err, want)
 	}
 }
 

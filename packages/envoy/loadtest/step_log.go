@@ -19,6 +19,15 @@ type stepLog struct {
 
 func (l stepLog) Close() error { return l.file.Close() }
 
+func readStepLog(path string) ([]byte, error) {
+	r, err := openStepLog(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	return io.ReadAll(r)
+}
+
 func openStepLog(path string) (io.ReadCloser, error) {
 	f, err := os.Open(path)
 	if err != nil {

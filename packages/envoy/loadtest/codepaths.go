@@ -969,7 +969,7 @@ func runCodepaths(args []string) error {
 		}
 	}
 	if txtIn.path != "" {
-		b, err := os.ReadFile(txtIn.path)
+		b, err := readStepLog(txtIn.path)
 		if err != nil {
 			return err
 		}

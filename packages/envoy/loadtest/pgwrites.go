@@ -1,13 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -123,6 +127,93 @@ func pgWritesBetween(start, end *pgWritesReading) *pgWritesWindow {
 		InstanceWALBytes: end.walBytes - start.walBytes, StatementsWALBytes: end.statementsWALBytes - start.statementsWALBytes,
 		CheckpointsTimed: end.checkpointsTimed - start.checkpointsTimed, CheckpointsRequested: end.checkpointsRequested - start.checkpointsRequested,
 		Tables: tablesBetween(start.tables, end.tables)}
+}
+
+type pgFunctionCalls struct {
+	Function    string  `json:"function"`
+	Calls       int64   `json:"calls"`
+	TotalTimeMs float64 `json:"total_time_ms"`
+	SelfTimeMs  float64 `json:"self_time_ms"`
+}
+
+// pgFunctionsReading is pg_stat_user_functions at one time, the calls of one name's overloads summed.
+type pgFunctionsReading struct {
+	At        time.Time         `json:"at"`
+	Tracked   string            `json:"track_functions"`
+	Functions []pgFunctionCalls `json:"functions"`
+}
+
+type pgFunctionsWindow struct {
+	Start *pgFunctionsReading `json:"start"`
+	End   *pgFunctionsReading `json:"end"`
+}
+
+func (d *pgxStatsDB) functions(ctx context.Context) (pgFunctionsReading, error) {
+	r := pgFunctionsReading{Functions: []pgFunctionCalls{}}
+	if err := d.conn.QueryRow(ctx, `select now(), current_setting('track_functions')`).Scan(&r.At, &r.Tracked); err != nil {
+		return r, err
+	}
+	rows, err := d.conn.Query(ctx, `select schemaname || '.' || funcname, sum(calls)::bigint, sum(total_time)::float8, sum(self_time)::float8
+from pg_catalog.pg_stat_user_functions group by 1 order by 1`)
+	if err != nil {
+		return r, err
+	}
+	var f pgFunctionCalls
+	_, err = pgx.ForEachRow(rows, []any{&f.Function, &f.Calls, &f.TotalTimeMs, &f.SelfTimeMs}, func() error { r.Functions = append(r.Functions, f); return nil })
+	return r, err
+}
+
+func readPGFunctions(ctx context.Context, db pgStatsDB, lg *log.Logger) *pgFunctionsReading {
+	r, err := db.functions(ctx)
+	if err != nil {
+		lg.Printf("pg-statements functions: %v", err)
+		return nil
+	}
+	return &r
+}
+
+// readStepFunctions gives nil for a statements file that does not read: partPGStatements names that.
+func readStepFunctions(step string) *pgFunctionsWindow {
+	f, _, err := readStepFile[struct {
+		Functions *pgFunctionsWindow `json:"functions"`
+	}](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
+	if err != nil {
+		return nil
+	}
+	return f.Functions
+}
+
+// calledBetween is each function called in the window, the one with the most time of its own first.
+func (w *pgFunctionsWindow) calledBetween() []pgFunctionCalls {
+	before := map[string]pgFunctionCalls{}
+	for _, f := range w.Start.Functions {
+		before[f.Function] = f
+	}
+	var out []pgFunctionCalls
+	for _, f := range w.End.Functions {
+		s := before[f.Function]
+		if f.Calls -= s.Calls; f.Calls > 0 {
+			f.TotalTimeMs -= s.TotalTimeMs
+			f.SelfTimeMs -= s.SelfTimeMs
+			out = append(out, f)
+		}
+	}
+	slices.SortFunc(out, func(a, b pgFunctionCalls) int {
+		return cmp.Or(cmp.Compare(b.SelfTimeMs, a.SelfTimeMs), strings.Compare(a.Function, b.Function))
+	})
+	return out
+}
+
+func renderFunctionsMarkdown(b *strings.Builder, w *pgFunctionsWindow) {
+	if w == nil || w.Start == nil || w.End == nil || w.Start.Tracked == "none" {
+		return
+	}
+	fmt.Fprintf(b, "\n## Database functions\n\nReported, deciding nothing. A difference from production: the copy's Postgres sets `track_functions=%s`, so it counts and times each call of these functions, and production sets none. The calls are from %s to %s.\n\n",
+		w.Start.Tracked, w.Start.At.UTC().Format(time.RFC3339), w.End.At.UTC().Format(time.RFC3339))
+	fmt.Fprint(b, "| function | calls | total time, ms | own time, ms |\n| --- | --- | --- | --- |\n")
+	for _, f := range w.calledBetween() {
+		fmt.Fprintf(b, "| %s | %d | %.1f | %.1f |\n", strings.ReplaceAll(f.Function, "|", "\\|"), f.Calls, f.TotalTimeMs, f.SelfTimeMs)
+	}
 }
 
 func writeSearchRecords(ctx context.Context, db pgStatsDB, step string, from, to time.Time) (int, error) {

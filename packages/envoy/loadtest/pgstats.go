@@ -91,6 +91,7 @@ type pgStatementsOut struct {
 	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
 	RecountStatements    *recountStatements     `json:"recount_statements"`
 	Writes               *pgWritesWindow        `json:"writes"`
+	Functions            pgFunctionsWindow      `json:"functions"`
 
 	IOTimed                bool              `json:"io_timed"`
 	ParallelWorkersCounted bool              `json:"parallel_workers_counted"`
@@ -216,6 +217,7 @@ type pgStatsDB interface {
 	sharedBuffers(ctx context.Context) (int64, error)
 	activity(ctx context.Context) (pgActivitySample, error)
 	walFsyncs(ctx context.Context) (walFsyncCounters, error)
+	functions(ctx context.Context) (pgFunctionsReading, error)
 	tableExists(ctx context.Context, name string) (bool, error)
 	queueCount(ctx context.Context) (int64, error)
 	writes(ctx context.Context) (pgWritesReading, error)
@@ -733,6 +735,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	startWrites := readPGWrites(edge, db, opt.lg)
+	out.Functions.Start = readPGFunctions(edge, db, opt.lg)
 	startIO, err := db.statIO(edge, bytesSource)
 	if err != nil {
 		return out, err
@@ -812,6 +815,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	out.Writes = pgWritesBetween(startWrites, readPGWrites(end, db, opt.lg))
+	out.Functions.End = readPGFunctions(end, db, opt.lg)
 	endIO, err := db.statIO(end, bytesSource)
 	if err != nil {
 		return out, err
@@ -915,7 +919,7 @@ pg-statements.json fields:
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
   lock_interval_s, lock_wait_source, lock_waits, wal_fsync, io, database_bytes, shared_buffers_bytes,
   extensions, activity, queue_count, queue_count_statements,
-  recount_statements, writes, io_timed (track_io_timing), parallel_workers_counted
+  recount_statements, writes, functions, io_timed (track_io_timing), parallel_workers_counted
   (PostgreSQL 18), lock_ms_by_queryid (the samples in which a statement waited for a
   lock, each counted as one interval), statements_start and statements_end (every
   statement at each edge of the window), with -hot-set-relations,
@@ -967,7 +971,11 @@ pg-statements.json fields:
   statements_wal_bytes, the WAL of this database's own statements (pg_stat_statements), and
   the instance's checkpoints_timed and checkpoints_requested (pg_stat_checkpointer), the
   second the ones that its log's size or a command asked for sooner; null
-  where a read failed, which the log names. `+searchRecordsFile+`, beside this file, is one row
+  where a read failed, which the log names.
+  functions is start and end, each pg_stat_user_functions at that edge of the window: at,
+  track_functions (the setting; none counts nothing) and functions (function, calls,
+  total_time_ms and self_time_ms since the counters' last reset), null where the read failed.
+  `+searchRecordsFile+`, beside this file, is one row
   for each row of search_records in the window: `+strings.Join(searchRecordsColumns, ", ")+`,
   each step as its name, its microseconds and its outcome, with no words, filters or caller, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that

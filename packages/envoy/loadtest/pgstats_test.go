@@ -39,6 +39,7 @@ type fakePGStats struct {
 	queueLength                    int64
 	queueErr                       error
 	writeReadings                  []pgWritesReading
+	functionReadings               []pgFunctionsReading
 	records                        [][]string
 	recordsFrom, recordsTo         time.Time
 	holdFirstLockRead              func()
@@ -249,6 +250,17 @@ func (f *fakePGStats) writes(context.Context) (pgWritesReading, error) {
 	}
 	r := f.writeReadings[0]
 	f.writeReadings = f.writeReadings[1:]
+	return r, nil
+}
+
+func (f *fakePGStats) functions(context.Context) (pgFunctionsReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.functionReadings) == 0 {
+		return pgFunctionsReading{}, errors.New("no reading")
+	}
+	r := f.functionReadings[0]
+	f.functionReadings = f.functionReadings[1:]
 	return r, nil
 }
 

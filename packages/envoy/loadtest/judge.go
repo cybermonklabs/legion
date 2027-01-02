@@ -111,6 +111,7 @@ type judgeInput struct {
 	StandIns                *stepStandIns
 	MixDay                  *reportWindow
 	DisturbedPods           *reportDisturbedPods
+	Functions               *pgFunctionsWindow
 	Sizing                  *sizingReadings
 	FixturePreparation      *fixturePreparation
 	CopyFill                *copyFillTimes
@@ -297,6 +298,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	if in.Restarts != nil {
 		measures = append(measures, in.Restarts.measure())
 	}
+	measures = append(measures, in.disturbedMeasures()...)
 	if in.HubStore != nil {
 		measures = append(measures, hubStoreMeasures(*in.HubStore)...)
 	}
@@ -2639,6 +2641,7 @@ func renderReportMarkdown(r report) string {
 	renderCopyFillMarkdown(&b, r.CopyFill)
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
+	renderFunctionsMarkdown(&b, r.Functions)
 	renderDBReadingsMarkdown(&b, r.DBReadings)
 	renderSharedBurstMarkdown(&b, r.SharedBurst)
 	renderUnservedSeriesMarkdown(&b, r.UnservedSeries)
@@ -2717,6 +2720,7 @@ type judgeInputJSON struct {
 	StandIns                *stepStandIns            `json:"stand_ins,omitempty"`
 	MixDay                  *reportWindow            `json:"mix_day,omitempty"`
 	DisturbedPods           *reportDisturbedPods     `json:"disturbed_pods,omitempty"`
+	Functions               *pgFunctionsWindow       `json:"database_functions,omitempty"`
 	Sizing                  *sizingReadings          `json:"sizing,omitempty"`
 	FixturePreparation      *fixturePreparation      `json:"fixture_preparation,omitempty"`
 	CopyFill                *copyFillTimes           `json:"copy_fill,omitempty"`
@@ -2818,6 +2822,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		StandIns:                j.StandIns,
 		MixDay:                  j.MixDay,
 		DisturbedPods:           j.DisturbedPods,
+		Functions:               j.Functions,
 		Sizing:                  j.Sizing,
 		HubStore:                j.HubStore,
 		AttributionPasses:       j.AttributionPasses,

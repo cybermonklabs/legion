@@ -32,6 +32,7 @@ type report struct {
 	Minutes            []minuteFailures     `json:"minutes,omitempty"`
 	StandIns           *stepStandIns        `json:"stand_ins,omitempty"`
 	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
+	Functions          *pgFunctionsWindow   `json:"database_functions,omitempty"`
 	Sizing             *reportSizing        `json:"sizing,omitempty"`
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 	CopyFill           *copyFillTimes       `json:"copy_fill,omitempty"`

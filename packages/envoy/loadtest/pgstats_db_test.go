@@ -219,6 +219,20 @@ func TestPGStatsReadsTheLogAndItsCheckpoints(t *testing.T) {
 	}
 }
 
+// TestPGStatsReadsTheFunctionsOfARealServer: pg_stat_user_functions and track_functions are read as the
+// server of the tests holds them, where no function of a new database was called.
+func TestPGStatsReadsTheFunctionsOfARealServer(t *testing.T) {
+	db, err := openPGStats(t.Context(), testdb.DatabaseOn(t, shapeTestAdmin(t), "", "pgfunctions_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.close()
+	r, err := db.functions(t.Context())
+	if err != nil || r.Tracked == "" || r.At.IsZero() || r.Functions == nil || len(r.Functions) != 0 {
+		t.Errorf("a new database's functions read as %+v (%v), want the setting, the time and no function", r, err)
+	}
+}
+
 func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

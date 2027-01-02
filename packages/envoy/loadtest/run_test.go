@@ -1470,9 +1470,12 @@ func TestProfilesAreOfEachDispatchPodByName(t *testing.T) {
 			}
 		}
 		for file, want := range map[string]string{"goroutines-" + p.name + ".txt": "goroutines of " + p.name, "heap-" + p.name + ".txt": "heap of " + p.name} {
-			if b, err := os.ReadFile(filepath.Join(out, file)); err != nil || string(b) != want {
+			if b, err := readStepLog(filepath.Join(out, file)); err != nil || string(b) != want {
 				t.Errorf("%s holds %q (%v), want %q", file, b, err, want)
 			}
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "heap-"+p.name+".txt")); err != nil || !bytes.HasPrefix(b, gzipMagic) {
+			t.Errorf("heap-%s.txt, hundreds of MB of text on a full copy, is not compressed (%v)", p.name, err)
 		}
 	}
 	for _, file := range []string{"cpu.pprof", "heap.pprof"} {
@@ -1521,7 +1524,7 @@ func TestAMergedProfileIsNeverShortOfAPod(t *testing.T) {
 	}
 	var lines bytes.Buffer
 	path := filepath.Join(t.TempDir(), "heap.pprof")
-	fetchProfiles(found, ep.pprof, "/debug/pprof/heap", path, time.Second, log.New(&lines, "", 0))
+	fetchProfiles(found, ep.pprof, "/debug/pprof/heap", path, false, time.Second, log.New(&lines, "", 0))
 	if _, err := os.Stat(path); err == nil {
 		t.Error("heap.pprof is written without worker-a's heap")
 	}

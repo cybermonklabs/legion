@@ -2765,7 +2765,8 @@ case $verb in
         ;;
       # The Postgres pod's private log, FAKE_DIR/private-log/postgres.log, which gains two statements after
       # each read of its end, so the bytes between two such reads are those two. FAKE_PG_LOG_SHORT: a
-      # read of a stage's bytes brings its first line alone, in a whole gzip stream.
+      # read of a stage's bytes brings its first line alone, in a whole gzip stream. FAKE_PG_LOG_FULL: the
+      # log's volume has no byte free.
       *" pg-log-end /private-log/postgres.log")
         live=$FAKE_DIR/private-log/postgres.log
         mkdir -p "${live%/*}"
@@ -2774,9 +2775,10 @@ case $verb in
         printf '%s\n' '2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit' \
           '2026-12-20 10:00:01.000 UTC [71] LOG:  duration: 2500.000 ms  statement: select 1' >>"$live"
         ;;
-      *" pg-log-sum /private-log/postgres.log "* | *" pg-log-read /private-log/postgres.log "*)
+      *" pg-log-read /private-log/postgres.log "*)
+        [ -z "${FAKE_PG_LOG_FULL:-}" ] || cmd[2]='df() { echo Avail; echo 0; }; '${cmd[2]}
         sh -c "${cmd[2]}" "${cmd[3]}" "$FAKE_DIR/private-log/postgres.log" "${cmd[@]:5}" |
-          if [ "${cmd[3]}" = pg-log-read ] && [ -n "${FAKE_PG_LOG_SHORT:-}" ]; then gzip -dc | sed 1q | gzip; else cat; fi
+          if [ -n "${FAKE_PG_LOG_SHORT:-}" ]; then gzip -dc | sed 1q | gzip; else cat; fi
         ;;
       "rm -f -- /work/steps/"*"/postgres.log" | "rm -f -- /work/stage-logs/postgres-"*".log") rm -f -- "$FAKE_DIR/runner${cmd[3]}" ;;
       # The copy's records, packed in the runner and kept beside the database (FAKE_DIR/pgdisk, the
@@ -4969,7 +4971,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN \
   FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX \
-  FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_SETTINGS_OMIT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT \
+  FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_SETTINGS_OMIT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_LOG_FULL \
   FAKE_PG_SESSIONS FAKE_EXEC_RAW FAKE_PRODUCTION_LISTENER FAKE_PRODUCTION_DISPATCH_LISTENER FAKE_PRODUCTION_REFUSED FAKE_SENDER_ENDED_EARLY \
   FAKE_PSQL_LOST FAKE_PSQL_QUIET FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST FAKE_DRIVE_COPY_FAIL FAKE_DISPATCH_PATCH_FAIL FAKE_DISPATCH_PATCH_LOSE_LOCK \
   FAKE_RECOUNT_FAIL FAKE_AWARENESS_READ_FAIL FAKE_DEPLOYMENT_RUN FAKE_DISPATCH_RESOURCE_CONFLICT FAKE_DISPATCH_PATCH_GATE FAKE_DISPATCH_GET_LOSE_LOCK FAKE_ROLLOUT_LOSE_LOCK FAKE_DRIVE_STARTED
@@ -9560,6 +9562,8 @@ migrate_stop_problems() {
 # A stage's bytes of the fake Postgres pod's private log.
 readonly pg_stage_lines='2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit
 2026-12-20 10:00:01.000 UTC [71] LOG:  duration: 2500.000 ms  statement: select 1'
+# pg_log_lines FILE: the log lines that a saved Postgres log keeps, without its last line, which counts what it leaves out.
+pg_log_lines() { gzip -dc -- "$1" | sed '$d'; }
 readonly at_limit_result=', exit 1, step decisions-phase-1 (SQLSTATE 57014), object-read-limit'
 # fallback_problems NAME LINE IMAGE: how the copy, past the line LINE of kubectl.log, did not run the
 # migrate step of the Deployment NAME in its server's image, on that Job's failure in IMAGE, then in
@@ -10644,9 +10648,10 @@ since=$(jq -r .from "$fake/runner/work/steps/podcpu/postgres-window.json")
 since_s=$(date -u -d "$since" +%s 2>/dev/null) || since_s=0
 { [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && ((since_s >= started - 1)); } ||
   fail "the window's span on the pod starts at '$since', not a UTC time the replay took before its run"
-{ [ "$(gzip -dc -- "$run_dir/steps/podcpu/postgres.log")" = "$pg_stage_lines" ] &&
+{ [ "$(pg_log_lines "$run_dir/steps/podcpu/postgres.log")" = "$pg_stage_lines" ] &&
   cmp -s "$run_dir/steps/podcpu/postgres.log" "$fake/runner/work/steps/podcpu/postgres.log" &&
-  jq -e '.stage == "window" and .log == "postgres.log"' "$fake/runner/work/steps/podcpu/postgres-window.json" >/dev/null; } ||
+  jq -e --argjson n "$((${#pg_stage_lines} + 1))" '.stage == "window" and .log == "postgres.log" and .messages == [{message: "LOG: duration", entries: 2}] and .functions == []
+    and .left_out.read_bytes == $n and .left_out.kept_bytes == $n' "$fake/runner/work/steps/podcpu/postgres-window.json" >/dev/null; } ||
   fail "replay-mix on the pod did not keep the window's own lines of Postgres's log in the step and put the same file, with its window span, into the runner's step directory: $(cat "$fake/runner/work/steps/podcpu/postgres-window.json" 2>&1)"
 base=$(wc -l <"$fake/kubectl.log")
 FAKE_RUNNER_WORK_BYTES=$((8 << 30)) run_cluster replay-mix --namespace "$ns" podfull --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -11254,7 +11259,7 @@ jq -e --arg i "$LEGION_ISSUE" '[.spec.template.spec.containers[0].env[] | select
   fail "run-job's container does not carry LEGION_ISSUE from the printing shell: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '.spec.activeDeadlineSeconds as $d | [.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_JOB_DEADLINE_SECONDS")][0].value == ($d | tostring)' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry the Job's activeDeadlineSeconds as LOADTEST_JOB_DEADLINE_SECONDS: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
-jq -e '.spec.template.spec.containers[0].resources == {requests: {cpu: "500m", memory: "512Mi", "ephemeral-storage": "5Gi"}, limits: {cpu: "1", memory: "1Gi", "ephemeral-storage": "5Gi"}}' <<<"$job" >/dev/null ||
+jq -e '.spec.template.spec.containers[0].resources == {requests: {cpu: "500m", memory: "512Mi", "ephemeral-storage": "10Gi"}, limits: {cpu: "1", memory: "1Gi", "ephemeral-storage": "10Gi"}}' <<<"$job" >/dev/null ||
   fail "run-job's container does not ask for its CPU, its memory and 5Gi of ephemeral storage, which hold the Dispatch pods' logs: $(jq -c '.spec.template.spec.containers[0].resources' <<<"$job")"
 [ "$(jq '[.. | objects | select(has("serviceAccountName"))] | length' <<<"$doc")" = 1 ] ||
   fail "run-job's manifest names a ServiceAccount more than once"
@@ -13586,7 +13591,7 @@ replay_rc=$(last_rc replay-mix-ts) judge_at=$(grep -n -m1 'loadgen judge-input' 
   ((log_at[0] < seed_at && seedfin_rc < log_at[1] && log_at[1] < mult_at)) &&
   ((log_at[2] < rankmake_at && rankcopy_rc < log_at[3] && log_at[3] < run_at)) &&
   ((log_at[4] < run_at && replay_rc < log_at[5] && log_at[5] < judge_at)) &&
-  [ "$(gzip -dc -- "$run_dir/stage-logs/postgres-seed.log")" = "$pg_stage_lines" ] && [ "$(gzip -dc -- "$run_dir/stage-logs/postgres-copy.log")" = "$pg_stage_lines" ] &&
+  [ "$(pg_log_lines "$run_dir/stage-logs/postgres-seed.log")" = "$pg_stage_lines" ] && [ "$(pg_log_lines "$run_dir/stage-logs/postgres-copy.log")" = "$pg_stage_lines" ] &&
   cmp -s "$run_dir/stage-logs/postgres-seed.log" "$fake/runner/work/stage-logs/postgres-seed.log" &&
   cmp -s "$run_dir/stage-logs/postgres-copy.log" "$fake/runner/work/stage-logs/postgres-copy.log" &&
   cmp -s "$run_dir/steps/ts/postgres.log" "$fake/runner/work/steps/ts/postgres.log" &&
@@ -13616,10 +13621,31 @@ done
   NS=$ns RUN=lt-20261220t100000-abcd STATE=$tmp/restart-state.json
   printf '{"database": "incluster"}\n' >"$STATE"
   write_pods
-  local file=$tmp/restart/postgres-copy.log live=$fake/private-log/postgres.log pods=$fake/pods.role.postgres.json change
+  local file=$tmp/restart/postgres-copy.log live=$fake/private-log/postgres.log pods=$fake/pods.role.postgres.json change at='2026-12-20 10:00:02.000 UTC [72]' long
   pg_log_start "$file"
   pg_log_read "$file" || fail "a stage of one Postgres pod is unmeasured: $PG_LOG_WHY"
-  [ "$(gzip -dc -- "$file")" = "$pg_stage_lines" ] || fail "a stage's log is not the bytes it gained: $(gzip -dc -- "$file")"
+  [ "$(pg_log_lines "$file")" = "$pg_stage_lines" ] || fail "a stage's log is not the lines it gained: $(pg_log_lines "$file")"
+  long=$(printf 'x%.0s' {1..5000})
+  local temporary="$at LOG:  temporary file: path \"base/pgsql_tmp/pgsql_tmp72.0\", size 8192" slow="$at LOG:  duration: 1700.000 ms  execute s1: insert into t"
+  local timeout="$at ERROR:  canceling statement due to lock timeout"$'\n'"$at CONTEXT:  while locking tuple (0,1) in relation \"items\""$'\n\t'"SQL statement \"update items set a = '$long'\""$'\n\t'"PL/pgSQL function item_touch(uuid,text) line 12 at SQL statement"
+  local deadlock="$at ERROR:  deadlock detected" hint="$at HINT:  See server log for query details." within="$at CONTEXT:  PL/pgSQL function item_touch(uuid,text) line 3 at RAISE"
+  pg_log_start "$file"
+  printf '%s\n' "$temporary" "$at STATEMENT:  select"$'\n\t'"$long" "$slow"$'\n\t'"$long"$'\n\t'"$long" "$at DETAIL:  Parameters: \$1 = 'kept out'" \
+    "$timeout" "$at STATEMENT:  select item_touch()" "$deadlock" "$at DETAIL:  Process 72 waits for ShareLock"$'\n\t'"Process 72: kept out" "$hint" "$within" \
+    "$at ERROR:  invalid input syntax for type uuid: \"kept in the log alone\"" >>"$live"
+  pg_log_read "$file" || fail "a stage with errors, long statements and temporary files is unmeasured: $PG_LOG_WHY"
+  [ "$(pg_log_lines "$file")" = "$pg_stage_lines"$'\n'"$temporary"$'\n'"$slow"$'\n\t'"${long:0:4352-${#slow}-2}"$'\n'"$timeout"$'\n'"$deadlock"$'\n'"$hint"$'\n'"$within"$'\n'"$at ERROR:  invalid input syntax for type uuid: \"kept in the log alone\"" ] ||
+    fail "a stage's log does not keep each error whole with its CONTEXT and the first 4352 bytes of every other entry, without the STATEMENT and DETAIL entries: $(pg_log_lines "$file" | cut -c1-200)"
+  jq -e '.messages == [{message: "LOG: duration", entries: 3}, {message: "ERROR: canceling statement due to lock timeout", entries: 1}, {message: "ERROR: deadlock detected", entries: 1},
+      {message: "ERROR: other", entries: 1}, {message: "LOG: temporary file", entries: 1}]
+    and .functions == [{message: "ERROR: canceling statement due to lock timeout", function: "item_touch", lines: 1}, {message: "ERROR: deadlock detected", function: "item_touch", lines: 1}]
+    and .statement_entries == 2 and .detail_entries == 2 and .cut_entries == 1 and .read_bytes == .kept_bytes + .statement_bytes + .detail_bytes + .cut_bytes' <<<"$PG_LOG_LEFT_OUT" >/dev/null ||
+    fail "a stage's log does not count its messages, the functions of their CONTEXT and what it leaves out: $PG_LOG_LEFT_OUT"
+  [[ ${PG_LOG_LEFT_OUT//kept_bytes/} != *kept* ]] || fail "the counts of a stage's log carry the log's own text: $PG_LOG_LEFT_OUT"
+  pg_log_start "$file"
+  ! FAKE_PG_LOG_FULL=1 pg_log_read "$file" || fail "a stage was measured though its log's volume was full"
+  { [ "$PG_LOG_WHY" = "the volume of postgres-0's log is full (up --pg-log-volume sizes it), so the log may lack lines of the stage" ] && [ ! -e "$file" ]; } ||
+    fail "a stage whose log's volume was full is unmeasured for '$PG_LOG_WHY', or kept its log"
   for change in 'restarted during the stage (restartCount 0 to 1)|(.items[] | select(.metadata.name == "postgres-0") | .status.containerStatuses[] | select(.name == "postgres") | .restartCount) = 1' \
     'was replaced during the stage|(.items[] | select(.metadata.name == "postgres-0") | .metadata.uid) = "another"'; do
     write_pods

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -34,7 +35,8 @@ func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
 	return c.Sleep(ctx, d) == nil
 }
 
-func fetchTo(url, path string, timeout time.Duration, lg *log.Logger) {
+// fetchTo writes what url answers to path, as gzip with compressed.
+func fetchTo(url, path string, compressed bool, timeout time.Duration, lg *log.Logger) {
 	resp, err := (&http.Client{Timeout: timeout}).Get(url)
 	if err != nil {
 		lg.Printf("fetch %s: %v", redactURL(url), err)
@@ -52,7 +54,17 @@ func fetchTo(url, path string, timeout time.Duration, lg *log.Logger) {
 		return
 	}
 	defer f.Close()
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	var out io.Writer = f
+	if compressed {
+		packed := gzip.NewWriter(f)
+		defer func() {
+			if err := packed.Close(); err != nil {
+				lg.Printf("write %s: %v", path, err)
+			}
+		}()
+		out = packed
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
 		lg.Printf("fetch %s: %v", redactURL(url), err)
 	}
 }

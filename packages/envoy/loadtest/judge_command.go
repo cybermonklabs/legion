@@ -305,7 +305,7 @@ func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 	production := reportProduction{AtSnapshot: productionAtSnapshot(in.Copy), Peak: productionPeakLine(in.ProductionPeak, in.Load)}
 	return report{Schema: reportSchema, Run: run, Notes: notes, Production: &production, Measures: measures, AnswerSizes: reportAnswerSizesOf(in.AnswerSizes),
 		Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile), Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
-		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation,
+		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Functions: in.Functions, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation,
 		CopyFill: in.CopyFill, DBReadings: in.DBReadings, UnservedSeries: unservedSeriesOf(in.Window), SharedBurst: sharedBurstForInput(in), LoadPlan: in.loadPlan(), Closes: in.closesReport(),
 		RouteCalls: in.comparedRoutes(), Refusals: in.refusals(), Readings: reportReadingsOf(in), SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks)}
 }

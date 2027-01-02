@@ -624,7 +624,7 @@ func renderDisturbedPodsMarkdown(b *strings.Builder, d *reportDisturbedPods) {
 		return
 	}
 	fmt.Fprintf(b, "Each pod of the run that ended Failed or was preempted or evicted, as %s show, in time order. "+
-		"Nothing here is gated: each line says where in the step its pod was lost.%s\n\n", read, unread)
+		"One that was lost in the window fails "+measurePodsDisturbed+"; the others are reported, each with where in the step it was lost.%s\n\n", read, unread)
 	pods := slices.Clone(d.Pods)
 	slices.SortStableFunc(pods, func(a, b placedDisturbance) int {
 		switch {

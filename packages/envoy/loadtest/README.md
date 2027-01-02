@@ -1125,6 +1125,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `hub.merges.unacked` | At most 0 refused, failed or unacknowledged envelopes, including merges the fake refused; a pending envelope gets one minute after the last merge. Reported; unmeasured if the driver made no envelope. |
 | `hub.views`, `.github_requests_per_changed_head` | Opened delivery views and those a snapshot answered; fake window requests per successful merge notification. Reported; ratio unmeasured without same-process snapshots or a notified merge. |
 | `pods.restarts` | At most 0 container restarts over the window, gated. A restart seen fails; else a missing or unread listing is unmeasured, as is a pod gone before the end listing unless *pods-window-deleted.json* holds its DELETED event, same UID, in the window. |
+| `pods.disturbed` | At most 0 pods of the run that the cluster evicted, preempted or ended in the window, or whose name another pod has at its end, as an evicted `postgres-0` has, gated; the reason names each with its time and why. Unmeasured and not gated where the step holds no *disturbed-pods.json* or the events were not read. |
 | `nats.store.<pod>.peak` | Each hub pod's peak claim use in GiB, at most the store watch's 80% stop line, reported if the run declares `hub_store`. |
 | `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: staged window passes against 110 events; largest lane against 100. Send p50 is the median of `envoy_dispatch_outbox_publish_round_trip_seconds`; a build without that series leaves it unmeasured. Max commit-to-ack needs stamped batch evidence for every pass event, with each batch maximum in that pass; else unmeasured. Reported. |
 | `bus.stream` | The stream's `allow_batched` (`--bus-allow-batched` or as made), `allow_atomic`, `dispatch.stream-generation`; each pod's lane window (`--outbox-lane-window`). Reported. |
@@ -1159,7 +1160,8 @@ Routes quiet in the selected hour keep their lines, unmeasured and not gated, wi
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
 `loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
-*REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step, and its Database readings each `--db-reading` statement's result at its window edges (*db-readings.json*, `db_readings`); both gate nothing (`cluster.sh --help`).
+*REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step, and its Database readings each `--db-reading` statement's result at its window edges (*db-readings.json*, `db_readings`), which gates nothing (`cluster.sh --help`).
+Its Database functions section gives the calls and time of each database function in the window, which `track_functions=pl` counts on the copy's Postgres and production does not.
 
 ### Missing request lines
 

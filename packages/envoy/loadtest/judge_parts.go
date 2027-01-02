@@ -444,6 +444,7 @@ type podRestarts struct {
 	Restarts         int                `json:"restarts"`
 	Containers       []containerRestart `json:"containers,omitempty"`
 	Gone             []string           `json:"gone,omitempty"`
+	Replaced         []replacedPod      `json:"replaced,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
 	DeletionEvidence string             `json:"deletion_evidence,omitempty"`
 }

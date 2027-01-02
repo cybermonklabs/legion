@@ -293,7 +293,7 @@ Files under -out:
   event_receipts, event_relay_frames, session_received and session_last_recv_ns.
   envelope-*.json holds sample receipts. -live-resume adds reconnects.json.
   -probe writes probe.json.
-  Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
+  Profiles include cpu.pprof, heap.pprof, heap.txt (gzip) and goroutines.txt. Replay
   also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
   sampling during the window is off unless -heap-samples is set.
   When -dispatch-pods names several pods, each of these has a file of its own,
@@ -2785,8 +2785,8 @@ func (st *step) profile(ctx context.Context) {
 	if !sleepUntil(ctx, st.winStart) {
 		return
 	}
-	fetch := func(pods []dispatchPod, query, name string, timeout time.Duration) {
-		fetchProfiles(pods, st.cfg.ep.pprof, "/debug/pprof/"+query, filepath.Join(st.cfg.out, name), timeout, st.lg)
+	fetch := func(pods []dispatchPod, query, name string, compressed bool, timeout time.Duration) {
+		fetchProfiles(pods, st.cfg.ep.pprof, "/debug/pprof/"+query, filepath.Join(st.cfg.out, name), compressed, timeout, st.lg)
 	}
 	if st.cfg.windowEndFile != "" {
 		st.lg.Printf("cpu profile: none under -window-end-file, whose end a request fixed at the window's length would run past")
@@ -2804,7 +2804,7 @@ func (st *step) profile(ctx context.Context) {
 			from = time.Now()
 		}
 		if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
-			fetch(st.podsNow(ctx), "profile?seconds="+strconv.Itoa(secs), "cpu.pprof", st.winEnd.Sub(from)+60*time.Second)
+			fetch(st.podsNow(ctx), "profile?seconds="+strconv.Itoa(secs), "cpu.pprof", false, st.winEnd.Sub(from)+60*time.Second)
 		} else {
 			st.lg.Printf("cpu profile: none, the restart ended after the window")
 		}
@@ -2817,9 +2817,9 @@ func (st *step) profile(ctx context.Context) {
 		}
 	}
 	pods := st.podsNow(ctx)
-	fetch(pods, "goroutine?debug=2", "goroutines.txt", 120*time.Second)
-	fetch(pods, "heap", "heap.pprof", 60*time.Second)
-	fetch(pods, "heap?debug=1", "heap.txt", 10*time.Minute)
+	fetch(pods, "goroutine?debug=2", "goroutines.txt", false, 120*time.Second)
+	fetch(pods, "heap", "heap.pprof", false, 60*time.Second)
+	fetch(pods, "heap?debug=1", "heap.txt", true, 10*time.Minute)
 }
 
 // podsNow keeps the pods found as the run began when a later read fails or finds fewer than two of
@@ -2838,14 +2838,14 @@ func podFile(path, pod string) string {
 	return strings.TrimSuffix(path, ext) + "-" + pod + ext
 }
 
-func fetchProfiles(pods []dispatchPod, pprof, query, path string, timeout time.Duration, lg *log.Logger) {
+func fetchProfiles(pods []dispatchPod, pprof, query, path string, compressed bool, timeout time.Duration, lg *log.Logger) {
 	if len(pods) < 2 {
-		fetchTo(pprof+query, path, timeout, lg)
+		fetchTo(pprof+query, path, compressed, timeout, lg)
 		return
 	}
 	var wg sync.WaitGroup
 	for _, p := range pods {
-		wg.Go(func() { fetchTo(p.pprof+query, podFile(path, p.name), timeout, lg) })
+		wg.Go(func() { fetchTo(p.pprof+query, podFile(path, p.name), compressed, timeout, lg) })
 	}
 	wg.Wait()
 	if filepath.Ext(path) != ".pprof" {

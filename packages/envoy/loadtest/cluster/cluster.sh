@@ -592,10 +592,13 @@
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
 #       multiply again (which itself resumes). A database in the pod has what Postgres's private
 #       log gained from the copy's start to its end copied into the gzip file
-#       <run>/stage-logs/postgres-copy.log, whose bytes are checked against the pod's; at its end
+#       <run>/stage-logs/postgres-copy.log: each error whole with its CONTEXT, every other entry cut
+#       after 4352 bytes, and no STATEMENT or DETAIL entry; the log's last line counts what that
+#       leaves out of the bytes read. At its end
 #       the copy writes its span (from, to, and the log or why
-#       there is none: postgres-0 was replaced or restarted, its log was cut, or its bytes did not
-#       come back whole) into postgres-copy.json, each put into the runner's
+#       there is none: postgres-0 was replaced or restarted, its log was cut, its volume is full, or
+#       its bytes did not come back whole; left_out, and how many entries of each kind of message
+#       and lines that name each function in a CONTEXT the log held) into postgres-copy.json, each put into the runner's
 #       /work/stage-logs where its /work has room (as replay-mix's postgres.log); replay-mix links
 #       them into its step in the runner, where judge-input counts each stage's statements of 1 s or
 #       more, or finds them unmeasured with the span's reason. postgres-copy.log, which may quote the
@@ -2887,7 +2890,7 @@ RUNJOB_SERVICE_ACCOUNT=dispatch-scratch-runner
 RUNJOB_CLUSTER_SH=/usr/local/bin/cluster.sh
 RUNJOB_CPU_REQUEST=500m RUNJOB_CPU_LIMIT=1
 RUNJOB_MEM_REQUEST=512Mi RUNJOB_MEM_LIMIT=1Gi
-RUNJOB_EPHEMERAL=5Gi
+RUNJOB_EPHEMERAL=10Gi
 RUNJOB_SAMPLE_SCRATCH=""
 ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
 ACCOUNT_TOKEN_LIFETIME=168h
@@ -11875,13 +11878,62 @@ pg_log_start() {
   PG_LOG_FROM[$1]=$(pg_log_at) || PG_LOG_FROM[$1]=""
 }
 
-# pg_log_read FILE: what postgres-0's private log gained since pg_log_start FILE, in FILE as gzip. It
-# leaves no FILE and says why in PG_LOG_WHY where it cannot show that it holds every byte.
+PG_LOG_ENTRY_BYTES=4352
+# shellcheck disable=SC2016 # expanded by the Postgres pod's sh and awk
+PG_LOG_READ_SCRIPT='free=$(df -B1 --output=avail "$1" | tail -n 1)
+tail -c "+$(($2 + 1))" "$1" | head -c "$3" | LC_ALL=C awk -v most="$4" -v free="$free" "$5" | gzip -6' PG_LOG_KEEP_AWK='function kind(word, text) {
+  if (word == "LOG:") sub(/^process [0-9]+ /, "process ", text)
+  if (match(text, /^(canceling [a-z ]+ due to [a-z ]+|terminating [a-z ]+ due to [a-z -]+|deadlock detected|could not serialize access due to [a-z \/]+|duplicate key value violates unique constraint|duration|temporary file|process (still waiting for|acquired|avoided deadlock for|detected deadlock while waiting for) [A-Za-z]+ on [a-z]+|connection [a-z]+|disconnection|checkpoint [a-z]+|automatic [a-z]+)/))
+    return word " " substr(text, 1, RLENGTH)
+  return word " other"
+}
+{ size = length($0) + 1; seen += size }
+!/^\t/ {
+  word = ""; left = most; cut = 0
+  if (match($0, /^[-0-9]+ [0-9:.]+ [A-Z]+ \[[0-9]+\] [A-Z0-9]+:  /)) {
+    split(substr($0, 1, RLENGTH), head, " "); word = head[5]
+    if (word !~ /^(DETAIL|HINT|QUERY|CONTEXT|LOCATION|BACKTRACE|STATEMENT):$/) { level = word; message = kind(word, substr($0, RLENGTH + 1, 200)); messages[message]++ }
+  }
+  gone = (word == "STATEMENT:" || word == "DETAIL:"); entries[word]++
+  whole = (level ~ /^(ERROR|FATAL|PANIC):$/ && (word == level || word == "CONTEXT:"))
+}
+word == "CONTEXT:" {
+  line = $0
+  if (!sub(/^\t/, "", line)) sub(/^.* CONTEXT:  /, "", line)
+  if (match(line, /^(PL\/pgSQL|SQL) function "?[A-Za-z0-9_.$]+/)) {
+    line = substr(line, 1, RLENGTH); sub(/^.* "?/, "", line); functions[message SUBSEP line]++
+  }
+}
+gone { bytes[word] += size; next }
+!whole && size > left + 1 {
+  if (!cut) { cut = 1; cuts++ }
+  if (left > 0) { print substr($0, 1, left); kept += left + 1; cut_bytes += size - left - 1 } else cut_bytes += size
+  left = 0
+  next
+}
+{ print; kept += size; if (!whole) left -= size }
+END {
+  printf "{\"read_bytes\": %.0f, \"kept_bytes\": %.0f, \"statement_entries\": %.0f, \"statement_bytes\": %.0f,", seen, kept, entries["STATEMENT:"], bytes["STATEMENT:"]
+  printf " \"detail_entries\": %.0f, \"detail_bytes\": %.0f, \"cut_entries\": %.0f, \"cut_bytes\": %.0f,", entries["DETAIL:"], bytes["DETAIL:"], cuts, cut_bytes
+  printf " \"entry_bytes\": %.0f, \"free_bytes\": %.0f, \"messages\": [", most, free
+  for (k in messages) { printf "%s{\"message\": \"%s\", \"entries\": %.0f}", comma, k, messages[k]; comma = ", " }
+  printf "], \"functions\": ["
+  comma = ""
+  for (k in functions) { split(k, part, SUBSEP); printf "%s{\"message\": \"%s\", \"function\": \"%s\", \"lines\": %.0f}", comma, part[1], part[2], functions[k]; comma = ", " }
+  print "]}"
+}'
+
+# pg_log_read FILE: what postgres-0's private log gained since pg_log_start FILE, in FILE as gzip. Each ERROR,
+# FATAL and PANIC entry and its CONTEXT are whole; every other entry is cut after PG_LOG_ENTRY_BYTES, of which
+# judge-input reads the first 4 KiB of a statement (pglog.go's pgLogVerbText); STATEMENT and DETAIL entries,
+# which repeat another entry's statement or hold its parameters, are left out. FILE's last line and PG_LOG_LEFT_OUT
+# count what was left out, and each kind of message and the functions that its CONTEXT names. It leaves no FILE and
+# says why in PG_LOG_WHY where it cannot show that it went through every byte.
 pg_log_read() {
-  local file=$1 from=${PG_LOG_FROM[$1]:-} to uid restarts inode start uid_now restarts_now inode_now end sum
+  local file=$1 from=${PG_LOG_FROM[$1]:-} to uid restarts inode start uid_now restarts_now inode_now end
   unset 'PG_LOG_FROM[$file]'
   rm -f -- "$file"
-  PG_LOG_WHY=""
+  PG_LOG_WHY="" PG_LOG_LEFT_OUT=""
   if [ -z "$from" ]; then
     PG_LOG_WHY="where ${P}postgres-0's log ended at the stage's start was not read"
     return 1
@@ -11900,14 +11952,25 @@ pg_log_read() {
     PG_LOG_WHY="${P}postgres-0's log was replaced or cut during the stage"
   fi
   [ -z "$PG_LOG_WHY" ] || return 1
-  # shellcheck disable=SC2016 # expanded by the Postgres pod's sh
-  if ! sum=$(kube_read exec "${P}postgres-0" -c postgres -- sh -c 'tail -c "+$(($2 + 1))" "$1" | head -c "$3" | sha256sum' pg-log-sum "$PG_LOG_FILE" "$start" "$((end - start))") ||
-    ! postgres_exec -t "$PG_LOG_READ_SECONDS" sh -c 'tail -c "+$(($2 + 1))" "$1" | head -c "$3" | gzip -6' pg-log-read "$PG_LOG_FILE" "$start" "$((end - start))" >"$file" ||
-    [ "$(gzip -dc -- "$file" 2>/dev/null | sha256sum)" != "$sum" ]; then
+  if ! postgres_exec -t "$PG_LOG_READ_SECONDS" sh -c "$PG_LOG_READ_SCRIPT" pg-log-read "$PG_LOG_FILE" "$start" "$((end - start))" "$PG_LOG_ENTRY_BYTES" "$PG_LOG_KEEP_AWK" >"$file" ||
+    ! PG_LOG_LEFT_OUT=$(pg_log_left_out "$file" "$((end - start))"); then
     rm -f -- "$file"
-    PG_LOG_WHY="the stage's $((end - start)) bytes of ${P}postgres-0's log did not come back whole"
+    PG_LOG_WHY="the stage's $((end - start)) bytes of ${P}postgres-0's log did not come back whole" PG_LOG_LEFT_OUT=""
     return 1
   fi
+  if [ "$(jq '.free_bytes < 1048576' <<<"$PG_LOG_LEFT_OUT")" = true ]; then
+    rm -f -- "$file"
+    PG_LOG_WHY="the volume of ${P}postgres-0's log is full (up --pg-log-volume sizes it), so the log may lack lines of the stage" PG_LOG_LEFT_OUT=""
+    return 1
+  fi
+}
+
+pg_log_left_out() {
+  # shellcheck disable=SC2016 # $bytes and $kept are jq's variables
+  gzip -dc -- "$1" 2>/dev/null | LC_ALL=C awk 'NR > 1 { kept += length(last) + 1 } { last = $0 } END { printf "%.0f %s\n", kept, last }' |
+    jq -ceR --argjson bytes "$2" 'capture("^(?<kept>[0-9]+) (?<said>[{].*)$") | (.kept | tonumber) as $kept | .said | fromjson
+      | select(.read_bytes == $bytes and .kept_bytes == $kept and .read_bytes == .kept_bytes + .statement_bytes + .detail_bytes + .cut_bytes)
+      | .messages |= sort_by(-.entries, .message) | .functions |= sort_by(-.lines, .message, .function)' 2>/dev/null
 }
 
 pg_log_save() {
@@ -11917,7 +11980,8 @@ pg_log_save() {
     note "$what: $PG_LOG_WHY, so the run saved no $base, and the judge finds its slow statements unmeasured"
     return 1
   fi
-  note "$what: saving what the Postgres pod's log gained since the stage's start, compressed, into $base, whose statements of 1 s or more judge-input counts"
+  note "$what: saving what the Postgres pod's log gained since the stage's start, compressed, into $base, whose statements of 1 s or more judge-input counts; $(
+    jq -r '"of its \(.read_bytes) bytes it leaves out the \(.statement_bytes) of its \(.statement_entries) STATEMENT entries, the \(.detail_bytes) of its \(.detail_entries) DETAIL entries, and \(.cut_bytes) past the first \(.entry_bytes) of \(.cut_entries) entries that are no error"' <<<"$PG_LOG_LEFT_OUT")"
   size=$(stat -c %s -- "$file")
   if ! room=$(runner_work_room); then
     PG_LOG_WHY="the runner's room under /work was not read, so $base ($size bytes) stayed out of the runner"
@@ -11934,9 +11998,10 @@ pg_log_save() {
 
 pg_log_span() {
   local stage=$1 from=$2 to=$3 log=$4 out=$5
-  # shellcheck disable=SC2016 # $stage, $from, $to, $log and $why are jq's variables
-  jq -n --arg stage "$stage" --arg from "$from" --arg to "$to" --arg log "$log" --arg why "$PG_LOG_WHY" \
-    '{stage: $stage, from: $from, to: $to} + (if $log == "" then {reason: $why} else {log: $log} end)' >"$out"
+  # shellcheck disable=SC2016 # $stage, $from, $to, $log, $why and $left are jq's variables
+  jq -n --arg stage "$stage" --arg from "$from" --arg to "$to" --arg log "$log" --arg why "$PG_LOG_WHY" --argjson left "${PG_LOG_LEFT_OUT:-null}" \
+    '{stage: $stage, from: $from, to: $to} + (if $log == "" then {reason: $why} else {log: $log} end)
+      + (if $left then {messages: $left.messages, functions: $left.functions, left_out: ($left | del(.messages, .functions))} else {} end)' >"$out"
 }
 
 replay_pg_log() {

@@ -1047,14 +1047,66 @@ func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	measures := runJudgeMeasures(in)
+	lost := measureByID(t, measures, measurePodsDisturbed)
+	if lost.State != measureFail || !lost.Gated || lost.Value == nil || *lost.Value != 1 || lost.Reason != "dispatch-worker-7c9d-x2b7q at 2026-12-01T12:05:12Z, +312 s (Preempting: "+preempted+")" {
+		t.Errorf("the one pod lost in the window gives %+v, want %s failed by it alone, with its time and reason", lost, measurePodsDisturbed)
+	}
 	without := in
 	without.DisturbedPods = nil
-	got, err := json.Marshal(runJudgeMeasures(in))
+	got, err := json.Marshal(slices.DeleteFunc(measures, func(m measure) bool { return m.ID == measurePodsDisturbed }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bare, err := json.Marshal(runJudgeMeasures(without)); err != nil || string(got) != string(bare) {
-		t.Errorf("the disturbed pods change the run's measures (%v):\n%s\nwithout them:\n%s", err, got, bare)
+		t.Errorf("the disturbed pods change the run's other measures (%v):\n%s\nwithout them:\n%s", err, got, bare)
+	}
+}
+
+// TestAPodOfAFixedNameReplacedInTheWindowFailsTheRun: an evicted postgres-0 comes back under its name
+// with no restart, and its DELETED event completes the restart count, so that measure alone passes.
+func TestAPodOfAFixedNameReplacedInTheWindowFailsTheRun(t *testing.T) {
+	t.Parallel()
+	ws, we := winStart, winStart.Add(time.Hour)
+	at := ws.Add(51 * time.Minute)
+	first, second := restartPod("postgres-0", "first", 0), restartPod("postgres-0", "second", 0)
+	killed := restartPod("dispatch-a", "killed", 0)
+	start := kubePodList{Items: []kubePod{first, killed}}
+	start.Metadata.ResourceVersion = "100"
+	step := t.TempDir()
+	writeJudgeStepJSON(t, step, podsWindowStartFile, start)
+	writeJudgeStepJSON(t, step, podsWindowEndFile, kubePodList{Items: []kubePod{second, restartPod("dispatch-b", "new", 0)}})
+	writeJudgeStepJSON(t, step, podsWindowDeletedFile, podDeletionRecord{ResourceVersion: "100", Complete: true, Events: []podDeletionEvent{
+		{At: at, Type: "DELETED", Object: first}, {At: at, Type: "DELETED", Object: killed},
+	}})
+	restarts, err := readStepPodRestarts(step, ws, we)
+	if err != nil || restarts.measure().State != measurePass {
+		t.Fatalf("the restarts of a run with a replaced postgres-0 read as %+v (%v), want a pass", restarts, err)
+	}
+	evicted := placeDisturbance(disturbedPod{Pod: "postgres-0", Reason: "Evicted", Message: `Usage of EmptyDir volume "private-log" exceeds the limit "1Gi".`, At: &at, From: "event"}, nil, ws, we)
+	afterwards := ws.Add(61 * time.Minute)
+	later := placeDisturbance(disturbedPod{Pod: "nats-1", Reason: "Evicted", At: &afterwards, From: "event"}, nil, ws, we)
+	for _, c := range []struct {
+		name      string
+		restarts  *podRestarts
+		disturbed *reportDisturbedPods
+		state     measureState
+		gated     bool
+		reason    string
+	}{
+		{"with its event", restarts, &reportDisturbedPods{Pods: []placedDisturbance{evicted, later}}, measureFail, true,
+			`postgres-0 at 2026-12-01T12:51:00Z, +3060 s (Evicted: Usage of EmptyDir volume "private-log" exceeds the limit "1Gi".)`},
+		{"with no event", restarts, &reportDisturbedPods{EventsUnread: "forbidden"}, measureFail, true,
+			"postgres-0 at 2026-12-01T12:51:00Z (another pod has its name at the window's end; no event that the run read gives the reason)"},
+		{"no pod lost in the window", nil, &reportDisturbedPods{Pods: []placedDisturbance{later}}, measurePass, true, ""},
+		{"events not read", nil, &reportDisturbedPods{EventsUnread: "forbidden"}, measureUnmeasured, false, "were not read: forbidden"},
+		{"no record", nil, &reportDisturbedPods{Unmeasured: "the step holds no record"}, measureUnmeasured, false, "the step holds no record"},
+		{"a loss with no time", nil, &reportDisturbedPods{Pods: []placedDisturbance{{disturbedPod: disturbedPod{Pod: "nats-0", Reason: "Terminated"}}}}, measureUnmeasured, true, "nats-0 (Terminated)"},
+	} {
+		got := judgeInput{Restarts: c.restarts, DisturbedPods: c.disturbed}.disturbedMeasures()
+		if len(got) != 1 || got[0].State != c.state || got[0].Gated != c.gated || !strings.Contains(got[0].Reason, c.reason) {
+			t.Errorf("%s: %+v, want %s, gated %t, for %q", c.name, got, c.state, c.gated, c.reason)
+		}
 	}
 }
 

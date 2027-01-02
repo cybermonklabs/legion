@@ -330,6 +330,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		SearchFound:           searchFoundOf(sum.Mix),
 		LiveDeliveries:        liveDeliveriesOf(sum.Live),
 		DisturbedPods:         disturbed,
+		Functions:             readStepFunctions(step),
 		FixturePreparation:    readStepFixturePreparation(step),
 		CopyFill:              readStepCopyFill(step),
 		RunnerMemory:          readStepRunnerMemory(step),

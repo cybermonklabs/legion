@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -94,6 +95,51 @@ func TestWALFsyncSamplerNamesWhyItReadsNoMinute(t *testing.T) {
 		if !strings.Contains(got.Reason, c.reason) || len(got.Minutes) != 0 || w.due(t0.Add(time.Hour)) {
 			t.Errorf("%s: the reading is %+v and a read is due an hour on: %t; want the reason %q, no minute and no read", c.name, got, w.due(t0.Add(time.Hour)), c.reason)
 		}
+	}
+}
+
+// TestPGStatementsKeepsTheFunctionsCallsOfEachEdge: pg-statements keeps what pg_stat_user_functions
+// counts at the window's start and at its end, and the report gives the calls between the two and names
+// track_functions as a difference from production. A server that tracks none gets no section.
+func TestPGStatementsKeepsTheFunctionsCallsOfEachEdge(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, pgStatementsKeepsTheFunctionsCallsOfEachEdge)
+}
+
+func pgStatementsKeepsTheFunctionsCallsOfEachEdge(t *testing.T) {
+	db := newFakePGStats()
+	db.functionReadings = []pgFunctionsReading{
+		{At: winStart, Tracked: "pl", Functions: []pgFunctionCalls{{"public.item_touch", 100, 900, 50}, {"public.unused", 7, 70, 70}}},
+		{At: winStart.Add(time.Hour), Tracked: "pl", Functions: []pgFunctionCalls{{"public.item_new", 2, 30, 30}, {"public.item_touch", 160, 1500, 90.5}, {"public.unused", 7, 70, 70}}},
+	}
+	out, err := collectPGStatements(t.Context(), db, pgStatementsOptions{top: 10, interval: 5 * time.Second, window: 15 * time.Second,
+		walEvery: time.Minute, windowStart: func() (time.Time, bool) { return time.Time{}, true }, lg: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := t.TempDir()
+	if err := writeIndentedJSON(filepath.Join(step, pgStatementsFileName), out); err != nil {
+		t.Fatal(err)
+	}
+	read := readStepFunctions(step)
+	if read == nil || read.Start == nil || read.End == nil {
+		t.Fatalf("the step's statements file gives the functions as %+v, want both edges", read)
+	}
+	var b strings.Builder
+	renderFunctionsMarkdown(&b, read)
+	for _, want := range []string{"A difference from production: the copy's Postgres sets `track_functions=pl`", "from 2026-12-01T12:00:00Z to 2026-12-01T13:00:00Z",
+		"| public.item_touch | 60 | 600.0 | 40.5 |\n| public.item_new | 2 | 30.0 | 30.0 |\n"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("the report's functions lack %q:\n%s", want, b.String())
+		}
+	}
+	if strings.Contains(b.String(), "public.unused") {
+		t.Errorf("the report names a function that the window never called:\n%s", b.String())
+	}
+	var none strings.Builder
+	read.Start.Tracked = "none"
+	if renderFunctionsMarkdown(&none, read); none.String() != "" {
+		t.Errorf("a server that tracks no function has the section %q", none.String())
 	}
 }
 
