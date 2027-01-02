@@ -9,7 +9,7 @@ echo "LOOP small"
 export DISPATCH_TEST_DATABASE_URL="${DISPATCH_TEST_DATABASE_URL:-$BROKER_TEST_DATABASE_URL}"
 go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/doctext ./internal/dispatch/text/mentions ./internal/dispatch/itemblocks 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -100
 echo "LOOP new tests"
-go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/api/tests/conversations -run 'Codec|ReadsItsText|CutsItsLines|ReplyQuote|QuotesA|ABlockThatNames|InTheReading' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -200
+go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/api/tests/conversations -run 'Codec|ReadsItsText|CutsItsLines|ReplyQuote|AcrossTheSwitch|QuotesA|ABlockThatNames|InTheReading' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -200
 if ! grep -qE '^vet:|^#|FAIL' $V; then
   echo "LOOP kept blocks"
   go -C packages/envoy test -tags testhooks -count=1 -timeout 10m ./internal/dispatch/api/tests/documents -run 'Block' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -100
