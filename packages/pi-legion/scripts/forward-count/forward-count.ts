@@ -484,7 +484,7 @@ export function statedCauses(facts: ReasonFacts): StatedCause[] {
   const ci =
     CI_WORDS.some((word) => lower.includes(word.toLowerCase())) ||
     facts.ciJobNames.some((name) => namesWord(reason, name));
-  if (ci) stated.push("ci");
+  if (ci && facts.kind === "retro") stated.push("ci");
   const namesCheck = facts.checksRead
     ? facts.checkIds.some((id) => namesWord(reason, id))
     : CHECK_WORDS.some((word) => lower.includes(word));
