@@ -473,7 +473,7 @@ func TestSettingsAndTheListenerURLFollowCases13C(t *testing.T) {
 			r := newC13Rig(t)
 			r.originFile(t, r.local("localhost"))
 			r.set("ENVOY_URL", "http://user:MARKERPW@localhost:"+r.port)
-			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Status: http.StatusInternalServerError, Body: `{"code":"boom","error":"boom"}`})
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Status: http.StatusBadRequest, Body: `{"code":"boom","error":"boom"}`})
 			err := r.list(t)
 			r.requireAuthorization(t, "session list", "Bearer ft")
 			requireNoSecret(t, "session list", err, "MARKERPW")
@@ -639,7 +639,7 @@ func TestSettingsAndTheListenerURLFollowCases13C(t *testing.T) {
 		{"C114 E6 user information with no bearer is Basic, and no error holds the password", func(t *testing.T) {
 			r := newC13Rig(t).noBroker()
 			r.set("ENVOY_URL", "http://u:MARKERPW@127.0.0.1:"+r.port)
-			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Status: http.StatusInternalServerError, Body: `{"code":"boom","error":"boom"}`})
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Status: http.StatusBadRequest, Body: `{"code":"boom","error":"boom"}`})
 			err := r.list(t)
 			r.requireAuthorization(t, "session list", "Basic dTpNQVJLRVJQVw==")
 			requireNoSecret(t, "session list", err, "MARKERPW")

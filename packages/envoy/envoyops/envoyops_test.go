@@ -829,7 +829,7 @@ func TestTheGoHarnessWithoutASocket(t *testing.T) {
 }
 
 func TestAKeptOrTakenWriteReturnsTheListenersAnswer(t *testing.T) {
-	taken := `{"event_id":"e-held","duplicate":true,"recipient":"` + sessionB + `","state":"connected"}`
+	taken := `{"event_id":"e-held","source":"","payload_summary":"","duplicate":true,"recipient":"` + sessionB + `","state":"connected"}`
 	for _, tc := range []struct {
 		name, route, code, answer string
 		status                    int
@@ -954,7 +954,7 @@ func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 	sent := func(session string) listenerclienttest.Answer {
 		return listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + session + `","state":"connected"}`}
 	}
-	noReceipt := listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{}`}
+	noReceipt := listenerclienttest.Answer{Status: http.StatusOK, Body: `{}`}
 	busy := listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`}
 	for _, tc := range []struct {
 		name, applied, whose, reruns string
