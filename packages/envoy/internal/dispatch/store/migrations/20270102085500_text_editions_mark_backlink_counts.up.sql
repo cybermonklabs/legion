@@ -5,7 +5,7 @@
 -- backlink_mark_ask_blocks_* do for ask_blocks, which stay for the build before. A link out of a part needs no mark
 -- here: it is a row of text_links, whose own triggers mark what it reaches.
 create function public.backlink_mark_text_editions() returns trigger
-language plpgsql set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   asks text[];
 begin
