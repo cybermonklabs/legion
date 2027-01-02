@@ -54,14 +54,20 @@ func (f judgeDispatchFixture) accountExchange(t *testing.T, path, person string,
 
 func (f judgeDispatchFixture) personExchange(t *testing.T, person string) brokerExchange {
 	t.Helper()
-	return f.accountExchange(t, "/api/v2/access/person", person, readMembers{"member_kind": nil, "held": nil, "as_of": nil, "not_held_until": nil})
+	return f.accountExchange(t, "/api/internal/access/person", person, readMembers{"member_kind": nil, "held": nil, "as_of": nil, "not_held_until": nil})
 }
 
 func (f judgeDispatchFixture) membershipExchange(t *testing.T, project, person string) brokerExchange {
 	t.Helper()
-	return f.accountExchange(t, "/api/v2/projects/"+project+"/membership", person, readMembers{
+	return f.accountExchange(t, "/api/internal/projects/"+project+"/membership", person, readMembers{
 		"project": nil, "visibility": nil, "owner": nil, "person": nil, "member_kind": nil, "visible": nil, "slack_channels": nil,
 	})
+}
+
+// repositoriesExchange holds the whole answer, since the broker refuses one with a member it does not know.
+func (f judgeDispatchFixture) repositoriesExchange(t *testing.T, project string) brokerExchange {
+	t.Helper()
+	return f.accountExchange(t, "/api/internal/projects/"+project+"/repositories", "", nil)
 }
 
 func (f judgeDispatchFixture) addMember(t *testing.T, person string) {
@@ -147,10 +153,11 @@ func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
 		}
 	}
 	for _, path := range append(paths, "/projects/"+apitest.PrivateTestProject+"/membership") {
-		oldStatus, old := answer("/api/v1" + path)
-		newStatus, now := answer("/api/v2" + path)
-		if oldStatus != newStatus || !reflect.DeepEqual(old, now) {
-			t.Errorf("GET %s answers %d %v on /api/v2, want %d %v as on /api/v1", path, newStatus, now, oldStatus, old)
+		newStatus, now := answer("/api/internal" + path)
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			if oldStatus, old := answer(version + path); oldStatus != newStatus || !reflect.DeepEqual(old, now) {
+				t.Errorf("GET %s answers %d %v on /api/internal, want %d %v as on %s", path, newStatus, now, oldStatus, old, version)
+			}
 		}
 	}
 
@@ -163,4 +170,16 @@ func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
 	}
 	holdBrokerExchanges(t, "packages/envoy/internal/cipher/projectaccess/testdata/dispatch-answers.json",
 		append(exchanges, f.membershipExchange(t, "NOSUCH", apitest.BrokerTestPerson))...)
+}
+
+func TestDispatchAnswersTheBrokersReadOfAProjectsRepositories(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	named := f.rig.Issue(t, apitest.PrivateTestProject, "Names a repository", nil)
+	f.rig.Issue(t, apitest.PrivateTestProject, "Takes the default", nil)
+	apitest.SeedExec(t, f.rig.Database, "the issue's repository", `update issues set repo = 'acme/gadgets' where key = $1`, named)
+	apitest.SeedExec(t, f.rig.Database, "the project's default repository", `update projects set default_repo = 'acme/widgets' where key = $1`, apitest.PrivateTestProject)
+	f.rig.MakePrivate(t)
+	holdBrokerExchanges(t, "packages/envoy/internal/cipher/projectrepos/testdata/dispatch-answers.json",
+		f.repositoriesExchange(t, apitest.PrivateTestProject), f.repositoriesExchange(t, apitest.BrokerTestProject), f.repositoriesExchange(t, "NOSUCH"))
 }
