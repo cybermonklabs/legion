@@ -60,7 +60,7 @@ func (h settingsHandlers) changeNewIssue(ctx context.Context, sent *settings.New
 	}
 	defer tx.Rollback(ctx)
 	if sent == nil {
-		err = apiissues.RemoveNewIssue(ctx, tx)
+		err = nil
 	} else {
 		err = apiissues.Of(s).StoreNewIssue(ctx, tx, set, actor, viewer)
 	}
@@ -89,19 +89,15 @@ func (h settingsHandlers) seenBy(ctx context.Context, callers routing.Callers) (
 	s := h.server()
 	seen := settings.Settings{TextModel: settings.TextModel{ModelConfigured: s.Deps.Answerer != nil}, LeftOut: []string{}}
 	var refused *apicode.Refused
-	if _, err := callers.Person(); errors.As(err, &refused) {
-		seen.LeftOut = append(seen.LeftOut, "credential_broker")
-	} else if err != nil {
+	if _, err := callers.Person(); err != nil && !errors.As(err, &refused) {
 		return nil, err
 	} else {
 		seen.BrokerPart = &settings.BrokerPart{CredentialBroker: brokerOf(ctx, s)}
 	}
-	_, atBrowser, err := callers.Admitted()
+	_, _, err := callers.Admitted()
 	switch {
 	case err != nil:
 		return nil, err
-	case !atBrowser:
-		seen.LeftOut = append(seen.LeftOut, "push")
 	case s.Deps.PushPublicKey == "":
 		seen.Push = &settings.Push{}
 	default:
@@ -115,7 +111,7 @@ func (h settingsHandlers) seenBy(ctx context.Context, callers routing.Callers) (
 	return &settings.Answer{Body: seen}, nil
 }
 
-const brokerPatience = time.Second
+const brokerPatience = 30 * time.Second
 
 func brokerOf(ctx context.Context, s *core.Server) *settings.CredentialBroker {
 	if s.Deps.AgentSecrets == nil {
