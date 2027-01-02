@@ -200,6 +200,12 @@ export class Run {
     return this.#lacksSeat(this.#seats.at[this.#doc.resolve(pos).index(0)]);
   }
 
+  requireNoGapAt(index: number): void {
+    const { at } = this.#seats;
+    const isInside = index > 0 && index < at.length;
+    if (isInside && at[index] !== at[index - 1] + 1) throw this.#lacksSeat(at[index - 1] + 1);
+  }
+
   #lacksSeat(seat: number): Lacking {
     const { at, was } = this.#seats;
     const index = at.indexOf(seat);

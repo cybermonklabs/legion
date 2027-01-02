@@ -153,7 +153,8 @@ export function moveBlock(run: Run, change: AgentChange): Step {
   refuseToLeaveItsHolder(run, id, block);
   const boundary = boundaryOf(run, anchor);
   const { holder, outer, after } = boundary;
-  if (holder !== undefined) requireWholeBlockAt(run, holder);
+  if (holder === undefined) run.requireNoGapAt(boundary.index);
+  else requireWholeBlockAt(run, holder);
   const parent = holder === undefined ? run.doc : held(run, holder).node;
   const beside = boundary.index - (after ? 1 : 0);
   const first = holder === undefined ? 0 : holder + 1;
