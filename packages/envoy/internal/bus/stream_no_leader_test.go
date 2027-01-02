@@ -562,18 +562,50 @@ func TestAStartWhoseFirstStreamReadDrawsNoLeaderReadsTheStreamAgain(t *testing.T
 	}
 }
 
-func TestAReadThatDrawsNoLeaderPastItsBoundAnswersThat(t *testing.T) {
+func TestAReadThatDrawsNoLeaderReadsAgainUntilTheLeaderAnswers(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	ctx := withReadLimit(withWaitClock(testwait.Context(t), fake))
 	var reads atomic.Int32
 	_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "a read", readLimitOf(ctx), func() (struct{}, error) {
+		fake.StepWall(2 * time.Second)
+		if reads.Add(1) < 5 {
+			return struct{}{}, noLeaderError()
+		}
+		return struct{}{}, nil
+	})
+	if err != nil || reads.Load() != 5 {
+		t.Fatalf("a read whose leader answered after 8s of 10008 made %d reads and answered %v, want five and the leader's answer", reads.Load(), err)
+	}
+}
+
+func TestAReadThatDrawsNoLeaderUntilItsGuardEndsNamesTheAnswerAndTheGuard(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	guarded, cancel := hangGuard(testwait.Context(t), 3*time.Second)
+	defer cancel()
+	ctx := withReadLimit(withWaitClock(guarded, fake))
+	var reads atomic.Int32
+	_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "a read", readLimitOf(ctx), func() (struct{}, error) {
 		reads.Add(1)
-		fake.StepWall(noLeaderReadFor / 2)
+		fake.StepWall(2 * time.Second)
 		return struct{}{}, noLeaderError()
 	})
-	if !NoLeader(err) || ctx.Err() != nil || reads.Load() != 3 {
-		t.Fatalf("a read that drew 10008 for %s made %d reads and answered %v, want three and the answer itself, so that its caller reads the cluster's state", noLeaderReadFor, reads.Load(), err)
+	if !NoLeader(err) || !errors.Is(err, errHangGuard) || reads.Load() < 5 {
+		t.Fatalf("a read that drew 10008 until its guard ended made %d reads and answered %v, want at least five and an error that names both the answer and the guard", reads.Load(), err)
+	}
+}
+
+func TestAReadOfAClientThatAsksForNoLeaderAnswersReturnsTheFirst(t *testing.T) {
+	t.Parallel()
+	ctx := withNoLeaderReturned(withReadLimit(testwait.Context(t)), &Client{noLeaderReadsReturned: true})
+	var reads atomic.Int32
+	_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "a read", readLimitOf(ctx), func() (struct{}, error) {
+		reads.Add(1)
+		return struct{}{}, noLeaderError()
+	})
+	if err == nil || err.Error() != noLeaderError().Error() || reads.Load() != 1 {
+		t.Fatalf("a read of a client that asks for 10008 made %d reads and answered %v, want one and the answer itself, so that its caller reads the cluster's state", reads.Load(), err)
 	}
 }
 

@@ -33,7 +33,7 @@ func newNATSStart(wait time.Duration) *natsStart {
 
 func (s *natsStart) options() []bus.ConnectOption {
 	wait := storeRequestWait()
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait), bus.WithNoLeaderReadsReturned()}, s.extra...)
 }
 
 func (s *natsStart) waitLeft() time.Duration {

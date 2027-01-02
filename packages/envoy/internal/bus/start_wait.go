@@ -60,11 +60,27 @@ func waitClockOf(ctx context.Context) clock.Clock {
 	return clock.Real()
 }
 
+func (c *Client) ownWaits(ctx context.Context) context.Context {
+	return withNoLeaderReturned(withWaitClock(ctx, c.ownClock()), c)
+}
+
+type noLeaderReturnedKey struct{}
+
+func withNoLeaderReturned(ctx context.Context, c *Client) context.Context {
+	if c == nil || !c.noLeaderReadsReturned {
+		return ctx
+	}
+	return context.WithValue(ctx, noLeaderReturnedKey{}, true)
+}
+
+func noLeaderReturned(ctx context.Context) bool {
+	returned, _ := ctx.Value(noLeaderReturnedKey{}).(bool)
+	return returned
+}
+
 const bucketAppliedInterval = 25 * time.Millisecond
 
 const noLeaderInterval = 250 * time.Millisecond
-
-const noLeaderReadFor = 5 * time.Second
 
 func pause(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
@@ -418,7 +434,6 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 	var none T
 	var lastErr, refusal error
 	var leaderless noLeaderAnswer
-	var leaderlessSince time.Time
 	unansweredSends := 0
 	answers, over := make(chan sentRead[T]), make(chan struct{})
 	defer close(over)
@@ -431,14 +446,10 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 		return got, answered
 	}
 	readAgainOnNoLeader := func(got sentRead[T]) bool {
-		if !NoLeader(got.err) {
+		if !NoLeader(got.err) || noLeaderReturned(ctx) {
 			return false
 		}
-		if leaderless.err == nil {
-			leaderlessSince = limit.clock.Now()
-		}
-		leaderless.drew(logger, request, got.err)
-		return limit.clock.Now().Sub(leaderlessSince) < noLeaderReadFor
+		return leaderless.drew(logger, request, got.err)
 	}
 	for sends := 1; ; sends++ {
 		if ctx.Err() != nil {
