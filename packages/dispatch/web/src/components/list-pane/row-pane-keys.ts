@@ -1,4 +1,4 @@
-import type { KeyBinding, ShortcutEffect } from "../../features/shell/keymap";
+import type { KeyBinding, ShortcutEffect } from "../../hooks/keymap";
 import { loadWholePage } from "../../lib/page-address";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";

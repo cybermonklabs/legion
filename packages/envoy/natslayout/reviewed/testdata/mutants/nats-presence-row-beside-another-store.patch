@@ -3,13 +3,15 @@
 # must fail: TestEachRowNamesTheAccountsOfItsWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -365,8 +365,8 @@
-     "writers": ["listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"],
-     "except": [],
+@@ -370,9 +370,9 @@
      "class": "may-join",
--    "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "PRESENCE"] },
+     "writer_accounts": {
+       "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"],
+-      "containment": ["CLIENTS", "CATCHUP_STORE", "PRESENCE"]
+-    },
 -    "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
-+    "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "STORE"] },
++      "containment": ["CLIENTS", "CATCHUP_STORE", "STORE"]
++    },
 +    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
    },
    {
