@@ -26,11 +26,10 @@ import (
 // GraphEdge.Block. A comment's or a message's read does the same with the item's blocks. A
 // document's, comment's or message's own mention of a target one of its blocks also cites is
 // listed from that block alone (heldByABlock), so each link shows once, where its block holds it.
-// A reply that names a current block of the item read is listed once, under that block: its
-// replies_to edge to the item itself (a comment's thread root, the message a message answers) is
-// not listed.
-// A reply whose answers names the comment its replies_to names is listed once, by replies_to,
-// wherever replies_to is listed.
+// A reply that names a current block of a comment or a message is listed once, at that block, by a
+// read of either: its replies_to edge to the whole comment or message is not listed.
+// A reply to a comment is an answers edge in a read of answers without replies_to, and a replies_to
+// edge in every other read.
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).

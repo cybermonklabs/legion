@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -236,53 +238,6 @@ func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 	}
 }
 
-// The graph nests a reply under the comment it answers: ?to=<the middle comment>&kind=answers is
-// the leaf's edge to it, and the replies_to edges the view listed before are unchanged - both
-// replies still point at the thread's head and at nothing else.
-func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The answers arm", "A spec")
-	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The root."}, "alice")
-	middle := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "On the root.", "reply_to": root.ID,
-	}, "bob")
-	leaf := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "On the reply.", "reply_to": middle.ID,
-	}, "alice")
-	rootRef := "dispatch://" + issue.Key + "/comment/" + root.ID
-	middleRef := "dispatch://" + issue.Key + "/comment/" + middle.ID
-
-	edges := apitest.ReadGraph(t, handler, url.Values{"to": {middleRef}, "kind": {"answers"}}).Edges
-	if len(edges) != 1 || edges[0].Node.ID != leaf.ID || edges[0].Kind != "answers" {
-		t.Fatalf("?to=<the middle comment>&kind=answers lists %#v, want the leaf's answers edge", edges)
-	}
-	if edges[0].Direction != "in" {
-		t.Fatalf("the answers edge's direction = %q, want in", edges[0].Direction)
-	}
-	if onRoot := apitest.ReadGraph(t, handler, url.Values{"to": {rootRef}, "kind": {"answers"}}).Edges; len(onRoot) != 1 ||
-		onRoot[0].Node.ID != middle.ID {
-		t.Fatalf("?to=<the root>&kind=answers lists %#v, want the middle comment alone", onRoot)
-	}
-	if out := apitest.ReadGraph(t, handler, url.Values{"from": {middleRef}, "kind": {"answers"}}).Edges; len(out) != 1 ||
-		out[0].Node.ID != root.ID || out[0].Direction != "out" {
-		t.Fatalf("?from=<the middle comment>&kind=answers lists %#v, want its edge to the root", out)
-	}
-
-	repliesToRoot := apitest.ReadGraph(t, handler, url.Values{"to": {rootRef}, "kind": {"replies_to"}}).Edges
-	if len(repliesToRoot) != 2 {
-		t.Fatalf("?to=<the root>&kind=replies_to lists %#v, want both replies", repliesToRoot)
-	}
-	for _, edge := range repliesToRoot {
-		if edge.Node.ID != middle.ID && edge.Node.ID != leaf.ID {
-			t.Fatalf("?to=<the root>&kind=replies_to lists %s, want the two replies", edge.Node.ID)
-		}
-	}
-	if onMiddle := apitest.ReadGraph(t, handler, url.Values{"to": {middleRef}, "kind": {"replies_to"}}).Edges; len(onMiddle) != 0 {
-		t.Fatalf("?to=<the middle comment>&kind=replies_to lists %#v, want none: the climb flattens the thread", onMiddle)
-	}
-}
-
 // A delivery callback's reply answers the comment it was handed, not the head of that comment's
 // thread: its reply_to climbs to the head exactly as before, and answers is comment {id}.
 func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
@@ -348,57 +303,70 @@ func TestARootsDirectReplyIsReferencedOnce(t *testing.T) {
 	}
 }
 
-// The same read one comment deeper. Dispatch flattens a nested reply onto the head of its
-// thread, so the leaf's reply_to is the root and its answers is the middle comment: an
-// unfiltered read of what references the root lists one replies_to edge per reply and no
-// answers edge at all, each reply's answers edge folded away because its reply_to is that same
-// root (refs.foldsAnswers). TestARootsDirectReplyIsReferencedOnce is the two-deep control.
-func TestARootsUnfilteredReadListsEachReplyOnceAndNoAnswersEdge(t *testing.T) {
+// TestAReplyIsReferencedByThePostItRepliesToAlone holds the one link of a reply, in the thread of a
+// comment and in the thread of an ask: the first post lists the reply to itself, that reply lists the
+// reply to it, and a request for answers gets the link between two comments under that name. The
+// thread still shows every reply.
+func TestAReplyIsReferencedByThePostItRepliesToAlone(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A three-deep thread", "A spec")
-	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Root."}, "alice")
-	middle := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Middle.", "reply_to": root.ID}, "bob")
-	leaf := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Leaf.", "reply_to": middle.ID}, "alice")
-	rootRef := "dispatch://" + issue.Key + "/comment/" + root.ID
-	edges := apitest.ReadGraph(t, handler, url.Values{"to": {rootRef}}).Edges
-	if len(edges) != 2 {
-		t.Fatalf("the root's references = %#v, want the middle comment's and the leaf's replies_to edges", edges)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Which colour?", "A spec")
+	comment := func(input map[string]any, login string) model.Comment {
+		return apitest.CreateThreadComment(t, handler, issue.Key, input, login)
 	}
-	unseen := map[string]bool{middle.ID: true, leaf.ID: true}
-	for _, edge := range edges {
-		if edge.Kind != "replies_to" {
-			t.Fatalf("the root's references hold a %s edge to %s, want replies_to edges alone", edge.Kind, edge.Node.ID)
-		}
-		if !unseen[edge.Node.ID] {
-			t.Fatalf("the root's references = %#v, want one edge from the middle comment and one from the leaf", edges)
-		}
-		delete(unseen, edge.Node.ID)
-	}
-}
-
-func TestANestedReplyIsReferencedByTheCommentItAnswers(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The direct parent", "A spec")
-	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Root."}, "alice")
-	middle := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Middle.", "reply_to": root.ID}, "bob")
-	leaf := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Leaf.", "reply_to": middle.ID}, "alice")
-	middleRef := "dispatch://" + issue.Key + "/comment/" + middle.ID
-	leafRef := "dispatch://" + issue.Key + "/comment/" + leaf.ID
-	edges := apitest.ReadGraph(t, handler, url.Values{"to": {middleRef}}).Edges
-	if len(edges) != 1 || edges[0].Kind != "answers" || edges[0].Node.ID != leaf.ID {
-		t.Fatalf("middle's references = %#v, want leaf's answers edge", edges)
-	}
-	out := apitest.ReadGraph(t, handler, url.Values{"from": {leafRef}}).Edges
-	if len(out) != 2 {
-		t.Fatalf("leaf's links = %#v, want answers and replies_to", out)
-	}
-	want := map[string]string{"answers": middle.ID, "replies_to": root.ID}
-	for _, edge := range out {
-		if target, ok := want[edge.Kind]; !ok || edge.Node.ID != target {
-			t.Fatalf("leaf's links = %#v, want answers to middle and replies_to to root", out)
-		}
-		delete(want, edge.Kind)
+	question := comment(map[string]any{"body": "Which colour?"}, "alice")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which colour?")
+	for _, thread := range []struct {
+		first, id, field string
+		answers          []string
+		replies          func() []model.Comment
+	}{
+		{"comment", question.ID, "reply_to", []string{"answers in the first reply"}, func() []model.Comment {
+			return apitest.ReadCommentThread(t, handler, question.ID).Replies
+		}},
+		{"ask", ask.ID, "ask_id", nil, func() []model.Comment {
+			return apitest.DecodeBody[apitest.CommentThreadRead](t, apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil)).Replies
+		}},
+	} {
+		t.Run(thread.first, func(t *testing.T) {
+			blue := comment(map[string]any{"body": "Blue.", thread.field: thread.id}, "bob")
+			why := comment(map[string]any{"body": "Why blue?", "reply_to": blue.ID}, "carol")
+			names := map[string]string{thread.id: "the first post", blue.ID: "the first reply", why.ID: "the reply to it"}
+			first := "dispatch://" + issue.Key + "/" + thread.first + "/" + thread.id
+			reply, nested := "dispatch://"+issue.Key+"/comment/"+blue.ID, "dispatch://"+issue.Key+"/comment/"+why.ID
+			for _, read := range []struct {
+				direction, node, kind string
+				want                  []string
+			}{
+				{"to", first, "replies_to", []string{"replies_to in the first reply"}},
+				{"to", first, "answers", thread.answers},
+				{"to", reply, "", []string{"replies_to in the reply to it"}},
+				{"to", reply, "replies_to", []string{"replies_to in the reply to it"}},
+				{"to", reply, "answers", []string{"answers in the reply to it"}},
+				{"from", reply, "", []string{"replies_to out the first post"}},
+				{"from", nested, "", []string{"replies_to out the first reply"}},
+				{"from", nested, "answers", []string{"answers out the first reply"}},
+				{"from", nested, "answers,replies_to", []string{"replies_to out the first reply"}},
+			} {
+				query := url.Values{read.direction: {read.node}}
+				if read.kind != "" {
+					query.Set("kind", read.kind)
+				}
+				var got []string
+				for _, edge := range apitest.ReadGraph(t, handler, query).Edges {
+					got = append(got, edge.Kind+" "+edge.Direction+" "+names[edge.Node.ID])
+				}
+				if !slices.Equal(got, read.want) {
+					t.Errorf("%s=%s with kind=%q lists %q, want %q", read.direction, names[read.node[strings.LastIndex(read.node, "/")+1:]], read.kind, got, read.want)
+				}
+			}
+			var shown []string
+			for _, reply := range thread.replies() {
+				shown = append(shown, names[reply.ID])
+			}
+			if want := []string{"the first reply", "the reply to it"}; !slices.Equal(shown, want) {
+				t.Errorf("the thread shows the replies %q, want %q", shown, want)
+			}
+		})
 	}
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -120,15 +119,6 @@ func createNamedLinks(t *testing.T, handler http.Handler, database *store.Store)
 	return links
 }
 
-var graphEdgesAnswers = []struct {
-	name    string
-	restate func(testing.TB, *store.Store)
-	direct  bool
-}{
-	{name: "the view", restate: func(testing.TB, *store.Store) {}},
-	{name: "a view with one link for a reply", restate: refstest.LinkRepliesDirectly, direct: true},
-}
-
 // TestEachLinkIsAnsweredUnderTheNameItWasAskedBy holds /api/v1 to the older name of each link, and
 // /api/v2 to the newer one, except for a request that asks by the older one.
 func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
@@ -150,7 +140,6 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 	cases := []struct {
 		node, kinds string
 		v1, v2      []string
-		direct      []string
 	}{
 		{node: parent, v1: []string{"attached_to parent's document", "child_of child"}, v2: []string{"part_of child", "part_of parent's document"}},
 		{node: parent, kinds: "child_of", v1: []string{"child_of child"}, v2: []string{"child_of child"}},
@@ -184,50 +173,41 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		{node: api, v1: []string{"depends_on(build) CORE/store"}, v2: []string{"needs(build) CORE/store"}},
 		{node: api, kinds: "needs", v1: none, v2: []string{"needs(build) CORE/store"}},
 
-		{node: middle, v1: []string{"answers leaf", "replies_to on block"}, v2: []string{"answers leaf", "replies_to on block"}},
+		{node: middle, v1: []string{"replies_to leaf", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to on block"}},
 		{node: middle, kinds: "answers", v1: []string{"answers leaf", "answers on block"}, v2: []string{"answers leaf", "answers on block"}},
-		{node: middle, kinds: "answers,replies_to", v1: []string{"answers leaf", "replies_to on block"}, v2: []string{"answers leaf", "replies_to on block"}},
-		{node: middle, kinds: "replies_to", v1: []string{"replies_to on block"}, v2: []string{"replies_to leaf", "replies_to on block"}, direct: []string{"replies_to leaf", "replies_to on block"}},
+		{node: middle, kinds: "answers,replies_to", v1: []string{"replies_to leaf", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to on block"}},
+		{node: middle, kinds: "replies_to", v1: []string{"replies_to leaf", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to on block"}},
 
-		{node: root, v1: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, direct: []string{"replies_to middle"}},
+		{node: root, v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: root, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
-		{node: root, kinds: "answers,replies_to", v1: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, direct: []string{"replies_to middle"}},
+		{node: root, kinds: "answers,replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
+		{node: root, kinds: "replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: reply, kinds: "answers,replies_to", v1: []string{"replies_to root"}, v2: []string{"replies_to root"}},
-		{node: root, kinds: "replies_to", v1: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, direct: []string{"replies_to middle"}},
 
-		{node: leaf, v1: []string{"answers middle", "replies_to root"}, v2: []string{"answers middle", "replies_to root"}, direct: []string{"answers middle"}},
+		{node: leaf, v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: leaf, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
-		{node: leaf, kinds: "replies_to", v1: []string{"replies_to root"}, v2: []string{"replies_to middle", "replies_to root"}, direct: []string{"replies_to middle"}},
+		{node: leaf, kinds: "answers,replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
+		{node: leaf, kinds: "replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: onBlock, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
 	}
-	for _, view := range graphEdgesAnswers {
-		t.Run(view.name, func(t *testing.T) {
-			t.Parallel()
-			handler, database := testserver.NewTestHandlerWithStore(t)
-			links := createNamedLinks(t, handler, database)
-			view.restate(t, database)
-			for _, tc := range cases {
-				v1, v2 := tc.v1, tc.v2
-				if view.direct && tc.direct != nil {
-					v1, v2 = tc.direct, tc.direct
-				}
-				query := links.query(t, tc.node, tc.kinds)
-				links.requireEdges(t, handler, "/api/v1/references?"+query.Encode(), "edges", v1)
-				links.requireEdges(t, handler, "/api/v2/references?"+query.Encode(), "items", v2)
-				if tc.node != parent && tc.node != blocker || tc.kinds == "" {
-					continue
-				}
-				query.Set("surface", "header")
-				query.Set("node_kind", "issue,artifact,comment")
-				links.requireEdges(t, handler, "/api/v2/reference-rows?"+query.Encode(), "items", v2)
-				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/reference-row-count?"+query.Encode(), nil, "alice")
-				if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != fmt.Sprintf(`{"count":%d}`, len(v2)) {
-					t.Errorf("count the rows of %s with kind=%s: status=%d body=%s, want %d", tc.node, tc.kinds, response.Code, response.Body.String(), len(v2))
-				}
-			}
-			for key, want := range map[string]int{links.parent.Key: 2, links.child.Key: 1, links.blocker.Key: 2} {
-				apitest.RequireIssueBacklinkCount(t, handler, key, want)
-			}
-		})
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	links := createNamedLinks(t, handler, database)
+	for _, tc := range cases {
+		query := links.query(t, tc.node, tc.kinds)
+		links.requireEdges(t, handler, "/api/v1/references?"+query.Encode(), "edges", tc.v1)
+		links.requireEdges(t, handler, "/api/v2/references?"+query.Encode(), "items", tc.v2)
+		if tc.node != parent && tc.node != blocker || tc.kinds == "" {
+			continue
+		}
+		query.Set("surface", "header")
+		query.Set("node_kind", "issue,artifact,comment")
+		links.requireEdges(t, handler, "/api/v2/reference-rows?"+query.Encode(), "items", tc.v2)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/reference-row-count?"+query.Encode(), nil, "alice")
+		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != fmt.Sprintf(`{"count":%d}`, len(tc.v2)) {
+			t.Errorf("count the rows of %s with kind=%s: status=%d body=%s, want %d", tc.node, tc.kinds, response.Code, response.Body.String(), len(tc.v2))
+		}
+	}
+	for key, want := range map[string]int{links.parent.Key: 2, links.child.Key: 1, links.blocker.Key: 2} {
+		apitest.RequireIssueBacklinkCount(t, handler, key, want)
 	}
 }

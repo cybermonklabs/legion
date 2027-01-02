@@ -126,6 +126,7 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 	"20270102030034_graph_edges_one_name.up.sql":            "the first form names four links as the builds before read them, and only a build that reads both names may run beside the later one",
+	"20270102044500_graph_edges_one_reply.up.sql":           "the first form gives a reply two links as the builds before read them, and only a build that reads a reply with one link may run beside the later one",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

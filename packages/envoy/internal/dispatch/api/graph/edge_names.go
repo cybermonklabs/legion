@@ -21,7 +21,7 @@ func nameEdgesAsAsked(edges []GraphEdgeRead, asked []string) {
 	asksForNone := !slices.ContainsFunc(asked, func(kind string) bool { return strings.TrimSpace(kind) != "" })
 	names := map[string]string{}
 	for _, edge := range blockwire.RenamedEdges {
-		if asksFor(asked, edge.New) && !asksFor(asked, edge.Old) || asksForNone && edge.Old != "answers" {
+		if asksFor(asked, edge.New) && !asksFor(asked, edge.Old) || asksForNone {
 			names[edge.Old] = edge.New
 		}
 	}
