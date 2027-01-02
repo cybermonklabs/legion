@@ -469,13 +469,29 @@ func seenMark(kind, id string, fields map[string]any) map[string]any {
 	return item
 }
 
-// TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead holds GET /api/v2/me/marks to the
+// TestTheMarksListHoldsEveryKindOfMarkOnWhatItsCallerReads holds GET /api/v2/me/marks to the
 // marks on what the caller reads now, in its items and its total: of each kind, of all kinds, and by id, at once and
 // in each page.
+func TestTheMarksListHoldsEveryKindOfMarkOnWhatItsCallerReads(t *testing.T) {
+	t.Parallel()
+	rig, require := newMarksListRig(t)
+	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
+}
+
+// TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead holds the same reads to the marks that are left
+// where the caller reads one project.
 // An agent mark names only the session the caller marked, so it stays for the person, and not for
 // their agent.
 func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
+	rig, require := newMarksListRig(t)
+	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
+	rig.revoke(t)
+	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
+}
+
+func newMarksListRig(t *testing.T) (seenRig, func(rig seenRig, when string, projects ...string)) {
+	t.Helper()
 	rig := newSeenRig(t)
 	marked := map[string]map[string]string{"issue": {}, "artifact": {}, "thread": {}, "message": {}, "ask": {}, "agent": {}}
 	for project, session := range seenSessions {
@@ -505,7 +521,7 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 			map[string]any{"items": []map[string]any{seenMark("answer", marked["answer"][project], map[string]any{"agreed": true})}}), http.StatusOK)
 	}
 	rig.makePrivate(t)
-	require := func(rig seenRig, when string, projects ...string) {
+	return rig, func(rig seenRig, when string, projects ...string) {
 		t.Helper()
 		list := func(query string) ([]string, int) {
 			t.Helper()
@@ -567,10 +583,6 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 		read("has=pinned", pinned, 1, 2, 3, 5)
 		read(url.Values{"ids": {strings.Join(everyID, ",")}, "has": {"pinned"}}.Encode(), pinned, 1, 2, 3, 5)
 	}
-	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
-	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
-	rig.revoke(t)
-	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
 }
 
 func TestTheMarksListUnderHasLeavesOutAPrivateProject(t *testing.T) {
