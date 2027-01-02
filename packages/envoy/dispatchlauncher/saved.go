@@ -32,31 +32,8 @@ type WriteOptions struct {
 	afterSync func(*os.File)
 }
 
-type saveError struct {
-	Code   string
-	Detail string
-	exit   int
-}
-
-func (e *saveError) Error() string { return e.Detail }
-func (e *saveError) ExitCode() int { return e.exit }
-
-func saveFailure(code, detail string) error { return &saveError{Code: code, Detail: detail, exit: 1} }
-func saveUsage(code, detail string) error   { return &saveError{Code: code, Detail: detail, exit: 2} }
-
-func saveStarted(opts WriteOptions) (launcherwire.TaskStarted, error) {
-	if opts.SocketPath == "" {
-		return launcherwire.TaskStarted{}, saveFailure("LAUNCHER_REQUIRED", "not in a managed session (ENVOY_LAUNCHER_SOCKET is not set)")
-	}
-	data, err := saveReadRegular(filepath.Join(opts.SavedDir, launcherwire.TaskFile))
-	if err == nil {
-		state, err := launcherwire.DecodeTaskState(data)
-		if started, ok := state.(launcherwire.TaskStarted); err == nil && ok && started.Session != "" && started.Issue != "" && started.TaskKey != "" && started.Attempt != "" && started.BindingID != "" && started.TeamRun != "" {
-			return started, nil
-		}
-	}
-	return launcherwire.TaskStarted{}, saveFailure("NO_STARTED_TASK", "no started task. Run dispatch task start first.")
-}
+func saveFailure(code, detail string) error { return &Error{Code: code, Detail: detail} }
+func saveUsage(code, detail string) error   { return &Error{Code: code, Detail: detail, exit: 2} }
 
 func saveUUIDKey() string {
 	var key [16]byte

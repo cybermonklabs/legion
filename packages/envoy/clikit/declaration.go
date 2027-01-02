@@ -139,10 +139,12 @@ type ClientCheck struct {
 	Step        string `json:"step"`
 }
 
-var verbs = strings.Fields("list create record upload suggest import broadcast send publish view check update set delete edit claim release resolve reopen accept reject answer decline approve review revoke retract cancel restore retry follow unfollow reply pause resume suspend close compact forget prune renew sync replay discard redeliver rebuild transfer run serve start stop restart login register install sign tail merge render export measure plan finish pack unpack")
+var verbs = strings.Fields("list create record upload suggest import broadcast send publish view check update set delete edit claim release resolve reopen accept reject answer decline approve review revoke retract cancel restore retry follow unfollow reply pause resume suspend close compact forget prune renew sync replay discard redeliver rebuild transfer run serve start stop restart login register install sign tail merge render export measure plan finish pack unpack take wait report")
+
+var verbsUsedAsNouns = []string{"claim", "plan"}
 
 var rootVerbs = map[string][]string{
-	"dispatch": {"read", "search", "related", "api"},
+	"dispatch": {"read", "search", "related", "api", "report"},
 	"cipher":   {"run"},
 }
 
@@ -159,8 +161,9 @@ func validatePath(cmd *cobra.Command) error {
 		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", cmd.CommandPath())
 	}
 	for parent := cmd.Parent(); parent.HasParent(); parent = parent.Parent() {
-		if parent.Use != parent.Name() || slices.Contains(verbs, parent.Name()) {
-			return fmt.Errorf("%s: %s must be a fixed grouping noun", cmd.CommandPath(), parent.Name())
+		name := parent.Name()
+		if parent.Use != name || (slices.Contains(verbs, name) && !slices.Contains(verbsUsedAsNouns, name)) {
+			return fmt.Errorf("%s: %s must be a fixed grouping noun", cmd.CommandPath(), name)
 		}
 	}
 	return nil

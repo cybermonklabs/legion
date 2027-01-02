@@ -156,6 +156,9 @@ func TestSavedSendUsesOneDeadline(t *testing.T) {
 			if got.err != nil || got.result.State != SendPending || !strings.Contains(got.result.Detail, "timed out") {
 				t.Errorf("deadline result %+v", got)
 			}
+			if got.result.Sent != (stage == "body") {
+				t.Errorf("sent = %t after %s timeout", got.result.Sent, stage)
+			}
 			if at := saveReceive(t, closedAt); at.Sub(saveTime) != 30*time.Second {
 				t.Errorf("%s closed at %s, want 30s", stage, at.Sub(saveTime))
 			}

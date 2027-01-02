@@ -14,17 +14,17 @@ import (
 func ReadStarted(savedDir string) (launcherwire.TaskStarted, error) {
 	state, err := readTaskState(savedDir)
 	if err != nil {
-		return launcherwire.TaskStarted{}, &Error{Code: "TASK_FILE_READ_FAILED", Detail: "Cannot read task.json.", cause: err}
+		return launcherwire.TaskStarted{}, &Error{Code: "TASK_FILE_READ_FAILED", Detail: "Cannot read task.json. Run dispatch task start first.", cause: err}
 	}
 	started, ok := state.(launcherwire.TaskStarted)
-	if !ok {
+	if !ok || started.Session == "" || started.Issue == "" || started.TaskKey == "" || started.Attempt == "" || started.BindingID == "" || started.TeamRun == "" {
 		return launcherwire.TaskStarted{}, &Error{Code: "TASK_NOT_STARTED", Detail: "Run dispatch task start first."}
 	}
 	return started, nil
 }
 
 func readTaskState(savedDir string) (launcherwire.TaskState, error) {
-	data, err := os.ReadFile(filepath.Join(savedDir, launcherwire.TaskFile))
+	data, err := saveReadRegular(filepath.Join(savedDir, launcherwire.TaskFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

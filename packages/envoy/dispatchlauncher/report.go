@@ -21,7 +21,10 @@ func Report(ctx context.Context, opts WriteOptions, body []byte) (SendResult, er
 	if opts.DryRun {
 		return SendResult{}, nil
 	}
-	task, err := saveStarted(opts)
+	if opts.SocketPath == "" {
+		return SendResult{}, saveFailure("LAUNCHER_REQUIRED", "not in a managed session (ENVOY_LAUNCHER_SOCKET is not set)")
+	}
+	task, err := ReadStarted(opts.SavedDir)
 	if err != nil {
 		return SendResult{}, err
 	}

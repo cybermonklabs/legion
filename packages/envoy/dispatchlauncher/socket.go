@@ -16,12 +16,18 @@ type Error struct {
 	Code   string
 	Detail string
 	cause  error
+	exit   int
 }
 
 func (e *Error) Error() string { return e.Detail }
 
-// ExitCode gives the failure exit class for a launcher read.
-func (e *Error) ExitCode() int { return 1 }
+// ExitCode gives the launcher's command exit class.
+func (e *Error) ExitCode() int {
+	if e.exit != 0 {
+		return e.exit
+	}
+	return 1
+}
 
 // Unwrap gives the cause of the failure when available.
 func (e *Error) Unwrap() error { return e.cause }
@@ -72,6 +78,9 @@ func (s Socket) exchange(ctx context.Context, req launcherwire.Request) (any, []
 	}
 	data, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
+		if _, wait := wireRequest.(launcherwire.DeclareWaitRequest); wait && len(data) != 0 && ctx.Err() == nil {
+			return nil, nil, &Error{Code: "LAUNCHER_MALFORMED_ANSWER", Detail: "The launcher closed an incomplete declare-wait answer.", cause: err}
+		}
 		return nil, nil, launcherConnectionError(ctx, err)
 	}
 	if !utf8.Valid(data) {

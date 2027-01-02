@@ -32,6 +32,7 @@ const (
 
 // SendResult gives the key, verdict and reason of one exchange. Answer holds the exact HTTP reply
 // when one was read. NotYet distinguishes a Dispatch answer that can change from a lost answer.
+// Sent gives the root report acknowledgement, including when Dispatch echoes the key and the body is incomplete.
 type SendResult struct {
 	Key    string
 	State  SendState
@@ -39,6 +40,7 @@ type SendResult struct {
 	Detail string
 	Answer launcherwire.SavedAnswer
 	NotYet bool
+	Sent   bool
 }
 
 // SendSaved sends one saved report or wait with the caller's credential from doer.
@@ -82,6 +84,9 @@ func SendSaved(ctx context.Context, doer Doer, clock Clock, dispatchURL string, 
 		}
 		return result.pending("DISPATCH_NO_ANSWER", "no answer from Dispatch", false), nil
 	}
+	echo := response.Header.Values(contracts.IdempotencyKeyHeader)
+	echoesKey := len(echo) == 1 && echo[0] == key
+	result.Sent = echoesKey
 	var closeBody sync.Once
 	closeResponse := func() { closeBody.Do(func() { _ = response.Body.Close() }) }
 	stopClosing := context.AfterFunc(ctx, closeResponse)
@@ -95,8 +100,9 @@ func SendSaved(ctx context.Context, doer Doer, clock Clock, dispatchURL string, 
 		return result.pending("DISPATCH_NO_ANSWER", "Dispatch response was interrupted", false), nil
 	}
 	result.Answer = launcherwire.SavedAnswer{Status: response.StatusCode, Body: string(data), At: clock.Now().UTC()}
-	echo := response.Header.Values(contracts.IdempotencyKeyHeader)
-	return saveClassify(result, len(echo) == 1 && echo[0] == key, isReport, launcherRetry), nil
+	result = saveClassify(result, echoesKey, isReport, launcherRetry)
+	result.Sent = result.State != SendPending || result.NotYet
+	return result, nil
 }
 
 func (r SendResult) pending(code, detail string, notYet bool) SendResult {
