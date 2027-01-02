@@ -141,11 +141,13 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
 	var retained []retainedPane
+	unlocatedScope := false
 	for _, entry := range known {
 		if err := entry.Validate(); err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
 		if entry.Locator == nil {
+			unlocatedScope = unlocatedScope || entry.UnresolvedScope
 			continue
 		}
 		if r.foreign(*entry.Locator) {
@@ -173,6 +175,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		r.keepAdoptedPaneSessions(located, known)
 	}
 	r.displaceExactly(foreigners)
+	if unlocatedScope {
+		return identity
+	}
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {
 		knownWindows[entry.locator.Tmux.Window] = true

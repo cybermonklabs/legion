@@ -99,6 +99,9 @@ func ResolveExecutionScope(ctx context.Context, tx pgx.Tx, proof runtime.Executi
 		return ErrExecutionScopeChanged
 	}
 	stored, err := lockExecutionScope(ctx, tx, proof.Claim, proof.Generation)
+	if errors.Is(err, ErrExecutionScopeChanged) && proof.Locator != nil && proof.StartBinding == "" {
+		stored, err = importLegacyExecutionScope(ctx, tx, proof)
+	}
 	if err != nil {
 		return err
 	}
@@ -110,7 +113,10 @@ func ResolveExecutionScope(ctx context.Context, tx pgx.Tx, proof runtime.Executi
 	}
 	_, err = tx.Exec(ctx, `update execution_scopes set ended_at = $3, end_kind = $4
 		where claim_token = $1 and generation = $2`, proof.Claim, proof.Generation, proof.At, proof.Kind)
-	return err
+	if err != nil {
+		return err
+	}
+	return recordScopedTaskEnds(ctx, tx, stored, proof)
 }
 
 // ResolveExecutionScope settles an exact scope in its own transaction.
@@ -222,12 +228,50 @@ type executionScopeQuery interface {
 }
 
 func readUnresolvedScopes(ctx context.Context, db executionScopeQuery, predicate string, args ...any) ([]runtime.ExecutionScope, error) {
-	rows, err := db.Query(ctx, `select `+executionScopeColumns+` from execution_scopes
-		where ended_at is null and `+predicate+` order by claim_token, generation`, args...)
+	rows, err := db.Query(ctx, `with unresolved as (
+		select `+executionScopeColumns+` from execution_scopes where ended_at is null
+		union all
+		select c.token, identity.generation, c.project, c.issue, c.tree, '', legacy.locator,
+			null::timestamptz, case when legacy.stopping then c.updated_at end, null::timestamptz, null::text
+		from claims c
+		cross join lateral (values
+			(c.locator, false),
+			(c.infrastructure_failure #> '{pendingStop,locator}', true)
+		) legacy(locator, stopping)
+		cross join lateral (select coalesce(
+			nullif(legacy.locator #>> '{sandbox,generation}', '')::bigint,
+			nullif(legacy.locator #>> '{tmux,generation}', '')::bigint, c.generation) as generation
+		) identity
+		where (legacy.stopping and (c.infrastructure_failure ? 'pendingStop') is true
+			or not legacy.stopping and legacy.locator is not null and (
+				(c.infrastructure_failure ? 'pendingStop') is not true
+				or legacy.locator->>'incarnation' is distinct from c.infrastructure_failure #>> '{pendingStop,locator,incarnation}'))
+		and not exists (select 1 from execution_scopes e where e.claim_token = c.token and (
+			e.locator->>'incarnation' = legacy.locator->>'incarnation'
+			or e.generation = identity.generation and (not legacy.stopping or legacy.locator->>'incarnation' is null)))
+	)
+	select `+executionScopeColumns+` from unresolved where `+predicate+` order by claim_token, generation`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read unresolved execution scopes: %w", err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (runtime.ExecutionScope, error) {
 		return scanExecutionScope(row)
 	})
+}
+
+func importLegacyExecutionScope(ctx context.Context, tx pgx.Tx, proof runtime.ExecutionScopeEnd) (runtime.ExecutionScope, error) {
+	scopes, err := UnresolvedClaimScopes(ctx, tx, proof.Claim)
+	if err != nil {
+		return runtime.ExecutionScope{}, err
+	}
+	for _, scope := range scopes {
+		if scope.Generation != proof.Generation || !sameScopeLocator(scope.Locator, proof.Locator) {
+			continue
+		}
+		if err := OpenExecutionScope(ctx, tx, scope); err != nil {
+			return runtime.ExecutionScope{}, err
+		}
+		return lockExecutionScope(ctx, tx, proof.Claim, proof.Generation)
+	}
+	return runtime.ExecutionScope{}, ErrExecutionScopeChanged
 }

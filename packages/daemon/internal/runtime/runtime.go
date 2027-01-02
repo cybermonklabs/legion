@@ -709,10 +709,11 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 }
 
 type Known struct {
-	Claim      claim.Token
-	Locator    *Locator
-	Backend    Backend
-	Generation uint64
+	Claim           claim.Token
+	Locator         *Locator
+	Backend         Backend
+	Generation      uint64
+	UnresolvedScope bool
 }
 
 func (k Known) Validate() error {
