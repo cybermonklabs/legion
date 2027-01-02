@@ -4,11 +4,11 @@ body: |-
   (`envoy_known_sessions`), for the session TTL and retention after that time (4 h by default), as
   before. Every listener pod watches the same records, so pods answer alike once each pod's copy of
   the store has caught up, a pod started after the session lapsed too. The record's projects decide
-  which callers may see the time, a project's daemon that asks who holds a role included. The record
-  now also names the client instance whose registration wrote it, so a lookup of a role names the
-  holder's time only where the registration or record is of the holder's process; for a role that
-  the role service serves, that time comes before the service's own, which stands only where the
-  listener knows none. A topic change moves the record's `last_seen` to now only for a registration
+  which callers may see the time, a project's daemon that asks who holds a role included. A lookup of
+  a role takes the holder's registration time only where that registration is of the holder's
+  process, and once it lapsed the session's known record; for a role that the role service serves,
+  that time comes before the service's own, which stands only where the listener knows none. A
+  topic change moves the record's `last_seen` to now only for a registration
   inside the live window, judged at the session bucket's leader for the session's own unsubscribe,
   so a session gone unresponsive does not look fresh once it lapses.
   The listener no longer opens, writes or reads the store `envoy_last_seen`. The grants of the
