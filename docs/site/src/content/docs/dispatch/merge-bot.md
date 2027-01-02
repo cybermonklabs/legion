@@ -273,8 +273,10 @@ The stop blocks the bot's new sends only. While the branch ruleset requires `mer
 bot's App, a pull request merges outside the bot (other than through the ruleset's bypass) only
 where its head still carries a passing `merge-bot` check. Such a success can outlive the stop: the
 bot takes back the success on a head that did not merge at its next step, and retries that post
-until GitHub takes it, and a stack merge whose outcome the bot does not know keeps its success until
-the bot reads that merge's outcome from GitHub. Until then a person can merge that head.
+until GitHub takes it. A success post that got no answer is taken back only once it shows on GitHub
+or two minutes after the bot journaled the merge, so that GitHub cannot make it after the failure.
+A stack merge whose outcome the bot does not know keeps its success until the bot reads that merge's
+outcome from GitHub. Until then a person can merge that head.
 
 To halt merging in an incident:
 
@@ -1365,12 +1367,16 @@ A row that records no success posted (`merge`) can be the work of a process that
 lease, while a success was on its way. A later step posts failure on such a head once that success
 shows there, or two minutes after the row's intent. Until then the row stays unsettled, its own
 landing merges nothing more, another landing merges no unit that holds a head still waiting for its
-failure post, and the bot logs the head it waits for. The step that sent the success
-itself does not wait. Two minutes is the bound the bot works with, since a unit sends its calls within
-its 30 seconds. A success can come still later, from a process that was frozen right before it sent
-the call, or over a connection that was cut for longer. A success whose post got no answer can also
-come after its failure, since the step that sent it posts that failure at once. Such a success stands
-until the sweep at the next start of a process takes it back.
+failure post, and the bot logs the head it waits for. The step that sent the success waits the same
+way where its post got no answer and nothing shows that the post stayed unsent. Where the post
+surely did not go out, that step posts the failure at once: the land writer marks the post unsent
+(`CheckPostNotSent`: a failed reservation of the check-write budget, a guard that refused, a GitHub
+rate hold of the client, or a proxy refusal before it forwarded), or the operator's stop, a change
+of readiness or a spent check-write budget held it. Two minutes is the bound the bot works with,
+since a unit sends its calls within its 30 seconds; a constant in `landing_merge.go` does not build
+where that budget outgrows the two minutes. A success can come still later, from a process that was
+frozen right before it sent the call, or over a connection that was cut for longer. Such a success
+stands until the sweep at the next start of a process takes it back.
 The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
 Right before each failure that a sweep posts, it asks the database whether a later pass took the
 merge-window lease, and ends if one did.
