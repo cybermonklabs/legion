@@ -34,6 +34,7 @@ export function FittingTabs<Id extends string>({
   idPrefix,
   onBeforeTabChange,
   onSelect,
+  openOffRow,
   subject,
   tabs,
 }: {
@@ -45,6 +46,7 @@ export function FittingTabs<Id extends string>({
   readonly idPrefix: string;
   readonly onBeforeTabChange?: (current: Id) => void;
   readonly onSelect: (tab: Id) => void;
+  readonly openOffRow?: string | undefined;
   readonly subject?: string;
   readonly tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
@@ -75,6 +77,7 @@ export function FittingTabs<Id extends string>({
           onBeforeTabChange?.(activeTab);
           onSelect(tab);
         }}
+        openOffRow={openOffRow}
         tabs={under}
       />
       {children}
@@ -87,12 +90,14 @@ function TabsMenu<Id extends string>({
   alone,
   ariaLabel,
   onSelect,
+  openOffRow,
   tabs,
 }: {
   readonly active: TabDefinition<Id> | undefined;
   readonly alone: boolean;
   readonly ariaLabel: string;
   readonly onSelect: (tab: Id) => void;
+  readonly openOffRow: string | undefined;
   readonly tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -100,6 +105,7 @@ function TabsMenu<Id extends string>({
   const button = useRef<HTMLButtonElement>(null);
   usePanelNesting(popup, button, () => setOpen(false));
   const empty = tabs.length === 0;
+  const named = alone ? openOffRow : undefined;
   const line = alone
     ? "min-w-0 py-1"
     : `-mb-px border-b-2 ${active ? "border-focus" : borderTransparent}`;
@@ -122,8 +128,11 @@ function TabsMenu<Id extends string>({
           ref={button}
           variant={alone ? "secondary" : "ghost"}
         >
-          <span className={active === undefined ? "" : "font-semibold"} data-tabs-menu-words="">
-            {active === undefined ? "More" : <TabWords tab={active} />}
+          <span
+            className={(active ?? named) === undefined ? "" : "font-semibold"}
+            data-tabs-menu-words=""
+          >
+            {active === undefined ? (named ?? "More") : <TabWords tab={active} />}
           </span>
           <Icon name="chevron-down" />
         </MenuTrigger>

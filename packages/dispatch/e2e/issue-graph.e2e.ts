@@ -191,6 +191,14 @@ test("issue-graph-place: the arrows fold a row and open it, . zooms into it at a
   await page.keyboard.press("t");
   await page.keyboard.press("g");
   await expect(check, "a fold in Conversation folds the row in Graph too").toBeVisible();
+
+  await page.setViewportSize({ height: 844, width: 390 });
+  const views = page.getByTestId("issue-tabs").locator("[data-tabs-menu]");
+  await expect(views, "the one control of the views does not name Graph").toHaveText("Graph");
+  await expect(views).toHaveAccessibleName("Graph");
+  await views.click();
+  await page.getByRole("menuitemradio", { name: /^Conversation/u }).click();
+  await expect(views).toHaveText(/^Conversation/u);
 });
 
 // SLOW(>=2s): an issue of 57 nodes and three page loads by address, one of them for a node on the second page.
