@@ -28,7 +28,6 @@ var actorStartDifferences = map[string]string{
 	"env LEGION_WORKER_STREAM_CA_FILE":            "the CA file that an actor's worker shim trusts for the WSS stream; a pod's shim dials plain TCP",
 	"env POD_UID":                                 "a pod's role reads its pod's UID from the downward API, outside the frame; an actor's start names the actor's UID",
 	"argv claude plugin layout":                   "a pod's Claude Code argv chooses between the role-scoped and the legacy plugin layout at start (claudePluginSelector); the actor's image holds the role-scoped layout only",
-	"argv agent secrets enrollment":               "a pod's worker shim enrolls its role with the pod's projected token file; an actor has no projected token file, so its shim takes none",
 	"env AGENT_SECRETS_MACHINE_IDENTITY":          "a pod's role trades its projected identity with the broker; an actor's role has no such identity",
 	"env AGENT_SECRETS_MACHINE_TOKEN_FILE":        "a pod's role trades its projected token with the broker; an actor's role has no such token",
 	"env " + shimwire.DispatchTokenBrokerVariable: "a pod's role gets its Dispatch credential from the broker; an agent in an actor has no Dispatch login yet",
