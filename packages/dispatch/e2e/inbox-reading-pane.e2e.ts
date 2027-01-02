@@ -18,7 +18,7 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { readsDocument } from "./document-reads";
+import { readsDocument, readsText } from "./document-reads";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
@@ -1136,7 +1136,7 @@ test("an option key's pick whose decision block draws after a live update took a
       method: "GET",
     });
     const textRead = page.waitForResponse((response) =>
-      new RegExp(`/api/v1/artifacts/${documentId}/text(\\?|$)`).test(response.url())
+      readsText(new URL(response.url()), documentId)
     );
     await row.focus();
     await page.keyboard.press("1");

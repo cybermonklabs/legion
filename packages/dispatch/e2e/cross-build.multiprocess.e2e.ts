@@ -46,6 +46,7 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { sameBuildStoreSuffix } from "./configurations";
 import { waitingOf } from "./dashboard-support";
+import { readsText } from "./document-reads";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
@@ -2359,6 +2360,10 @@ async function ageEarlierPageReads(page: Page): Promise<void> {
 // Set by the targets that run one returning-tab case each (packages/dispatch/BUILD.bazel).
 const terminalCase = process.env.DISPATCH_E2E_TERMINAL_CASE === "1";
 
+function readsTextInEitherBuild(url: URL, id: string): boolean {
+  return readsText(url, id) || url.pathname === `/api/v1/artifacts/${id}/text`;
+}
+
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
 async function returningTab(browser: Browser, restored: boolean): Promise<void> {
   skipSingleBuild();
@@ -2367,7 +2372,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     "Returning notes"
   );
   const editsPath = `/api/v2/artifacts/${document.id}/edits`;
-  const textPath = `/api/v1/artifacts/${document.id}/text`;
   const queued = { a: `Queued by A ${randomUUID()}`, b: `Queued by B ${randomUUID()}` };
   const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
@@ -2380,7 +2384,9 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const older = await contexts.b.newPage();
     await older.clock.install();
     const olderEdits = await watchRoutedAnswers(older, "POST", editsPath);
-    const olderReads = await watchRoutedAnswers(older, "GET", textPath);
+    const olderReads = await watchRoutedAnswers(older, "GET", (url) =>
+      readsTextInEitherBuild(url, document.id)
+    );
     const olderDown = await outage(older, `**${editsPath}`, "POST");
     await seedQueuedWrite(older, editsPath, editBatch(queued.b, undefined));
     const olderTransport = await documentTransport(older);
@@ -2658,7 +2664,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
     const page = await context.newPage();
     await page.clock.install();
     const transport = staleReconnect ? await documentTransport(page) : undefined;
-    const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
+    const textRead = (url: URL) => readsTextInEitherBuild(url, document.id);
     const textReads: { at: number; status: number }[] = [];
     if (staleReconnect) {
       let beforeDeleteText: APIResponse | undefined;
@@ -2671,7 +2677,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       });
     } else {
       page.on("response", (answer) => {
-        if (answer.request().method() === "GET" && textRead.test(answer.url())) {
+        if (answer.request().method() === "GET" && textRead(new URL(answer.url()))) {
           textReads.push({ at: Date.now(), status: answer.status() });
         }
       });

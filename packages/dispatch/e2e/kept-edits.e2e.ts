@@ -17,6 +17,7 @@ import {
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import { createIssueArtifact, getArtifactText, patchIssue, quiesceDocuments } from "./api";
+import { readsText } from "./document-reads";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import {
   admissionMeets,
@@ -263,7 +264,7 @@ test("a row that names the signed-in login shows to that login when the read of 
     await olderTab.page.close();
 
     const page = await alice.newPage();
-    const textRead = new RegExp(`/api/v1/artifacts/${document.id}/text(\\?|$)`, "u");
+    const textRead = (url: URL) => readsText(url, document.id);
     const panel = keptEditsPanel(page);
     const unread = panel.getByRole("heading", {
       name: "Saved edits of a document this page could not read",
@@ -338,7 +339,7 @@ test("a row that names no login shows on a live document only once the reader's 
     await olderTab.page.close();
 
     const page = await bob.newPage();
-    const textRead = new RegExp(`/api/v1/artifacts/${document.id}/text(\\?|$)`, "u");
+    const textRead = (url: URL) => readsText(url, document.id);
     const panel = keptEditsPanel(page);
     const noLonger = panel.getByRole("heading", {
       name: "Saved edits that no longer fit this document",
@@ -515,7 +516,7 @@ test("safe delete: rows: a 404 answer keeps the row", async ({ browser }) => {
     const read = await admissionMeetsRemoval(page, document.id, () => page.goto(document.path));
     await rowsStay(page, document.id, rows, "the row stays");
     expect((await answerOf(read)).code, "the page's read of the text").toBe(
-      "404 ARTIFACT_TEXT_NOT_FOUND"
+      "404 ARTIFACT_NOT_FOUND"
     );
   } finally {
     await alice.close();

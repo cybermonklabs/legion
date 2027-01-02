@@ -37,10 +37,10 @@ import { versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
+  isArtifactNotFound,
   isDocumentLive,
   isDocumentLoads,
   isDocumentNewerContent,
-  isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
@@ -202,6 +202,9 @@ interface AdmissionBlock {
   readonly message: string;
 }
 
+const REMOVED_DOCUMENT =
+  "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
+
 function admissionBlock(error: unknown): AdmissionBlock {
   const message = error instanceof Error ? error.message : String(error);
   if (isDocumentSchemaError(error)) {
@@ -213,8 +216,8 @@ function admissionBlock(error: unknown): AdmissionBlock {
   if (isDocumentNewerContent(error)) {
     return { kind: "newer", message };
   }
-  if (isDocumentRemoved(error)) {
-    return { kind: "removed", message };
+  if (isArtifactNotFound(error)) {
+    return { kind: "removed", message: REMOVED_DOCUMENT };
   }
   if (isArtifactDeleted(error)) {
     return { kind: "deleted", message };

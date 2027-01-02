@@ -16,6 +16,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { readsText } from "./document-reads";
 import { replyRowId } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 
@@ -511,7 +512,7 @@ export interface DocumentTextRead {
 }
 
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
-  const read = `**/api/v1/artifacts/${artifactId}/text`;
+  const read = (url: URL) => readsText(url, artifactId);
   let refused = false;
   return {
     refuse: async () => {

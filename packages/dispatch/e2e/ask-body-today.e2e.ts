@@ -1318,7 +1318,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         ).toEqual([]);
       }
       const reads = getPaths(traffic);
-      const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
+      const text = `/api/v2/artifacts/${data.decisionsDocumentId}?include=text`;
       if (where !== "spec") expect(reads).not.toContain(text);
       const beforeChange = traffic.requests.length;
       await button(card, "Change").click();
@@ -1437,7 +1437,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const document = new Set([
     picture,
     specArtifact,
-    `${specArtifact}/text`,
+    `${specDocument}?include=text`,
     `${specDocument}?include=blocks`,
     `${issue}/coverage`,
     `${api}/me/documents/${data.specArtifactId}/read`,

@@ -28,6 +28,7 @@ import {
 } from "./api";
 import { expectFieldRow } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { readsText } from "./document-reads";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
 import { barAction } from "./filters";
@@ -1503,7 +1504,7 @@ test("an edit typed while the socket was down survives a text refetch the server
   await transport.sever();
   await typeAtEnd(page, "offline edit");
   let refused = 0;
-  const textRoute = `**/api/v1/artifacts/${upload.artifact.id}/text`;
+  const textRoute = (url: URL) => readsText(url, upload.artifact.id);
   await page.route(textRoute, async (route) => {
     refused += 1;
     await route.fulfill({

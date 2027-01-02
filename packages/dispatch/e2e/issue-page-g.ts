@@ -1,4 +1,4 @@
-import type { Actor, ArtifactUploadResponse } from "@legion/contracts";
+import type { Actor } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -18,7 +18,6 @@ import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
   answerAsk,
-  baseUrl,
   claimIssue,
   createAsk,
   createComment,
@@ -31,7 +30,7 @@ import {
   patchIssue,
   recordCheckResult,
   seedAskWithQuestion,
-  userHeaders,
+  uploadIssueFile,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { threadsView } from "./issue-page-threads";
@@ -921,19 +920,16 @@ export interface RowSeed {
 }
 
 async function uploadPicture(key: string, name: string): Promise<string> {
-  const form = new FormData();
-  form.append("name", name);
-  form.append(
-    "file",
-    new Blob([Buffer.from(ONE_PIXEL_PNG, "base64")], { type: "image/png" }),
-    name
+  const uploaded = await uploadIssueFile(
+    key,
+    {
+      bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+      contentType: "image/png",
+      name,
+    },
+    READER
   );
-  const response = await fetch(
-    new URL(`/api/v1/issues/${encodeURIComponent(key)}/artifacts`, baseUrl),
-    { body: form, headers: await userHeaders(READER), method: "POST" }
-  );
-  expect(response.ok, `the upload of ${name} to ${key} was refused`).toBe(true);
-  return ((await response.json()) as ArtifactUploadResponse).artifact.slug;
+  return uploaded.artifact.slug;
 }
 
 export async function seedRows(): Promise<RowSeed> {

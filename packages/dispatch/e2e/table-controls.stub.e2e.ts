@@ -16,7 +16,7 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/{uuid}/text",
+    request: "GET //stub/api/v2/artifacts/{uuid}?include=text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
@@ -26,7 +26,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/{uuid}/text",
+    request: "GET //stub/api/v2/artifacts/{uuid}?include=text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   }
 );

@@ -4,9 +4,9 @@ import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: User-event yields between Save and Escape, but this row needs both in one act without a render.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { documentTextHandler } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { focusedName, tabComesBackTo } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
@@ -194,7 +194,7 @@ const namedVersion: Version = {
 function renderNamingSpec() {
   const queryClient = createQueryClient();
   answerRequests(
-    http.get("/api/v1/artifacts/:id/text", () =>
+    documentTextHandler(() =>
       Response.json({
         markdown: "The live document",
         token: "sha256:spec-text",

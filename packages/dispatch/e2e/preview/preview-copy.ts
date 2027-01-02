@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Result } from "../../web/src/api/paths";
 
 type Scope = { public_projects: string[]; issues: string[] };
@@ -10,10 +11,10 @@ type Row<T> = Extract<T, readonly unknown[]>[number];
 type Issue = Result<"/api/v1/issues/{key}", "get">;
 type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
 type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
-type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
+type Artifacts = Result<"/api/v2/issues/{key}/artifacts", "get">;
 type Checks = Result<"/api/v1/issues/{key}/results", "get">;
 type DocumentRead = Result<"/api/v2/artifacts/{id}", "get">;
-type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
+type Versions = Result<"/api/v2/artifacts/{id}/versions", "get">;
 type Projects = Result<"/api/v1/projects", "get">;
 
 const LOADER: Writer = {
@@ -242,7 +243,12 @@ async function copyIssue(key: string): Promise<void> {
   const [comments, asks, artifacts] = await Promise.all([
     prod<Comment[]>(`issues/${key}/comments`),
     prod<Ask[]>(`issues/${key}/asks?thread=1`),
-    prod<Artifact[]>(`issues/${key}/artifacts`),
+    everyRow(
+      ({ limit, offset }) =>
+        prod<Artifacts>(`issues/${key}/artifacts?limit=${limit}&offset=${offset}`, "/api/v2"),
+      ({ id }) => id,
+      `the documents of ${key} kept changing while they were read`
+    ),
   ]);
   const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
     ? ((await prod<Checks>(`issues/${key}/results`)).checks ?? [])
@@ -255,11 +261,17 @@ async function copyIssue(key: string): Promise<void> {
     if (!documents.includes(artifact)) count(t.left_out, `artifact ${artifact.kind}`);
   if (issue.children?.length) t.left_out.children = issue.children.length;
   const texts = new Map<string, string>();
-  for (const doc of documents)
-    texts.set(
-      doc.id,
-      (await prod<DocumentText>(`issues/${key}/artifacts/${doc.slug}/text`)).markdown
+  const authors = new Map<string, Actor | undefined>();
+  for (const doc of documents) {
+    const { markdown } = await prod<DocumentRead>(`artifacts/${doc.id}?include=text`, "/api/v2");
+    if (markdown === undefined) throw new Error(`production answers no text of ${doc.slug}`);
+    texts.set(doc.id, markdown);
+    const newest = await prod<Versions>(
+      `artifacts/${doc.id}/versions?limit=1&sort=-number`,
+      "/api/v2"
     );
+    authors.set(doc.id, newest.items?.[0]?.authors?.[0]);
+  }
   const copied = new Set(documents.map((doc) => doc.id));
 
   const { project, number } = keyParts(key);
@@ -292,7 +304,7 @@ async function copyIssue(key: string): Promise<void> {
     copied.has(ask.block_artifact?.id ?? "") &&
     (texts.get(ask.block_artifact?.id ?? "") ?? "").includes(`{#${ask.block_id}`);
   for (const doc of documents) {
-    const writer = writerOf(doc.versions?.at(-1)?.authors?.[0] ?? doc.created_by);
+    const writer = writerOf(authors.get(doc.id) ?? doc.created_by);
     at(doc.created_at, `document ${doc.slug}`, async () => {
       if (!admitted(key, "document", doc)) return;
       const same = (await api.listIssueArtifacts(key, LOADER)).find((a) => a.name === doc.name);
