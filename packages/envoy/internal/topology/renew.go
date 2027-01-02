@@ -27,11 +27,13 @@ var ErrSettingsChanged = errors.New("its settings changed since they were read")
 
 var errNotShown = errors.New("its leader does not show the settings that were sent")
 
-// Identity is the identity of a stream as its leader holds it, with the one before it and the stream's first and
-// last number. Before is empty where no recovery has replaced an identity yet.
+// Identity is the identity of a stream as its leader holds it, with what the stream says of the one before it, its
+// first and last number and the servers that hold it. Before is empty where no recovery has replaced an identity yet.
 type Identity struct {
-	Stream, ID, Before string
-	First, Last        uint64
+	Stream, ID string
+	Recovery
+	First, Last uint64
+	Servers     []string
 
 	held rawConfig
 }
@@ -62,10 +64,23 @@ func ReadIdentity(ctx context.Context, conn Requester, stream string) (Identity,
 	if err != nil {
 		return Identity{}, fmt.Errorf("read %s: %w", named(stream, ""), err)
 	}
-	return Identity{
-		Stream: stream, ID: declared.Metadata[bus.StreamIDMetadataKey], Before: declared.Metadata[topology.RecoveryMetadataPrefix+"before"],
-		First: held.State.FirstSeq, Last: held.State.LastSeq, held: held.Config,
-	}, nil
+	identity := Identity{
+		Stream: stream, ID: declared.Metadata[bus.StreamIDMetadataKey], Recovery: Recovery{Before: declared.Metadata[topology.RecoveryMetadataPrefix+"before"]},
+		First: held.State.FirstSeq, Last: held.State.LastSeq, Servers: []string{held.Cluster.Leader}, held: held.Config,
+	}
+	for _, replica := range held.Cluster.Replicas {
+		identity.Servers = append(identity.Servers, replica.Name)
+	}
+	if identity.Before == "" {
+		return identity, nil
+	}
+	if identity.Through, err = strconv.ParseUint(declared.Metadata[topology.RecoveryMetadataPrefix+"through"], 10, 64); err != nil {
+		return Identity{}, fmt.Errorf("read %s: its number of the last recovery: %w", named(stream, ""), err)
+	}
+	if identity.At, err = time.Parse(time.RFC3339Nano, declared.Metadata[topology.RecoveryMetadataPrefix+"at"]); err != nil {
+		return Identity{}, fmt.Errorf("read %s: its time of the last recovery: %w", named(stream, ""), err)
+	}
+	return identity, nil
 }
 
 // Renew gives the stream of i the identity next in place, writes recovery beside it and changes nothing else.

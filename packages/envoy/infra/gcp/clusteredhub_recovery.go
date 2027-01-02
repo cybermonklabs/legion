@@ -15,7 +15,6 @@ import (
 
 const (
 	clusteredHubRecoveryPort           = 4322
-	clusteredHubRecoveryUser           = "administrator"
 	clusteredHubRecoveryConf           = "recovery.conf"
 	clusteredHubRecoveryConfAnnotation = "envoy-infra.sjawhar.dev/recovery-conf"
 	clusteredHubRecoveryLabel          = "envoy-infra.sjawhar.dev/recovery"
@@ -73,7 +72,7 @@ func clusteredHubRecoverySignIn(s clusteredHubSettings) (map[string]any, error) 
 		return []any{map[string]any{"user": user, "password": "<< $RECOVERY_ADMINISTRATOR >>"}}
 	}
 	if s.fileConfigMap == "" {
-		return map[string]any{"authorization": map[string]any{"users": signIn(clusteredHubRecoveryUser)}}, nil
+		return map[string]any{"authorization": map[string]any{"users": signIn(natslayout.RecoveryUser(natslayout.SourceGlobal))}}, nil
 	}
 	graph, err := natslayout.DeclaredGraphOf([]byte(s.authConf))
 	if err != nil {
@@ -83,11 +82,7 @@ func clusteredHubRecoverySignIn(s clusteredHubSettings) (map[string]any, error) 
 	for _, name := range slices.Sorted(maps.Keys(graph.Accounts)) {
 		account := map[string]any{}
 		if jetStream, stores := graph.Accounts[name]["jetstream"]; stores {
-			user := clusteredHubRecoveryUser
-			if name != natslayout.SourceGlobal {
-				user += "-" + name
-			}
-			account["jetstream"], account["users"] = jetStream, signIn(user)
+			account["jetstream"], account["users"] = jetStream, signIn(natslayout.RecoveryUser(name))
 		}
 		accounts[name] = account
 	}

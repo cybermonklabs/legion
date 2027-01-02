@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "newidentity",
-    srcs = ["newidentity.go"],
+    srcs = [
+        "closed.go",
+        "newidentity.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/newidentity",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -11,6 +14,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

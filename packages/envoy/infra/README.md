@@ -587,6 +587,9 @@ After the command, go through these in order:
 Nobody removes a note before that, also not by hand: as long as a note of the log stands, fan-out knows that the log's new identity is still to come.
 After it the notes may stay, since they count for nothing.
 
+Where two servers of a set lost their disks, the last messages can be gone without a note.
+`fanout recover --closed` is for that case, while the set still runs the recovery file: see the [guide of the NATS hub](docs/nats-hub.md#new-identities-after-two-lost-disks).
+
 | The command says | What to do |
 | --- | --- |
 | `no note of a loss stands` | Nothing stops fan-out for a loss. `/readyz` of a replica names what it waits for |

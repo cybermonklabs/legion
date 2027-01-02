@@ -3875,6 +3875,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
   Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
   `envoy-infra fanout recover` writes a new identity with the keys `envoy_recovery.before`, `.through` and `.at`, in `ENVOY_MAILBOXES` and in the log `ENVOY_NOTIFICATIONS`, where no server holds what fan-out found lost (`internal/fanout/newidentity`).
+  After two lost disks of one set, its form `--closed` does so for every store of that set that carries an identity, before the set opens.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.

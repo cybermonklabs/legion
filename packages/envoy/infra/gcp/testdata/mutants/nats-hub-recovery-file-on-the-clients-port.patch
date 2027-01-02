@@ -9,6 +9,6 @@
  const (
 -	clusteredHubRecoveryPort           = 4322
 +	clusteredHubRecoveryPort           = 4222
- 	clusteredHubRecoveryUser           = "administrator"
  	clusteredHubRecoveryConf           = "recovery.conf"
  	clusteredHubRecoveryConfAnnotation = "envoy-infra.sjawhar.dev/recovery-conf"
+ 	clusteredHubRecoveryLabel          = "envoy-infra.sjawhar.dev/recovery"

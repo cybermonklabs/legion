@@ -339,6 +339,26 @@ func TestRecover(t *testing.T) {
 	}
 }
 
+func TestRecoverTrustsOnlyASettledLeader(t *testing.T) {
+	t.Parallel()
+	r := startClosedRig(t)
+	r.makeMailSide(t)
+	_, err := r.js[bus.Stream].AddStream(&nats.StreamConfig{
+		Name: bus.Stream, Subjects: []string{"notifications.envoy.issue.>"}, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: "log"},
+	})
+	require.NoError(t, err)
+	r.note(t, 3, logID, r.message(t).Time)
+	r.env = map[string]string{logURLsSetting: r.env[nativeURLsSetting]}
+	before := r.config(t, bus.Stream)
+	for name, args := range map[string][]string{"noted": {"--token-file", r.secret, "--topology-token-file", r.secret}, "closed": r.args} {
+		got := r.run(t, "", nil, append(slices.Clone(args), "--write")...)
+		require.Equal(t, 1, got.code, name)
+		require.Contains(t, got.stderr, "has led it for less than 1m0s", name)
+		require.Contains(t, got.stderr, "run the command again in a minute", name)
+		require.Equal(t, before, r.config(t, bus.Stream), name)
+	}
+}
+
 func TestRecoverRefusesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing")
@@ -356,15 +376,21 @@ func TestRecoverRefusesWhatItCannotUse(t *testing.T) {
 		{"no-address", whole, "", url, 2, "NATS_URLS is required"},
 		{"a-flag-of-sign", append(slices.Clone(whole), "--namespace", "hub"), url, "", 2, "a flag that it does not take"},
 		{"a-word-after-the-flags", append(slices.Clone(whole), "write"), url, "", 2, "it takes flags alone"},
-		{"address-with-a-credential", whole, url, "nats://somebody:secret@127.0.0.1:1", 2, "NATIVE_NATS_URLS entry 1: it holds a credential"},
+		{"address-with-a-credential", whole, url, "nats://somebody:not-to-be-shown@127.0.0.1:1", 2, "NATIVE_NATS_URLS entry 1: it holds a credential"},
 		{"no-such-file", whole, url, "", 1, "could not be read"},
+		{"closed-without-the-secret", []string{"--closed"}, url, "", 2, "--closed and --administrator-secret-file go together"},
+		{"the-secret-of-open-servers", append(slices.Clone(whole), secretFileFlag, missing), url, "", 2, "--closed and --administrator-secret-file go together"},
+		{"closed-with-tokens-alone", append(slices.Clone(whole), "--closed", secretFileFlag, missing), url, "", 2, "the two token files are for the servers of NATIVE_NATS_URLS"},
+		{"closed-without-the-tokens-of-the-others", []string{"--closed", secretFileFlag, missing}, url, url, 2, "the two token files are for the servers of NATIVE_NATS_URLS"},
+		{"closed-without-an-address", []string{"--closed", secretFileFlag, missing}, "", "", 2, "NATS_URLS or NATIVE_NATS_URLS is required"},
+		{"no-such-secret-file", []string{"--closed", secretFileFlag, missing}, url, "", 1, "could not be read"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := &recoverRig{env: map[string]string{logURLsSetting: c.log, nativeURLsSetting: c.native}}
 			got := r.run(t, "", nil, c.args...)
 			require.Equal(t, c.code, got.code)
 			require.Contains(t, got.stderr, c.problem)
-			require.NotContains(t, got.stderr, "secret")
+			require.NotContains(t, got.stderr, "not-to-be-shown")
 			require.Empty(t, got.stdout)
 		})
 	}

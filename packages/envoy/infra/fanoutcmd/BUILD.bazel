@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "fanoutcmd",
     srcs = [
+        "closed.go",
         "command.go",
         "decide.go",
         "hub.go",
@@ -21,10 +22,12 @@ go_library(
         "//packages/envoy/internal/fanout/newidentity",
         "//packages/envoy/internal/fanout/signkey",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -41,6 +44,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "closed_live_test.go",
         "decide_test.go",
         "recover_live_test.go",
         "rig_live_test.go",

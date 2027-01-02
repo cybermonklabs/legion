@@ -42,9 +42,9 @@ func TestRenew(t *testing.T) {
 	}
 
 	t.Run("changes-the-four-values-alone", func(t *testing.T) {
-		want := made(t, map[string]string{bus.StreamIDMetadataKey: "before", "fixture": "keep", topology.RecoveryMetadataPrefix + "before": "long before"})
+		want := made(t, map[string]string{bus.StreamIDMetadataKey: "before", "fixture": "keep", topology.RecoveryMetadataPrefix + "before": "long before", topology.RecoveryMetadataPrefix + "through": "3", topology.RecoveryMetadataPrefix + "at": "2026-12-01T00:00:00Z"})
 		identity := read(t, h.api)
-		require.Equal(t, "long before", identity.Before)
+		require.Equal(t, reconcile.Recovery{Before: "long before", Through: 3, At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, identity.Recovery)
 		require.NoError(t, identity.Renew(testwait.Context(t), h.api, "after", recovery))
 		got := h.logConfig(t)
 		metadata := metadataOf(t, want)

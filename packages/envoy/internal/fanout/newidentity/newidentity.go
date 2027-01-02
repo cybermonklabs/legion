@@ -56,24 +56,42 @@ type Renewal struct {
 // A copy that is newer than a note and names the store otherwise proves that the note is about an earlier loss.
 // A note about a stretch of the log does not say where in the stretch the loss is, so it counts from the start of
 // the stretch.
+//
+// Stopped and Absent are the streams that ReadClosed passes over: those for which a note counts, and those that the
+// closed servers do not hold.
 type Plan struct {
-	Notes    []Note
-	Renewals []Renewal
+	Notes           []Note
+	Renewals        []Renewal
+	Stopped, Absent []string
 
-	hub Hub
+	reach func(stream string) topology.Requester
+	notes func(context.Context) ([]Note, error)
+}
+
+func (h Hub) reach(stream string) topology.Requester {
+	if stream == native.MailboxStream {
+		return h.Mailboxes
+	}
+	return h.Log
 }
 
 type store struct {
 	topology.Identity
-	conn     topology.Requester
-	copied   string
-	copiedAt time.Time
-	notes    []Note
+	conn   topology.Requester
+	copied copied
+	notes  []Note
+}
+
+func (s *store) copiedAs() string {
+	if s.Stream == native.MailboxStream {
+		return s.copied.mailboxID
+	}
+	return s.copied.logID
 }
 
 // Read reads the notes and both stores and works out the plan. It changes nothing.
 func Read(ctx context.Context, hub Hub) (*Plan, error) {
-	plan := &Plan{hub: hub}
+	plan := &Plan{reach: hub.reach, notes: hub.Notes}
 	var err error
 	if plan.Notes, err = hub.Notes(ctx); err != nil {
 		return nil, fmt.Errorf("every note has to be readable first: %w", err)
@@ -88,10 +106,12 @@ func Read(ctx context.Context, hub Hub) (*Plan, error) {
 	if mailboxes.Identity, err = readIdentity(ctx, hub.Mailboxes, native.MailboxStream); err != nil {
 		return nil, err
 	}
-	if err := readCopied(ctx, log, mailboxes); err != nil {
+	copied, err := readCopied(ctx, hub.Mailboxes)
+	if err != nil {
 		return nil, err
 	}
 	for _, s := range []*store{log, mailboxes} {
+		s.copied = copied
 		if err := s.takeNotes(plan.Notes); err != nil {
 			return nil, err
 		}
@@ -130,26 +150,29 @@ func readIdentity(ctx context.Context, conn topology.Requester, stream string) (
 	return read, err
 }
 
-func readCopied(ctx context.Context, log, mailboxes *store) error {
-	newest, err := bus.LastValue(ctx, mailboxes.api(), native.MailboxStream, native.SessionMailboxPrefix+">", "")
+type copied struct {
+	logID, mailboxID string
+	at               time.Time
+}
+
+func readCopied(ctx context.Context, mailboxes topology.Requester) (copied, error) {
+	newest, err := bus.LastValue(ctx, bus.JetStreamAPI{Requests: mailboxes}, native.MailboxStream, native.SessionMailboxPrefix+">", "")
 	if err != nil {
-		return fmt.Errorf("read the newest session copy: %w", err)
+		return copied{}, fmt.Errorf("read the newest session copy: %w", err)
 	}
 	if len(newest.Header) == 0 {
-		return nil
+		return copied{}, nil
 	}
 	header, err := nats.DecodeHeadersMsg(newest.Header)
 	if err != nil {
-		return fmt.Errorf("read the newest session copy: %w", err)
+		return copied{}, fmt.Errorf("read the newest session copy: %w", err)
 	}
-	log.copied, mailboxes.copied = header.Get(native.HeaderLogID), header.Get(native.HeaderMailboxID)
-	log.copiedAt, mailboxes.copiedAt = newest.StoredAt, newest.StoredAt
-	return nil
+	return copied{logID: header.Get(native.HeaderLogID), mailboxID: header.Get(native.HeaderMailboxID), at: newest.StoredAt}, nil
 }
 
 func (s *store) api() bus.JetStreamAPI { return bus.JetStreamAPI{Requests: s.conn} }
 
-func (s *store) isFresh() bool { return s.Before != "" && signkey.StreamOf(s.copied) != s.ID }
+func (s *store) isFresh() bool { return s.Before != "" && signkey.StreamOf(s.copiedAs()) != s.ID }
 
 func (s *store) replaced(n Note) bool {
 	return s.Before != "" && signkey.StreamOf(n.Sign.Store) == s.Before
@@ -157,7 +180,7 @@ func (s *store) replaced(n Note) bool {
 
 func (s *store) takeNotes(notes []Note) error {
 	for _, n := range notes {
-		isEarlier := signkey.StreamOf(s.copied) == s.ID && s.copied != n.Sign.Store && s.copiedAt.After(n.NotedAt)
+		isEarlier := signkey.StreamOf(s.copiedAs()) == s.ID && s.copiedAs() != n.Sign.Store && s.copied.at.After(n.NotedAt)
 		if signkey.StreamOf(n.Sign.Store) != s.ID || isEarlier {
 			continue
 		}
@@ -212,18 +235,14 @@ func (s *store) renewal(ctx context.Context) (Renewal, error) {
 // a note or the store's settings are no longer those of the plan. Read then gives the plan for what is left.
 func (p *Plan) Write(ctx context.Context, tell func(Renewal)) error {
 	for _, r := range p.Renewals {
-		notes, err := p.hub.Notes(ctx)
+		notes, err := p.notes(ctx)
 		if err != nil {
 			return fmt.Errorf("every note has to be readable: %w", err)
 		}
 		if !slices.EqualFunc(notes, p.Notes, func(a, b Note) bool { return a.Key == b.Key && a.Revision == b.Revision }) {
 			return fmt.Errorf("%s stays as it is, since a note changed after it was read: run the command again", r.Store.Stream)
 		}
-		conn := p.hub.Log
-		if r.Store.Stream == native.MailboxStream {
-			conn = p.hub.Mailboxes
-		}
-		if err := r.Store.Renew(ctx, conn, r.Next, r.Recovery); err != nil {
+		if err := r.Store.Renew(ctx, p.reach(r.Store.Stream), r.Next, r.Recovery); err != nil {
 			advice := "run the command again"
 			if errors.Is(err, topology.ErrSettingsChanged) {
 				advice = "see that no topology run and no start of a listener is under way, and " + advice
