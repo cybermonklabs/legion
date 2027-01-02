@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,13 +16,17 @@ import (
 )
 
 // The sources the wrong builds change, under packages/envoy. baselineSource stands for the newest
-// baseline, which makes the counts' table and function.
+// baseline, which makes the counts' table, and functionSource for the newest migration that makes
+// their function, whose text an earlier one's change would not reach.
 const (
 	migrationsDirectory = "internal/dispatch/store/migrations"
 	baselineSource      = "the newest baseline"
+	functionSource      = "the newest migration that makes the counts' function"
 	sweepSource         = "internal/dispatch/store/embeddings_write_counts.go"
 	triggersSource      = "internal/dispatch/store/embeddings_write_counts_triggers.go"
 )
+
+var makesCountsFunction = regexp.MustCompile(`(?i)create (or replace )?function public\.embeddings_write_counts_append\(`)
 
 // change replaces one text of a source, which must hold it exactly once. A change whose old is
 // empty and whose between is set replaces the text from between[0] to the end of between[1].
@@ -39,8 +44,12 @@ type wrongBuild struct {
 	changes        []change
 }
 
-// keptByToastValue is the trigger function's test of a kept TOAST value, as the baseline writes it.
-const keptByToastValue = "pg_catalog.pg_column_toast_chunk_id(o.embedding) = pg_catalog.pg_column_toast_chunk_id(n.embedding)"
+// firstVector and changedVector are the trigger function's tests of an update that stores a row's
+// first vector, and of one that replaces or clears a vector.
+const (
+	firstVector   = "                   when o.embedded_at is null and n.embedded_at is not null then 'update_embed'\n"
+	changedVector = "when o.embedded_at is distinct from n.embedded_at then 'update_vector'"
+)
 
 // elsewhere makes every row the trigger function appends go through dblink, a connection and a
 // transaction of their own back to the server, through its own socket and port, which commit
@@ -67,7 +76,8 @@ create trigger embeddings_write_counts_elsewhere before insert on public.embeddi
 
 // hotFlag counts the statement's HOT updates, which this transaction's statistics hold, as the
 // updates that keep the vector and every other update as one that changes it. An update of model is
-// never HOT, because the index embeddings_vector_model reads that column.
+// never HOT, because the index embeddings_embedded_model reads that column. No index reads
+// embedded_at, so an update of that column alone is HOT.
 const hotFlag = `  else
     declare
       v_hot bigint := pg_catalog.pg_stat_get_xact_tuples_hot_updated(tg_relid)
@@ -153,15 +163,17 @@ var wrongBuilds = []wrongBuild{
 		old:    writeCountsIndex,
 		new:    writeCountsIndex + elsewhere,
 	}}},
-	{"embedded-at", "a", []string{"a/upsert_update"}, []string{"a/update_vector_null"}, []change{
-		{source: baselineSource, old: "                   when " + keptByToastValue + " then 'update_keep'\n", new: ""},
-		{source: baselineSource, old: "when o.embedding is distinct from n.embedding then 'update_vector'", new: "when o.embedded_at is distinct from n.embedded_at then 'update_vector'"},
-	}},
-	{"first-vector-as-vector", "a", []string{"a/update_embed"}, nil, []change{{
-		source: baselineSource, old: "                   when o.embedding is null and n.embedding is not null then 'update_embed'\n", new: "",
+	{"embedded-hash", "a", []string{"a/update_vector"}, nil, []change{{
+		source: functionSource, old: changedVector, new: "when o.embedded_hash is distinct from n.embedded_hash then 'update_vector'",
 	}}},
-	{"hot-flag", "a", []string{"a/update_keep", "a/upsert_update"}, []string{"a/update_embed"}, []change{{
-		source:  baselineSource,
+	{"cleared-vector-kept", "a", []string{"a/update_vector_null"}, nil, []change{{
+		source: functionSource, old: changedVector, new: "when n.embedded_at is not null and o.embedded_at <> n.embedded_at then 'update_vector'",
+	}}},
+	{"first-vector-as-vector", "a", []string{"a/update_embed"}, nil, []change{{
+		source: functionSource, old: firstVector, new: "",
+	}}},
+	{"hot-flag", "a", []string{"a/update_keep", "a/update_vector", "a/update_embed"}, []string{"a/upsert_update"}, []change{{
+		source:  functionSource,
 		new:     hotFlag,
 		between: [2]string{"  else\n    insert into public.embeddings_write_counts (class, n)\n", "    group by w.class;\n  end if;"},
 	}}},
@@ -181,11 +193,6 @@ var wrongBuilds = []wrongBuild{
 		source: sweepSource,
 		old:    "select class, sum(n), hour from rolled group by class, hour",
 		new:    "select class, sum(n), hour from rolled where class <> 'update_keep' group by class, hour",
-	}}},
-	{"null-chunk-kept", "a", []string{"a/update_vector"}, []string{"a/update_embed", "a/update_vector_null"}, []change{{
-		source: baselineSource,
-		old:    keptByToastValue,
-		new:    "coalesce(" + keptByToastValue + ", true)",
 	}}},
 }
 
@@ -220,6 +227,15 @@ func writeMutants(root, output string) error {
 	if !ok {
 		return errors.New("the store's migrations hold no baseline")
 	}
+	named := map[string]string{baselineSource: baseline.Name}
+	for _, migration := range migrations {
+		if makesCountsFunction.MatchString(migration.SQL) {
+			named[functionSource] = migration.Name
+		}
+	}
+	if named[functionSource] == "" {
+		return errors.New("no migration of the store makes the counts' function")
+	}
 	type written struct {
 		build   wrongBuild
 		changed map[string]string // absolute source path to its changed text
@@ -229,8 +245,8 @@ func writeMutants(root, output string) error {
 		changed := map[string]string{}
 		for _, c := range build.changes {
 			source := c.source
-			if source == baselineSource {
-				source = filepath.Join(migrationsDirectory, baseline.Name)
+			if migration, ok := named[source]; ok {
+				source = filepath.Join(migrationsDirectory, migration)
 			}
 			path := filepath.Join(root, "packages/envoy", source)
 			text, ok := changed[path]

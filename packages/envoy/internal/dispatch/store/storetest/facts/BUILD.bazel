@@ -12,6 +12,7 @@ exports_files(
 go_library(
     name = "facts",
     srcs = [
+        "embeddings_given.go",
         "facts.go",
         "item_facts.go",
         "older_deliveries.go",

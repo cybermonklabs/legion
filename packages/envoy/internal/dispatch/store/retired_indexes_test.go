@@ -19,29 +19,27 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-const retiredGraph = "public.embeddings_cosine"
+const retiredJobsIndex = "public.delivery_run_jobs_failed"
 
-var perKindGraphs = []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+var keptJobsIndexes = []string{"delivery_run_jobs_failing", "delivery_run_jobs_named", "delivery_run_jobs_pkey"}
 
-type embeddingsIndex struct {
+type jobsIndex struct {
 	oid                uint32
-	method             string
 	valid, ready, live bool
 }
 
-func embeddingsIndexes(t *testing.T, store *Store) map[string]embeddingsIndex {
+func jobsIndexes(t *testing.T, store *Store) map[string]jobsIndex {
 	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select c.relname, c.oid, am.amname, i.indisvalid, i.indisready, i.indislive
-		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-		where i.indrelid = 'public.embeddings'::regclass and (am.amname = 'hnsw' or c.relname like 'embeddings\_cosine%')`)
+	rows, err := store.Pool.Query(context.Background(), `select c.relname, c.oid, i.indisvalid, i.indisready, i.indislive
+		from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = 'public.delivery_run_jobs'::regclass`)
 	if err != nil {
-		t.Fatalf("read the indexes of embeddings: %v", err)
+		t.Fatalf("read the indexes of delivery_run_jobs: %v", err)
 	}
-	found := map[string]embeddingsIndex{}
+	found := map[string]jobsIndex{}
 	for rows.Next() {
 		var name string
-		var index embeddingsIndex
-		if err := rows.Scan(&name, &index.oid, &index.method, &index.valid, &index.ready, &index.live); err != nil {
+		var index jobsIndex
+		if err := rows.Scan(&name, &index.oid, &index.valid, &index.ready, &index.live); err != nil {
 			t.Fatal(err)
 		}
 		found[name] = index
@@ -52,33 +50,43 @@ func embeddingsIndexes(t *testing.T, store *Store) map[string]embeddingsIndex {
 	return found
 }
 
-func requireRetiredGraphStands(t *testing.T, store *Store, when string) embeddingsIndex {
+// standRetiredJobsIndex builds the retired index of delivery_run_jobs, which the migrations leave out of a new
+// database.
+func standRetiredJobsIndex(t *testing.T, store *Store) jobsIndex {
 	t.Helper()
-	indexes := embeddingsIndexes(t, store)
-	graph, found := indexes["embeddings_cosine"]
-	if !found || graph.method != "hnsw" || !graph.valid || !graph.ready || !graph.live {
-		t.Fatalf("%s: the indexes of embeddings are %+v; want embeddings_cosine among them, an HNSW index valid, ready and live", when, indexes)
+	if _, err := store.Pool.Exec(t.Context(), "create index delivery_run_jobs_failed on public.delivery_run_jobs (repo, run_id) where conclusion = 'failure'"); err != nil {
+		t.Fatalf("build the retired index: %v", err)
 	}
-	return graph
+	return requireRetiredJobsIndexStands(t, store, "once it is built")
 }
 
-func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embeddingsIndex, kept []string, when string) {
+func requireRetiredJobsIndexStands(t *testing.T, store *Store, when string) jobsIndex {
 	t.Helper()
-	want := map[string]embeddingsIndex{}
-	for _, name := range append(slices.Clone(perKindGraphs), kept...) {
+	indexes := jobsIndexes(t, store)
+	index, found := indexes["delivery_run_jobs_failed"]
+	if !found || !index.valid || !index.ready || !index.live {
+		t.Fatalf("%s: the indexes of delivery_run_jobs are %+v; want delivery_run_jobs_failed among them, valid, ready and live", when, indexes)
+	}
+	return index
+}
+
+func requireOnlyKeptJobsIndexes(t *testing.T, store *Store, before map[string]jobsIndex, kept []string, when string) {
+	t.Helper()
+	want := map[string]jobsIndex{}
+	for _, name := range append(slices.Clone(keptJobsIndexes), kept...) {
 		index, found := before[name]
 		if !found {
 			t.Fatalf("%s: the reading before held no %s: %+v", when, name, before)
 		}
 		want[name] = index
 	}
-	for _, name := range perKindGraphs {
-		if index := want[name]; index.method != "hnsw" || !index.valid || !index.ready || !index.live {
-			t.Fatalf("%s: the per-kind graph %s read before was %+v; want an HNSW index valid, ready and live", when, name, index)
+	for _, name := range keptJobsIndexes {
+		if index := want[name]; !index.valid || !index.ready || !index.live {
+			t.Fatalf("%s: the index %s read before was %+v; want it valid, ready and live", when, name, index)
 		}
 	}
-	if got := embeddingsIndexes(t, store); !maps.Equal(got, want) {
-		t.Fatalf("%s: the indexes of embeddings are %+v; want exactly %+v", when, got, want)
+	if got := jobsIndexes(t, store); !maps.Equal(got, want) {
+		t.Fatalf("%s: the indexes of delivery_run_jobs are %+v; want exactly %+v", when, got, want)
 	}
 }
 
@@ -117,14 +125,14 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-var listedRetiredIndexes = append(withReplacedIndexes(retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight"),
+var listedRetiredIndexes = append(withReplacedIndexes(retiredJobsIndex, "public.issues_in_flight"),
 	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model")
 
-func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
+func TestIndexRetiredAnswersForTheListedNamesAlone(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
-		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
-		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
+		"public.delivery_run_jobs_failing", "public.delivery_run_jobs_named", "public.delivery_run_jobs_pkey",
+		"public.delivery_run_jobs_failed_ccnew", "public.delivery_run_jobs_failed_ccold", "delivery_run_jobs_failed", `"public"."delivery_run_jobs_failed"`, "",
 		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
 	} {
 		if IndexRetired(name) {
@@ -136,8 +144,8 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	if !slices.Equal(listed, want) {
 		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
 	}
-	listed[0] = "public.embeddings_cosine_issue"
-	if again := RetiredIndexes(); !slices.Equal(again, want) || IndexRetired("public.embeddings_cosine_issue") {
+	listed[0] = "public.delivery_run_jobs_failing"
+	if again := RetiredIndexes(); !slices.Equal(again, want) || IndexRetired("public.delivery_run_jobs_failing") {
 		t.Fatalf("after its caller changed the list it got, RetiredIndexes() = %q; want %q still", again, want)
 	}
 }
@@ -145,12 +153,13 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	standRetiredJobsIndex(t, database)
 	if _, err := database.Pool.Exec(t.Context(), "drop index "+strings.Join(withReplacedIndexes(), ", ")); err != nil {
 		t.Fatalf("remove the other retired indexes from the unlock test database: %v", err)
 	}
 	dropped, err := boundedUnlockAnswer(t, database, "retirement", (*Store).RetireIndexes)
-	if !slices.Equal(dropped, []string{retiredGraph}) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the retirement answered %q, %v; want the retired graph and the returned unlock deadline", dropped, err)
+	if !slices.Equal(dropped, []string{retiredJobsIndex}) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the retirement answered %q, %v; want the retired index and the returned unlock deadline", dropped, err)
 	}
 }
 
@@ -158,7 +167,7 @@ func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	graph := requireRetiredGraphStands(t, store, "before the retirement")
+	index := standRetiredJobsIndex(t, store)
 	holder := connectForTest(t, ctx, store)
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", IndexRetirementLockKey); err != nil {
 		t.Fatal(err)
@@ -167,13 +176,13 @@ func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	if !errors.Is(err, ErrIndexRetirementHeld) || len(dropped) != 0 {
 		t.Fatalf("RetireIndexes while another session holds its key answered %q, %v; want nothing and ErrIndexRetirementHeld", dropped, err)
 	}
-	if still := requireRetiredGraphStands(t, store, "while the key is held"); still != graph {
-		t.Fatalf("while the key is held the graph is %+v; want it as it was, %+v", still, graph)
+	if still := requireRetiredJobsIndexStands(t, store, "while the key is held"); still != index {
+		t.Fatalf("while the key is held the index is %+v; want it as it was, %+v", still, index)
 	}
 	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", IndexRetirementLockKey); err != nil {
 		t.Fatal(err)
 	}
-	want := withReplacedIndexes(retiredGraph)
+	want := withReplacedIndexes(retiredJobsIndex)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the key is free answered %q, %v; want %q", dropped, err, want)
 	}
@@ -186,16 +195,16 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	underLocking(store, 0)
 	const bound = 3 * time.Second
 	store.locking.IndexBuildTimeout = bound
-	graph := requireRetiredGraphStands(t, store, "before the retirement")
-	before := embeddingsIndexes(t, store)
+	index := standRetiredJobsIndex(t, store)
+	before := jobsIndexes(t, store)
 	holder := connectForTest(t, ctx, store)
 	maintenance, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = maintenance.Rollback(context.Background()) }()
-	if _, err := maintenance.Exec(ctx, "lock table embeddings in share update exclusive mode"); err != nil {
-		t.Fatalf("hold SHARE UPDATE EXCLUSIVE on embeddings, as a vacuum does: %v", err)
+	if _, err := maintenance.Exec(ctx, "lock table delivery_run_jobs in share update exclusive mode"); err != nil {
+		t.Fatalf("hold SHARE UPDATE EXCLUSIVE on delivery_run_jobs, as a vacuum does: %v", err)
 	}
 	type answer struct {
 		dropped []string
@@ -211,15 +220,15 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	testwait.Until(t, "the retirement's drop to wait behind the maintenance", func() (int32, bool) {
 		var pid int32
 		err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting).Scan(&pid)
+			where datname = current_database() and query like 'drop index concurrently%delivery_run_jobs_failed%' and `+lockwaittest.Waiting).Scan(&pid)
 		return pid, err == nil
 	})
 	writer := connectForTest(t, ctx, store)
 	if _, err := writer.Exec(ctx, "set lock_timeout = '1s'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.Exec(ctx, "update embeddings set embedding = embedding where false"); err != nil {
-		t.Fatalf("a write of embeddings while the retirement's drop waits: %v; want it to take its lock at once", err)
+	if _, err := writer.Exec(ctx, "update delivery_run_jobs set conclusion = conclusion where false"); err != nil {
+		t.Fatalf("a write of delivery_run_jobs while the retirement's drop waits: %v; want it to take its lock at once", err)
 	}
 	got := <-answered
 	var timedOut *pgmigrate.LockTimeoutError
@@ -229,46 +238,46 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	if got.took < bound || got.took > bound+20*time.Second {
 		t.Fatalf("RetireIndexes behind the maintenance answered after %v; want its bound of %v and not much past it", got.took, bound)
 	}
-	if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
-		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
+	if still := requireRetiredJobsIndexStands(t, store, "after the deferred retirement"); still != index {
+		t.Fatalf("after the deferred retirement the index is %+v; want it as it was, %+v", still, index)
 	}
 	if err := maintenance.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	store.locking.IndexBuildTimeout = 0
 	dropped, err := store.RetireIndexes(ctx)
-	if want := withReplacedIndexes(retiredGraph); err != nil || !slices.Equal(dropped, want) {
+	if want := withReplacedIndexes(retiredJobsIndex); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the maintenance ended answered %q, %v; want %q", dropped, err, want)
 	}
-	requireOnlyPerKindGraphs(t, store, before, nil, "after the later retirement")
+	requireOnlyKeptJobsIndexes(t, store, before, nil, "after the later retirement")
 }
 
 func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	requireRetiredGraphStands(t, store, "before the cut-short drop")
-	before := embeddingsIndexes(t, store)
+	standRetiredJobsIndex(t, store)
+	before := jobsIndexes(t, store)
 	reader := connectForTest(t, ctx, store)
 	reading, err := reader.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = reading.Rollback(context.Background()) }()
-	if _, err := reading.Exec(ctx, "select count(*) from embeddings"); err != nil {
+	if _, err := reading.Exec(ctx, "select count(*) from delivery_run_jobs"); err != nil {
 		t.Fatal(err)
 	}
 	dropper := connectForTest(t, ctx, store)
 	pid := dropper.PgConn().PID()
 	dropped := make(chan error, 1)
 	go func() {
-		_, err := dropper.Exec(ctx, "drop index concurrently embeddings_cosine")
+		_, err := dropper.Exec(ctx, "drop index concurrently delivery_run_jobs_failed")
 		dropped <- err
 	}()
-	testwait.Until(t, "the drop to wait for the reader once it marked the graph not valid", func() (bool, bool) {
+	testwait.Until(t, "the drop to wait for the reader once it marked the index not valid", func() (bool, bool) {
 		var waiting bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and `+lockwaittest.Waiting+`)
-			and not (select indisvalid from pg_index where indexrelid = 'public.embeddings_cosine'::regclass)`, pid).Scan(&waiting)
+			and not (select indisvalid from pg_index where indexrelid = 'public.delivery_run_jobs_failed'::regclass)`, pid).Scan(&waiting)
 		return waiting, err == nil && waiting
 	})
 	var ended bool
@@ -281,37 +290,37 @@ func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
 	if err := reading.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	left, found := embeddingsIndexes(t, store)["embeddings_cosine"]
+	left, found := jobsIndexes(t, store)["delivery_run_jobs_failed"]
 	if !found || left.valid {
-		t.Fatalf("after the cut-short drop embeddings_cosine is %+v, found %t; want it standing, not valid", left, found)
+		t.Fatalf("after the cut-short drop delivery_run_jobs_failed is %+v, found %t; want it standing, not valid", left, found)
 	}
 	retired, err := store.RetireIndexes(ctx)
-	if want := withReplacedIndexes(retiredGraph); err != nil || !slices.Equal(retired, want) {
+	if want := withReplacedIndexes(retiredJobsIndex); err != nil || !slices.Equal(retired, want) {
 		t.Fatalf("RetireIndexes after the cut-short drop answered %q, %v; want %q", retired, err, want)
 	}
-	requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement finished the drop")
+	requireOnlyKeptJobsIndexes(t, store, before, nil, "after the retirement finished the drop")
 }
 
 func TestRetireIndexesDropsTheLeftoversOfAConcurrentRebuildAndNothingNamedLikeThem(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	requireRetiredGraphStands(t, store, "before the rebuilds")
-	failUnderLockTimeout(t, store, "select count(*) from embeddings", "reindex index concurrently embeddings_cosine")
-	failUnderLockTimeout(t, store, "lock table embeddings in row exclusive mode",
-		"reindex index concurrently embeddings_cosine",
-		"reindex index concurrently embeddings_cosine_issue",
-		"create index concurrently embeddings_cosine_ccold9 on embeddings (kind)")
-	if _, err := store.Pool.Exec(ctx, "create index embeddings_cosine_copy on embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null"); err != nil {
+	standRetiredJobsIndex(t, store)
+	failUnderLockTimeout(t, store, "select count(*) from delivery_run_jobs", "reindex index concurrently delivery_run_jobs_failed")
+	failUnderLockTimeout(t, store, "lock table delivery_run_jobs in row exclusive mode",
+		"reindex index concurrently delivery_run_jobs_failed",
+		"reindex index concurrently delivery_run_jobs_named",
+		"create index concurrently delivery_run_jobs_failed_ccold9 on delivery_run_jobs (repo)")
+	if _, err := store.Pool.Exec(ctx, "create index delivery_run_jobs_failed_copy on delivery_run_jobs (repo, run_id) where conclusion = 'failure'"); err != nil {
 		t.Fatal(err)
 	}
-	before := embeddingsIndexes(t, store)
-	for name, want := range map[string]embeddingsIndex{
-		"embeddings_cosine_ccold":       {method: "hnsw", ready: true, live: true},
-		"embeddings_cosine_ccnew":       {method: "hnsw", live: true},
-		"embeddings_cosine_issue_ccnew": {method: "hnsw", live: true},
-		"embeddings_cosine_ccold9":      {method: "btree", live: true},
-		"embeddings_cosine_copy":        {method: "hnsw", valid: true, ready: true, live: true},
+	before := jobsIndexes(t, store)
+	for name, want := range map[string]jobsIndex{
+		"delivery_run_jobs_failed_ccold":  {ready: true, live: true},
+		"delivery_run_jobs_failed_ccnew":  {live: true},
+		"delivery_run_jobs_named_ccnew":   {live: true},
+		"delivery_run_jobs_failed_ccold9": {live: true},
+		"delivery_run_jobs_failed_copy":   {valid: true, ready: true, live: true},
 	} {
 		got := before[name]
 		want.oid = got.oid
@@ -319,46 +328,46 @@ func TestRetireIndexesDropsTheLeftoversOfAConcurrentRebuildAndNothingNamedLikeTh
 			t.Fatalf("the rebuilds left %s as %+v; want %+v (every index: %+v)", name, got, want, before)
 		}
 	}
-	requireRetiredGraphStands(t, store, "after the rebuilds")
+	requireRetiredJobsIndexStands(t, store, "after the rebuilds")
 	dropped, err := store.RetireIndexes(ctx)
-	want := withReplacedIndexes(retiredGraph, "public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold")
+	want := withReplacedIndexes(retiredJobsIndex, "public.delivery_run_jobs_failed_ccnew", "public.delivery_run_jobs_failed_ccold")
 	if err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
-	requireOnlyPerKindGraphs(t, store, before, []string{"embeddings_cosine_issue_ccnew", "embeddings_cosine_ccold9", "embeddings_cosine_copy"}, "after the retirement")
+	requireOnlyKeptJobsIndexes(t, store, before, []string{"delivery_run_jobs_named_ccnew", "delivery_run_jobs_failed_ccold9", "delivery_run_jobs_failed_copy"}, "after the retirement")
 }
 
 func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	requireRetiredGraphStands(t, store, "before the retirement")
-	want := withReplacedIndexes(retiredGraph)
+	standRetiredJobsIndex(t, store)
+	want := withReplacedIndexes(retiredJobsIndex)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("the first RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
-	const graph = "using hnsw (embedding vector_cosine_ops) where embedding is not null"
-	failUnderLockTimeout(t, store, "lock table embeddings in row exclusive mode", "create index concurrently embeddings_cosine_ccnew on embeddings "+graph)
+	const as = "(repo, run_id) where conclusion = 'failure'"
+	failUnderLockTimeout(t, store, "lock table delivery_run_jobs in row exclusive mode", "create index concurrently delivery_run_jobs_failed_ccnew on delivery_run_jobs "+as)
 	writer := connectForTest(t, ctx, store)
 	writing, err := writer.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = writing.Rollback(context.Background()) }()
-	if _, err := writing.Exec(ctx, "lock table embeddings in row exclusive mode"); err != nil {
+	if _, err := writing.Exec(ctx, "lock table delivery_run_jobs in row exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
 	builder := connectForTest(t, ctx, store)
 	buildPID := builder.PgConn().PID()
 	built := make(chan error, 1)
 	go func() {
-		_, err := builder.Exec(ctx, "create index concurrently embeddings_cosine_rebuild on embeddings "+graph)
+		_, err := builder.Exec(ctx, "create index concurrently delivery_run_jobs_failed_rebuild on delivery_run_jobs "+as)
 		built <- err
 	}()
 	building := testwait.Until(t, "the build to wait for the writer with its index in the catalog", func() (uint32, bool) {
 		var oid uint32
 		err := store.Pool.QueryRow(ctx, `select p.index_relid from pg_stat_progress_create_index p
-			join pg_class c on c.oid = p.index_relid where p.pid = $1 and c.relname = 'embeddings_cosine_rebuild'`, buildPID).Scan(&oid)
+			join pg_class c on c.oid = p.index_relid where p.pid = $1 and c.relname = 'delivery_run_jobs_failed_rebuild'`, buildPID).Scan(&oid)
 		return oid, err == nil
 	})
 	store.locking.IndexBuildTimeout = 2 * time.Second
@@ -366,18 +375,18 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	dropped, err := store.RetireIndexes(ctx)
 	var timedOut *pgmigrate.LockTimeoutError
 	if !errors.Is(err, ErrIndexRetirementDeferred) || errors.As(err, &timedOut) || len(dropped) != 0 ||
-		!strings.Contains(err.Error(), fmt.Sprintf("pid %d", buildPID)) || !strings.Contains(err.Error(), "embeddings_cosine_ccnew") {
-		t.Fatalf("RetireIndexes while a build of embeddings runs answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming the leftover and the build's pid %d, with no lock timeout", dropped, err, buildPID)
+		!strings.Contains(err.Error(), fmt.Sprintf("pid %d", buildPID)) || !strings.Contains(err.Error(), "delivery_run_jobs_failed_ccnew") {
+		t.Fatalf("RetireIndexes while a build of delivery_run_jobs runs answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming the leftover and the build's pid %d, with no lock timeout", dropped, err, buildPID)
 	}
 	if took := time.Since(started); took >= store.locking.IndexBuildTimeout {
 		t.Fatalf("RetireIndexes while a build runs answered after %v; want at once, before any drop's lock bound of %v", took, store.locking.IndexBuildTimeout)
 	}
-	indexes := embeddingsIndexes(t, store)
-	if rebuild := indexes["embeddings_cosine_rebuild"]; rebuild.oid != building || rebuild.valid {
+	indexes := jobsIndexes(t, store)
+	if rebuild := indexes["delivery_run_jobs_failed_rebuild"]; rebuild.oid != building || rebuild.valid {
 		t.Fatalf("while the build runs its index is %+v; want the building, not yet valid index %d", rebuild, building)
 	}
-	if _, found := indexes["embeddings_cosine_ccnew"]; !found {
-		t.Fatalf("while the build runs the indexes of embeddings are %+v; want the leftover still standing", indexes)
+	if _, found := indexes["delivery_run_jobs_failed_ccnew"]; !found {
+		t.Fatalf("while the build runs the indexes of delivery_run_jobs are %+v; want the leftover still standing", indexes)
 	}
 	var cancelled bool
 	if err := store.Pool.QueryRow(ctx, "select pg_cancel_backend($1)", buildPID).Scan(&cancelled); err != nil || !cancelled {
@@ -389,13 +398,13 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	if err := writing.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	before := embeddingsIndexes(t, store)
+	before := jobsIndexes(t, store)
 	store.locking.IndexBuildTimeout = 0
 	dropped, err = store.RetireIndexes(ctx)
-	if want := []string{"public.embeddings_cosine_ccnew", "public.embeddings_cosine_rebuild"}; err != nil || !slices.Equal(dropped, want) {
+	if want := []string{"public.delivery_run_jobs_failed_ccnew", "public.delivery_run_jobs_failed_rebuild"}; err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
-	requireOnlyPerKindGraphs(t, store, before, nil, "after the build was cancelled")
+	requireOnlyKeptJobsIndexes(t, store, before, nil, "after the build was cancelled")
 }
 
 type heldBuild struct {
@@ -414,18 +423,18 @@ func holdABuild(t *testing.T, ctx context.Context, store *Store, when string) *h
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writing.Rollback(context.Background()) })
-	if _, err := writing.Exec(ctx, "lock table embeddings in row exclusive mode"); err != nil {
+	if _, err := writing.Exec(ctx, "lock table delivery_run_jobs in row exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
 	build := &heldBuild{pid: builder.PgConn().PID(), built: make(chan error, 1), writing: writing}
 	go func() {
-		_, err := builder.Exec(ctx, "create index concurrently embeddings_build_probe on embeddings (content_hash)")
+		_, err := builder.Exec(ctx, "create index concurrently delivery_run_jobs_build_probe on delivery_run_jobs (repo)")
 		build.built <- err
 	}()
 	testwait.Until(t, "the build "+when+" to wait for the writer", func() (struct{}, bool) {
 		var found bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_progress_create_index p
-			where p.pid = $1 and p.relid = 'public.embeddings'::regclass)`, build.pid).Scan(&found)
+			where p.pid = $1 and p.relid = 'public.delivery_run_jobs'::regclass)`, build.pid).Scan(&found)
 		return struct{}{}, err == nil && found
 	})
 	build.started = time.Now()
@@ -437,7 +446,7 @@ func (b *heldBuild) requireDeferredAtOnce(t *testing.T, dropped []string, err er
 	var timedOut *pgmigrate.LockTimeoutError
 	if !errors.Is(err, ErrIndexRetirementDeferred) || errors.As(err, &timedOut) || !slices.Equal(dropped, want) ||
 		!strings.Contains(err.Error(), fmt.Sprintf("pid %d", b.pid)) {
-		t.Fatalf("RetireIndexes with a build of embeddings running answered %q, %v; want %q and ErrIndexRetirementDeferred naming the build's pid %d, with no lock timeout", dropped, err, want, b.pid)
+		t.Fatalf("RetireIndexes with a build of delivery_run_jobs running answered %q, %v; want %q and ErrIndexRetirementDeferred naming the build's pid %d, with no lock timeout", dropped, err, want, b.pid)
 	}
 	for _, name := range names {
 		if !strings.Contains(err.Error(), name) {
@@ -449,7 +458,7 @@ func (b *heldBuild) requireDeferredAtOnce(t *testing.T, dropped []string, err er
 	}
 	select {
 	case err := <-b.built:
-		t.Fatalf("the build of embeddings ended while the retirement deferred, with %v; want it still running", err)
+		t.Fatalf("the build of delivery_run_jobs ended while the retirement deferred, with %v; want it still running", err)
 	default:
 	}
 }
@@ -472,15 +481,15 @@ func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	requireRetiredGraphStands(t, store, "before the retirement")
-	build := holdABuild(t, ctx, store, "of another index of embeddings")
+	standRetiredJobsIndex(t, store)
+	build := holdABuild(t, ctx, store, "of another index of delivery_run_jobs")
 	store.locking.IndexBuildTimeout = 2 * time.Second
 	dropped, err := store.RetireIndexes(ctx)
 	build.requireDeferredAtOnce(t, dropped, err, nil, store.locking.IndexBuildTimeout)
-	requireRetiredGraphStands(t, store, "while the build runs")
+	requireRetiredJobsIndexStands(t, store, "while the build runs")
 	build.release(t, ctx, store)
 	store.locking.IndexBuildTimeout = 0
-	want := withReplacedIndexes(retiredGraph)
+	want := withReplacedIndexes(retiredJobsIndex)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
@@ -489,7 +498,7 @@ func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testing.T) {
 	t.Parallel()
 	timedOut := &pgmigrate.LockTimeoutError{
-		Migration:        "index retirement public.embeddings_cosine",
+		Migration:        "index retirement public.delivery_run_jobs_failed",
 		NonTransactional: true,
 		Drop:             true,
 		CallerRetries:    true,
@@ -497,7 +506,7 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 		Err:              &pgconn.PgError{Code: pgerrcode.LockNotAvailable},
 	}
 	deferred := deferredRetirementError(timedOut)
-	timedOut.Diagnoses = []string{"pid 4242 is idle in transaction for 9m0s, query: lock table embeddings"}
+	timedOut.Diagnoses = []string{"pid 4242 is idle in transaction for 9m0s, query: lock table delivery_run_jobs"}
 	if !errors.Is(deferred, ErrIndexRetirementDeferred) {
 		t.Errorf("deferredRetirementError does not answer to errors.Is for ErrIndexRetirementDeferred: %v", deferred)
 	}
@@ -553,6 +562,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 	t.Parallel()
 	store := openLabelTestStore(t)
 	ctx := context.Background()
+	standRetiredJobsIndex(t, store)
 	if err := store.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +612,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		}
 	}
 	dropped, err := store.RetireIndexes(ctx)
-	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, narrowIndexes,
+	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredJobsIndex}, narrowIndexes,
 		[]string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"})...)
 	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)
@@ -634,11 +644,11 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 }
 
 // A search build defers while the retirement holds its key, so it never waits for a retirement's
-// queued drop: H holds SHARE UPDATE EXCLUSIVE on embeddings, as a vacuum does, and RetireIndexes'
-// drop of embeddings_cosine queues behind it, holding its snapshot; BuildSearchIndexes's try of
+// queued drop: H holds SHARE UPDATE EXCLUSIVE on delivery_run_jobs, as a vacuum does, and
+// RetireIndexes' drop of its index queues behind it, holding its snapshot; BuildSearchIndexes's try of
 // IndexRetirementLockKey is not granted, so it answers ErrIndexBuildDeferred naming
 // IndexRetirementLockKey and leaves search_items_kind_written_at unbuilt, though that index's table
-// is search_items, and once H commits and the retirement has dropped the graph, the next call builds
+// is search_items, and once H commits and the retirement has dropped its index, the next call builds
 // it. The control is a search build that neither takes nor reads the retirement key: its last wait
 // waits for the queued drop's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
 func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
@@ -648,8 +658,8 @@ func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
 		t.Fatal(err)
 	}
-	requireRetiredGraphStands(t, store, "before the retirement")
-	commit := lockTable(t, store, "embeddings", "share update exclusive")
+	standRetiredJobsIndex(t, store)
+	commit := lockTable(t, store, "delivery_run_jobs", "share update exclusive")
 	type answer struct {
 		dropped []string
 		err     error
@@ -659,17 +669,17 @@ func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
 		dropped, err := store.RetireIndexes(ctx)
 		answered <- answer{dropped, err}
 	}()
-	testwait.UntilBeforeAnswer(t, "the retirement's drop of embeddings_cosine to queue behind H", "RetireIndexes", answered, func() (struct{}, bool) {
+	testwait.UntilBeforeAnswer(t, "the retirement's drop of delivery_run_jobs_failed to queue behind H", "RetireIndexes", answered, func() (struct{}, bool) {
 		var queued bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting+`)`).Scan(&queued)
+			where datname = current_database() and query like 'drop index concurrently%delivery_run_jobs_failed%' and `+lockwaittest.Waiting+`)`).Scan(&queued)
 		return struct{}{}, err == nil && queued
 	})
 	requireTheSearchBuildDefers(t, ctx, store, "IndexRetirementLockKey")
 	if err := commit(); err != nil {
 		t.Fatalf("commit H: %v", err)
 	}
-	if got, want := testwait.Receive(t, "the retirement's drop of embeddings_cosine", answered), withReplacedIndexes(retiredGraph); got.err != nil || !slices.Equal(got.dropped, want) {
+	if got, want := testwait.Receive(t, "the retirement's drop of delivery_run_jobs_failed", answered), withReplacedIndexes(retiredJobsIndex); got.err != nil || !slices.Equal(got.dropped, want) {
 		t.Fatalf("the retirement once H committed answered %q, %v; want %q", got.dropped, got.err, want)
 	}
 	requireTheSearchBuildBuilds(t, ctx, store)
@@ -681,9 +691,9 @@ func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
 // queues no drop whose snapshot that build's last wait would wait for: that build's statement of
 // search_items_kind_written_at queues behind H's SHARE UPDATE EXCLUSIVE on search_items, holding
 // SearchIndexLockKey; RetireIndexes then answers ErrIndexRetirementDeferred naming
-// SearchIndexLockKey with nothing dropped and the graph as it was, and once H commits and that build
-// has ended, the next retirement drops the graph. The control is a retirement that reads no search
-// key, which drops the graph beside the queued search build.
+// SearchIndexLockKey with nothing dropped and its index as it was, and once H commits and that build
+// has ended, the next retirement drops it. The control is a retirement that reads no search key, which
+// drops it beside the queued search build.
 func TestRetireIndexesDefersWhileAnEarlierReleasesSearchBuildHoldsItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -691,18 +701,18 @@ func TestRetireIndexesDefersWhileAnEarlierReleasesSearchBuildHoldsItsKey(t *test
 	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
 		t.Fatal(err)
 	}
-	graph := requireRetiredGraphStands(t, store, "before the retirement")
+	index := standRetiredJobsIndex(t, store)
 	finish := queueABuildUnderKey(t, ctx, store, SearchIndexLockKey, "search_items", searchIndexNamed(t, "search_items_kind_written_at").Statement)
 	dropped, err := store.RetireIndexes(ctx)
 	if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "SearchIndexLockKey") || len(dropped) != 0 {
 		t.Fatalf("RetireIndexes beside the queued search build answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming SearchIndexLockKey", dropped, err)
 	}
 	t.Logf("the deferral: %v", err)
-	if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
-		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
+	if still := requireRetiredJobsIndexStands(t, store, "after the deferred retirement"); still != index {
+		t.Fatalf("after the deferred retirement the index is %+v; want it as it was, %+v", still, index)
 	}
 	finish()
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, withReplacedIndexes(retiredGraph)) {
-		t.Fatalf("RetireIndexes once the search build ended answered %q, %v; want %q", dropped, err, withReplacedIndexes(retiredGraph))
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, withReplacedIndexes(retiredJobsIndex)) {
+		t.Fatalf("RetireIndexes once the search build ended answered %q, %v; want %q", dropped, err, withReplacedIndexes(retiredJobsIndex))
 	}
 }

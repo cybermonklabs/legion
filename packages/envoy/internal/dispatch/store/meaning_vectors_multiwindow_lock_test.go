@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -21,7 +22,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 				values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Pool.Exec(ctx, `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+			if _, err := db.Pool.Exec(ctx, `insert into embeddings_given(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				select 'document_block',$1 || '#b' || n,'test','v1','v1',
 				('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now()
 				from generate_series(1,2) n`, artifact); err != nil {
@@ -59,7 +60,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 			if err := owner.QueryRow(ctx, `select pg_backend_pid()`).Scan(&ownerPID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, artifact+"#b2"); err != nil {
+			if _, err := writer.Exec(ctx, storedVectors("document_block", "0.02", "second", artifact+"#b2")); err != nil {
 				t.Fatal(err)
 			}
 			ownerDone := make(chan error, 1)
@@ -100,7 +101,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 				if err := owner.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, artifact+"#b1"); err != nil {
+				if _, err := writer.Exec(ctx, storedVectors("document_block", "0.02", "second", artifact+"#b1")); err != nil {
 					t.Fatal(err)
 				}
 				if err := writer.Commit(ctx); err != nil {
@@ -116,7 +117,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 				return db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, writerPID, ownerPID).Scan(&blocked) == nil && blocked
 			})
 			go func() {
-				_, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, artifact+"#b1")
+				_, err := writer.Exec(ctx, storedVectors("document_block", "0.02", "second", artifact+"#b1"))
 				writerDone <- err
 			}()
 			writerStarted = true
@@ -149,7 +150,7 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 		values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+	if _, err := db.Pool.Exec(ctx, `insert into embeddings_given(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 		select 'document_block',$1 || '#b' || n,'test','v1','v1',
 		('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now()
 		from generate_series(1,2) n`, artifact); err != nil {
@@ -167,58 +168,13 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Rollback(context.Background())
-	if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, artifact+"#b2"); err != nil {
-		t.Fatal(err)
-	}
-	var writerPID int
-	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
-		t.Fatal(err)
-	}
-	probe, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer probe.Rollback(context.Background())
-	var probePID int
-	if err := probe.QueryRow(ctx, `select pg_backend_pid()`).Scan(&probePID); err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan error, 1)
-	go func() {
-		_, err := probe.Exec(ctx, `select meaning_vectors_repair_owner('document_block',$1)`, artifact)
-		result <- err
-	}()
-	received := false
-	defer func() {
-		if !received {
-			_ = writer.Rollback(context.Background())
-			<-result
-		}
-	}()
-	var probeErr error
-	testwait.Eventually(t, "repair to refuse the locked source without waiting", func() bool {
-		select {
-		case probeErr = <-result:
-			received = true
-			return true
-		default:
-		}
-		var blocked bool
-		if db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, writerPID, probePID).Scan(&blocked) == nil && blocked {
-			t.Fatal("repair waited for the writer instead of refusing its locked source")
-		}
-		return false
-	})
-	if !ReadSQLState(probeErr).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("locked-source control returned %v, want SQLSTATE %s", probeErr, pgerrcode.LockNotAvailable)
-	}
-	if err := probe.Rollback(ctx); err != nil {
+	if _, err := writer.Exec(ctx, storedVectors("document_block", "0.02", "second", artifact+"#b2")); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {
 		t.Fatalf("busy owner: repaired=%d error=%v", n, err)
 	}
-	if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, artifact+"#b1"); err != nil {
+	if _, err := writer.Exec(ctx, storedVectors("document_block", "0.02", "second", artifact+"#b1")); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Commit(ctx); err != nil {
@@ -228,8 +184,82 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 		t.Fatalf("released owner: repaired=%d error=%v", n, err)
 	}
 	var mismatches int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors v join embeddings e on e.kind=v.kind and e.id=v.id
-		where v.kind='document_block' and v.owner_id=$1 and (v.model,v.embedding) is distinct from (e.model,e.embedding::halfvec(1536))`, artifact).Scan(&mismatches); err != nil || mismatches != 0 {
+	if err := db.Pool.QueryRow(ctx, `select count(*) from embeddings e left join meaning_vectors v on v.kind=e.kind and v.id=e.id
+		where e.kind='document_block' and split_part(e.id,'#',1)=$1 and (v.model,v.embedding,e.model) is distinct from
+		('second', ('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::halfvec(1536), 'second')`, artifact).Scan(&mismatches); err != nil || mismatches != 0 {
 		t.Fatalf("repaired source mismatches=%d error=%v", mismatches, err)
+	}
+}
+
+// A store has the row of its text before it asks for the owner's key, and a repair has the key before it comes to the
+// row. So the repair passes the text, and the store writes the vector itself. The control waits for the row.
+func TestARepairPassesAWindowThatAStoreHolds(t *testing.T) {
+	t.Parallel()
+	for _, control := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the row passed", true: "control: the row awaited"}[control], func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			const artifact = "22222222-2222-4222-8222-222222222222"
+			const window = artifact + "#b1"
+			execFixture(t, ctx, db, "make the document", `insert into artifacts(id,project_key,slug,name,kind,created_by)
+				values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact)
+			execFixture(t, ctx, db, "embed its window", `insert into embeddings_given(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				values ('document_block',$1,'test','v1','v1',`+readableCopiesVector+`,'first',now())`, window)
+			if control {
+				var definition string
+				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_owner_copy(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
+					t.Fatal(err)
+				}
+				const passes = "for update skip locked"
+				if strings.Count(definition, passes) != 1 {
+					t.Fatalf("meaning_vectors_owner_copy does not hold %q once:\n%s", passes, definition)
+				}
+				execFixture(t, ctx, db, "wait for the row", strings.Replace(definition, passes, "for update", 1))
+			}
+			repair, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer repair.Rollback(context.Background())
+			if _, err := repair.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('meaning_vectors:document_block/' || $1::text, 0))`, artifact); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback(context.Background())
+			stored := make(chan error, 1)
+			go func() {
+				_, err := writer.Exec(ctx, storedVectors("document_block", "0.02", "second", window))
+				stored <- err
+			}()
+			if err, early := awaitBlockedBy(t, db, BackendPID(repair), BackendPID(writer), stored); early {
+				t.Fatalf("the store ended with %v before it waited for the key", err)
+			}
+			_, repairErr := repair.Exec(ctx, `select meaning_vectors_owner_copy('document_block', $1, $2)`, artifact, window)
+			if control {
+				_ = repair.Rollback(ctx)
+				storeErr := testwait.Receive(t, "the store once the repair ended", stored)
+				if !ReadSQLState(repairErr).Is(pgerrcode.DeadlockDetected) && !ReadSQLState(storeErr).Is(pgerrcode.DeadlockDetected) {
+					t.Fatalf("control did not deadlock: repair=%v store=%v", repairErr, storeErr)
+				}
+				return
+			}
+			if repairErr != nil {
+				t.Fatal(repairErr)
+			}
+			if err := repair.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the store once the repair committed", stored); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireSwitchText(t, db.Pool, "the window's vector", "LABL second 0.02", vectorsThatStand, "document_block", window)
+		})
 	}
 }

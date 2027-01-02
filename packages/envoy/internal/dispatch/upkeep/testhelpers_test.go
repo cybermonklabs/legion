@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -308,14 +307,12 @@ func requireQueue(t *testing.T, f *fixture, key, want string) {
 
 func saveVector(t *testing.T, f *fixture, key, body string) {
 	t.Helper()
-	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-		values ('issue', $1, $2, $3, $3, 'test-model', $4::text::vector)
+	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		values ('issue', $1, $2, $3, $3, 'test-model', now())
 		on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, model = excluded.model,
-		content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash, embedding = excluded.embedding`, key, body, hash(body), vector)
+		content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash, embedded_at = excluded.embedded_at`, key, body, hash(body))
 	exec(t, f.Pool, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
 }
-
-var vector = "[1" + strings.Repeat(",0", embed.Dimension-1) + "]"
 
 func hash(body string) string {
 	sum := sha256.Sum256([]byte(body))

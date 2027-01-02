@@ -459,23 +459,6 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 	}
 }
 
-func FillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
-	}
-}
-
 func MarkMeaningVectorsFillDone(t testing.TB, database *store.Store) {
 	t.Helper()
 	SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false`)

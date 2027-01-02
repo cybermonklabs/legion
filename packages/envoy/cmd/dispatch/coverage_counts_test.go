@@ -340,8 +340,8 @@ func fillUnswitchedDatabase(t *testing.T, database *store.Store) map[string]stri
 		from unnest(array['waiting', 'stale', 'stored', 'dead']) with ordinality as s(state, number)`)
 	upkeepExec(t, database, `select embeddings_enqueue_window('document_block', 'document_block/older#' || state, 'A window ' || state, array['b1'])
 		from unnest(array['waiting', 'stale', 'stored', 'dead']) as s(state)`)
-	upkeepExec(t, database, `update embeddings set embedding = array_fill(1::real, array[1536])::vector, model = $1,
-		embedded_hash = content_hash, embedded_at = now() where text_snapshot ~ 'stale|stored'`, identity)
+	upkeepExec(t, database, `update embeddings set model = $1, embedded_hash = content_hash, embedded_at = now()
+		where text_snapshot ~ 'stale|stored'`, identity)
 	upkeepExec(t, database, `update issues set title = title || ' since its vector' where title ~ 'stale'`)
 	upkeepExec(t, database, `select embeddings_enqueue_window(kind, id, text_snapshot || ' since its vector', covers)
 		from embeddings where kind = 'document_block' and text_snapshot ~ 'stale'`)
@@ -363,7 +363,7 @@ func requireFilledUnswitched(t *testing.T, database *store.Store) {
 		"issue dead, issue stale, issue stored, issue waiting"
 	var states string
 	upkeepRequire(t, database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(kind || ' ' || state, ', ' order by kind, state), '')
-		from (select e.kind, case when e.dead then 'dead' when e.embedding is null then 'waiting'
+		from (select e.kind, case when e.dead then 'dead' when e.embedded_hash is null then 'waiting'
 				when e.embedded_hash = e.content_hash then 'stored' else 'stale' end as state,
 				q.id is not null and (q.content_hash, q.dead) = (e.content_hash, e.dead) as queued
 			from embeddings e left join embedding_queue q using (kind, id)) item

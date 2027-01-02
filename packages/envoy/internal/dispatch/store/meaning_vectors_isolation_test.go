@@ -11,174 +11,139 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
+func TestAVectorIsStoredUnderReadCommittedAlone(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
-	if _, err := db.Pool.Exec(ctx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-		values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now());
-		update meaning_vectors_fill set kind='issue', id='', done=false, paused=false`); err != nil {
-		t.Fatal(err)
+	execFixture(t, ctx, db, "queue the text", `insert into embedding_queue (kind, id, text_snapshot, content_hash) values ('issue', 'LABL-1', 'test', 'v1') on conflict do nothing`)
+	store := func(isolation pgx.TxIsoLevel) error {
+		return pgx.BeginTxFunc(ctx, db.Pool, pgx.TxOptions{IsoLevel: isolation}, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select from embeddings_store(array['issue'], array['LABL-1'], array[(`+readableCopiesVector+`)::text], 'test')`)
+			return err
+		})
 	}
-	for _, statement := range []string{
-		`update embeddings set model='other' where kind='issue' and id='LABL-1'`,
-		`select * from meaning_vectors_fill_batch(200)`,
-	} {
-		tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-		if err != nil {
+	stored := func() (texts, vectors int) {
+		t.Helper()
+		if err := db.Pool.QueryRow(ctx, `select (select count(*) from embeddings where kind = 'issue' and id = 'LABL-1'),
+			(select count(*) from meaning_vectors where kind = 'issue' and id = 'LABL-1')`).Scan(&texts, &vectors); err != nil {
 			t.Fatal(err)
 		}
-		_, copyErr := tx.Exec(ctx, statement)
-		if err := tx.Rollback(context.Background()); err != nil {
-			t.Fatal(err)
+		return texts, vectors
+	}
+	for _, isolation := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
+		if err := store(isolation); !ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction) {
+			t.Fatalf("a store at %s returned %v, want SQLSTATE %s", isolation, err, pgerrcode.ActiveSQLTransaction)
 		}
-		if !ReadSQLState(copyErr).Is(pgerrcode.ActiveSQLTransaction) {
-			t.Fatalf("repeatable-read copy %q returned %v, want isolation error SQLSTATE %s", statement, copyErr, pgerrcode.ActiveSQLTransaction)
+		if texts, vectors := stored(); texts != 0 || vectors != 0 {
+			t.Fatalf("the refused store at %s left %d texts and %d vectors, want none", isolation, texts, vectors)
 		}
 	}
-	if _, err := db.Pool.Exec(ctx, `update embeddings set model='other' where kind='issue' and id='LABL-1'`); err != nil {
-		t.Fatalf("read-committed embedding copy: %v", err)
+	if err := store(pgx.ReadCommitted); err != nil {
+		t.Fatalf("a store at read committed: %v", err)
 	}
-	if _, err := db.FillMeaningVectorsBatch(ctx); err != nil {
-		t.Fatalf("read-committed fill: %v", err)
+	if texts, vectors := stored(); texts != 1 || vectors != 1 {
+		t.Fatalf("the store at read committed left %d texts and %d vectors, want one of each", texts, vectors)
 	}
 }
 
-func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
+// A removal at a fixed snapshot does not see the vector that a repair has just put under the owner's new project, and
+// would leave it there with no text. The repair here has committed the copy and not yet the delete of the vector
+// under the project before, as a repair does whose batch ends between the two.
+func TestMeaningVectorFixedSnapshotRemovalDuringRepairIsRefused(t *testing.T) {
 	t.Parallel()
-	const newGuard = `if current_setting('transaction_isolation') <> 'read committed' then
-    raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
-  end if;`
-	const oldGuard = `if current_setting('transaction_isolation') <> 'read committed' then
-    if exists (
-      select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
-        and e.embedding is not null and e.model is not null
-    ) then
-      raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
-    end if;
-  end if;`
-	for _, operation := range []struct{ name, sql string }{
-		{"delete", `delete from embeddings where kind='issue' and id='LABL-1'`},
-		{"clear", `update embeddings set embedded_hash = null, embedding=null where kind='issue' and id='LABL-1'`},
+	const guard = `if current_setting('transaction_isolation') <> 'read committed' then`
+	for _, operation := range []struct{ name, function, sql string }{
+		{"delete", "meaning_vectors_embedding_delete_stmt()", `delete from embeddings where kind='issue' and id='LABL-1'`},
+		{"clear", "meaning_vectors_embedding_clear_stmt()", `update embeddings set embedded_hash = null, model = null, embedded_at = null where kind='issue' and id='LABL-1'`},
 	} {
 		for _, mode := range []struct {
-			name   string
-			iso    pgx.TxIsoLevel
-			legacy bool
+			name      string
+			iso       pgx.TxIsoLevel
+			unguarded bool
 		}{
 			{"fixed snapshot", pgx.RepeatableRead, false},
-			{"legacy guard control", pgx.RepeatableRead, true},
+			{"control without the guard", pgx.RepeatableRead, true},
 			{"read committed control", pgx.ReadCommitted, false},
 		} {
 			t.Run(operation.name+"/"+mode.name, func(t *testing.T) {
 				t.Parallel()
-				db := openLabelTestStore(t)
+				db := openProjectMoveTestStore(t)
 				ctx := testwait.Context(t)
-				if mode.legacy {
-					var def string
-					if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&def); err != nil {
+				if mode.unguarded {
+					var definition string
+					if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef($1::regprocedure)`, "public."+operation.function).Scan(&definition); err != nil {
 						t.Fatal(err)
 					}
-					if !strings.Contains(def, newGuard) {
-						t.Fatal("unconditional isolation guard missing from sync")
+					if strings.Count(definition, guard) != 1 {
+						t.Fatalf("%s does not hold the isolation guard once:\n%s", operation.function, definition)
 					}
-					if _, err := db.Pool.Exec(ctx, strings.Replace(def, newGuard, oldGuard, 1)); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_embedding_delete_legacy() returns trigger
-						language plpgsql as $$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $$;
-						drop trigger meaning_vectors_delete on public.embeddings;
-						create trigger meaning_vectors_delete after delete on public.embeddings
-						for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
-						execute function public.meaning_vectors_embedding_delete_legacy();
-						drop trigger meaning_vectors_clear on public.embeddings;
-						drop trigger meaning_vectors_update on public.embeddings;
-						create trigger meaning_vectors_update after update of embedding, model on public.embeddings
-						for each row when (old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
-						execute function public.meaning_vectors_embedding_update()`); err != nil {
-						t.Fatal(err)
-					}
+					execFixture(t, ctx, db, "take the guard away", strings.Replace(definition, guard, "if false then", 1))
 				}
-				for _, sql := range []string{
-					`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-					 values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`,
-					`truncate meaning_vectors`,
-					`update meaning_vectors_fill set kind='issue',id='',done=false,paused=false`,
-				} {
-					if _, err := db.Pool.Exec(ctx, sql); err != nil {
-						t.Fatal(err)
-					}
-				}
+				execFixture(t, ctx, db, "make the destination", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
+				execFixture(t, ctx, db, "embed the issue", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+					values ('issue', 'LABL-1', 'test', 'v1', 'v1', `+readableCopiesVector+`, 'first', now())`)
+				execFixture(t, ctx, db, "move the issue", `update issues set project_key = 'MVTO' where key = 'LABL-1'`)
+
 				writer, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: mode.iso})
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer writer.Rollback(context.Background())
-				var writerPID int
-				if err := writer.QueryRow(ctx, `select pg_backend_pid() from embeddings where kind='issue' and id='LABL-1'`).Scan(&writerPID); err != nil {
+				if _, err := writer.Exec(ctx, `select from embeddings where kind='issue' and id='LABL-1'`); err != nil {
 					t.Fatal(err)
 				}
-				fill, err := db.Pool.Begin(ctx)
+				repair, err := db.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer fill.Rollback(context.Background())
-				var fillPID int
-				if err := fill.QueryRow(ctx, `select pg_backend_pid()`).Scan(&fillPID); err != nil {
-					t.Fatal(err)
-				}
-				var written int
-				if err := fill.QueryRow(ctx, `select written from meaning_vectors_fill_batch(200)`).Scan(&written); err != nil || written != 1 {
-					t.Fatalf("fill wrote %d (%v), want 1", written, err)
+				defer repair.Rollback(context.Background())
+				for _, step := range []string{
+					`select pg_advisory_xact_lock(hashtextextended('meaning_vectors:issue/LABL-1', 0))`,
+					`select meaning_vectors_owner_copy('issue', 'LABL-1', 'LABL-1')`,
+				} {
+					if _, err := repair.Exec(ctx, step); err != nil {
+						t.Fatalf("%s: %v", step, err)
+					}
 				}
 				done := make(chan error, 1)
 				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
-				if mode.iso != pgx.RepeatableRead || mode.legacy {
-					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
-						var blocked bool
-						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
-						return err == nil && blocked
-					})
+				if err, early := awaitBlockedBy(t, db, BackendPID(repair), BackendPID(writer), done); early {
+					t.Fatalf("the removal ended with %v before it waited for the repair", err)
 				}
-				if err := fill.Commit(ctx); err != nil {
+				if err := repair.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				writeErr := testwait.Receive(t, "writer after the fill commits", done)
-				if mode.iso == pgx.RepeatableRead && !mode.legacy {
-					if !ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction) {
-						t.Fatalf("fixed-snapshot %s returned %v, want SQLSTATE %s", operation.name, writeErr, pgerrcode.ActiveSQLTransaction)
-					}
-					if err := writer.Rollback(ctx); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					if writeErr != nil {
-						t.Fatal(writeErr)
-					}
-					if err := writer.Commit(ctx); err != nil {
-						t.Fatal(err)
-					}
+				writeErr := testwait.Receive(t, "the removal after the repair commits", done)
+				refused := mode.iso == pgx.RepeatableRead && !mode.unguarded
+				switch {
+				case refused && !ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction):
+					t.Fatalf("the %s at a fixed snapshot returned %v, want SQLSTATE %s", operation.name, writeErr, pgerrcode.ActiveSQLTransaction)
+				case refused:
+					err = writer.Rollback(ctx)
+				case writeErr != nil:
+					t.Fatal(writeErr)
+				default:
+					err = writer.Commit(ctx)
 				}
-				var sources, embedded, copies int
-				if err := db.Pool.QueryRow(ctx, `select count(*), count(embedding),
-					(select count(*) from meaning_vectors where kind='issue' and id='LABL-1')
-					from embeddings where kind='issue' and id='LABL-1'`).Scan(&sources, &embedded, &copies); err != nil {
+				if err != nil {
 					t.Fatal(err)
 				}
-				wantSources, wantEmbedded, wantCopies := 1, 1, 1
-				if mode.legacy || mode.iso == pgx.ReadCommitted {
-					wantEmbedded = 0
-					if operation.name == "delete" {
-						wantSources = 0
-					}
-					if !mode.legacy {
-						wantCopies = 0
-					}
+				var embedded, before, after int
+				if err := db.Pool.QueryRow(ctx, `select (select count(embedded_hash) from embeddings where kind='issue' and id='LABL-1'),
+					count(*) filter (where project_key = 'LABL'), count(*) filter (where project_key = 'MVTO')
+					from meaning_vectors where kind='issue' and id='LABL-1'`).Scan(&embedded, &before, &after); err != nil {
+					t.Fatal(err)
 				}
-				if sources != wantSources || embedded != wantEmbedded || copies != wantCopies {
-					t.Fatalf("sources=%d embedded=%d copies=%d, want %d %d %d", sources, embedded, copies, wantSources, wantEmbedded, wantCopies)
+				wantEmbedded, wantBefore, wantAfter := 0, 0, 0
+				switch {
+				case refused:
+					wantEmbedded, wantBefore, wantAfter = 1, 1, 1
+				case mode.unguarded:
+					wantAfter = 1
 				}
-				t.Logf("sources=%d embedded=%d copies=%d, writer=%v", sources, embedded, copies, writeErr)
+				if embedded != wantEmbedded || before != wantBefore || after != wantAfter {
+					t.Fatalf("%d embedded texts, %d vectors under the project before and %d under the new one; want %d, %d, %d", embedded, before, after, wantEmbedded, wantBefore, wantAfter)
+				}
 			})
 		}
 	}
@@ -191,14 +156,14 @@ func TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed(t *testing.T) {
 		`delete from embeddings where false`,
 		`delete from embeddings where kind='issue' and id='LABL-9'`,
 		`update embeddings set text_snapshot='edited' where kind='issue' and id='LABL-8'`,
-		`update embeddings set embedded_hash = null, embedding=null where kind='issue' and id='LABL-9'`,
+		`update embeddings set embedded_hash = null, model = null, embedded_at = null where kind='issue' and id='LABL-9'`,
 	}
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "early return", true: "control without the early return"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			if _, err := db.Pool.Exec(ctx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+			if _, err := db.Pool.Exec(ctx, `insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values ('issue','LABL-8','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now()),
 				       ('issue','LABL-9','test','v1',null,null,null,null)`); err != nil {
 				t.Fatal(err)

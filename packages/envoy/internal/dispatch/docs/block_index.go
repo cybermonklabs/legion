@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,9 +27,7 @@ import (
 // blockIndexItemBatch how many items owed an index with the block grammar and, separately, how
 // many comments, messages and asks owed a block index of their own blocks;
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
-// to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
-// retirement reads, and the most rows the retirement deletes in one tick across the kinds;
-// blockIndexStep is the default wait before the next tick while any batch was full,
+// to; blockIndexStep is the default wait before the next tick while any batch was full,
 // BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation,
 // RunRefsFormsReconciliation and RunObjectNodes use these with a zero interval. A nonzero interval, which only a
 // test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
@@ -44,7 +41,6 @@ const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
 	blockIndexWindowBatch       = 200
-	blockIndexRetireBatch       = 500
 	blockIndexStep              = 2 * time.Second
 	BlockIndexReconcileInterval = 30 * time.Second
 )
@@ -67,16 +63,10 @@ const BlockIndexLease = "block-index"
 // zero value starts every read from the beginning.
 //
 // Unfinished are the documents whose pass a run left unfinished. A tick starts with them.
-//
-// Retire is the same for the retirement arm, keyed by the whole-text kind the arm retires
-// ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
-// to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
-// after.
 type BlockIndexCursors struct {
 	Documents  string
 	Unfinished []string
 	Windows    map[string]string
-	Retire     map[string]string
 	Owed       OwedCount
 }
 
@@ -87,7 +77,6 @@ type BlockIndexTick struct {
 	ItemBlocks           int
 	Texts                int
 	Windows              int
-	Retired              int
 	LiveAhead            int
 	Events               int
 	Marked               int
@@ -167,14 +156,14 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	}
 	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
-		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
+		tick.Windows > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
 		!tick.OldestOwedDocumentAt.Equal(logged.OldestOwedDocumentAt) {
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
-			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
+			"events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
@@ -213,8 +202,7 @@ type liveAheadDocuments map[string]owedDocument
 // writing over the one that write planned - a direct message has no owner and needs none, and a
 // document's pass reads before the lock and commits in batches (runBlockPass) - and
 // then one batch of the owners whose embedding windows do not stand for their blocks
-// (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
-// have replaced (retireWholeText). The item blocks run after the block grammar's items, so an
+// (windowDrift). The item blocks run after the block grammar's items, so an
 // item that batch indexed, blocks included, is no longer owed, and before the windows, so an
 // item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
 // is windowed by this tick rather than the next; the whole grammar's sources run after them, so
@@ -223,7 +211,7 @@ type liveAheadDocuments map[string]owedDocument
 // which owns that index, in this tick when it was already owed and in the next otherwise. The
 // documents are listed by keyset, so a document it skips never holds back the ones past it: the
 // tick's Cursor moves past every document its batch lists, indexed, unfinished or not, and goes back to the
-// start once a batch lists fewer than a full one, and the window and retirement arms walk their
+// start once a batch lists fewer than a full one, and the window arm walks its
 // owners the same way. A document, item or source it cannot index for a reason of its own is
 // logged and left owed, so one never holds back the rest of its batch. liveAhead is the
 // documents the calling loop's earlier ticks found live ahead, which this tick counts again
@@ -325,12 +313,9 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err != nil {
 		return tick, err
 	}
-	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
-		return tick, err
-	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull || len(tick.Cursor.Unfinished) > 0
+		windowsFull || eventsFull || len(tick.Cursor.Unfinished) > 0
 
 	if !tick.Cursor.Owed.stands(time.Now()) {
 		if tick.Cursor.Owed, err = s.countOwed(ctx); err != nil {
@@ -579,112 +564,6 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, nil
 	}
 	return true, source.tx.Commit(ctx)
-}
-
-type wholeTextOwner struct{ kind, windowKind, ownerPrefix string }
-
-var wholeTextOwners = func() []wholeTextOwner {
-	owners := []wholeTextOwner{{kind: "document", windowKind: refs.DocumentWindowKind}}
-	for _, kind := range windowItemKinds {
-		owners = append(owners, wholeTextOwner{
-			kind:        string(kind),
-			windowKind:  kind.WindowKind(),
-			ownerPrefix: kind.WindowOwnerKey(""),
-		})
-	}
-	return owners
-}()
-
-func (owner wholeTextOwner) owners() string {
-	return fmt.Sprintf(`
-		select distinct split_part(w.id, '#', 1) from embeddings w
-		where w.kind = '%[1]s' and split_part(w.id, '#', 1) > $1
-		order by 1
-		limit $2`, owner.windowKind)
-}
-
-func (owner wholeTextOwner) retire() string {
-	return fmt.Sprintf(`
-		with picked as (
-			select e.kind, e.id from embeddings e
-			where e.kind = '%[1]s' and e.id = any($1::text[])
-			  and exists (
-				select 1 from embeddings w
-				where w.kind = '%[2]s' and split_part(w.id, '#', 1) = '%[3]s' || e.id
-				  and w.embedded_hash = w.content_hash
-			  )
-			for update skip locked
-		)
-		delete from embeddings using picked
-		where embeddings.kind = picked.kind and embeddings.id = picked.id`,
-		owner.kind, owner.windowKind, owner.ownerPrefix)
-}
-
-func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after string, limit int) (retired int, next string, err error) {
-	keys, err := owner.listOwners(ctx, pool, after, limit)
-	if err != nil {
-		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
-	}
-	if len(keys) == limit {
-		next = keys[len(keys)-1]
-	}
-	ids := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if id, ok := strings.CutPrefix(key, owner.ownerPrefix); ok {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return 0, next, nil
-	}
-	tag, err := pool.Exec(ctx, owner.retire(), ids)
-	if err != nil {
-		return 0, next, fmt.Errorf("retire the whole-text embeddings of the %ss behind their windows: %w", owner.kind, err)
-	}
-	return int(tag.RowsAffected()), next, nil
-}
-
-func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, after string, limit int) ([]string, error) {
-	var keys []string
-	if err := pool.SendBatch(ctx, owner.ownersRead(after, limit, &keys)).Close(); err != nil {
-		return nil, err
-	}
-	return keys, nil
-}
-
-const ownersStatementTimeout = 140 * time.Second
-
-func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, ownersStatementTimeout)
-	batch.Queue(owner.owners(), after, limit).Query(func(rows pgx.Rows) error {
-		var err error
-		*keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
-	return batch
-}
-
-func (s *Service) retireWholeText(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) error {
-	next := make(map[string]string, len(wholeTextOwners))
-	for _, owner := range wholeTextOwners {
-		next[owner.kind] = cursors[owner.kind]
-	}
-	tick.Cursor.Retire = next
-	budget := blockIndexRetireBatch
-	for _, owner := range wholeTextOwners {
-		if budget <= 0 {
-			break
-		}
-		retired, after, err := owner.pass(ctx, s.store.Pool, cursors[owner.kind], budget)
-		if err != nil {
-			return err
-		}
-		tick.Retired += retired
-		budget -= retired
-		next[owner.kind] = after
-	}
-	return nil
 }
 
 func (s *Service) stillLiveAhead(liveAhead liveAheadDocuments, document owedDocument) bool {

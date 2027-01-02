@@ -20,7 +20,7 @@ func requireSettledRow(t *testing.T, db *store.Store, before map[string][2]strin
 	if err := db.Pool.QueryRow(t.Context(), `select
 		(select count(*) from vector_writes where kind || '/' || id = $1),
 		(select count(*) from embedding_queue where kind || '/' || id = $1),
-		coalesce((select embedding is not null and text_snapshot = $2 and content_hash = `+contentHash("$2::text")+`
+		coalesce((select text_snapshot = $2 and content_hash = `+contentHash("$2::text")+`
 			and embedded_hash = content_hash from embeddings where kind || '/' || id = $1), false)`,
 		item, text).Scan(&writes, &queued, &holds); err != nil {
 		t.Fatal(err)
