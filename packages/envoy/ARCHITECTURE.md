@@ -925,6 +925,15 @@ The six share one module, which pins their dependency versions, and one image; t
   The move of a list item has no check of its own: only the spacing of the lists that it changes is settled, from the same blocks.
   Every spacing that an operation settles comes from the whole text in a document with a paragraph that has children and nothing in the text, as one of line breaks alone: the comparison of the whole document then finds its blocks by a search.
 
+- Dispatch's server (`internal/dispatch/pmdoc`) and the browser's editor (`packages/proof-editor`) each read and write Markdown with code of their own, and both must make the same document of a text: where they differ, a save changes words or marks that nobody touched.
+  `internal/dispatch/pmdoc/gen/differential.sh` compares them on the fixed texts of `testdata` and on new texts, which it makes from a seed that the compared builds give, so that the same builds always get the same texts.
+  It compares what each side reads, what a page that only shows the text and a stored version hold, and what each side reads from the Markdown that each of the two writes.
+  The new texts hold the form of each difference that was found before, and documents that a page can make and no Markdown gives: both sides write such a document, and both texts must make the same document again.
+  The headless engine writes for the editor, and the page's own editor writes a part of the texts beside it, so a change to the page alone does not pass unseen.
+  A change fails when it brings a difference that its comparison base does not have, or when it refuses a text that the base stores.
+  A difference that the base has too passes, and CI shows it as a warning on the pull request.
+  A full run of a commit on `main` compares `main` alone, and reports each difference that it finds.
+
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
