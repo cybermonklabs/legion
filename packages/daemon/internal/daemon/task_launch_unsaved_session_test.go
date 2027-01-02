@@ -115,8 +115,32 @@ func TestASessionOfAnotherReservationIsNotSaved(t *testing.T) {
 	if err := r.w.settleTaskDeliveries(t.Context(), shown); err != nil {
 		t.Fatal(err)
 	}
-	if saved := r.next(); saved.Session != r.first.Session || !saved.Settled {
-		t.Fatalf("the daemon's launch is %+v, want the session %s of its own reservation", saved, r.first.Session)
+	if saved := r.next(); saved.Session != r.first.Session || saved.ProcessGeneration != r.first.ProcessGeneration || saved.ProcessLocator == nil || !saved.Settled {
+		t.Fatalf("the daemon's launch is %+v, want the session %s of its own reservation and its process", saved, r.first.Session)
+	}
+}
+
+// TestASavedSessionWithoutAProcessBindsNone: the agent's process ended before the daemon saved the session of its launch.
+// The launch gets its session and no process, so nothing waits for the end of a process that the daemon does not know.
+func TestASavedSessionWithoutAProcessBindsNone(t *testing.T) {
+	t.Parallel()
+	r := newTurnTaskRig(t, claim.RoleImplementer, true)
+	team := r.takes(turnTaskNext, custodyTestAttempt)
+	launch, err := r.st.ReserveTaskLaunch(t.Context(), claim.TaskLaunch{Issue: custodyTestIssue, Task: turnTaskNext, Attempt: custodyTestAttempt, Launch: 1}, team, r.worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool().Exec(t.Context(), `update claims set locator = null where token = $1`, r.worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.w.settleTaskDeliveries(t.Context(), dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Attempts: []dispatch.WorkflowAttempt{
+		{ID: custodyTestAttempt, TaskKey: turnTaskNext, TeamRun: team, Current: true,
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, BindingID: launch.BindingID, Session: r.first.Session}},
+			Report:   &report.Receipt{ID: "report-of-next", Issue: custodyTestIssue, Run: custodyTestAttempt, Launch: 1, Session: r.first.Session, Status: report.Accepted}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if saved := r.next(); saved.Session != r.first.Session || saved.ProcessGeneration != 0 || saved.ProcessLocator != nil || !saved.Settled {
+		t.Fatalf("the launch is %+v, want the session %s and no process", saved, r.first.Session)
 	}
 }
 
