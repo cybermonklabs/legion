@@ -93,10 +93,12 @@ var lineRows = []lineRow{
 	{"q7", "reviewedpaused", "as n7, and the project was paused before the move; it is resumed after the import", ""},
 	{"n8", "backlog", "the implementer passed, and a person moved the issue to backlog; later a person moves it to todo", ""},
 	{"q8", "backlogpaused", "as n8, and the project was paused before the move; it is resumed before the person's todo", ""},
+	{"n10", "parkedicebox", "merged, with an open production check, and the controller moved the issue to icebox, which left it in verifying; later a person moves it to todo", ""},
+	{"n11", "parkedbacklog", "as n10, and the controller moved it to backlog", ""},
 	{"n9", "todountaken", "as n8, and a person moved the issue to todo, which the old daemon never read", ""},
 }
 
-var lineEarlyStands = []string{"planned", "reviewing", "reviewed", "backlog", "todountaken"}
+var lineEarlyStands = []string{"planned", "reviewing", "reviewed", "backlog", "todountaken", "parked"}
 
 func TestLineTake(t *testing.T) {
 	if os.Getenv("UPGRADE_OUT") == "" {
@@ -168,7 +170,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		if len(k.facts.Heads) > 1 {
 			deliver("synchronize", made.Add(time.Second))
 		}
-		if k.stands == "verify" {
+		if k.stands == "verify" || k.stands == "parked" {
 			k.r.github.merged(k.r.number)
 			deliver("closed", time.Now().UTC())
 		}
@@ -196,7 +198,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			k.note("IMPORT GAP %s", strings.TrimSpace(line))
 		}
 	}
-	if !k.outside {
+	if !k.outside && k.stands != "parked" {
 		k.carried("just after the import")
 	}
 	switch {
@@ -256,6 +258,8 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		k.carried("after the move to todo")
 	case k.stands == "linger":
 		k.lingers()
+	case k.stands == "parked":
+		k.parkedInVerifying()
 	case slices.Contains(lineEarlyStands, k.stands):
 		k.early(strings.HasSuffix(store, "paused"))
 	default:
@@ -715,4 +719,30 @@ func (k *lineTake) ownerAlone() {
 		}
 	}
 	k.check("after-the-todo-the-owner-alone-goes-on", owner == 1 && len(others) == 0, "the architect resumed %d times; other starts %q", owner, others)
+}
+
+// parkedInVerifying watches a merged issue that the controller moved out of the work while its production check was open:
+// its first result is that nothing starts while it stays there, and its second what a person's todo starts.
+func (k *lineTake) parkedInVerifying() {
+	check := func(when string) {
+		for _, line := range textRows(k.t, k.r.st.Pool(), `select (jsonb_strip_nulls(to_jsonb(c)))::text from production_checks c where issue = $1`, k.r.key) {
+			k.note("CHECK ROW %s: %.700s", when, line)
+		}
+		var status string
+		if err := k.conn.QueryRow(context.Background(), `select status from issues where key = $1`, k.r.key).Scan(&status); err != nil {
+			k.t.Fatal(err)
+		}
+		k.note("STATUS %s: Dispatch shows %s", when, status)
+	}
+	k.watch(150*time.Second, never)
+	k.show("150 seconds after the import, where the controller put it")
+	check("150 seconds after the import")
+	k.check("nothing-starts-while-it-stays-there", len(k.launches) == 0 && len(k.prompts) == 0, "%d prompts, launches %s", len(k.prompts), k.launchesFrom(0))
+	first := len(k.again)
+	k.r.personMoves("todo", "issue.updated")
+	k.watch(150*time.Second, never)
+	k.show("150 seconds after the move to todo")
+	check("150 seconds after the move to todo")
+	k.note("SECOND RESULT, after the person's todo: launches %s; finished steps that start again %q", k.launchesFrom(0), k.again[first:])
+	k.again = k.again[:first]
 }
