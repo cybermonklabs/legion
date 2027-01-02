@@ -457,6 +457,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.findWriters(r.settings.Conversation)
+	leftOut := r.leftOut()
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -481,6 +482,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.loseShells()
 	switch {
 	case r.interrupted():
+		r.calls.add(leftOut)
 		for i := range r.calls {
 			r.calls[i].owed = true
 		}
@@ -491,6 +493,21 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		r.announce()
 	}
 	return r.goOn()
+}
+
+func (r *runner) leftOut() []journal.Call {
+	program, keeps := r.program.(Unanswerer)
+	r.mu.Lock()
+	interrupted := r.interrupted()
+	r.mu.Unlock()
+	if !keeps || !interrupted {
+		return nil
+	}
+	open, err := program.Unanswered(r.settings.Conversation)
+	if err != nil {
+		r.log.Error("nobody can read which tool calls of the interrupted turn have no answer", "error", err)
+	}
+	return open
 }
 
 func (r *runner) goOn() error {
