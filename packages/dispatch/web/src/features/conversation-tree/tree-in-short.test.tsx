@@ -79,6 +79,7 @@ interface Reads {
   readonly pageHeld?: Promise<void>;
   readonly summaryHeld?: Promise<void>;
   readonly againHeld?: Promise<void>;
+  readonly refusedOnce?: boolean;
 }
 
 interface Tab {
@@ -98,7 +99,12 @@ async function withTab(reads: Reads, body: (tab: Tab) => Promise<void>): Promise
   const pages = reads.pages ?? [conversationPage([requirement, checkNode(IDS.c1)])];
   const issue: IssueDetails = issueDetails();
   const client = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: reads.refusedOnce
+        ? { retry: (count: number) => count < 1, retryDelay: SHORT_MS }
+        : { retry: false },
+    },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueQuery(KEY).queryKey, issue);
@@ -128,6 +134,7 @@ async function withTab(reads: Reads, body: (tab: Tab) => Promise<void>): Promise
     refs: readonly string[]
   ) => {
     targetReads += 1;
+    if (reads.refusedOnce && targetReads === 1) throw new ApiError(503, { code: "UNAVAILABLE" });
     await (targetReads > 1 ? reads.againHeld : reads.summaryHeld);
     const summary = (ref: string): ReferenceTarget => ({
       gone: false,
@@ -218,6 +225,19 @@ test("the rows draw without In short when it has not settled at the end of the f
       await act(async () => tab.show(true));
       await waitFor(() => expect(sentences(aboveRows(tab))).toEqual(SENTENCES), SEEN);
       expect(sentences(inPane(tab))).toEqual(SENTENCES);
+    })
+  );
+});
+
+test("a summary read that fails once holds the rows while it is read again, and In short stands in their first paint", async () => {
+  await withShortWait(FIRST_PAINT_WAIT_MS, NEVER_MS, () =>
+    withTab({ refusedOnce: true }, async (tab) => {
+      await waitFor(() => expect(tab.targetReads()).toBe(1), SEEN);
+      await act(() => Bun.sleep(SHORT_MS / 3));
+      expect(rows(tab), "a row is drawn while the summary is read again").toHaveLength(0);
+      await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0), SEEN);
+      expect(tab.targetReads()).toBe(2);
+      expect(sentences(aboveRows(tab))).toEqual(SENTENCES);
     })
   );
 });

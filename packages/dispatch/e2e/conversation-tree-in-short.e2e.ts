@@ -10,6 +10,8 @@ import {
   createIssueArtifact,
   createProject,
   e2eAgentToken,
+  editArtifact,
+  getIssue,
   userHeaders,
 } from "./api";
 import {
@@ -20,6 +22,7 @@ import {
 } from "./issue-layout-seed-text";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "INSHORT";
 
@@ -32,6 +35,14 @@ const WIDTHS = [
   { height: 900, width: 800 },
   { height: 900, width: 1440 },
 ] as const;
+
+const STILL_WIDTHS = [
+  { height: 844, width: 390 },
+  { height: 900, width: 1440 },
+] as const;
+
+const LONGER =
+  "The issue page draws one ordered body in place of nine tabs, and a reader who holds a row while someone saves a longer summary finds that row where it stood, at every width the page is read at.";
 
 async function send(path: string, body: object, session: boolean): Promise<Response> {
   const headers = session
@@ -51,10 +62,14 @@ async function operate(key: string, op: object): Promise<string> {
   return answer.nodes[0]?.address ?? "";
 }
 
-async function seed(title: string): Promise<string> {
+async function seed(
+  project: string,
+  title: string,
+  count = 1
+): Promise<{ readonly key: string; readonly posts: readonly string[] }> {
   const { key } = await createIssue({
     force: true,
-    project: PROJECT,
+    project,
     spec: specDocument({ openQuestion: false, requirements: 3, summary: true }),
     title,
   });
@@ -66,18 +81,24 @@ async function seed(title: string): Promise<string> {
     content: planDocument({ issueKey: key, planTasks: 3, requirements: 3 }),
     name: "plan.md",
   });
-  const posted = await send(
-    `/api/v2/issues/${key}/comments`,
-    { body: "A store whose readers agree.", under: `dispatch://${key}` },
-    false
-  );
-  expect(posted.ok, `a post: ${await posted.clone().text()}`).toBe(true);
-  const post: { readonly id: string } = await posted.json();
+  const posts: string[] = [];
+  for (let at = 0; at < count; at += 1) {
+    const words =
+      at === 0 ? "A store whose readers agree." : `A post of the tree, the ${at + 1} of them.`;
+    const posted = await send(
+      `/api/v2/issues/${key}/comments`,
+      { body: words, under: `dispatch://${key}` },
+      false
+    );
+    expect(posted.ok, `a post: ${await posted.clone().text()}`).toBe(true);
+    const made: { readonly id: string } = await posted.json();
+    posts.push(made.id);
+  }
   const rule = await operate(key, {
     kind: "requirement",
     op: "create",
     text: "Each reader reads its own lease.",
-    under: `dispatch://${key}/comment/${post.id}`,
+    under: `dispatch://${key}/comment/${posts[0]}`,
   });
   await operate(key, {
     fields: { negative_control: "A reader with no lease is let in and the run fails." },
@@ -87,13 +108,20 @@ async function seed(title: string): Promise<string> {
     text: "A reader without a lease is refused.",
     under: rule,
   });
-  return key;
+  return { key, posts };
 }
 
 const WATCH = () => {
   const held: {
     first?: number;
-    frames: { tops: number[]; above: boolean; shown: boolean }[];
+    frames: {
+      tops: number[];
+      seen: number[];
+      contents: number | null;
+      above: boolean;
+      shown: boolean;
+      sentences: number;
+    }[];
   } = { frames: [] };
   Object.assign(window, { __inShort: held });
   const tick = () => {
@@ -105,8 +133,15 @@ const WATCH = () => {
       const drawn = [...tab.querySelectorAll("[data-testid=issue-three-things]")].filter(
         (section) => section.getClientRects().length > 0
       );
+      const entry = document.querySelector("[data-tree-map-pane] [data-tree-map]");
       held.frames.push({
         above: drawn.some((section) => section.closest("aside") === null),
+        contents:
+          entry === null || entry.getClientRects().length === 0
+            ? null
+            : Math.round(entry.getBoundingClientRect().top),
+        seen: rows.map((row) => Math.round(row.getBoundingClientRect().top)),
+        sentences: drawn[0]?.querySelectorAll("li [data-author-text]").length ?? 0,
         shown: drawn.length > 0,
         tops: rows.map((row) => Math.round(row.getBoundingClientRect().top - from)),
       });
@@ -120,8 +155,11 @@ interface Watched {
   readonly firstRow: number;
   readonly frames: readonly {
     readonly tops: readonly number[];
+    readonly seen: readonly number[];
+    readonly contents: number | null;
     readonly above: boolean;
     readonly shown: boolean;
+    readonly sentences: number;
   }[];
   readonly inShortAnswered: number;
   readonly treeAnswered: number;
@@ -189,7 +227,7 @@ test("In short stands above the outline on a phone and over Contents at 800 and 
   await page.addInitScript(WATCH);
   for (const size of WIDTHS) {
     await test.step(`${size.width} px`, async () => {
-      const key = await seed(`In short at ${size.width} px`);
+      const { key } = await seed(PROJECT, `In short at ${size.width} px`);
       await page.setViewportSize({ height: size.height, width: size.width });
       await page.goto(`/issues/${key}/conversation?conversation=tree`);
       const section = inShort(page);
@@ -239,3 +277,127 @@ test("In short stands above the outline on a phone and over Contents at 800 and 
     });
   }
 });
+
+const SUMMARY_READ = (url: URL) =>
+  url.pathname === "/api/v1/reference-targets" &&
+  url.searchParams.getAll("ref").some((ref) => ref.endsWith("#b-summary"));
+
+for (const size of STILL_WIDTHS) {
+  // SLOW(>=2s): a tree of 22 posts seeded and read, a row taken in hand, and the spec saved once
+  test(`at ${size.width} px a summary that grows when the spec is saved moves no row: the row in hand and the first Contents row stand where they stood`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const project = `ISLIVE${size.width}`;
+    await createProject({ key: project, name: "In short grows" });
+    const { key, posts } = await seed(project, `A summary that grows at ${size.width} px`, 22);
+    const spec = (await getIssue(key)).primary_artifact_id;
+    await page.setViewportSize(size);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const section = inShort(page);
+    await expect.poll(() => sentences(section)).toEqual([...SUMMARY_SENTENCES]);
+    const held = `[data-tree-row="comment/${posts[17]}"]`;
+    const previous = page.locator(`[data-tree-row="comment/${posts[16]}"]`);
+    await previous.evaluate((row) => row.scrollIntoView({ block: "center" }));
+    await previous.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.locator(held)).toBeFocused();
+    await page.waitForTimeout(500);
+    const topOf = (selector: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((element) => element.getBoundingClientRect().top);
+    const wide = size.width >= 600;
+    const contents = "[data-tree-map-pane] [data-tree-map]";
+    const rowBefore = await topOf(held);
+    await watchRow(page, held, { name: "row" });
+    const contentsBefore = wide ? await topOf(contents) : Number.NaN;
+    if (wide) await watchRow(page, contents, { name: "contents" });
+    await editArtifact(spec, {
+      ops: [{ find: SUMMARY_SENTENCES[0], op: "replace", with: LONGER }],
+    });
+    await expect
+      .poll(() => sentences(section), { timeout: 15_000 })
+      .toEqual([LONGER, ...SUMMARY_SENTENCES.slice(1)]);
+    await page.waitForTimeout(500);
+    expect(stillFaults(await takeFrames(page, "row"), rowBefore), "the row in hand").toEqual([]);
+    if (wide) {
+      expect(
+        stillFaults(await takeFrames(page, "contents"), contentsBefore),
+        "the first Contents row"
+      ).toEqual([]);
+    }
+    await expect(page.locator(held)).toBeFocused();
+  });
+
+  // SLOW(>=2s): two seeded issues, each read once with its summary's first read refused
+  test(`at ${size.width} px a summary read that fails once is read again before the rows are drawn, and its answer moves no row, in time or late`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const project = `ISFAIL${size.width}`;
+    await createProject({ key: project, name: "In short read again" });
+    await page.addInitScript(WATCH);
+    await page.setViewportSize(size);
+    for (const late of [false, true]) {
+      await test.step(
+        late ? "the second read answers after the wait" : "the second read answers in time",
+        async () => {
+          const { key } = await seed(project, `A summary read again${late ? " late" : ""}`);
+          let reads = 0;
+          const answered = Promise.withResolvers<void>();
+          await page.route(SUMMARY_READ, async (route) => {
+            reads += 1;
+            if (reads === 1) {
+              await route.fulfill({ json: { code: "UNAVAILABLE", error: "not now" }, status: 503 });
+              return;
+            }
+            if (late) await new Promise((done) => setTimeout(done, 1_500));
+            await route.continue();
+            answered.resolve();
+          });
+          try {
+            await page.goto(`/issues/${key}/conversation?conversation=tree`);
+            await expect(page.locator("[data-tree-row]").first()).toBeVisible();
+            const again = await Promise.race([
+              answered.promise.then(() => true),
+              new Promise<false>((done) => setTimeout(() => done(false), 10_000)),
+            ]);
+            expect(again, "the summary was read again").toBe(true);
+            await page.waitForTimeout(1_000);
+            const { frames } = await watched(page, key);
+            const first = frames[0];
+            expect(first, "no frame was watched").toBeDefined();
+            for (const frame of frames) {
+              expect(frame.seen, "a row moved in the window after the rows were drawn").toEqual(
+                first?.seen
+              );
+              expect(frame.contents, "a Contents row moved after the rows were drawn").toBe(
+                first?.contents
+              );
+              expect(frame.shown, "In short came or went after the rows were drawn").toBe(
+                first?.shown
+              );
+              expect(frame.sentences, "sentences came after the rows were drawn").toBe(
+                first?.sentences
+              );
+            }
+            if (!late) {
+              expect(first?.sentences, "the summary was not in the rows' first paint").toBe(3);
+              return;
+            }
+            expect(first?.shown, "In short stood in the first paint without its summary").toBe(
+              false
+            );
+            await page.getByRole("tab", { exact: true, name: "Plan" }).click();
+            await page.getByRole("tab", { exact: true, name: "Conversation" }).click();
+            await expect.poll(() => sentences(inShort(page))).toEqual([...SUMMARY_SENTENCES]);
+          } finally {
+            await page.unroute(SUMMARY_READ);
+          }
+        }
+      );
+    }
+  });
+}
