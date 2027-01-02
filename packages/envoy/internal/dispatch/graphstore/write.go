@@ -296,7 +296,7 @@ func actorNodes(nodes []Node) (others, actors []Node) {
 
 func isActor(kind string) bool { return kind == KindPerson || kind == KindSession }
 
-var personLinkKinds = []LinkKind{LinkAliasOf, LinkAnsweredBy, LinkAuthoredBy, LinkDecidedBy, LinkKeptBy, LinkRemovedBy}
+var personLinkKinds = []LinkKind{LinkAliasOf, LinkAnsweredBy, LinkAuthoredBy, LinkDecidedBy, LinkRemovedBy}
 
 func actorFact(tuple Tuple) bool {
 	return isActor(tuple.FromKind) ||

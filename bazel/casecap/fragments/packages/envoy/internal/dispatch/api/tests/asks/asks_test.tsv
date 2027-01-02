@@ -24,7 +24,6 @@
 ["TestAForgedQuestionMapTagIsNotAnswered304"]	300
 ["TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes"]	300
 ["TestAHumanAddsAndRemovesAnyFollower"]	300
-["TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects"]	300
 ["TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain"]	300
 ["TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun"]	300
 ["TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt"]	300

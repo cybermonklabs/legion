@@ -33,7 +33,7 @@ func beforeClosedRows(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeClosedRows() RowSecurityList {
-	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeClosedRows(RowSecurityClasses)))))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeClosedRows(RowSecurityClasses))))
 }
 
 // RowSecurityClosedRowsSQL renders the stamps that close a row of the command bar which nobody can place, and begins each

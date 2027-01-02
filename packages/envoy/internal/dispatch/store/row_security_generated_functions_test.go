@@ -339,7 +339,7 @@ func generatedStatements(t *testing.T) []string {
 		}
 	}
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+		return slices.ContainsFunc(stampsOfGoneTables, func(stamp string) bool { return strings.Contains(statement, strings.TrimSuffix(stamp, "()")) })
 	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)

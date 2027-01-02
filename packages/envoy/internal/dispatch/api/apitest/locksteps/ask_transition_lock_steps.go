@@ -109,30 +109,14 @@ func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
 				Name: "the agreement", Order: apitest.ProjectionStep,
-				Hold: holdTableWrites(r, "agreements"), At: "with before as (select token_id, session, agreed_at from agreements",
+				Hold: holdTableWrites(r, "agreements"), At: "with written as ( insert into agreements",
 				Takes: []apitest.TableLock{{Table: "agreements", Mode: apitest.RowExclusiveMode}},
 			},
 			r.eventAppendStep(),
-			{
-				Name: "the row that an older build reads", Order: apitest.ProjectionStep,
-				Hold: holdTableWrites(r, "decision_keeps"), At: "commit",
-				Takes: []apitest.TableLock{{Table: "decision_keeps", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the links that an older build reads", Order: apitest.TupleStep, Caused: true,
-				Hold: holdTableWrites(r, "graph_tuples"), At: "commit",
-				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the keeper's node", Order: apitest.NodeStep,
-				Hold: apitest.HoldNewNode, At: "commit",
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
-			},
 		},
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			login := r.fresh("lock-keeper")
 			return apitest.StoreWriterRun{
-				Made: graphstore.PersonNode(login, model.Actor{Kind: "user", ID: login}, time.Now().UTC(), graphstore.NoEvent),
 				Write: func() error {
 					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep",
 						map[string]any{"text_sha256": decision.TextSHA256}, login), http.StatusOK)
