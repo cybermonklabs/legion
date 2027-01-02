@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
@@ -62,6 +63,12 @@ func TestARouteStatesItsOperation(t *testing.T) {
 		}
 		if undecoded := route.Policy().Undecoded; undecoded != (test.reader == routing.ReadByModule) || route.HumaReads != (test.reader == routing.ReadByHuma) {
 			t.Errorf("the route of %s is undecoded: %t, and read by Huma: %t, want the reader %d", test.why, undecoded, route.HumaReads, test.reader)
+		}
+		for _, refusal := range []apicode.Refusal{core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal} {
+			stated := slices.Contains(test.facts.Policy.Refusals, refusal) || test.reader == routing.ReadByHuma
+			if got := slices.Contains(route.Refusals, refusal); got != stated {
+				t.Errorf("the route of %s declares %v: %t, want %t", test.why, refusal, got, stated)
+			}
 		}
 		if shape := route.ShapeForAPI(); shape.Status != test.facts.Answers.Status || !reflect.DeepEqual(shape.Response, test.facts.Answers.Response) ||
 			!reflect.DeepEqual(shape.Params, test.facts.Query) || route.Description != test.facts.Huma.Description {

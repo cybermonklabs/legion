@@ -19,7 +19,8 @@ import (
 // Served names each operation of the module whose address the server served before the module took it
 // over, by its method and its path, as "GET /agents" or, under /api/internal alone,
 // "GET /api/internal/agents". The server's decoder goes on reading the requests of these, so no answer
-// changes, and Huma reads those of every other operation.
+// changes, and Huma reads those of every other operation. An operation named by its address at /api/v1,
+// as "GET /api/v1/agents", keeps the decoder there alone, and Huma reads its requests at /api/v2.
 type Module struct {
 	Name   string
 	Build  func(core.Deps) Built
@@ -32,10 +33,15 @@ func (module Module) build(deps core.Deps) (built Built, faults []string) {
 	unnamed := slices.Clone(module.Served)
 	for index, binding := range built.Operations {
 		operations[index] = binding
-		ref := binding.Facts().Ref
-		if at := slices.Index(unnamed, ref.Method+" "+ref.Path); at >= 0 {
+		facts := binding.Facts()
+		if at := slices.Index(unnamed, facts.Ref.Method+" "+facts.Ref.Path); at >= 0 {
 			operations[index] = binding.AtServedAddress()
 			unnamed = slices.Delete(unnamed, at, at+1)
+		} else if first, served := facts.Registration(1); served {
+			if at := slices.Index(unnamed, first.Method+" "+first.Path); at >= 0 {
+				operations[index] = binding.HumaReadsV2()
+				unnamed = slices.Delete(unnamed, at, at+1)
+			}
 		}
 	}
 	built.Operations = operations
