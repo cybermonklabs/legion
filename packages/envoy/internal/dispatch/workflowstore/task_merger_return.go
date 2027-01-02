@@ -146,14 +146,19 @@ func (w *TaskWorkflow) retainedMergerPull(a *TaskAttempt) (report.ResultPullRequ
 	mergeLaunchIDs := func(attempt *TaskAttempt) bool {
 		for _, launch := range attempt.Launches {
 			p := launch.Placement
-			if p == nil || p.PullRequest != ref.Number {
+			if p == nil || p.PullRequest == 0 {
 				continue
+			}
+			sameName := strings.EqualFold(ref.Repository, p.Repository)
+			if p.PullRequest != ref.Number || p.Repository != "" && !sameName &&
+				(ref.RepositoryID <= 0 || ref.PullID <= 0 || ref.RepositoryID != p.RepositoryID || ref.PullID != p.PullID) {
+				return false
 			}
 			if p.RepositoryID > 0 && ref.RepositoryID > 0 && p.RepositoryID != ref.RepositoryID ||
 				p.PullID > 0 && ref.PullID > 0 && p.PullID != ref.PullID {
 				return false
 			}
-			if p.RepositoryID > 0 && p.PullID > 0 && (strings.EqualFold(ref.Repository, p.Repository) || ref.RepositoryID > 0) {
+			if p.RepositoryID > 0 && p.PullID > 0 && (sameName || ref.RepositoryID > 0) {
 				ref.RepositoryID, ref.PullID = p.RepositoryID, p.PullID
 			}
 		}
@@ -379,11 +384,8 @@ func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
 // MergerReportPullIdentity verifies the identity of the pull held by this launch.
 func (w *TaskWorkflow) MergerReportPullIdentity(a *TaskAttempt, placement *report.Placement) (ReportPullIdentity, bool) {
 	identity := ReportPullIdentity{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
-	if identity.Known() {
-		return identity, true
-	}
 	if !w.ConvertedMerger(a) {
-		return identity, false
+		return identity, identity.Known()
 	}
 	ref, ok := w.convertedMergerIdentity(a)
 	return ReportPullIdentity{RepositoryID: ref.RepositoryID, PullID: ref.PullID},
