@@ -799,13 +799,17 @@ class World {
     const state = text(asked.state).toLowerCase();
     if (state === "closed" && pull.open) await this.closePull(actor, pull);
     if (state === "open" && !pull.open) {
-      if (pull.merged !== null || (await this.git.find(`refs/heads/${pull.headRef}`)) === undefined)
+      const tip = await this.git.find(`refs/heads/${pull.headRef}`);
+      if (pull.merged !== null || tip === undefined)
         throw invalid({
           resource: "PullRequest",
           code: "custom",
           field: "state",
           message: "state cannot be changed. The pull request cannot be reopened.",
         });
+      pull.headSha = tip;
+      pull.baseSha = (await this.git.find(`refs/heads/${pull.baseRef}`)) ?? pull.baseSha;
+      await this.git.text(["update-ref", `refs/pull/${pull.number}/head`, tip]);
       pull.open = true;
       pull.closed = null;
       pull.updated = now();
@@ -1038,10 +1042,7 @@ class World {
       new Refusal(422, "Unprocessable Entity", { errors: [message] });
     if (state === undefined)
       throw refused(`Variable $event of type PullRequestReviewEvent was provided invalid value`);
-    if (event !== "" && event !== "COMMENT" && actor.user.login === pull.user.login)
-      throw refused(
-        `Review Can not ${event === "APPROVE" ? "approve" : "request changes on"} your own pull request`
-      );
+    refuseOwnPull(actor, pull, event);
     const commit = maybe(asked.commit_id) ?? pull.headSha;
     if ((await this.git.find(commit)) === undefined)
       throw refused("Commit is not part of the pull request");
@@ -3292,6 +3293,14 @@ const routes: Route[] = [
   }),
 ];
 
+function refuseOwnPull(actor: Actor, pull: Pull, event: string) {
+  if (event === "" || event === "COMMENT" || actor.user.login !== pull.user.login) return;
+  const verb = event === "APPROVE" ? "approve" : "request changes on";
+  throw new Refusal(422, "Unprocessable Entity", {
+    errors: [`Review Can not ${verb} your own pull request`],
+  });
+}
+
 async function submitReview(
   world: World,
   actor: Actor,
@@ -3303,10 +3312,18 @@ async function submitReview(
     event.toUpperCase()
   ];
   if (state === undefined) throw new Refusal(422, "Unprocessable Entity");
+  if (review.state !== "PENDING" || review.user.login !== actor.user.login)
+    throw new Refusal(422, "Unprocessable Entity", {
+      errors: ["Only your own pending review can be submitted"],
+    });
+  const pull = world.pull(review.number);
+  refuseOwnPull(actor, pull, event.toUpperCase());
   review.state = state;
   review.body = body ?? review.body;
   review.submitted = now();
-  await world.tellReview("submitted", actor, world.pull(review.number), review);
+  await world.tellReview("submitted", actor, pull, review);
+  for (const comment of world.reviewComments.filter((one) => one.review === review.id))
+    await world.tellReviewComment(actor, pull, comment);
 }
 
 async function askReviewers(world: World, actor: Actor, pull: Pull, logins: string[]) {
@@ -4814,6 +4831,7 @@ function actorOf(world: World, request: Request, trusted: boolean): Actor | unde
     const { app, permissions } = minted;
     return { name: app.slug, user: app.bot, app, permissions };
   }
+  if (token.startsWith("ghs_")) throw new Refusal(401, "Bad credentials");
   if (/^ey[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
     let claims: Obj;
     try {
