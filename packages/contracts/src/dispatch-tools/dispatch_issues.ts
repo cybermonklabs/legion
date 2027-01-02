@@ -8,6 +8,7 @@ export function dispatch_issues() {
     order: 4800,
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
+      "List the issues of one project or of all projects. " +
       "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. " +
       "Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. " +
       "Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. " +
