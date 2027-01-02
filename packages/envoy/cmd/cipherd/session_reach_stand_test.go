@@ -427,7 +427,9 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 		t.Fatal(err)
 	}
 	t.Cleanup(p.library.Close)
+	zz := time.Now()
 	testwait.Receive(t, name+" to have a list of topics", p.topics)
+	t.Logf("ZZ first list of %s after %d ms", name, time.Since(zz).Milliseconds())
 	p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(address, token.AccessToken) })
 	return p
 }
