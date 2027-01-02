@@ -1122,7 +1122,6 @@ class ReleaseFixtures:
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",
             "packages/envoy/docker/loadtest.Dockerfile",
-            "packages/claude-envoy/codex/package.json",
         ):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -1036,10 +1036,12 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-bump.sh",
     ".github/scripts/release-check-packed-repository.sh",
+    ".github/scripts/release-cipher-manifest.sh",
     ".github/scripts/release-claude-envoy-manifest-repository.sh",
     ".github/scripts/release-claude-envoy-version.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
+    ".github/scripts/release-dispatch-host-manifest.sh",
     ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-pack-decision.sh",
     ".github/scripts/release-pack-prebuild-claude.sh",
@@ -1092,11 +1094,7 @@ _RELEASE_WORKFLOW_DATA = [
         ],
         data = _RELEASE_WORKFLOW_DATA +
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
-               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []) +
-               ([
-                   ".github/scripts/release-check-packed-repository.sh",
-                   ".github/scripts/release-dispatch-host-manifest.sh",
-               ] if case == "DispatchHostManifestTest" else []),
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         env = {"LEGION_CLI_RELEASE_TEST_BINARY": "$(rlocationpath %s)" % _LEGION_CLI_RELEASE_TOOL},
         tags = ["block-network"],
         tools = (["bun"] if case in [
