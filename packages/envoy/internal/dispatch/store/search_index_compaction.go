@@ -462,7 +462,7 @@ func (s *Store) beginSearchIndexStep(ctx context.Context, index, application, le
 // only bounds the table. Store.SearchItemsUnwritten counts no further than that.
 const (
 	SearchItemsUnwrittenDueBetweenSteps = 200
-	SearchItemsUnwrittenDue             = 1000
+	SearchItemsUnwrittenDue             = 250
 	SearchItemsUnwrittenKept            = 5000
 )
 

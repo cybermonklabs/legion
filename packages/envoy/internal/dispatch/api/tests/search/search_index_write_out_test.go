@@ -199,11 +199,11 @@ func TestAPassWritesTheIndexesOutAtEnoughNotesOrTenMinutesAfterTheFirst(t *testi
 	run("a second before the ten minutes end", 0, true)
 	fake.Advance(time.Second)
 	run("ten minutes after the first note", 1, true)
-	writer.unwritten = store.SearchItemsUnwrittenDue - 1
-	run("with one note too few", 0, true)
-	writer.unwritten = store.SearchItemsUnwrittenDue
+	writer.unwritten = 249
+	run("with 249 notes", 0, true)
+	writer.unwritten = 250
 	writer.err = store.ErrSearchIndexStepHeld
-	run("with enough notes and the lease held", 1, true)
+	run("with 250 notes and the lease held", 1, true)
 	writer.err = store.ErrSearchItemsRebuilt
 	run("with enough notes and search_items being rebuilt", 1, true)
 	writer.err = store.ErrSearchIndexJoinsInWrites
