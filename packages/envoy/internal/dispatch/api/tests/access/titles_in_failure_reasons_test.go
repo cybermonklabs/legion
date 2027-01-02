@@ -456,7 +456,7 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
 	for _, route := range core.RoutesAndEntries(apptest.Table(api.ServerDepsForTest(r.Rig.Served).TestHooks.Enabled)) {
 		name := route.Method + " " + route.Pattern
-		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v1/") != version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}
@@ -692,11 +692,14 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		caller := testserver.NewBrokerCaller(t)
 		daemon := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightSeen)
 		r.Rig.Broker.Says("token-of-the-daemon", daemon)
-		r.create("POST /api/v2/issues/{key}/notice-comments",
-			[]reasonReader{{name: "the project's daemon", session: daemon.Session, token: "token-of-the-daemon", caller: caller}},
-			func(*testing.T) string { return "/api/v2/issues/" + r.SeenWaiting + "/notice-comments" }, map[string]any{
-				"body": "A notice.\n\n<!-- legion-outbox:7 -->", "actor": map[string]any{"kind": "session", "id": daemon.Session},
-			}, r.plantOnComment, reasonsOnComment)
+		for number, address := range []struct{ prefix, suffix string }{{"/api/v2", "/notice-comments"}, {core.InternalPrefix, "/notices"}} {
+			r.create("POST "+address.prefix+"/issues/{key}"+address.suffix,
+				[]reasonReader{{name: "the project's daemon", session: daemon.Session, token: "token-of-the-daemon", caller: caller}},
+				func(*testing.T) string { return address.prefix + "/issues/" + r.SeenWaiting + address.suffix }, map[string]any{
+					"body":  fmt.Sprintf("A notice.\n\n<!-- legion-outbox:%d -->", number+1),
+					"actor": map[string]any{"kind": "session", "id": daemon.Session},
+				}, r.plantOnComment, reasonsOnComment)
+		}
 	})
 }
 
