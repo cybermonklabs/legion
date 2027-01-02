@@ -187,7 +187,7 @@ export function useSwipeBetweenItems(item: HTMLElement | null, steps: SwipeSteps
     latest.current = steps;
   }, [steps]);
   useEffect(() => {
-    if (item === null) return;
+    if (item !== undefined) return;
     return swipeBetweenItems(item, () => latest.current);
   }, [item]);
 }
