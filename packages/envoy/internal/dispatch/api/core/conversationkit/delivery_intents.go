@@ -54,7 +54,8 @@ func CommentEventOwnerKey(comment model.Comment) string {
 	return owner.LockKey()
 }
 
-func QueueMentionAttempt(
+// QueueMention writes a comment's mention and the first attempt to deliver to it.
+func QueueMention(
 	ledger core.WriteQueue, commentID string, mention model.Mention, delivery core.AttemptDelivery, attempt *model.CommentDelivery,
 ) error {
 	var requester []byte
@@ -66,6 +67,10 @@ func QueueMentionAttempt(
 		requester = encoded
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
+		b.Queue("", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
+			values ($1, $2, $3, $4, $5)
+		`, commentID, mention.Target, mention.Delivery, mention.SessionID, mention.AddedAt)
 		b.Queue("", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
 			                                urgency, connected_only, requested_by, queues_unknown_session, created_at)

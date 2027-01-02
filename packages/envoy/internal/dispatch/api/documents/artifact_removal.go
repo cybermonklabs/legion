@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -176,9 +177,11 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		refuseBeforeCommit(err)
-		return
+	for _, forget := range []func(context.Context, pgx.Tx, string) error{upkeep.ForgetDocument, refs.ForgetDocument} {
+		if err := forget(ctx, tx, artifact.ID); err != nil {
+			refuseBeforeCommit(err)
+			return
+		}
 	}
 	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
@@ -339,11 +342,7 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "stored updates", statement: docs.DeleteUpdatesStatement, args: id},
 		{what: "snapshots", statement: docs.DeleteSnapshotsStatement, args: id},
 		{what: "checkpoints", statement: docs.DeleteCheckpointStatement, args: id},
-		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
 		{what: "compaction owed", statement: docs.DeleteCompactionOwedStatement, args: id},
 		{what: "inbox threads", statement: marks.DeleteThreadsOf, args: id},
-		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
-		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
-		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
 	}
 }
