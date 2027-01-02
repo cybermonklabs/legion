@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,20 +49,20 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 						rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 						sends = func() int { return len(rig.sender.requests()) }
 					} else {
-						listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-							"s-takes": {title: "takes", capabilities: []string{"steer"}},
+						listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+							"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 						}, nil)
 						queued := conversations.NewAgentPublishRecorder()
 						options := testserver.TestServerOptions{Tracer: gate}
 						options.AgentPublisher = queued
-						rig := newIntentRig(t, "CLK", listener, nil, options)
-						database, served = rig.database, rig.served
+						rig := testserver.NewIntentRig(t, "CLK", listener, nil, options)
+						database, served = rig.Database, rig.Served
 						if kind == model.IntentPostComment {
 							post, _ = rig.Mention(t, t.Name(), "session:s-takes")
 						} else {
-							post = rig.issueMessage(t, t.Name(), "session:s-takes")
+							post = rig.IssueMessage(t, t.Name(), "session:s-takes")
 						}
-						sends = func() int { return len(rig.listened.sendsOf(t.Name())) + len(queued.Published()) }
+						sends = func() int { return len(rig.Listened.SendsOf(t.Name())) + len(queued.Published()) }
 					}
 					if row.tried {
 						if _, err := database.Pool.Exec(t.Context(),

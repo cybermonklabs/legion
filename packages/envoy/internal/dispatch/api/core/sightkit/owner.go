@@ -19,6 +19,7 @@ type Owner struct {
 	IssueKey   *string
 	ArtifactID *string
 	ProjectKey *string
+	SessionID  *string
 }
 
 func IssueOwner(key string) Owner {
@@ -110,7 +111,7 @@ func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner, deleted DeletedDocum
 }
 
 func OwnerInvalid() error {
-	return wirekit.Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	return wirekit.Errorf(apicode.OwnerInvalid, "owner requires exactly one issue, artifact or session")
 }
 
 type OwnerRead func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error
@@ -128,8 +129,17 @@ func PooledOwnerRead(q wirekit.Queryer) OwnerRead {
 }
 
 func OwnerStatus(ctx context.Context, owner Owner, read OwnerRead, deleted DeletedDocument) (*string, bool, error) {
-	if (owner.IssueKey == nil) == (owner.ArtifactID == nil) {
+	named := 0
+	for _, id := range []*string{owner.IssueKey, owner.ArtifactID, owner.SessionID} {
+		if id != nil {
+			named++
+		}
+	}
+	if named != 1 {
 		return nil, false, OwnerInvalid()
+	}
+	if owner.SessionID != nil {
+		return nil, true, nil
 	}
 	if owner.IssueKey != nil {
 		status, open, err := IssueStatus(ctx, *owner.IssueKey, read)
