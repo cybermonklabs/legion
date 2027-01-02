@@ -222,16 +222,17 @@ func TestANewGapIsToldOnceAndReadFromTheStart(t *testing.T) {
 		before := stored(7, "a", "b", "c", "d", "e")
 		require.Equal(t, before, h.heard())
 
-		service.Does(func() { service.Copies, service.GapAt = nil, 1000 })
+		service.Does(func() { service.Copies, service.GapAt = service.Copies[:1], 1000 })
 		for i, id := range []string{"x", "y", "z"} {
-			keep(service, uint64(i+1), id, bodyOf(id, ""))
+			keep(service, uint64(i+11), id, bodyOf(id, ""))
 		}
 		for range 2 {
 			r.Push(push(7))
 			synctest.Wait()
 		}
 		gap := holder + " ACME/reviewer gap 1000"
-		require.Equal(t, append(append(before, gap), stored(7, "x", "y", "z")...), h.heard())
+		require.Equal(t, append(append(before, gap), stored(7, "a", "x", "y", "z")...), h.heard(),
+			"a copy that the holder's own subject may have lost with the gap is stored there again, and no gap is told twice")
 	})
 }
 
@@ -424,6 +425,41 @@ func TestARepeatedReceiptNamesThePlaceAtWhichItsCopyStandsNow(t *testing.T) {
 		synctest.Wait()
 		require.Empty(t, service.Copies, "a receipt for the old place ends nothing")
 		require.Equal(t, []string{"a", "b"}, service.Receipts())
+	})
+}
+
+func TestARepeatOfAReceiptByTheListenerLooksTheCopyUpAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newService()
+		r := owing(t, service, "a")
+		service.Does(func() { service.Copies[0].Seq = 8 })
+		require.True(t, r.Done(t.Context(), holder, reviewer, "a"))
+		require.Empty(t, service.Copies, "a receipt for the old place ends nothing")
+	})
+}
+
+func TestAnEndThatStopsHalfwayIsRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "read", bodyOf("read", ""))
+		keep(service, 2, "torn", `{"event_id":`)
+		keep(service, 3, "a", bodyOf("a", ""))
+		service.Does(func() { service.Halfway = true })
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		require.False(t, r.Done(t.Context(), holder, reviewer, "read"))
+		require.Equal(t, stored(7, "read", "a"), h.heard(), "a refusal that is not done holds a later message back")
+		service.Does(func() { service.Halfway = false })
+		time.Sleep(mostPause)
+		synctest.Wait()
+		require.Equal(t, []string{"torn " + native.RefuseKindUnreadable}, service.Refusals())
+		require.Equal(t, []string{"read"}, service.Receipts())
+		require.Len(t, service.Copies, 1, "the end of a copy that no page shows any more is not done")
+		asked := len(service.Asked())
+		time.Sleep(mostPause)
+		synctest.Wait()
+		require.Len(t, service.Asked(), asked, "the listener reads on, although it owes nothing")
 	})
 }
 

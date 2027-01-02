@@ -17,6 +17,8 @@ import (
 // Silent service answers no call but Holders, and an Unsettled one answers that nobody can say now.
 // ClaimedItself says that the session's own process has claimed the role at the service: a listener gets
 // no page for it any more, and its receipts still count.
+// While it is Halfway, the end of a copy begins and is not done: the service answers that nobody can say
+// now, and shows the copy on no page any more.
 // A session sees the copy Hidden only with rights in the project OTHER, and nobody can judge the copy
 // Unjudged. During runs once, after the
 // next page is read and before it is answered.
@@ -34,12 +36,14 @@ type Service struct {
 	Silent        bool
 	Unsettled     bool
 	ClaimedItself bool
+	Halfway       bool
 
 	Hidden   string
 	Unjudged string
 
 	During func()
 
+	begun      []string
 	asked      []uint64
 	looked     []int
 	receipts   []string
@@ -151,7 +155,7 @@ func (s *Service) Catchup(ctx context.Context, by native.VerifiedDelegatedCaller
 			page.More = true
 			break
 		}
-		if c.Copy != s.Hidden || slices.Contains(by.Scope.Projects, "OTHER") {
+		if !slices.Contains(s.begun, c.Copy) && (c.Copy != s.Hidden || slices.Contains(by.Scope.Projects, "OTHER")) {
 			page.Copies = append(page.Copies, c)
 		}
 		page.Next = c.Seq
@@ -167,6 +171,10 @@ func (s *Service) end(ctx context.Context, by native.VerifiedDelegatedCaller, as
 		return native.RoleEndAnswer{Result: refused, RetryAfterMs: 1000}, err
 	}
 	if ask.Copy == s.Unjudged {
+		return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: 1000}, nil
+	}
+	if s.Halfway {
+		s.begun = append(s.begun, ask.Copy)
 		return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: 1000}, nil
 	}
 	*ended = append(*ended, word)

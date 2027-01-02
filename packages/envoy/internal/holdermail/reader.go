@@ -85,6 +85,7 @@ type mailbox struct {
 	places  map[string]uint64
 	taken   map[string]bool
 	owed    map[string]bool
+	refused map[string]native.RoleRefuseRequest
 	wanted  bool
 	reading bool
 	wake    chan struct{}
@@ -261,7 +262,8 @@ func (r *Reader) boxLocked(by native.VerifiedDelegatedCaller, held native.HeldRo
 	if b == nil || b.epoch < held.HolderEpoch {
 		b = &mailbox{
 			roleOf: of, epoch: held.HolderEpoch, by: by,
-			places: map[string]uint64{}, taken: map[string]bool{}, owed: map[string]bool{}, wake: make(chan struct{}, 1),
+			places: map[string]uint64{}, taken: map[string]bool{}, owed: map[string]bool{},
+			refused: map[string]native.RoleRefuseRequest{}, wake: make(chan struct{}, 1),
 		}
 		r.boxes[of] = b
 	}
@@ -321,7 +323,7 @@ func (r *Reader) nextRead(b *mailbox) bool {
 var errLater = errors.New("the role service answers that nobody can say now")
 
 func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
-	r.repeatReceipts(b)
+	r.repeatEnds(b)
 	r.mu.Lock()
 	by, after, gap, turn := b.by, b.after, b.gap, b.turn
 	r.mu.Unlock()
@@ -343,6 +345,7 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 		}
 		r.mu.Lock()
 		b.gap = page.GapAt
+		clear(b.taken)
 		if after != 0 {
 			b.fromTheStart()
 			b.wanted = true
@@ -352,7 +355,7 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 		r.mu.Unlock()
 	}
 	for _, copied := range page.Copies {
-		if err := r.take(b, by, copied); err != nil {
+		if err := r.take(b, copied); err != nil {
 			return 0, err
 		}
 	}
@@ -362,21 +365,30 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 		b.after = page.Next
 	}
 	b.wanted = b.wanted || page.More
+	if !b.wanted && len(b.refused) > 0 {
+		return 0, fmt.Errorf("a refusal of a message: %w", errLater)
+	}
 	return 0, nil
 }
 
-func (r *Reader) repeatReceipts(b *mailbox) {
+func (r *Reader) repeatEnds(b *mailbox) {
 	r.mu.Lock()
 	owed := slices.Sorted(maps.Keys(b.owed))
+	refused := slices.SortedFunc(maps.Values(b.refused), func(one, other native.RoleRefuseRequest) int { return cmp.Compare(one.Seq, other.Seq) })
 	r.mu.Unlock()
 	for _, copyID := range owed {
 		if _, err := r.receipt(r.ctx, b, copyID, 0); err != nil {
 			return
 		}
 	}
+	for _, ask := range refused {
+		if r.refuse(b, ask) != nil {
+			return
+		}
+	}
 }
 
-func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied native.RoleMailCopy) error {
+func (r *Reader) take(b *mailbox, copied native.RoleMailCopy) error {
 	r.mu.Lock()
 	b.places[copied.Copy] = copied.Seq
 	taken := b.taken[copied.Copy]
@@ -419,16 +431,31 @@ func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied nati
 		r.Logger.Error("a role's message is larger than the log takes and is refused", "role", b.role, "project", b.project, "copy", copied.Copy)
 		refusal = native.RefuseKindHostRefused
 	}
-	return r.bounded(r.ctx, callWait, func(ctx context.Context) error {
-		answer, err := r.service.Refuse(ctx, by, native.RoleRefuseRequest{
-			RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
-			Reason:             native.DeadLetterReason{Kind: refusal},
-		})
-		if err == nil && answer.Result == native.RoleEndResultUnavailable {
-			err = errLater
-		}
+	ask := native.RoleRefuseRequest{
+		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
+		Reason:             native.DeadLetterReason{Kind: refusal},
+	}
+	r.mu.Lock()
+	b.refused[copied.Copy] = ask
+	r.mu.Unlock()
+	return r.refuse(b, ask)
+}
+
+// refuse keeps a refusal until the service has done it: a page shows no copy whose end has begun, so the listener
+// would not meet it again.
+func (r *Reader) refuse(b *mailbox, ask native.RoleRefuseRequest) error {
+	r.mu.Lock()
+	by := b.by
+	r.mu.Unlock()
+	var answer native.RoleEndAnswer
+	err := r.bounded(r.ctx, callWait, func(ctx context.Context) (err error) {
+		answer, err = r.service.Refuse(ctx, by, ask)
 		return err
 	})
+	if err == nil && answer.Result != native.RoleEndResultUnavailable {
+		r.ended(b, ask.Copy)
+	}
+	return err
 }
 
 func (r *Reader) took(b *mailbox, copied native.RoleMailCopy) {
@@ -454,6 +481,7 @@ func (r *Reader) catchup(ctx context.Context, by native.VerifiedDelegatedCaller,
 func (r *Reader) forget(b *mailbox) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	clear(b.refused)
 	if len(b.owed) > 0 {
 		b.fromTheStart()
 		return false
@@ -480,7 +508,9 @@ func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole
 	case quiet:
 		return Wait
 	case !owed:
-		_, verdict, _ = r.find(ctx, b, copyID)
+		if _, verdict, _ = r.find(ctx, b, copyID); verdict == PassOver {
+			r.ended(b, copyID)
+		}
 		return verdict
 	case r.Done(ctx, session, held, copyID):
 		return PassOver
@@ -544,7 +574,6 @@ func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, V
 		case page.More:
 			ask.After = page.Next
 		default:
-			r.ended(b, copyID)
 			return 0, PassOver, nil
 		}
 	}
@@ -556,14 +585,15 @@ func (r *Reader) ended(b *mailbox, copyID string) {
 	delete(b.places, copyID)
 	delete(b.taken, copyID)
 	delete(b.owed, copyID)
+	delete(b.refused, copyID)
 }
 
 // Done sends the receipt for a copy whose message the client has acknowledged, and answers whether
 // nothing more is owed for it: the service took it, or the role has another holder. A receipt that the
 // service did not take goes out again before each read of the mailbox, and each repeat looks the copy up
 // first: for a number at which the copy does not stand, the service ends nothing and says that it is done.
-// Where the service says that the role has another holder, the repeat names the number that the copy had:
-// the session can have claimed the role there itself, and then its receipt still counts.
+// Where the service does not show the copy, the repeat names the number that it had: the session can have
+// claimed the role there itself, or the end of the copy can have begun, and then its receipt still counts.
 func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole, copyID string) bool {
 	b, verdict := r.boxOf(session, held)
 	if b == nil {
@@ -581,16 +611,16 @@ func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole,
 }
 
 func (r *Reader) receipt(ctx context.Context, b *mailbox, copyID string, place uint64) (done bool, err error) {
+	r.mu.Lock()
+	by, known := b.by, b.places[copyID]
+	r.mu.Unlock()
 	if place == 0 {
 		var verdict Verdict
 		if place, verdict, err = r.find(ctx, b, copyID); verdict == Wait {
 			return false, err
 		}
+		place = cmp.Or(place, known)
 	}
-	r.mu.Lock()
-	by := b.by
-	place = cmp.Or(place, b.places[copyID])
-	r.mu.Unlock()
 	if place == 0 {
 		r.ended(b, copyID)
 		return true, nil
