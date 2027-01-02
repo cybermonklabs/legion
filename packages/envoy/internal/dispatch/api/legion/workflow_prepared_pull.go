@@ -162,7 +162,7 @@ func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWri
 	if reason != "" {
 		return answer(reason)
 	}
-	if !initial.AttributionComplete || initial.IssueKey == nil || *initial.IssueKey != issue {
+	if !initial.AttributionComplete || !initial.CreditedTo(issue) {
 		return answer("pull_not_owned")
 	}
 	contents, _, err := client.RepositoryContentsToken(ctx, owner, repo)
@@ -189,7 +189,7 @@ func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWri
 	if reason != "" {
 		return answer(reason)
 	}
-	after, reason, err := s.preparedPullBasis(ctx, writer, issue, input, &evidence)
+	after, reason, err := s.preparedPullBasis(ctx, writer, issue, input, &evidence.PullRequestHead)
 	if err != nil {
 		return preparedPullCheckResult{}, err
 	}
@@ -294,15 +294,15 @@ func (basis preparedPullBasis) conflictsWithRecorded(pull preparedPullObservatio
 	return false
 }
 
-func (s *Server) readPreparedPullEvidence(ctx context.Context, observed preparedPullObservation) (delivery.PullRequestHead, string) {
+func (s *Server) readPreparedPullEvidence(ctx context.Context, observed preparedPullObservation) (delivery.OriginalTaskPull, string) {
 	pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.StoreOf(ctx).Pool, s.Deps.GitHub, observed.Repository, observed.Number, s.Clock().Now())
 	if err != nil {
-		return delivery.PullRequestHead{}, "pull_unavailable"
+		return delivery.OriginalTaskPull{}, "pull_unavailable"
 	}
 	if pull.Number != observed.Number || !strings.EqualFold(pull.Repo, observed.Repository) || !strings.EqualFold(pull.VerifiedHeadRepository, observed.Repository) ||
 		pull.State != "open" || pull.HeadRef != observed.Branch || pull.HeadSHA != observed.Head || pull.BaseRef != observed.BaseRef ||
 		pull.EventAt == nil || !pull.EventAt.Equal(observed.updatedAt) {
-		return delivery.PullRequestHead{}, "pull_changed"
+		return delivery.OriginalTaskPull{}, "pull_changed"
 	}
 	return pull, ""
 }

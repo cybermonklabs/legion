@@ -111,10 +111,10 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read #182, which GitHub answers 404 for: %v", err)
 	}
-	if len(pulls.Heads) != 1 {
-		t.Fatalf("the read of #182 answered %d heads, want the stored row's stamp", len(pulls.Heads))
+	if len(pulls.heads) != 1 {
+		t.Fatalf("the read of #182 answered %d heads, want the stored row's stamp", len(pulls.heads))
 	}
-	stamp := pulls.Heads[0]
+	stamp := pulls.heads[0]
 	if stamp.Number != 182 || stamp.CheckedAt == nil || !stamp.CheckedAt.Equal(now) {
 		t.Fatalf("the stamp of #182 = %+v, want #182 read at %v", stamp, now)
 	}

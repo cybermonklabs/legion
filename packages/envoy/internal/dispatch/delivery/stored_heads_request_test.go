@@ -166,6 +166,8 @@ type storedHeadsStep struct {
 	run         func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error)
 }
 
+func withHeads(pulls CommitPulls, err error) (any, error) { return []any{pulls, pulls.heads}, err }
+
 func storedHeadsSteps() []storedHeadsStep {
 	var none HeadAnswers
 	walk := store.RepositoryWalk{Source: deliveryRepo, Expected: testRepositoryID(deliveryRepo)}
@@ -249,10 +251,10 @@ func storedHeadsSteps() []storedHeadsStep {
 			return PullRequestEventsArrive(ctx, pool)
 		}},
 		{name: "the pull requests of a commit", asksGitHub: true, namesHidden: true, run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
-			return rig.attributor.ReadCommitPulls(ctx, pool, rig.client, nil, deliveryRepo, namedHead, rig.at)
+			return withHeads(rig.attributor.ReadCommitPulls(ctx, pool, rig.client, nil, deliveryRepo, namedHead, rig.at))
 		}},
 		{name: "a hidden issue's pull request", asksGitHub: true, namesHidden: true, run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
-			return rig.attributor.ReadPullRequestHead(ctx, pool, rig.client, nil, deliveryRepo, storedHiddenPull, rig.at, none)
+			return withHeads(rig.attributor.ReadPullRequestHead(ctx, pool, rig.client, nil, deliveryRepo, storedHiddenPull, rig.at, none))
 		}},
 		{name: "a task's own pull request", asksGitHub: true, run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
 			head, err := rig.attributor.ReadOriginalTaskPull(ctx, pool, rig.client, deliveryRepo, importedPull, rig.at)
@@ -260,8 +262,8 @@ func storedHeadsSteps() []storedHeadsStep {
 				return nil, err
 			}
 			return inTransaction(ctx, pool, func(tx pgx.Tx) (any, error) {
-				own, err := TaskPullAttributedTo(ctx, tx, head, rig.own)
-				return []any{head, own}, err
+				own, err := TaskPullAttributedTo(ctx, tx, head.PullRequestHead, rig.own)
+				return []any{head.PullRequestHead, head.CreditedToAnother(rig.own), own}, err
 			})
 		}},
 		{name: "store what GitHub names for a commit", asksGitHub: true, run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
@@ -556,7 +558,7 @@ func TestStoredHeadWritesSideBySideShareASmallRequestPool(t *testing.T) {
 				commits = append(commits, sha)
 				go func() {
 					<-start
-					_, err := StoreCommitPulls(ctx, requests, rig.broker, CommitPulls{Heads: []PullRequestHead{rig.head(number, sha, issue), rig.head(namedOwnPull, namedHead, rig.own)}}, StoredCommitPulls{})
+					_, err := StoreCommitPulls(ctx, requests, rig.broker, CommitPulls{heads: []PullRequestHead{rig.head(number, sha, issue), rig.head(namedOwnPull, namedHead, rig.own)}}, StoredCommitPulls{})
 					if err == nil {
 						err = RecordCommitPullAnswered(ctx, requests, deliveryRepo, sha, rig.at.Add(time.Hour), rig.at, false)
 					}

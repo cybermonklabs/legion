@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -122,12 +123,42 @@ func (a *Attributor) ReadThroughCommitPulls(
 // project has not recorded the repository's GitHub id yet: the writer's read records it from the
 // answer before it attributes, so it can credit the rows, and the read-only read records nothing,
 // so it does not.
+//
+// A head can be credited to an issue that the caller of the read may not see. So another package
+// gets no head, and asks what it has to know.
 type CommitPulls struct {
-	Heads     []PullRequestHead
+	heads     []PullRequestHead
 	AtHead    bool
 	OtherBase bool
 	stamped   bool
 }
+
+// Any reports whether the read keeps a pull request.
+func (p CommitPulls) Any() bool { return len(p.heads) > 0 }
+
+// AllMergedForIssues reports whether the read keeps pull requests, each merged and credited to an issue.
+func (p CommitPulls) AllMergedForIssues() bool {
+	return p.Any() && !slices.ContainsFunc(p.heads, func(head PullRequestHead) bool {
+		return head.State != "merged" || head.IssueKey == nil
+	})
+}
+
+// UnattributedAt reports whether the attribution of an open or merged pull request with the head sha is not complete.
+func (p CommitPulls) UnattributedAt(sha string) bool {
+	return slices.ContainsFunc(p.heads, func(head PullRequestHead) bool {
+		return head.openOrMerged() && head.HeadSHA == sha && !head.AttributionComplete
+	})
+}
+
+// UnattributedPast is UnattributedAt for the pull requests whose head is another commit than sha, without those that are
+// credited to issue.
+func (p CommitPulls) UnattributedPast(sha, issue string) bool {
+	return slices.ContainsFunc(p.heads, func(head PullRequestHead) bool {
+		return head.openOrMerged() && head.HeadSHA != sha && !head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issue)
+	})
+}
+
+func (h PullRequestHead) openOrMerged() bool { return h.State == "open" || h.State == "merged" }
 
 // ReadCommitPulls is the read-only form of ReadCommitPullsForWrite, and writes nothing: it asks
 // GitHub for the pull requests of one commit (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and
@@ -300,7 +331,7 @@ func (a *Attributor) readCommitPulls(
 			head.readInputs = readInputsOf(attributed, &now, true)
 			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: heldHeadRepository(payload, repoFull, key)}
 		}
-		pulls.Heads = append(pulls.Heads, head)
+		pulls.heads = append(pulls.heads, head)
 	}
 	return pulls, parentLookupErr
 }
@@ -340,7 +371,7 @@ type StoredCommitPulls map[pullRequestKey]PullRequestHead
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, stored StoredCommitPulls) (int, error) {
 	ctx = store.WithBackgroundPass(store.AsideFromRequest(ctx))
 	held := 0
-	for _, head := range pulls.Heads {
+	for _, head := range pulls.heads {
 		pull, answer := pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}, head
 		answer.CheckedAt, answer.unreadMarks, answer.attributionCheck = nil, 0, nil
 		if !reflect.DeepEqual(stored[pull], answer) {

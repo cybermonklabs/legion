@@ -379,7 +379,7 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, He
 			continue
 		case foldStamped:
 			answering = true
-			for _, head := range step.pulls.Heads {
+			for _, head := range step.pulls.heads {
 				stamp, found, err := refreshStamp(ctx, pool, head.Repo, head.Number, *head.CheckedAt, answers)
 				if err != nil || !found {
 					t.Fatalf("step %d, %s of %s#%d, finds the row %t: %v", index, step.writer, head.Repo, head.Number, found, err)
@@ -455,19 +455,19 @@ func merged(head PullRequestHead, base, commit string) PullRequestHead {
 }
 
 func delivered(head PullRequestHead) foldStep {
-	return foldStep{writer: foldDelivery, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+	return foldStep{writer: foldDelivery, pulls: CommitPulls{heads: []PullRequestHead{head}}}
 }
 
 func judgedByRule0(head PullRequestHead) foldStep {
-	return foldStep{writer: foldLegacyRule, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+	return foldStep{writer: foldLegacyRule, pulls: CommitPulls{heads: []PullRequestHead{head}}}
 }
 
 func readThrough(head PullRequestHead) foldStep {
-	return foldStep{writer: foldReadThrough, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+	return foldStep{writer: foldReadThrough, pulls: CommitPulls{heads: []PullRequestHead{head}}}
 }
 
 func answered(head PullRequestHead) foldStep {
-	return foldStep{writer: foldAnswered, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+	return foldStep{writer: foldAnswered, pulls: CommitPulls{heads: []PullRequestHead{head}}}
 }
 
 // refreshStamped is a read-only refresh of head's pull request that GitHub answered 404, or whose
@@ -476,7 +476,7 @@ func answered(head PullRequestHead) foldStep {
 // and the questions asked of it.
 func refreshStamped(head PullRequestHead, readAt *time.Time) foldStep {
 	head.CheckedAt = readAt
-	return foldStep{writer: foldStamped, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+	return foldStep{writer: foldStamped, pulls: CommitPulls{heads: []PullRequestHead{head}}}
 }
 
 func foldHead(repo string, number int, commit string) PullRequestHead {
@@ -512,7 +512,7 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 	t.Helper()
 	switch step.writer {
 	case foldDelivery:
-		for _, head := range step.pulls.Heads {
+		for _, head := range step.pulls.heads {
 			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 				t.Fatalf("%s of %s#%d: %v", step.writer, head.Repo, head.Number, err)
 			}
@@ -522,7 +522,7 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 			t.Fatalf("%s: %v", step.writer, err)
 		}
 	case foldLegacyRule:
-		for _, head := range step.pulls.Heads {
+		for _, head := range step.pulls.heads {
 			stampLegacyAttributionRule(t, ctx, pool, head.Repo, head.Number)
 		}
 	default:
@@ -544,7 +544,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 		case "HeadStoredAt":
 			asked := map[[2]string]bool{}
 			for _, step := range steps {
-				for _, head := range step.pulls.Heads {
+				for _, head := range step.pulls.heads {
 					if commit := [2]string{head.Repo, head.HeadSHA}; !asked[commit] {
 						asked[commit] = true
 						for _, issue := range []string{foldIssue, foldLinkingIssue} {
@@ -558,7 +558,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 		case "LandingOf", "MergedPullRequestOf", "headForRefresh":
 			asked := map[[2]string]bool{}
 			for _, step := range steps {
-				for _, head := range step.pulls.Heads {
+				for _, head := range step.pulls.heads {
 					argument := head.HeadRef
 					if read.read != "LandingOf" {
 						argument = fmt.Sprint(head.Number)
@@ -591,13 +591,13 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	for index, step := range steps {
 		switch step.writer {
 		case foldAnswered:
-			for _, head := range step.pulls.Heads {
+			for _, head := range step.pulls.heads {
 				if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
 					t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
 				}
 			}
 		case foldStamped:
-			for _, head := range step.pulls.Heads {
+			for _, head := range step.pulls.heads {
 				if _, err := tx.Exec(ctx, stampPullRequestHeadChecked, head.Repo, head.Number, *head.CheckedAt, AttributionRuleVersion, int64(math.MaxInt64)); err != nil {
 					t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
 				}
@@ -627,7 +627,7 @@ func foldAnswerRuns(steps []foldStep) int {
 		if step.writer != foldAnswered && step.writer != foldStamped {
 			continue
 		}
-		for _, head := range step.pulls.Heads {
+		for _, head := range step.pulls.heads {
 			pull := fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)
 			answer := fmt.Sprintf("%s %s %s %s %s %t %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
 				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt))

@@ -185,8 +185,8 @@ func TestACreditedPullRequestKeepsItsIssueUntilItsRepositoryIDsAreKnown(t *testi
 			r.want("after a stored pass", &issue, 18, true)
 
 			answer, err := r.attributor.ReadPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), nil, deliveryRepo, creditedPull, time.Now(), HeadAnswers{})
-			if err != nil || len(answer.Heads) != 1 || !sameText(answer.Heads[0].IssueKey, &issue) {
-				t.Errorf("a read that stores nothing answers %+v, %v, want one head of %s", answer.Heads, err, issue)
+			if err != nil || len(answer.heads) != 1 || !sameText(answer.heads[0].IssueKey, &issue) {
+				t.Errorf("a read that stores nothing answers %+v, %v, want one head of %s", answer.heads, err, issue)
 			}
 
 			r.refresh()
@@ -412,8 +412,8 @@ func TestAReadDuringWhichTheProjectsIDIsRecordedAnswersTheStoredIssue(t *testing
 	}
 	r.recordProjectID(creditedRepository)
 	close(pause.release)
-	if got := <-answered; got.err != nil || len(got.answer.Heads) != 1 || !sameText(got.answer.Heads[0].IssueKey, &creditedIssue) {
-		t.Errorf("the read answers %+v, %v, want one head of %s", got.answer.Heads, got.err, creditedIssue)
+	if got := <-answered; got.err != nil || len(got.answer.heads) != 1 || !sameText(got.answer.heads[0].IssueKey, &creditedIssue) {
+		t.Errorf("the read answers %+v, %v, want one head of %s", got.answer.heads, got.err, creditedIssue)
 	}
 }
 
@@ -433,8 +433,8 @@ func TestAPullRequestWithOnlyADeliveryRowKeepsItsIssue(t *testing.T) {
 					attribution_branch_keys = null, attribution_commit_keys = null where number = $1`, creditedPull)
 			}
 			answer, err := r.attributor.ReadPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), nil, deliveryRepo, creditedPull, time.Now(), HeadAnswers{})
-			if err != nil || len(answer.Heads) != 1 || !sameText(answer.Heads[0].IssueKey, &creditedIssue) {
-				t.Errorf("a read that stores nothing answers %+v, %v, want one head of %s", answer.Heads, err, creditedIssue)
+			if err != nil || len(answer.heads) != 1 || !sameText(answer.heads[0].IssueKey, &creditedIssue) {
+				t.Errorf("a read that stores nothing answers %+v, %v, want one head of %s", answer.heads, err, creditedIssue)
 			}
 			r.ownEvent(state, creditedIssue+": the work")
 			r.want("after its first event", &creditedIssue, attributionRuleUnidentified, false)
@@ -607,7 +607,7 @@ func TestATaskOwnsNoPullRequestThatOnlyKeepsItsIssue(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(r.ctx) }()
-			if owns, err := TaskPullAttributedTo(r.ctx, tx, head, creditedIssue); err != nil || owns != tc.want {
+			if owns, err := TaskPullAttributedTo(r.ctx, tx, head.PullRequestHead, creditedIssue); err != nil || owns != tc.want {
 				t.Errorf("a task of %s owns the pull request: %t, %v, want %t", creditedIssue, owns, err, tc.want)
 			}
 		})

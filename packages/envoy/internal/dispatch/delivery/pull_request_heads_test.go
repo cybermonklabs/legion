@@ -2787,7 +2787,7 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 	var answers HeadAnswers
 	answer := foldHead(gadgetsRepo, 70, formerH3)
 	answer.IssueKey = &issue
-	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
+	answers.Add(CommitPulls{heads: []PullRequestHead{answer}})
 	for _, row := range []struct {
 		name     string
 		answers  HeadAnswers

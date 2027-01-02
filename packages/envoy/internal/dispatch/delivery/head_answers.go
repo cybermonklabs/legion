@@ -252,7 +252,7 @@ func (a answerArray) at(place string) string {
 // and the state by place.
 func (a *HeadAnswers) Add(pulls CommitPulls) {
 	c := &a.columns
-	for _, head := range pulls.Heads {
+	for _, head := range pulls.heads {
 		if head.State != "merged" {
 			head.MergeCommitSHA, head.MergedAt = "", nil
 		}

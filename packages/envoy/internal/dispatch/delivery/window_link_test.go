@@ -427,8 +427,8 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	})
 
 	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
-	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
-		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
+	if err != nil || !pulls.AtHead || len(pulls.heads) != 1 || !pulls.heads[0].AttributionComplete ||
+		pulls.heads[0].IssueKey == nil || *pulls.heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
 	}
 	linkPull(t, ctx, pool, "LINK-1", url)

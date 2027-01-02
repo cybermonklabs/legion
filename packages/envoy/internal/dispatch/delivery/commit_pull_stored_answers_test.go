@@ -626,8 +626,8 @@ func TestACommitPullsReadTakesAPermitForEachPage(t *testing.T) {
 	knowCommitPullInstallation(t, client, "acme/widgets")
 	leaveCommitPullPermits(t, ctx, pool, 1, 2)
 	pulls, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now())
-	if err != nil || len(pulls.Heads) != 0 {
-		t.Fatalf("a read of three empty pages with two permits left answered %d pull requests and %v, want none and no error", len(pulls.Heads), err)
+	if err != nil || len(pulls.heads) != 0 {
+		t.Fatalf("a read of three empty pages with two permits left answered %d pull requests and %v, want none and no error", len(pulls.heads), err)
 	}
 	if sent := pages.Load(); sent != 3 {
 		t.Fatalf("the read sent %d pages with two permits left, want 3: the budget refuses no request after a read's first", sent)
@@ -750,8 +750,8 @@ func TestReadsSharingACommitReadPastTheBudgetBothAnswerIt(t *testing.T) {
 	}
 	reads.Wait()
 	for index, sha := range shas {
-		if errs[index] != nil || len(pulls[index].Heads) != 1 {
-			t.Errorf("the read at %s answered %d pull requests and %v, want #%d and no error", sha, len(pulls[index].Heads), errs[index], number)
+		if errs[index] != nil || len(pulls[index].heads) != 1 {
+			t.Errorf("the read at %s answered %d pull requests and %v, want #%d and no error", sha, len(pulls[index].heads), errs[index], number)
 		}
 	}
 	if sent := commitReads.Load(); sent != 1 {
@@ -1256,8 +1256,8 @@ func TestAPageRetriedPastTheBudgetGetsNoMoreTriesThanOneRead(t *testing.T) {
 	attributor := NewAttributor()
 	attributor.waits = noPageWaits{}
 	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, messages, gadgetsRepo, headReadX, time.Now())
-	if err != nil || len(pulls.Heads) != 1 {
-		t.Fatalf("the read whose page two GitHub answered 502 answered %d pull requests and %v, want #%d, attributed without its commit messages", len(pulls.Heads), err, number)
+	if err != nil || len(pulls.heads) != 1 {
+		t.Fatalf("the read whose page two GitHub answered 502 answered %d pull requests and %v, want #%d, attributed without its commit messages", len(pulls.heads), err, number)
 	}
 	if pulls, one, two := discovery.Load(), first.Load(), second.Load(); pulls != 1 || one != 1 || two != githubPageAttempts {
 		t.Fatalf("the read sent the commit's pull requests %d times, page one %d times and page two %d times, want 1, 1 and %d", pulls, one, two, githubPageAttempts)
@@ -1305,10 +1305,10 @@ func TestAReadPastItsFirstPermitReadsEveryPageItNeeds(t *testing.T) {
 	knowCommitPullInstallation(t, client, gadgetsRepo)
 	leaveCommitPullPermits(t, ctx, pool, 1, 2)
 	pulls, err := NewAttributor().ReadCommitPulls(ctx, pool, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
-	if err != nil || len(pulls.Heads) != 1 {
-		t.Fatalf("the read answered %d pull requests and %v, want #%d", len(pulls.Heads), err, number)
+	if err != nil || len(pulls.heads) != 1 {
+		t.Fatalf("the read answered %d pull requests and %v, want #%d", len(pulls.heads), err, number)
 	}
-	if got := creditedTo(pulls.Heads[0].IssueKey); got != own {
+	if got := creditedTo(pulls.heads[0].IssueKey); got != own {
 		t.Errorf("the read credits #%d to %q, want %s, which its page one names", number, got, own)
 	}
 	if pulls, one, two := discovery.Load(), first.Load(), second.Load(); pulls != 1 || one != 1 || two != 1 {
@@ -1345,7 +1345,7 @@ func TestACommitPullsReadIsRefusedOnlyBeforeItsFirstRequest(t *testing.T) {
 	}
 	leaveCommitPullPermits(t, ctx, pool, 1, 0)
 	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now())
-	if !errors.Is(err, ErrCommitPullPaced) || pulls.Heads != nil || pulls.AtHead || pulls.OtherBase {
+	if !errors.Is(err, ErrCommitPullPaced) || pulls.heads != nil || pulls.AtHead || pulls.OtherBase {
 		t.Fatalf("a read on a spent budget answered %+v and %v, want nothing and ErrCommitPullPaced", pulls, err)
 	}
 	if sent := log.take(); len(sent) != 0 {
@@ -1455,8 +1455,8 @@ func TestASlowPermitLeavesTheSendItsWholeCallBound(t *testing.T) {
 	if err := <-released; err != nil {
 		t.Fatalf("hold the budget's lock: %v", err)
 	}
-	if err != nil || len(pulls.Heads) != 1 || creditedTo(pulls.Heads[0].IssueKey) != own {
-		t.Fatalf("the read answered %+v and %v, want #%d credited to %s", pulls.Heads, err, number, own)
+	if err != nil || len(pulls.heads) != 1 || creditedTo(pulls.heads[0].IssueKey) != own {
+		t.Fatalf("the read answered %+v and %v, want #%d credited to %s", pulls.heads, err, number, own)
 	}
 	if sent := sends.Load(); sent != 1 {
 		t.Fatalf("GitHub received #%d's commits %d times, want 1: the permit's %s wait takes nothing from the call's %s", number, sent, held, bound)
@@ -1527,8 +1527,8 @@ func TestReadsUnderWayWhenTheBudgetFillsPassItOnlyByTheirLaterRequests(t *testin
 	}
 	group.Wait()
 	for index, sha := range shas {
-		if errs[index] != nil || len(answers[index].Heads) != 1 || creditedTo(answers[index].Heads[0].IssueKey) != own {
-			t.Errorf("the read at %s answered %+v and %v, want #%d credited to %s", sha, answers[index].Heads, errs[index], number, own)
+		if errs[index] != nil || len(answers[index].heads) != 1 || creditedTo(answers[index].heads[0].IssueKey) != own {
+			t.Errorf("the read at %s answered %+v and %v, want #%d credited to %s", sha, answers[index].heads, errs[index], number, own)
 		}
 	}
 	if pages := commitPages.Load(); pages != reads*(sends-1) {

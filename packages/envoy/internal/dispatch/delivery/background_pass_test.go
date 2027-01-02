@@ -121,14 +121,14 @@ func TestTheStoredPullsOfACommitLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedLinkIssues(t, ctx, pool, 2)
-	pulls := CommitPulls{Heads: []PullRequestHead{
+	pulls := CommitPulls{heads: []PullRequestHead{
 		readHeadOf(t, ctx, pool, "acme/widgets", 20, "open", "LINK-1"),
 		readHeadOf(t, ctx, pool, "acme/widgets", 21, "open", "LINK-2"),
 	}}
 	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: pool}, store.IssueOwner("LINK-1"), store.IssueOwner("LINK-2"), func(ctx context.Context) error {
 		written, err := StoreCommitPulls(ctx, pool, events.NewBroker(), pulls, StoredCommitPulls{})
-		if err == nil && written != len(pulls.Heads) {
-			err = fmt.Errorf("%d heads were stored, want %d", written, len(pulls.Heads))
+		if err == nil && written != len(pulls.heads) {
+			err = fmt.Errorf("%d heads were stored, want %d", written, len(pulls.heads))
 		}
 		return err
 	})

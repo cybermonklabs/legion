@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -74,7 +73,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
 	}
-	failed := readErr != nil || unattributedPast(pulls, sha, issue)
+	failed := readErr != nil || pulls.UnattributedPast(sha, issue)
 	switch {
 	case storeErr != nil:
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
@@ -85,13 +84,13 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 			return commitDiscovery{learned: true, failed: true}
 		}
 		claims.Release(repo, sha, claimed)
-		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha)}
+		return commitDiscovery{learned: true, recheck: pulls.UnattributedAt(sha)}
 	case failed:
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
 		until := delivery.CommitPullHeldUntil(sha, claimed)
-		if allMergedForIssues(pulls) {
+		if pulls.AllMergedForIssues() {
 			until = delivery.CommitPullMergedHeldUntil(sha, claimed)
 		}
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
@@ -106,7 +105,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 			c.recordAnswered(ctx, recordOn, repo, sha, until)
 		}
 	}
-	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha)}
+	return commitDiscovery{learned: written > 0, recheck: pulls.UnattributedAt(sha)}
 }
 
 func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
@@ -150,34 +149,15 @@ func (c *ComparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 		return commitDiscovery{failed: true}
 	}
 	c.Answers.Add(pulls)
-	learned := len(pulls.Heads) > 0
+	learned := pulls.Any()
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
 		return commitDiscovery{learned: learned, failed: true}
 	}
-	if unattributedPast(pulls, sha, issue) {
+	if pulls.UnattributedPast(sha, issue) {
 		return commitDiscovery{learned: learned, failed: true}
 	}
-	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
-}
-
-func allMergedForIssues(pulls delivery.CommitPulls) bool {
-	return len(pulls.Heads) > 0 && !slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return head.State != "merged" || head.IssueKey == nil
-	})
-}
-
-func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
-	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
-	})
-}
-
-func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
-	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
-			!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
-	})
+	return commitDiscovery{learned: learned, recheck: pulls.UnattributedAt(sha)}
 }
 
 func logFailedDiscovery(repo, sha string, err error) {
