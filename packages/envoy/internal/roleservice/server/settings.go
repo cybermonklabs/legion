@@ -2,13 +2,11 @@ package server
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,31 +148,10 @@ func readNativeServers(set map[string]string, todays []string) ([]string, error)
 	if len(urls) == 0 {
 		return nil, fmt.Errorf("%s is set and names no server: give the NATS URLs, comma separated, or leave it empty", nativeURLsSetting)
 	}
-	taken := map[string]bool{}
-	for _, today := range natsurl.Named(todays) {
-		taken[addressOf(today)] = true
-	}
-	for i, server := range natsurl.Named(urls) {
-		if taken[addressOf(server)] {
-			return nil, fmt.Errorf("%s entry %d is an address of %s too: name each server in the list of its own set alone", nativeURLsSetting, i+1, urlsSetting)
-		}
+	if at := natsurl.Shared(todays, urls); at > 0 {
+		return nil, fmt.Errorf("%s entry %d is an address of %s too: name each server in the list of its own set alone", nativeURLsSetting, at, urlsSetting)
 	}
 	return urls, nil
-}
-
-func addressOf(server string) string {
-	parsed, err := url.Parse(server)
-	if err != nil {
-		return server
-	}
-	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		host = ip.String()
-	}
-	return net.JoinHostPort(host, cmp.Or(parsed.Port(), map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme], "4222"))
 }
 
 func readLimit(rate, burst string) (ratelimit.Limit, error) {
