@@ -1,0 +1,4 @@
+packages/envoy/infra/core/envoy_login.go
+packages/envoy/infra/core/envoy_login_test.go
+packages/envoy/infra/gcp/testdata/envoy-login-objects.golden
+packages/envoy/infra/gcp/testdata/envoy-login-objects-without-cipher.golden

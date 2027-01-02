@@ -1,0 +1,19 @@
+fix(envoy-infra): the login refuses the setups with which the program does not start
+
+The component wrote the audience of the hub's tokens and never asked for
+the issuer and the audience by which the program checks the tokens of a
+cluster's accounts. So a preview was clean, and the pods never started.
+It now requires both, and it also refuses the servers' names without the
+right to end a connection, that right without the names, a server in both
+lists, an id of the database in another form, and BROKER_NATS_HOLD_READ.
+The tests give each setup to the code that reads the settings in the
+program.
+
+One audience no longer serves the hub and another service, since whoever
+got such a token could sign in to the hub with it. An address of the
+database with an @ behind its host is refused too, because that is how a
+password with a slash, a question mark or a hash passed unseen.
+
+A setup now gives the path of each token, because on AWS each has a
+directory of its own. The preview warns where the login ends no
+connection.

@@ -1,0 +1,3 @@
+test: the login takes the setups with which the program does not start
+
+A state to see the new tests fail. It is never merged.

@@ -1,0 +1,15 @@
+packages/envoy/infra/ARCHITECTURE.md
+packages/envoy/infra/core/BUILD.bazel
+packages/envoy/infra/core/envoy_login.go
+packages/envoy/infra/core/envoy_login_test.go
+packages/envoy/infra/core/testdata/mutants/nats-login-component-migrates-beside-cipher.patch
+packages/envoy/infra/core/testdata/mutants/nats-login-component-names-the-login-user.patch
+packages/envoy/infra/core/testdata/mutants/nats-login-component-takes-any-setting.patch
+packages/envoy/infra/gcp/BUILD.bazel
+packages/envoy/infra/gcp/envoy_login.go
+packages/envoy/infra/gcp/envoy_login_kube.go
+packages/envoy/infra/gcp/envoy_login_test.go
+packages/envoy/infra/gcp/testdata/envoy-login-objects-without-cipher.golden
+packages/envoy/infra/gcp/testdata/envoy-login-objects.golden
+packages/envoy/infra/internal/logintest/BUILD.bazel
+packages/envoy/infra/internal/logintest/logintest.go

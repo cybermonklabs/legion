@@ -38,3 +38,10 @@
 - **The guides** are `wip-component-15` = `d75e6ad0eb57`, on `8c7c1c9c04a5`. They also wait for #22819, which brings the command `envoy-broker program-records first` and the file.
 - **The memory** is asked at INFRA-9600's architect. Without an answer 2Gi stays.
 - **LoginJudge** has to take `settingnames.go` once more when `8c7c1c9c04a5` is on the pull request's branch: it has 68 names there.
+
+## State on 2 January, 08:58Z
+
+- **The repair of the review** is `9f4e7c145e7b` (`wip-component-16`), on `8c7c1c9c04a5`. Its red state is `27665591452e` (`wip-component-red16`). Runs: `run-16`, `run-mut16`, `run-red16`.
+- **When `run-16` and `run-mut16` are green:** push `9f4e7c145e7b` to the pull request's branch as a fast-forward, put the runs into `body-first.md`, give Main both, and tell LoginJudge that `settingnames.go` has 68 names.
+- **Not in it:** a wait before the stop, since part 8 gives the program that wait (plan line 1054). Main has the question.
+- **The guides** with the repair's rules are `wip-component-17`, on `9f4e7c145e7b`. `docs.py` and `docs2.py` make them.

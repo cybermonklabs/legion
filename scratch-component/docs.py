@@ -53,7 +53,8 @@ A sign-in service of your own then gives out the sessions' tokens, and answers t
 1. Take steps 1 to 3 above.
 2. Make [the Secret](#the-secret-of-the-login), and start the sign-in service.
 3. Deploy the component with `signInService` and without `databaseId`.
-   `BROKER_K8S_OIDC_ISSUER` in `settings` names the issuer of each cluster whose accounts sign in.
+   In `settings`, `BROKER_K8S_OIDC_ISSUER` names the issuer of each cluster whose accounts sign in.
+   `BROKER_K8S_OIDC_AUDIENCE` is an audience that you choose for the program's own routes, and that no other service takes.
    An init container, `envoy-login migrate`, makes the tables before a copy starts.
 4. Read the database's id with `kubectl -n <namespace> logs deployment/<name>-login -c migrate`, give it as `databaseId`, and deploy once more.
    **Do not leave this step out.**
@@ -105,21 +106,23 @@ A running copy takes a change of the ConfigMap by itself, without a new pod.
 | `image` | Required | An Envoy image by digest that holds `envoy-login` |
 | `natsUrls` | Required | The NATS servers of the hub |
 | `nativeNatsUrls` | None | The new servers of a hub with [two sets](docs/nats-hub.md#two-sets-of-servers) |
-| `natsAudience` | Required | The audience of the token by which a service signs in at the hub. The program signs in with one too |
+| `natsAudience` | Required | The audience of the token by which a service signs in at the hub. The program signs in with one too. No other audience of this component may be the same |
 | `authCallout` | Required | The value that the hub's input `authCallout` has |
 | `loginUser` | Required | The entry of the hub's `users` that `authCallout.serviceUser` names |
 | `cipher` | This or `signInService` | The Cipher that the program asks: `url`, its address from inside the cluster; `publicUrl`, letter for letter its `BROKER_PUBLIC_URL`; `audience`, which its `BROKER_K8S_OIDC_AUDIENCE` lists; `exchangeAudience`, its `BROKER_EXCHANGE_K8S_AUDIENCE`; `accounts`, the accounts under which it runs |
 | `signInService` | This or `cipher` | The sign-in service that the program asks: its `url`, and the `audience` of the program's token for it |
-| `databaseId` | Required with `cipher` | The id of the login's database. A copy that finds another id answers nobody |
+| `databaseId` | Required with `cipher` | The id of the login's database, as the log has it. A copy that finds another id answers nobody |
 | `secretName` | Required | [The Secret](#the-secret-of-the-login) |
-| `settings` | Required | The login's other settings, each by its name, such as `BROKER_NATS_SERVICES`. `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` have to be there. The component refuses a name that the program does not know, and one that it writes itself |
+| `settings` | Required | The login's other settings, each by its name, such as `BROKER_NATS_SERVICES`. `BROKER_NATS_LEGION_PROJECTS`, `BROKER_NATS_LISTENER_MACHINE_IDS`, `BROKER_K8S_OIDC_ISSUER` and `BROKER_K8S_OIDC_AUDIENCE` have to be there. The component refuses a name that the program does not know, and one that it writes itself |
 | `programRecords` | Required where `BROKER_NATS_SERVICES` lets in Dispatch | The [program records](#the-program-records-of-the-login): `configMapName` and `key` |
 | `routesNamespaces` | Required with `cipher` | The namespaces whose pods may reach the program's routes: Cipher's, and that of an https front. Empty, no pod may |
-| `replicas` | 3 | From 1 to 10, since each copy holds connections of its own at the database |
+| `replicas` | 3 | From 1 to 10, since each copy holds connections of its own at the database. The cluster needs a zone for each copy, up to three |
 | `cpu`, `memory` | `2`, `2Gi` | What a copy asks for, which is also its limit. Autopilot wants at least 1 GiB for each processor |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a copy |
 
-Without `BROKER_NATS_SERVER_NAMES` in `settings` the program cuts no connection, and the component tells it so.
+`BROKER_NATS_SERVER_NAMES` in `settings` and a `connection-cut` entry in `BROKER_NATS_SERVICES` go together, and the component refuses one without the other.
+Without them the program cuts no connection, and lets in again whoever should have gone.
+The preview warns of that.
 Tasks on AWS can sign in to this hub too: give `BROKER_NATS_AWS_AUDIENCE` and `BROKER_AWS_OIDC_ISSUER` together in `settings`, and name their roles in `BROKER_NATS_SERVICES`.
 
 The Deployment becomes available only once its copies are ready, and `pulumi up` waits for that.
@@ -183,3 +186,16 @@ Until then the settings of the login have to stay equal at both.
 '''
 n=once(n,"#### The daemons' shared login\n",two+"#### The daemons' shared login\n")
 wr(N,n)
+
+S='packages/envoy/infra/docs/nats-seeds.md'
+d=rd(S)
+d=once(d,"""Every pod of this module that mounts an nkey user seed as a file runs `seed-stat` first: the
+session listener of `gcp:ClusteredNatsHub` with a seed, and the app and the listener of
+`gcp:Dispatch` without `natsAudience`. A pod in the token mode mounts no seed and runs none.
+""","""These pods mount an nkey user seed as a file and run `seed-stat` first: the
+session listener of `gcp:ClusteredNatsHub` with a seed, and the app and the listener of
+`gcp:Dispatch` without `natsAudience`. A pod in the token mode mounts no seed and runs none.
+A pod of `gcp:EnvoyLogin` mounts three seeds and runs none either: the program itself names a seed
+file that it cannot read or that does not fit the hub's public keys.
+""")
+wr(S,d)

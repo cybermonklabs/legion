@@ -1,0 +1,5 @@
+packages/envoy/infra/README.md
+packages/envoy/infra/docs/nats-hub.md
+packages/envoy/infra/ARCHITECTURE.md
+packages/envoy/deploy/README.md
+packages/envoy/.changes/unreleased/INFRA-9351-login-component-Added-20270102-063000.yaml
