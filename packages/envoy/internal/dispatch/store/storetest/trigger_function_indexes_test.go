@@ -19,6 +19,8 @@ type triggerWholeRead struct{ table, function, reason, bound string }
 // statement reads no table whole. Such a text has no plan before.
 var triggerTextsMadeAtRunTime = map[string]string{
 	"search_text_versions_inserted": "it updates each row by its whole primary key",
+	"text_links_back":               "it writes and deletes each link of a comment or a question by its whole primary key, one search for each link of the save",
+	"text_links_walk":               "it reads at most 2,000 links of one text in the order of a key, and looks each one up in an index of the other tables by its text and its target",
 }
 
 var triggerWholeReads = []triggerWholeRead{

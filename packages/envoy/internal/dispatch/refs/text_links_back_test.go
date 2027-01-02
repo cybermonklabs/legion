@@ -222,6 +222,68 @@ func TestAnUpdateOfTheKeysOfLinksWritesNoOtherTable(t *testing.T) {
 	}
 }
 
+// A session keeps the plan that text_links_back got in its first call. After a save of a question with many links, one that
+// reads every block of every question would stand for each later save.
+//
+// Control: an exists without offset 0 behind the or of the statement that adds the rows of refs, for which PostgreSQL reads
+// all of ask_blocks into a hash. The statement that deletes them reads one key at a time without it too.
+func TestASaveOfLinksReadsNoBlockOfAnotherQuestion(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.mustRun(t)
+	const links, others = 2000, 20000
+	at := slices.IndexFunc(w.texts, func(text linkedText) bool { return text.Kind == graphstore.KindAsk })
+	if at < 0 {
+		t.Fatal("no text is a question, so nothing was checked")
+	}
+	ask := w.texts[at].ID
+	seed := w.begin(t)
+	w.exec(t, seed, `set local session_replication_role = replica`)
+	w.exec(t, seed, `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+		select id, 'b' || n, 'ask/' || id || '#b' || n, n, 'question', '', repeat('x', 200), now(), 0, now()
+		from (select md5('question ' || d)::uuid as id from generate_series(1, $1::int / 2) d) q, generate_series(1, 2) n
+		union all
+		select $2::uuid, 'b' || n, 'ask/' || $2::uuid || '#b' || n, n, 'question', '', 'x', now(), 0, now() from generate_series(0, $3::int) n
+		on conflict do nothing`, others, ask, links)
+	w.commit(t, seed)
+	if _, err := w.database.Pool.Exec(t.Context(), `analyze ask_blocks`); err != nil {
+		t.Fatalf("analyze the blocks of the questions: %v", err)
+	}
+
+	tx := w.begin(t)
+	const reads = `select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables where relname = 'ask_blocks'`
+	read := func() (rows int64) {
+		if err := tx.QueryRow(t.Context(), reads).Scan(&rows); err != nil {
+			t.Fatalf("count the rows that were read from ask_blocks: %v", err)
+		}
+		return rows
+	}
+	before := read()
+	for _, save := range []struct {
+		name, statement string
+		most            int64
+	}{
+		{"a save that adds many links", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'ask', $1, 'b' || n, 'mentions', 'issue', 'BIG-' || n % 1000, now() from generate_series(1, ` + strconv.Itoa(links) + `) n`, 2 * links},
+		{"a save that adds one link", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('ask', $1, 'b0', 'mentions', 'issue', 'BIG-0', now())`, 10},
+		{"a save that drops many links", `delete from text_links where from_kind = 'ask' and from_id = $1 and to_id like 'BIG-%' and block_id > 'b1' and block_id < 'b5'`, 2 * links},
+		{"a save that drops one link", `delete from text_links where from_kind = 'ask' and from_id = $1 and block_id = 'b0'`, 10},
+	} {
+		started := time.Now()
+		tag, err := tx.Exec(t.Context(), save.statement, ask)
+		if err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("%s: %d rows, %v", save.name, tag.RowsAffected(), err)
+		}
+		after := read()
+		t.Logf("%s: %d links, %d rows of ask_blocks, %s", save.name, tag.RowsAffected(), after-before, time.Since(started))
+		if after-before > save.most {
+			t.Errorf("%s reads %d rows of ask_blocks, want at most %d", save.name, after-before, save.most)
+		}
+		before = after
+	}
+}
+
 // A build from before #11493 keeps a post on an issue as a message, with its links in the tables of messages. The copy
 // of the messages makes its comment with those links, and then servers of this build and of the build before save the
 // comment.

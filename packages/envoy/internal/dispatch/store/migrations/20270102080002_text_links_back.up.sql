@@ -39,7 +39,8 @@
 -- target is named by equality, because a scan of a whole index would look as good. The tables of blocks have a second
 -- index that begins with the text, so there the first row in the order of the key is asked for. That index cannot give
 -- it without a sort, and sorts are off. Every writer of a text holds its lock, so the place of that row does not
--- change before the delete.
+-- change before the delete. An exists behind an or ends in offset 0, because without it PostgreSQL can read the
+-- whole table once into a hash, and would do so in each later call of the session.
 --
 -- A trigger with transition tables takes no list of columns. An update of the keys alone ends in the first query, and
 -- writes nothing.
@@ -150,7 +151,7 @@ begin
         where t.to_kind = g.to_kind and t.to_id collate "C" = g.to_id
           and (t.from_kind, t.from_id) >= (g.from_kind, g.from_id) and (t.from_kind, t.from_id) <= (g.from_kind, g.from_id)
           and (t.from_kind <> 'ask' or t.block_id = '' or exists (
-            select from public.ask_blocks q where q.ask_id = t.from_id and q.block_id = t.block_id and q.type = 'question'))
+            select from public.ask_blocks q where q.ask_id = t.from_id and q.block_id = t.block_id and q.type = 'question' offset 0))
         offset 0);
   else
     with named as materialized (
@@ -225,7 +226,7 @@ begin
     insert into public.refs as held (from_kind, from_id, to_kind, to_id, created_at, source_seq)
     select f.from_kind, f.from_id::text, public.text_link_old_kind(f.to_kind, f.to_id), f.to_id, min(f.created_at), min(f.source_seq) from fresh f
     where f.block_id <> '' and (f.from_kind <> 'ask' or exists (
-      select from public.ask_blocks q where q.ask_id = f.from_id and q.block_id = f.block_id and q.type = 'question'))
+      select from public.ask_blocks q where q.ask_id = f.from_id and q.block_id = f.block_id and q.type = 'question' offset 0))
     group by f.from_kind, f.from_id, f.to_kind, f.to_id
     on conflict (from_kind, from_id, to_kind, to_id) do update set source_seq = excluded.source_seq
     where held.source_seq is null and excluded.source_seq is not null;
