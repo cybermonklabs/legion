@@ -212,7 +212,7 @@ No test looks for a constraint that has no such rows.
 The view `graph_edges` only lists small views, its parts, and `graph_edges/<part>.sql` holds the text of `graph_edges_<part>`.
 To change a part, change its file, and copy the file's statement whole into a new migration under `set local lock_timeout`.
 Name that migration in the first line of the file, so two branches that change one part conflict there.
-Then put both changes into the file and into the one migration that is newer than the other.
+The branch that merges second then puts both changes into the file and into its own migration, which has to be newer than the other.
 A new part needs a file, a migration that makes it and writes `graph_edges` with it, a grant of its columns to `dispatch_reader`, an entry in `RowSecurityClasses`, and its name in `relationshipRelations`.
 `TestGraphEdgesReadsWhatTheFilesOfItsPartsState` compares the files with a migrated database, names each part that differs and says what to do.
 
