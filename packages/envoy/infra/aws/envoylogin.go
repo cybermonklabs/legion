@@ -175,7 +175,7 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		}
 	}
 	return hubService{
-		what: "The hub's login", warning: workload.CutWarning(names), container: envoyLoginContainer, program: workload.Command[0],
+		what: "The hub's login", warning: workload.CutWarning(names, args.NativeNatsUrls != nil), container: envoyLoginContainer, program: workload.Command[0],
 		image: args.Image, audience: args.NatsAudience, cpu: workload.CPU, memory: workload.Memory,
 		tasks: workload.Replicas, healthPort: workload.HealthPort, routesPort: workload.RoutesPort,
 		settleSeconds: workload.SettleSeconds, stopSeconds: workload.GraceSeconds,

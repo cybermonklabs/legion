@@ -19,6 +19,7 @@ const (
 	loginNativeURL  = "nats://example-mailboxes.envoy.svc.cluster.local:4222"
 	loginDatabaseID = "0f5e3c52-6a0b-4e0e-9a5e-2f1c6f0f7a11"
 	loginPodIssuer  = "https://cluster.example.invalid"
+	loginTwoIssuers = "first=" + loginPodIssuer + ",second=https://second.example.invalid"
 	loginCut        = "connection-cut/-/*=system:serviceaccount:envoy:example-login"
 	loginAWSIssuer  = "https://0a1b2c3d-1111-4222-8333-444455556666.tokens.sts.global.api.aws"
 	loginAWSAddress = "postgres://example_login@example-login.example.invalid:5432/example?sslmode=verify-full"
@@ -125,6 +126,10 @@ func loginSetups() []loginSetup {
 			}),
 		},
 		{name: "without Cipher", config: loginWithoutCipher(), settings: loginSettings(nil)},
+		{
+			name: "without Cipher on two clusters", config: loginWithoutCipher(),
+			settings: loginSettings(map[string]string{"BROKER_K8S_OIDC_ISSUER": loginTwoIssuers}),
+		},
 		{name: "without Cipher and with the database's id", config: known, settings: loginSettings(nil)},
 		{name: "without Cipher on AWS", config: loginOnAWS(), settings: loginSettingsOnAWS(nil)},
 		{
@@ -180,6 +185,9 @@ func TestEachLoginSetupGivesItsSettings(t *testing.T) {
 			"BROKER_NATS_SERVICES=" + loginCut,
 		}),
 		"without Cipher": slices.Concat(cluster, signIn, []string{withoutCut}),
+		"without Cipher on two clusters": slices.Concat(signIn, []string{
+			withoutCut, "BROKER_NATS_LOGIN_DATABASE_URL from database-url", "BROKER_K8S_OIDC_AUDIENCE=example-login", "BROKER_K8S_OIDC_ISSUER=" + loginTwoIssuers, "BROKER_NATS_K8S_AUDIENCE=example-nats",
+		}),
 		"without Cipher and with the database's id":                        slices.Concat(cluster, signIn, []string{withoutCut, "ENVOY_LOGIN_DATABASE_ID=" + loginDatabaseID}),
 		"without Cipher on AWS":                                            slices.Concat(aws, signIn, []string{withoutCut}),
 		"with Cipher, and the roles of AWS sign in too":                    slices.Concat(cluster, cipher, []string{withoutCut, "BROKER_AWS_OIDC_ISSUER=" + loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE=example-nats-on-aws"}),
@@ -222,8 +230,12 @@ func TestALoginSetupSaysThatItEndsNoConnection(t *testing.T) {
 	t.Parallel()
 	w, err := loginWithCipher().Workload()
 	require.NoError(t, err)
-	require.Contains(t, w.CutWarning([]string{"BROKER_NATS_SERVICES"}), "settings.BROKER_NATS_SERVER_NAMES is not given, so this login ends no connection at the hub.")
-	require.Empty(t, w.CutWarning([]string{"BROKER_NATS_SERVER_NAMES"}))
+	for _, native := range []bool{false, true} {
+		require.Contains(t, w.CutWarning([]string{"BROKER_NATS_SERVICES"}, native), "settings.BROKER_NATS_SERVER_NAMES is not given, so this login ends no connection at the hub.")
+		require.Empty(t, w.CutWarning([]string{"BROKER_NATS_SERVER_NAMES", "BROKER_NATIVE_NATS_SERVER_NAMES"}, native))
+	}
+	require.Empty(t, w.CutWarning([]string{"BROKER_NATS_SERVER_NAMES"}, false))
+	require.Contains(t, w.CutWarning([]string{"BROKER_NATS_SERVER_NAMES"}, true), "settings.BROKER_NATIVE_NATS_SERVER_NAMES is not given, so this login ends no connection at a server of nativeNatsUrls.")
 }
 
 func TestALoginSetupWritesAnAddressWithoutAPasswordAsASetting(t *testing.T) {
@@ -400,6 +412,10 @@ func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
 		{"a password with a slash", func(c *C) { c.DatabaseURL = "postgres://example:/secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
 		{"a password with a question mark", func(c *C) { c.DatabaseURL = "postgres://example:12?secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
 		{"a password with a hash", func(c *C) { c.DatabaseURL = "postgres://example:#secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
+		{"a password behind a hash", func(c *C) {
+			c.DatabaseURL = "postgres://example@example.invalid/example?application_name=ops#1&password=secret"
+		}, "databaseUrl", "databaseUrl has a # (not echoed)"},
+		{"an at sign in the database's name", func(c *C) { c.DatabaseURL = "postgres://example@example.invalid/ex%40mple" }, "databaseUrl", "Any other @ can stand only in the query, as %40"},
 		{"a database's id of another form", func(c *C) { c.DatabaseID = strings.ToUpper(loginDatabaseID) }, "databaseId", "must be the id of the login's database"},
 		{"a name as the database's id", func(c *C) { *c = loginWithoutCipher(); c.DatabaseID = "example" }, "databaseId", `databaseId "example" must be the id of the login's database`},
 		{"no issuer", func(c *C) { c.AuthCallout.Issuer = "" }, "authCallout.issuer", "authCallout.issuer is not an account public key"},
@@ -473,6 +489,9 @@ func TestALoginSetupRefusesAWrongSettingByItsName(t *testing.T) {
 			{"the audience of AWS roles without their issuer", loginSettings(map[string]string{"BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"}), "settings.BROKER_AWS_OIDC_ISSUER is required with settings.BROKER_NATS_AWS_AUDIENCE"},
 			{"the issuer of AWS roles without their audience", loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer}), "settings.BROKER_NATS_AWS_AUDIENCE is required with settings.BROKER_AWS_OIDC_ISSUER"},
 			{"an issuer of AWS roles whose keys anybody can replace", loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": "http://issuer.example.invalid", "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"}), "settings.BROKER_AWS_OIDC_ISSUER must be an https address"},
+			{"an issuer of the cluster whose keys anybody can replace", loginSettings(map[string]string{"BROKER_K8S_OIDC_ISSUER": "http://cluster.example.invalid"}), "settings.BROKER_K8S_OIDC_ISSUER entry 1 must be an https address"},
+			{"a second cluster whose keys anybody can replace", loginSettings(map[string]string{"BROKER_K8S_OIDC_ISSUER": "first=" + loginPodIssuer + ", second=http://cluster.example.invalid"}), "settings.BROKER_K8S_OIDC_ISSUER entry 2 must be an https address"},
+			{"an empty list of the new servers' names", loginSettings(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats-0", "BROKER_NATIVE_NATS_SERVER_NAMES": " ", "BROKER_NATS_SERVICES": loginCut}), "settings.BROKER_NATIVE_NATS_SERVER_NAMES is empty"},
 			{"an empty list of the servers' names", loginSettings(map[string]string{"BROKER_NATS_SERVER_NAMES": " "}), "settings.BROKER_NATS_SERVER_NAMES is empty"},
 		}},
 		{"AWS", loginOnAWS(), []row{
