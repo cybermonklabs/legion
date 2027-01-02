@@ -137,7 +137,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 		})
 	}
 	rec, out := &Record{}, t.TempDir()
-	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, NoLists: true, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour)}, rec)
+	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour)}, rec)
 	if r := rec.Result; r.Ended != "" || r.NotPlayed || !rec.Read || !rec.LogRead {
 		t.Fatalf("the play ended with %q, played nothing: %v, was read: %v, its log too: %v", r.Ended, r.NotPlayed, rec.Read, rec.LogRead)
 	}
@@ -160,7 +160,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 			}
 		}
 	}
-	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours)}); err != nil {
+	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours, time.Millisecond, time.Time{})}); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := rec.Judge(runProcesses, t.TempDir())

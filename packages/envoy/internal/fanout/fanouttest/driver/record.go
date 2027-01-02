@@ -9,19 +9,21 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 )
 
 // The files of a driver's record, which its README describes. Each .tsv is a table with a line of names
 // first, and each time in one is nanoseconds since 1970 by the driver's own clock.
 const (
-	MessagesFile = "messages.tsv"
-	SignInsFile  = "sign-ins.tsv"
-	ReturnsFile  = "returns.tsv"
+	MessagesFile = fanouttest.HostsMessages
+	SignInsFile  = fanouttest.HostsSignIns
+	ReturnsFile  = fanouttest.HostsReturns
 	WordsFile    = "words.tsv"
 	SentFile     = "sent.tsv"
 	LateFile     = "late.tsv"
 	ClocksFile   = "clocks.jsonl"
-	MachineFile  = "machine.json"
+	MachineFile  = fanouttest.HostsMachine
 	LogFile      = "library.jsonl"
 )
 

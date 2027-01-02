@@ -33,8 +33,11 @@ type Record struct {
 }
 
 // ReadHosts takes the records of the load driver in dirs, one for each of its shares, by which Judge then tells
-// each session's rights and what its host got.
+// each session's rights, and what its host got and when. Only a play beside services has such a driver.
 func (rec *Record) ReadHosts(dirs []string) (err error) {
+	if !rec.Result.StoresOnly {
+		return errors.New("the record is that of a run with the harness's own replica, whose sessions no load driver plays")
+	}
 	rec.hosts, err = fanouttest.ReadHosts(dirs)
 	return err
 }
@@ -70,8 +73,9 @@ func (rec *Record) Write(dir string) error {
 	return errors.Join(writePacked(filepath.Join(dir, recordName), func(w io.Writer) { err = json.NewEncoder(w).Encode(rec) }), err)
 }
 
-// OpenRecord reads the record at path, and its window from the staged day at replay. It judges by this
-// build's bars of the arrangement, and refuses a record whose load this build would make otherwise.
+// OpenRecord reads the record at path, and its window from the staged day at replay, which has to be the file that
+// was played. It judges by this build's bars of the arrangement, and refuses a record whose load this build would
+// make otherwise.
 func OpenRecord(path, replay string) (*Record, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -85,6 +89,12 @@ func OpenRecord(path, replay string) (*Record, error) {
 	rec := &Record{}
 	if err := json.NewDecoder(packed).Decode(rec); err != nil {
 		return nil, fmt.Errorf("read the record %s: %w", path, err)
+	}
+	played := rec.Result.Replay
+	if given, err := fanouttest.HashFile(replay); err != nil {
+		return nil, err
+	} else if given.SHA256 != played.SHA256 {
+		return nil, fmt.Errorf("the record %s was made with a staged day of the sha256 %q, and that of %s is %s", path, played.SHA256, replay, given.SHA256)
 	}
 	now, err := fanouttest.ArrangementOf(rec.Result.Arrangement.Name)
 	if err != nil {
@@ -106,20 +116,23 @@ func OpenRecord(path, replay string) (*Record, error) {
 	return rec, err
 }
 
-func (s *Servers) clocksApart() time.Duration {
+func (rec *Record) clocks(s *Servers) (apart time.Duration) {
 	if !s.Apart {
+		s.ClocksApart, s.ClocksGap = 0, 0
 		return 0
 	}
-	return fanouttest.ClocksApart(s.Clocks)
+	apart = fanouttest.ClocksApart(s.Clocks)
+	if s.ClocksApart = apart.Seconds(); rec.Loaded != nil {
+		s.ClocksGap = s.clocksGap(rec.Loaded.Began, rec.Loaded.Ended).Seconds()
+	}
+	return apart
 }
-
-func (s *Servers) lacksClocks() bool { return s.Apart && len(s.Clocks) == 0 }
 
 // Clocks says how far the clocks of the run's machines can have differed, for a reader who should know it
 // before any share of late copies. It is empty for a run on one machine.
 func (rec *Record) Clocks() string {
 	s := rec.Result.Servers
-	s.ClocksApart = s.clocksApart().Seconds()
+	rec.clocks(&s)
 	return s.clocksLine()
 }
 
@@ -132,11 +145,10 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 		r.LogServers = &own
 	}
 	var copies []fanouttest.JudgedCopy
-	apart := r.Servers.clocksApart()
-	r.Servers.ClocksApart = apart.Seconds()
+	apart := rec.clocks(&r.Servers)
 	if rec.Read {
-		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts, Stop: rec.stop}
-		if r.NoLists && terms.Hosts == nil {
+		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks() != "", OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts, Stop: rec.stop}
+		if r.StoresOnly && terms.Hosts == nil {
 			terms.Hosts = &fanouttest.Hosts{}
 		}
 		if r.Signal != nil {
@@ -145,6 +157,9 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 		r.Judged, copies = fanouttest.Judge(rec.window, rec.Loaded, r.Run, rec.Stored, rec.Known, terms)
 	}
 	if r.Arrangement.Short {
+		if stop := r.Judged.Stop; stop != nil {
+			r.Judged.Stop = &fanouttest.ServerStop{Server: stop.Server, At: stop.At, Back: stop.Back}
+		}
 		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, Hosts: r.Judged.Hosts, Stop: r.Judged.Stop, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
 	}
 	if rec.Loaded != nil && !r.StoresOnly {
@@ -298,9 +313,9 @@ func writeTimes(dir string, w *fanouttest.Window, l *fanouttest.Loaded, run fano
 		return 0
 	}
 	err := writePacked(filepath.Join(dir, "copies.tsv.gz"), func(w io.Writer) {
-		fmt.Fprintln(w, "session\tslice\tmailbox_seq\tlog_seq\tmessage_stored_ns\tcopy_stored_ns\tlead\tflooded\tleft_out\tomitted\theld\tbehind_quiet_when_stored\tbehind_quiet_when_had\tsent_ns\tanswered_ns\tquiet\tready_ns")
+		fmt.Fprintln(w, "session\tslice\tmailbox_seq\tlog_seq\tmessage_stored_ns\tcopy_stored_ns\tlead\tflooded\tleft_out\tomitted\theld\tbehind_quiet_when_stored\tbehind_quiet_when_had\tsent_ns\tanswered_ns\tquiet\tready_ns\thost_ns")
 		for _, c := range copies {
-			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.LogTime, c.StoredAt, flag(c.Lead), flag(c.Flooded), flag(c.LeftOut), flag(c.Omitted), flag(c.Held), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenStored)]), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenHad)]), c.WrittenAt, c.AnsweredAt, flag(c.Quiet), c.ReadyAt)
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.LogTime, c.StoredAt, flag(c.Lead), flag(c.Flooded), flag(c.LeftOut), flag(c.Omitted), flag(c.Held), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenStored)]), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenHad)]), c.WrittenAt, c.AnsweredAt, flag(c.Quiet), c.ReadyAt, c.HostAt)
 		}
 	})
 	if err != nil {
@@ -330,10 +345,10 @@ func writeTimes(dir string, w *fanouttest.Window, l *fanouttest.Loaded, run fano
 
 func writeUnreached(dir string, copies []fanouttest.JudgedCopy) error {
 	return writePacked(filepath.Join(dir, "unreached.tsv.gz"), func(out io.Writer) {
-		fmt.Fprintln(out, "session\tslice\tmailbox_seq\tlog_seq\tcopy_stored_ns")
+		fmt.Fprintln(out, "session\tslice\tmailbox_seq\tlog_seq\tcopy_stored_ns\tgone")
 		for _, c := range copies {
-			if c.Unreached {
-				fmt.Fprintf(out, "%s\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.StoredAt)
+			if c.HostAt == 0 {
+				fmt.Fprintf(out, "%s\t%d\t%d\t%d\t%d\t%t\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.StoredAt, c.Gone)
 			}
 		}
 	})

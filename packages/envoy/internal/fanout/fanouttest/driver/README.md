@@ -205,7 +205,7 @@ A length of time is in nanoseconds too.
 | `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic, [a sign-in that fails](#sign-in-at-the-auth-service) or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
-| `machine.json` | the whole run | how busy the driver's container and its machine were |
+| `machine.json` | the whole run | how busy the driver's container and its machine were. It is written last, once every other table is whole |
 | `library.jsonl` | each warning of the library | |
 
 **Who lacks a message?**
