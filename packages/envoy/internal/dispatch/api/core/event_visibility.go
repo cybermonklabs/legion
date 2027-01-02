@@ -2,12 +2,15 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -420,11 +423,12 @@ func withhold(event *model.Event) {
 }
 
 // AttemptRules is what decides how much a reader reads of the attempts to deliver posts: what the agents that they were for are to the
-// reader, and which of the attempts are at a message (access.SentAsMessageSQL). The zero value knows no agent, and takes each
-// attempt for one at a message.
+// reader, which of the attempts are at a message (access.SentAsMessageSQL), and whom a post was for whose event does not tell. The
+// zero value knows no agent, and takes each attempt for one at a message.
 type AttemptRules struct {
-	Agents   access.AddressedAgents
-	messages map[access.PostRecipient]bool
+	Agents     access.AddressedAgents
+	messages   map[access.PostRecipient]bool
+	recipients map[string]string
 }
 
 // ReadAttemptRules reads the rules for viewer of the attempts to reach agents with posts.
@@ -437,19 +441,40 @@ func ReadAttemptRules(ctx context.Context, q Queryer, agents, posts []string, vi
 	return rules, err
 }
 
-// ReadReceiptRules is ReadAttemptRules for the attempts of which events tell what became.
+// ReadReceiptRules is ReadAttemptRules for the attempts of which events tell what became. An old event of a message does not tell whom
+// the message was for. Its post does.
 func ReadReceiptRules(ctx context.Context, q Queryer, events []model.Event, viewer model.Viewer) (AttemptRules, error) {
-	var agents, posts []string
+	var told []receipt
+	var untold []string
 	for _, event := range events {
 		if !contracts.IsDispatchReceiptEvent(event.Type) {
 			continue
 		}
-		told, err := receiptOf(event)
-		if agent, direct := strings.CutPrefix(told.Target, "session:"); err == nil && direct {
-			agents, posts = append(agents, agent), append(posts, told.Comment)
+		receipt, err := receiptOf(event)
+		if err != nil {
+			continue
+		}
+		told = append(told, receipt)
+		if _, err := uuid.Parse(receipt.post()); err == nil && receipt.Target == "" {
+			untold = append(untold, receipt.post())
 		}
 	}
-	return ReadAttemptRules(ctx, q, agents, posts, viewer)
+	recipients := map[string]string{}
+	if len(untold) > 0 && !viewer.Open && !viewer.All {
+		var err error
+		if recipients, err = MessageMentions(asof.WithoutCut(ctx), q, untold); err != nil {
+			return AttemptRules{}, err
+		}
+	}
+	var agents, posts []string
+	for _, receipt := range told {
+		if agent, direct := strings.CutPrefix(cmp.Or(receipt.Target, recipients[receipt.post()]), "session:"); direct {
+			agents, posts = append(agents, agent), append(posts, receipt.post())
+		}
+	}
+	rules, err := ReadAttemptRules(ctx, q, agents, posts, viewer)
+	rules.recipients = recipients
+	return rules, err
 }
 
 func (rules AttemptRules) isMessage(eventType, post, target string) bool {
@@ -466,18 +491,22 @@ func (rules AttemptRules) ReadsReceipt(viewer model.Viewer, event model.Event) b
 	if err != nil {
 		return false
 	}
-	if rules.isMessage(event.Type, told.Comment, told.Target) {
-		return access.ReadsMessageDelivery(viewer, told.Target, Deref(told.Session), told.State, rules.Agents)
+	target := cmp.Or(told.Target, rules.recipients[told.post()])
+	if target == "" || rules.isMessage(event.Type, told.post(), target) {
+		return access.ReadsMessageDelivery(viewer, target, Deref(told.Session), told.State, rules.Agents)
 	}
-	return access.ReadsDelivery(viewer, told.Target, Deref(told.Session))
+	return access.ReadsDelivery(viewer, target, Deref(told.Session))
 }
 
 type receipt struct {
 	Comment string  `json:"comment_id"`
+	Message string  `json:"message_id"`
 	Target  string  `json:"target"`
 	Session *string `json:"session_id"`
 	State   string  `json:"state"`
 }
+
+func (told receipt) post() string { return cmp.Or(told.Comment, told.Message) }
 
 func receiptOf(event model.Event) (told receipt, err error) {
 	payload, err := json.Marshal(event.Payload)

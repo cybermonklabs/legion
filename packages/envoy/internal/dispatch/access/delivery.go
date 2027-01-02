@@ -27,8 +27,12 @@ func ReadsDelivery(viewer model.Viewer, target, session string) bool {
 
 // ReadsMessageDelivery is ReadsDelivery for a message. What became of one to an agent tells whether anybody has the agent, so those
 // alone whose own it is read it whole, and who else may write to the agent reads that a message arrived. state is the state of the
-// attempt, and empty for an event without one, which follows an attempt that arrived.
+// attempt, and empty for an event without one, which follows an attempt that arrived. Where target is empty, since nothing tells whom
+// the message was for, a full member reads what became of it, and the session that it reached.
 func ReadsMessageDelivery(viewer model.Viewer, target, session, state string, agents AddressedAgents) bool {
+	if target == "" {
+		return agents.every || session != "" && session == viewer.Session
+	}
 	agent, direct := strings.CutPrefix(target, directTarget)
 	return ReadsDelivery(viewer, target, session) &&
 		(!direct || agents.Own(agent) || agents.mayWrite[agent] && (state == "" || state == model.DeliveryStateSent))
@@ -107,12 +111,13 @@ func ReadSentAsMessage(ctx context.Context, q store.Queryer, ids []string) (map[
 }
 
 // ReceiptClause passes what became of an attempt in the state stateExpr. It is ReadsMessageDelivery where messageExpr says that the
-// attempt is one at a message, and ReadsDelivery for every other.
+// attempt is one at a message, or where nothing tells whom it was for, and ReadsDelivery for every other.
 func ReceiptClause(messageExpr, targetExpr, sessionExpr, stateExpr, viewerParam string) string {
 	agent := `substr(` + targetExpr + `, ` + fmt.Sprint(len(directTarget)+1) + `)`
 	return clause("ReceiptClause", `(`+DeliveryClause(targetExpr, sessionExpr, viewerParam)+`
-		and case when not coalesce(starts_with(`+targetExpr+`, '`+directTarget+`'), false) then true
-			when `+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` then true
+		and case when `+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` then true
+			when nullif(`+targetExpr+`, '') is null then coalesce(nullif(`+sessionExpr+`, '') = `+viewerParam+`::jsonb->>'session', false)
+			when not starts_with(`+targetExpr+`, '`+directTarget+`') then true
 			when `+messageExpr+` then coalesce(`+agent+` = `+viewerParam+`::jsonb->>'session', false) or `+SessionOfPersonInRequestSQL(agent, ViewerPerson(viewerParam))+`
 				or coalesce(nullif(`+stateExpr+`, ''), '`+model.DeliveryStateSent+`') = '`+model.DeliveryStateSent+`' and `+AddressedSessionClause(agent, viewerParam)+`
 			else true end)`)

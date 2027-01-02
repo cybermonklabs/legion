@@ -255,7 +255,9 @@ func scanHiddenDirectPosts(rows pgx.Rows) (map[string]bool, error) {
 	return hidden, nil
 }
 
-var withheldAttemptsQuery = hiddenDirectPostsQuery(access.ConversationClause("c", "$2"))
+var withheldAttemptsQuery = hiddenDirectPostsQuery(`(` + access.ConversationClause("c", "$2") + `
+	and coalesce((select bool_or(` + access.ReceiptClause("true", "sent.target", "sent.session_id", "sent.state", "$2") + `)
+		from comment_deliveries sent where sent.comment_id = c.id), true))`)
 
 var hiddenOfAttemptsQuery = withheldAttemptsQuery + `
 	union all
@@ -281,7 +283,7 @@ func withoutHidden(attempt model.CommentDelivery, hidden map[string]bool) model.
 }
 
 // ReadersAttempt is an attempt less the reply and the reason of its failure that the request's viewer may not read, and whether they
-// may not read at all what became of it (access.ConversationClause). The reason goes by the agent that gave it, also once an answer
+// may not read at all what became of it (WithholdAttempts). The reason goes by the agent that gave it, also once an answer
 // took it out of the stored attempt, since an attempt that was kept before still holds it. An attempt of a post on an issue or a
 // document stays whole.
 func ReadersAttempt(ctx context.Context, q Queryer, attempt model.CommentDelivery) (shown model.CommentDelivery, withheld bool, err error) {
@@ -292,11 +294,11 @@ func ReadersAttempt(ctx context.Context, q Queryer, attempt model.CommentDeliver
 	return withoutHidden(attempt, hidden), hidden[attempt.CommentID], nil
 }
 
-// WithholdAttempts gives a reader who may not read what the session of a direct conversation answers (access.ConversationClause) the
-// attempts to deliver a post of it as they were committed. The agent that wrote the post reads the post all the same. Any other
-// reader gets each attempt as ReadersAttempt shows it. The posts and the replies are one set, as an attempt and its reply are of one
-// conversation. A read at a past time gives some members of an attempt only once something became of it, so there an attempt as it was
-// committed has none of them.
+// WithholdAttempts gives a reader who may not read what the session of a direct conversation answers (access.ConversationClause), or
+// what became of any of the attempts to deliver a post of it (access.ReceiptClause), the attempts as they were committed. The agent
+// that wrote the post reads the post all the same. Any other reader gets each attempt as ReadersAttempt shows it. The posts and the
+// replies are one set, as an attempt and its reply are of one conversation. A read at a past time gives some members of an attempt
+// only once something became of it, so there an attempt as it was committed has none of them.
 func WithholdAttempts(ctx context.Context, q Queryer, posts []model.Comment) error {
 	hidden, err := hiddenDirectPosts(ctx, q, hiddenOfAttemptsQuery, directPostIDs(posts))
 	cutAttempts(ctx, posts, hidden)
@@ -341,7 +343,7 @@ func cutAttempts(ctx context.Context, posts []model.Comment, hidden map[string]b
 }
 
 // AttemptsWithheld tells whether the request's viewer gets the attempts to deliver one of the posts ids only as they were committed
-// (access.ConversationClause).
+// (WithholdAttempts).
 func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, error) {
 	withheld, err := hiddenDirectPosts(ctx, q, withheldAttemptsQuery, ids)
 	return len(withheld) != 0, err

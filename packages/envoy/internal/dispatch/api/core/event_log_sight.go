@@ -48,7 +48,8 @@ func EventLogSightSQL(viewerParam, conversation string) string {
 }
 
 func receiptSightSQL(viewerParam string) string {
-	target := `(e.payload->>'target')`
-	message := `(starts_with(e.type, 'message.') or ` + access.SentAsMessageSQL(`(select `+store.CastableUUID(`e.payload->>'comment_id'`)+`)`, target) + `)`
-	return access.ReceiptClause(message, target, `(e.payload->>'session_id')`, `(e.payload->>'state')`, viewerParam)
+	message := `(starts_with(e.type, 'message.') or ` + access.SentAsMessageSQL("told.post", "told.target") + `)`
+	return `(select ` + access.ReceiptClause(message, "told.target", `(e.payload->>'session_id')`, `(e.payload->>'state')`, viewerParam) + `
+		from (select post.id as post, coalesce(nullif(e.payload->>'target', ''), ` + MessageMentionSQL("post.id") + `) as target
+			from (select ` + store.CastableUUID(`coalesce(e.payload->>'comment_id', e.payload->>'message_id')`) + ` as id offset 0) post offset 0) told)`
 }

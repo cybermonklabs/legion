@@ -4,12 +4,15 @@ package writes_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -137,7 +140,7 @@ func newAttemptReads(t *testing.T, agents map[string]string) (*movedAgentRig, st
 // TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs: a limited member writes to agents that did not sign in for them, and each
 // attempt fails for a cause of its own. What they read of it is what they read of an attempt to an id that nobody has: a message waits,
 // and a mention failed for a reason that they don't get. That also holds for an agent that they named as the writer of a comment of
-// theirs. Controls: of their own agent they read why each attempt failed, and so does a full member of any of them.
+// theirs, and where the event of a message is an older one, which names no recipient. Controls: of their own agent they read why each attempt failed, and so does a full member of any of them.
 func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 	t.Parallel()
 	const limited, left, gone, named, namedNobody = apitest.SightRestricted, "ses_left", "ses_gone", "ses_named", "ses_named_nobody"
@@ -155,6 +158,13 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 	for delivery, reason := range attemptFailures {
 		posted := sent[delivery]
 		rig.settle(t, posted)
+		if delivery == "steer" {
+			for _, post := range posted {
+				apitest.SeedExec(t, rig.database, "the event of an older build, which does not tell whom the message was for", `
+					update events set type = 'message.delivery', payload = payload - 'target' - 'comment_id' || jsonb_build_object('message_id', $1::text)
+					where type = 'comment.delivery' and payload->>'comment_id' = $1`, post.message)
+			}
+		}
 		asNobody := rig.readPosts(t, limited, posted[0])
 		for _, post := range posted[1:5] {
 			for route, shown := range rig.readPosts(t, limited, post) {
@@ -222,6 +232,60 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProject(t *testing.T) 
 		if strings.Contains(route, "message") && shown != want[route] || strings.HasSuffix(route, "/comments") && strings.Count(shown, `"state":"queued"`) != 1 ||
 			strings.HasSuffix(route, "/events") && strings.Count(shown, `"state":"sent"`) != 1 {
 			t.Errorf("%s: the limited member reads of the agent that now has a login for a hidden project\n%s\nand of an id that nobody has\n%s", route, shown, want[route])
+		}
+	}
+}
+
+// TestTheAnswerToADirectMessageTellsALimitedMemberNothingOfSomebodyElsesAgent: a limited member writes directly to an agent of their
+// project that somebody else works with, and to an id that nobody has. The first answer is the same for both, and as long as the message
+// did not arrive, so is the answer to a repeat, and each read of the conversation. Once it arrived, they read that it did. Controls:
+// of their own agent, and as a full member, they read why a message failed.
+func TestTheAnswerToADirectMessageTellsALimitedMemberNothingOfSomebodyElsesAgent(t *testing.T) {
+	t.Parallel()
+	const limited, running = apitest.SightRestricted, "ses_running"
+	rig, issue, _ := newAttemptReads(t, map[string]string{running: "MOVED", attemptsOwn: "MOVED"})
+	for _, id := range []string{running, attemptsOwn} {
+		rig.writes(t, id, rig.tokenFor(id, "MOVED"), issue)
+	}
+	apitest.SeedExec(t, rig.database, "the limited member's sign-in of their own agent", `insert into session_owners (session_id, login, first_at) values ($1, $2, now() + interval '1 second')`, attemptsOwn, limited)
+	shown := func(answer *httptest.ResponseRecorder, agent string) string {
+		return strings.ReplaceAll(variesByPost.ReplaceAllString(answer.Body.String(), "-"), agent, "the-agent")
+	}
+	for _, route := range []string{"/api/v1/agents/%s/messages", "/api/v2/agents/%s/messages", "/api/v2/agents/%s/comments"} {
+		for delivery, reason := range attemptFailures {
+			send := func(login, agent, key string) *httptest.ResponseRecorder {
+				t.Helper()
+				answer := rig.Request(t, http.MethodPost, fmt.Sprintf(route, agent), map[string]any{"body": "A direct message", "delivery": delivery},
+					identity.UserHeader, login, "Idempotency-Key", key)
+				apitest.RequireTaken(t, "write to "+agent, answer, http.StatusCreated)
+				return answer
+			}
+			settledRepeat := func(login, agent string) (first, repeated *httptest.ResponseRecorder) {
+				t.Helper()
+				key := uuid.NewString()
+				first = send(login, agent, key)
+				rig.awaitTry(t, "the message to "+agent, settled, decodeRigBody[struct{ ID string }](t, first).ID, "session:"+agent)
+				return first, send(login, agent, key)
+			}
+			toNobody, againToNobody := settledRepeat(limited, attemptsNobody)
+			toAgent, againToAgent := settledRepeat(limited, running)
+			if got, want := shown(toAgent, running), shown(toNobody, attemptsNobody); got != want {
+				t.Errorf("%s, sent as %s: a message to somebody else's agent answers\n%s\nand one to an id that nobody has\n%s", route, delivery, got, want)
+			}
+			if delivery == "btw" {
+				if !strings.Contains(againToAgent.Body.String(), `"state":"sent"`) {
+					t.Errorf("%s: the repeat of a message that arrived answers %s, want that it was sent", route, againToAgent.Body)
+				}
+				continue
+			}
+			if got, want := shown(againToAgent, running), shown(againToNobody, attemptsNobody); got != want {
+				t.Errorf("%s: the repeat of a message that failed for somebody else's agent answers\n%s\nand of one to an id that nobody has\n%s", route, got, want)
+			}
+			for login, agent := range map[string]string{limited: attemptsOwn, rigHuman: running} {
+				if first, _ := settledRepeat(login, agent); !strings.Contains(first.Body.String(), reason) {
+					t.Errorf("%s: the answer to %s, who writes to %s, does not hold %q: %s", route, login, agent, reason, first.Body)
+				}
+			}
 		}
 	}
 }

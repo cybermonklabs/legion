@@ -67,13 +67,24 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	r = r.WithContext(ctx)
-	if !known {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	agents, err := access.ReadAddressedAgents(ctx, s.Database(), []string{session}, viewer)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	withheld := !known || !agents.Own(session)
+	if withheld {
 		core.WithholdWriteRecipients(r.Context())
 	}
 	direct := &conversationkit.DirectPost{
 		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
 		LiveView:      core.HasLiveViewMessageSource(r),
-		ReturnPending: !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+		ReturnPending: withheld || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
