@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -33,7 +34,7 @@ func TestTheWorldsKeyOpensTheGitHubTokensItsServerSeals(t *testing.T) {
 	t.Parallel()
 	ctx, database := t.Context(), storetest.Open(t)
 	apitest.SeedPeople(t, database, apitest.DrivePerson)
-	connections, nonce := store.NewGitHubConnections(database.Pool, apitest.TestSigningKey), uuid.NewString()
+	connections, nonce := github.NewConnections(database.Pool, apitest.TestSigningKey), uuid.NewString()
 	if err := connections.StartLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour); err != nil {
 		t.Fatal(err)
 	}

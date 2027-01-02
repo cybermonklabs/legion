@@ -5,8 +5,12 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
+  AlertDialog,
+  AlertDialogTrigger,
   Button,
+  ButtonLink,
   Checkbox,
+  ChoiceMark,
   Combobox,
   ComboboxChip,
   ComboboxChipRemove,
@@ -20,6 +24,15 @@ import {
   ComboboxStatus,
   ComboboxTextarea,
   ComboboxTrigger,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
+  DisclosureButton,
+  EarlyDialogPopup,
+  EarlyPopoverPopup,
   Field,
   GrowingTextarea,
   IconButton,
@@ -27,6 +40,9 @@ import {
   Input,
   Listbox,
   ListboxAction,
+  ListboxFoot,
+  ListboxHead,
+  ListboxNote,
   ListboxOption,
   ListboxSearch,
   Menu,
@@ -41,8 +57,8 @@ import {
   MenuSub,
   MenuSubTrigger,
   MenuTrigger,
-  PaletteEnd,
   PaletteScope,
+  PickerTrigger,
   Popover,
   PopoverClose,
   PopoverPopup,
@@ -56,6 +72,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Skeleton,
   Switch,
   Tab,
   TabList,
@@ -83,6 +100,14 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   ],
   ["IconButton", <IconButton icon="copy" key="icon" label="Copy" />],
   [
+    "ButtonLink",
+    <ButtonLink href="/start" key="link" variant="secondary">
+      Sign in
+    </ButtonLink>,
+  ],
+  ["Skeleton", <Skeleton key="skeleton" />],
+  ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
+  [
     "Field",
     <Field description="One line" error="Too long" key="field" label="Title">
       <Input />
@@ -101,11 +126,26 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     />,
   ],
   ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "ChoiceMark",
+    <span key="marks">
+      <ChoiceMark aria-label="One" type="radio" />
+      <ChoiceMark aria-label="Several" type="checkbox" />
+    </span>,
+  ],
+  [
+    "DisclosureButton",
+    <DisclosureButton key="disclosure" open={false}>
+      Show diff
+    </DisclosureButton>,
+  ],
   ["Switch", <Switch checked key="switch" label="Live" />],
   [
     "Listbox",
     <div key="listbox">
-      <ListboxSearch aria-controls="labels" aria-label="Search labels" />
+      <ListboxHead htmlFor="labels-search">
+        <ListboxSearch aria-controls="labels" aria-label="Search labels" id="labels-search" />
+      </ListboxHead>
       <Listbox aria-label="Labels" id="labels" multiple>
         <ListboxOption active detail="3" mark="box" selected>
           api
@@ -115,6 +155,10 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ListboxOption>
         <ListboxAction>Clear</ListboxAction>
       </Listbox>
+      <ListboxNote failed id="labels-error">
+        Could not load
+      </ListboxNote>
+      <ListboxFoot>Two picked</ListboxFoot>
     </div>,
   ],
   [
@@ -149,6 +193,13 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     </Select>,
   ],
   [
+    "PickerTrigger",
+    <span key="picker">
+      <PickerTrigger>Version 2</PickerTrigger>
+      <PickerTrigger look="compact">Labels</PickerTrigger>
+    </span>,
+  ],
+  [
     "Combobox",
     <Combobox defaultOpen defaultValue={["Ada"]} items={["Ada", "Grace"]} key="combobox" multiple>
       <ComboboxChips>
@@ -158,7 +209,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ComboboxChip>
       </ComboboxChips>
       <ComboboxInput aria-label="People" />
-      <ComboboxTrigger>People</ComboboxTrigger>
+      <ComboboxTrigger render={<PickerTrigger>People</PickerTrigger>} />
       <ComboboxClear>Clear</ComboboxClear>
       <ComboboxPopup>
         <ComboboxStatus>Two people</ComboboxStatus>
@@ -208,6 +259,29 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         <PopoverClose>Close</PopoverClose>
       </PopoverPopup>
     </Popover>,
+  ],
+  [
+    "Dialog",
+    <Dialog defaultOpen key="dialog">
+      <DialogTrigger>Rename</DialogTrigger>
+      <DialogPopup aria-label="Rename">
+        <DialogTitle>Rename</DialogTitle>
+        <DialogDescription>One line</DialogDescription>
+        <DialogClose>Close</DialogClose>
+      </DialogPopup>
+    </Dialog>,
+  ],
+  [
+    "AlertDialog",
+    <AlertDialog key="alert">
+      <AlertDialogTrigger>Remove</AlertDialogTrigger>
+    </AlertDialog>,
+  ],
+  [
+    "EarlyDialogPopup",
+    <EarlyDialogPopup aria-label="Rename" key="early" onPressBackdrop={() => {}}>
+      Rename
+    </EarlyDialogPopup>,
   ],
 ];
 
@@ -263,9 +337,20 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Combobox items={["Ada"]}>
         <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
       </Combobox>
+      <Dialog>
+        <DialogTrigger render={<button type="button">Rename</button>} />
+      </Dialog>
+      <AlertDialog>
+        <AlertDialogTrigger render={<button type="button">Remove</button>} />
+      </AlertDialog>
+      <Dialog defaultOpen>
+        <DialogPopup aria-label="New name">
+          <DialogClose render={<button type="button">Close</button>} />
+        </DialogPopup>
+      </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "People"]) {
+  for (const name of ["Actions", "Edit", "Order", "People", "Rename", "Remove", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);
@@ -294,23 +379,6 @@ test("a scope with no name ends the one around it: its controls carry no mark, a
   const ended = screen.getByRole("article").parentElement;
   expect(ended?.outerHTML).toStartWith('<div class="contents text-text"><article>');
   expect(ended?.parentElement).toBe(screen.getByRole("dialog", { name: "Edit" }));
-});
-
-test("a palette's end takes the mark from the controls in it and draws no element, so they stay their parent's own children", () => {
-  render(
-    <PaletteScope name="page">
-      <article>
-        <PaletteEnd>
-          <Button>Inner</Button>
-        </PaletteEnd>
-        <Button>Outer</Button>
-      </article>
-    </PaletteScope>
-  );
-  const inner = screen.getByRole("button", { name: "Inner" });
-  expect(inner.hasAttribute("data-palette")).toBe(false);
-  expect(inner.parentElement).toBe(screen.getByRole("article"));
-  expect(screen.getByRole("button", { name: "Outer" }).getAttribute("data-palette")).toBe("page");
 });
 
 test("a scope with no name inside no other draws no element of its own", () => {

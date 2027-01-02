@@ -10,53 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
-
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-var stagedFrom = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-
 func stagedMessage(t *testing.T, at time.Duration) string {
 	t.Helper()
 	return stagedDay(t, []string{"a"}, fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 7, Time: stagedFrom.Add(at), Subject: "notifications.agent.a", DataBytes: 40, To: []int32{0}}})
-}
-
-func stagedDay(t *testing.T, sessions []string, records ...fanouttest.ReplayRecord) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "replay.zst")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packed, err := zstd.NewWriter(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	end := fanouttest.ReplayEnd{}
-	for _, r := range records {
-		if r.List != nil {
-			end.Lists++
-			continue
-		}
-		end.Messages++
-		end.Copies += int64(len(r.Message.To))
-	}
-	all := append([]fanouttest.ReplayRecord{{Header: &fanouttest.ReplayHeader{Form: fanouttest.ReplayForm, From: stagedFrom, To: stagedFrom.Add(24 * time.Hour), LogFirstSeq: 7, LogEndSeq: 8, Sessions: sessions}}}, records...)
-	encoder := json.NewEncoder(packed)
-	for _, r := range append(all, fanouttest.ReplayRecord{End: &end}) {
-		if err := encoder.Encode(r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := packed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
@@ -103,6 +63,17 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	}
 	if _, err := OpenRecord(filepath.Join(out, recordName), replay); err == nil || !strings.Contains(err.Error(), "this build's smoke is") {
 		t.Fatalf("a record of a load that this build makes otherwise: %v, want a refusal", err)
+	}
+
+	if rec.Result.Arrangement, err = fanouttest.ArrangementOf("busiest-15m-one-set"); err != nil {
+		t.Fatal(err)
+	}
+	rec.Result.Arrangement.JudgeQuiet = false
+	if err := rec.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	if back, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, 3*time.Hour+31*time.Minute)); err != nil || !back.Result.Arrangement.JudgeQuiet {
+		t.Fatalf("a record whose load is judged by its quiet copies: %+v, %v; want them judged again", back, err)
 	}
 }
 
@@ -187,6 +158,9 @@ func TestAShortPlayNeverPassesAndShowsNoLateCopy(t *testing.T) {
 	}
 	if !strings.HasPrefix(summary, "SHORT PLAY of 5s: NO TRIAL AND NO RUN.") || !strings.Contains(summary, "copies: 16 owed, 16 stored, 0 missing") {
 		t.Errorf("the summary does not open as a short play's, or lacks its copies:\n%s", summary)
+	}
+	if strings.Contains(summary, "the record lacks when") {
+		t.Errorf("the summary of a whole record says that times are missing:\n%s", summary)
 	}
 	if !strings.Contains(summary, "requests without an answer: 0 waits") {
 		t.Errorf("the summary does not say how often the replica waited for an answer:\n%s", summary)

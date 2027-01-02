@@ -6,7 +6,9 @@ package inboxsql
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var myRepliesNotOpenAsk = `
@@ -18,7 +20,7 @@ var myRepliesNotOpenAsk = `
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
-// (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
+// (api/inbox/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
 // which askrows.Person decides: the explicit recipient, the assignee of its issue
 // when no recipient is named, and its project's default assignee while the issue holds nobody.
 // The issue is reached by a left join, deliberately, and so are the ask's own document and
@@ -52,7 +54,7 @@ var MyRepliesOwner = `
 // executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
 //
 // "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
-// somebody else writes again (migration 20261105093501), so no read compares the two marks.
+// somebody else writes again, so no read compares the two marks.
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
@@ -116,10 +118,10 @@ func MyRepliesPageRestFor(param string) string {
 	-- comments and two of 20,120 messages, 100 ms of the Inbox read's 154, to answer 1,540 rows
 	-- whose ids it already holds.
 	--
-	-- The root's created_at is the reply's time on a row of a thread nobody else has written in,
-	-- which has no reply and no replied_at: only the Dismissed view holds such a row, since a
-	-- person may dismiss any thread they wrote in (PATCH /api/v2/me/marks/thread/{id} under the
-	-- version GET of that mark answers), and a row's reply time is never null.
+	-- The root's created_at is the reply's time on a row with no replied_at, since a row's reply
+	-- time is never null. Such a row is the reader's own row of a thread nobody else has written in,
+	-- which the Dismissed view lists (a person may dismiss any thread they wrote in) and the
+	-- Check-ins filter lists (it keeps a check-in's thread before its agent posts).
 	left join lateral (
 		select a.id, a.question, a.anchor, a.created_at, a.author, a.type as ask_type
 		from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Anchor, askrows.CreatedAt, askrows.Author, askrows.Type) + ` a where p.kind = 'ask' and a.id = p.thread_id
@@ -176,6 +178,32 @@ func MyRepliesPageRestFor(param string) string {
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
 }
+
+// MyCheckInRows are the caller's ($1) rows of the threads that have a check-in that is not
+// removed, narrowed to one issue ($2, empty for any) or one project document ($3, null for any), each
+// with the columns of user_threads that MyRepliesPageRestFor's page reads. Every state of the row is
+// kept: a dismissed row stays, since only a removal takes a thread out of the Check-ins filter, and
+// so does a row with no reply, since a silent agent must stay in the list. The read starts from the
+// check-ins, which are few, and reads the caller's row of each by its key.
+var MyCheckInRows = `
+	select u.thread_id, u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key, u.artifact_id,
+	       u.read_through, u.project_key, u.unread, u.version
+	from public.check_ins ci
+	join public.user_threads u on u.login = $1 and u.thread_id = ci.thread_id
+	where ci.state <> 'removed'
+	  and ` + store.ProjectThreadPartSQL("u") + `
+	  and ($2::text = '' or u.issue_key = $2::text)
+	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
+
+// PageCheckIns is the check-in that is not removed of each thread of $1 (uuid[]), in the columns
+// used by GET /api/v2/issues/{key}?include=check_in (checkins.RowColumns and checkins.SilentSinceSQL), so
+// one decoder (checkins.ScanRow) and one rule (checkins.Judge) serve both and the Inbox cannot
+// judge a check-in otherwise. Its thread comes last, as the key the read files it under, since
+// ScanRow reads the leading columns.
+const PageCheckIns = `
+	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `, ci.thread_id::text as thread_key
+	` + checkins.RowFrom + `
+	where ci.thread_id = any($1) and ci.state <> 'removed'`
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
 // thread itself for reads and for read or dismissal selectors.

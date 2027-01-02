@@ -1,9 +1,16 @@
+import { http, type RequestHandler } from "msw";
+
 import type { Actor, AskRead, IssueAskRow } from "../../api/types";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
 export const KEY = "CORE-1";
 export const READER: Actor = { id: "alice", kind: "user" };
 export const AGENT: Actor = { id: "7d3f9a52-1c4e-4b8a-9f61-2e5d8c0a4b17", kind: "session" };
+
+export const READ_MARK_ANSWERS: readonly RequestHandler[] = [
+  http.get("/api/v1/me/state", () => Response.json({})),
+  http.get("/api/v1/issues/:key/events", () => Response.json([])),
+];
 
 export const IDS = {
   c1: "5b2f6c1d-8a47-4e93-b1c0-7d6e9f3a2b58",
@@ -18,6 +25,9 @@ export const IDS = {
   reply1: "c-reply-1",
   reply2: "c-reply-2",
 } as const;
+
+export const nodeId = (made: number): string =>
+  `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
 
 const parentOf = (node: ConversationNode): ConversationNode["parent"] => ({
   first_line: node.text.split("\n")[0] ?? "",

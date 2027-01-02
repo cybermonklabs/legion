@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
-    The daemon retries a failed child architect while its issue is running. The child's current
-    parent gets a notice about the failure and the automatic retry.
+    The daemon retries a failed child architect while its issue is running. The current parent
+    receives the actionable failure notice. Workers with open tasks learn who can answer them
+    while the architect is unavailable.
 time: 2026-12-30T07:58:43Z
 custom:
     Issue: INFRA-10356

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,8 +11,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
@@ -21,6 +28,29 @@ func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
 	spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	spec.Model = "the-model"
 	return spec
+}
+
+// The launcher installs the skills of the role type, and it has none for a role that a plan defines.
+func TestTheOrderOfAPlansRoleNamesTheRoleThatItServesAs(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := agentOrderSpec(t)
+	token, err := claim.NewToken(spec.Project, spec.Issue, "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Claim, spec.Role, spec.RoleType, spec.ServesAs = token, "checker", "review", claim.RoleReviewer
+	order := launcherCommand(launchOf(t, r, spec), r).Agent
+	if order == nil || order.Role != "checker" || order.RoleType != "reviewer" {
+		t.Fatalf("the order of a role that serves as the reviewer is %+v, want the role checker with the role type reviewer", order)
+	}
+	spec.ServesAs = ""
+	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the checker does not run on claude") {
+		t.Errorf("an order for a role that serves as none: %v, want a refusal that names it", err)
+	}
 }
 
 func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.T) {
@@ -48,7 +78,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "role", got: order.Role, want: string(spec.Role)},
 		{name: "role type", got: order.RoleType, want: string(spec.Role)},
 		{name: "directory", got: order.Directory, want: l.workspace},
-		{name: "executable", got: order.Executable, want: claudeCodeBinary(roleStateHome(slot), spec.Generation)},
+		{name: "executable", got: order.Executable, want: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation)},
 		{name: "model", got: order.Model, want: spec.Model},
 		{name: "role text file", got: order.RoleTextFile, want: systemPromptPath(spec.Generation)},
 		{name: "skill installer", got: order.SkillInstaller, want: skillInstaller},
@@ -109,6 +139,31 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	}
 }
 
+func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want string
+		change     func(*runtime.SpawnSpec)
+	}{
+		{"an implementer", "1", func(*runtime.SpawnSpec) {}},
+		{"the controller", "", func(spec *runtime.SpawnSpec) { spec.Role = claim.RoleController }},
+		{"a role that starts through the shim, whose argument says it", "", func(spec *runtime.SpawnSpec) { spec.AgentProgram = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := launchOf(t, r, agentOrderSpec(t))
+			tc.change(&l.spec)
+			if got := startEnv(launcherCommand(l, r))[shimwire.WarmCodegraphEnv]; got != tc.want {
+				t.Errorf("the start has %s=%q, want %q", shimwire.WarmCodegraphEnv, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAStartOfTodaysWayCarriesNoAgentOrder(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -152,20 +207,28 @@ func TestAPodThatMountsProviderKeysTellsTheirDirectoryInTheOrder(t *testing.T) {
 	}
 }
 
-func TestAnOrderOfTheNewWayIsRefusedForEachRoleButTheImplementer(t *testing.T) {
+func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range []runtime.SpawnSpec{claudeWorkerSpec(t), rootSpec(t)} {
-		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
-		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the "+string(spec.Role)+" ") {
-			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", spec.Role, err)
+	for role, taken := range map[claim.Role]bool{
+		claim.RolePlanner: true, claim.RoleImplementer: true, claim.RoleTester: true, claim.RoleReviewer: true, claim.RoleMerger: true,
+		claim.RoleArchitect: false, "critic": false,
+	} {
+		token, err := claim.NewToken("legion", testTree, role)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := r.prepare(agentOrderSpec(t)); err != nil {
-		t.Errorf("an order of the new way for the implementer = %v, want none", err)
+		spec := testSpec(t, token, role, testTree)
+		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+		switch _, err := r.prepare(spec); {
+		case taken && err != nil:
+			t.Errorf("an order of the new way for the %s = %v, want none", role, err)
+		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" ")):
+			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", role, err)
+		}
 	}
 }
 
@@ -188,6 +251,115 @@ func TestAnAgentConversationResumesExactlyTheRecordedClaudeSession(t *testing.T)
 				t.Fatalf("agent order = %+v, want conversation %q", start.Agent, want)
 			}
 		})
+	}
+}
+
+func ohMyPiAgentSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	spec := childSpec(t)
+	spec.Backend, spec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
+	return spec
+}
+
+func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := ohMyPiAgentSpec(t)
+	l := launchOf(t, r, spec)
+	start := launcherCommand(l, r)
+	want := shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(spec.Role),
+		Directory: l.workspace, Executable: r.agent[0], Model: spec.OhMyPiModel(), RoleTextFile: systemPromptPath(spec.Generation),
+		SkillInstaller: skillInstaller, ProviderEnvDir: ProvidersDir, NewTries: launcherconn.AgentNewTries,
+	}
+	if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
+		t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)
+	}
+	argv := append(slices.Clone(r.agent), "acp", "--extension", envoyPlugin, "--extension", legionPlugin)
+	if len(start.Argv) < len(argv) || !slices.Equal(start.Argv[len(start.Argv)-len(argv):], argv) || slices.Contains(start.Argv, "worker-shim") {
+		t.Errorf("the argv is %q, want it to end with %q and to have no shim", start.Argv, argv)
+	}
+	env := startEnv(start)
+	if env[ompsessions.StorageVariable] != ompsessions.SQLStorage || env[ompsessions.DSNFileVariable] == "" {
+		t.Errorf("the start keeps its conversation in %q, from the file %q: only in the sessions database does the launcher read it",
+			env[ompsessions.StorageVariable], env[ompsessions.DSNFileVariable])
+	}
+	if start.ResumeFile != "" || start.ResumeSession != "" || start.ResumeSessionID != "" || start.AgentExecutable != "" {
+		t.Errorf("the start names a session of the old way: %+v", start)
+	}
+	if err := start.Validate(); err != nil {
+		t.Errorf("the order was refused: %v", err)
+	}
+	l.ompRules = true
+	if got, want := launcherCommand(l, r).Argv, generationDir(spec.Generation)+"/"+omprules.Dir; got[len(got)-1] != want {
+		t.Errorf("in a pod that takes Legion's own rules, the argv ends with %q, want the extension %s", got[len(got)-2:], want)
+	}
+}
+
+// If this regresses, an agent over ACP starts without the memory that its project gives it, and nothing says so.
+func TestAnOhMyPiRunOfTheNewWayReadsTheSettingsFilesOfTheOldWay(t *testing.T) {
+	t.Parallel()
+	const memoryOverlay, memoryKeys = "/etc/legion-operator/memory.yml", "/etc/legion-operator/memory-keys.yml"
+	opts := goldenOptions()
+	operatorTells(&opts, sharedOverlay)
+	opts.RoleConfigFiles = map[claim.Role][]string{claim.RoleImplementer: {implementerOverlay}}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range []string{"", shimwire.AgentProgramOhMyPi} {
+		spec := ohMyPiAgentSpec(t)
+		spec.AgentProgram = program
+		spec.Variants = []runtime.Variant{{Experiment: "memory", Name: "memory", ConfigFiles: []string{memoryOverlay, memoryKeys},
+			ConfigFilesField: "projects.LEGION.memory.config_files"}}
+		start := launcherCommand(launchOf(t, r, spec), r)
+		want := strings.Join([]string{sharedOverlay, implementerOverlay, memoryOverlay, memoryKeys}, ":")
+		if got := configuredWorkerOverlays(t, startEnv(start)[settingsOverlays], start.Generation); got != want {
+			t.Errorf("a start of the program %q reads the settings %q, want %q", program, got, want)
+		}
+		if got := start.Files[runtime.OMPWorkerSettingsFile]; got != runtime.OMPWorkerSettingsYAML {
+			t.Errorf("a start of the program %q carries the settings of a worker %q, want %q", program, got, runtime.OMPWorkerSettingsYAML)
+		}
+	}
+}
+
+func TestAnOhMyPiRunOfTheNewWayGoesOnWithTheConversationOfItsClaim(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "01a2c97f-6971-7421-a771-a933065b12fb"
+	file := "/legion/scratch/state/implementer/omp/agent/sessions/work/2026-12-31T00-41-25-000Z_" + session + ".jsonl"
+	for name, tc := range map[string]struct {
+		resume func(*runtime.SpawnSpec)
+		want   string
+	}{
+		"a new conversation":                    {func(*runtime.SpawnSpec) {}, ""},
+		"a conversation of the new way":         {func(s *runtime.SpawnSpec) { s.ResumeSession = session }, session},
+		"a conversation of the old way":         {func(s *runtime.SpawnSpec) { s.ResumeSessionID, s.ResumeSessionFile = session, file }, session},
+		"a file of the old way, without its ID": {func(s *runtime.SpawnSpec) { s.ResumeSessionFile = file }, session},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := ohMyPiAgentSpec(t)
+			tc.resume(&spec)
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if start.Agent == nil || start.Agent.Conversation != tc.want {
+				t.Errorf("the order is %+v, want the conversation %q", start.Agent, tc.want)
+			}
+			if got := startEnv(start)[runtime.SessionExclusiveVariable]; got != runtime.SessionExclusiveValue {
+				t.Errorf("the start has %s=%q, want %q: without it, an Oh My Pi that loses its conversation to another process goes on under a new ID, which nobody reads",
+					runtime.SessionExclusiveVariable, got, runtime.SessionExclusiveValue)
+			}
+		})
+	}
+	spec := ohMyPiAgentSpec(t)
+	spec.ResumeSessionFile = "/legion/scratch/state/implementer/omp/agent/sessions/work/notes.jsonl"
+	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), spec.ResumeSessionFile) {
+		t.Errorf("a start whose conversation has no ID = %v, want a refusal that names %s: a new conversation would lose the old one", err, spec.ResumeSessionFile)
 	}
 }
 
@@ -241,6 +413,9 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 			if agent {
 				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
 					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+				if !errors.Is(err, runtime.ErrProgramMissing) || !errors.Is(err, supervise.ErrLaunchWaits) {
+					t.Fatalf("unsupported program: %v; want a start that waits and costs its claim no launch", err)
 				}
 			} else if !confirmed || !errors.Is(err, refused) {
 				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)

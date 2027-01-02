@@ -14,8 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
@@ -102,7 +104,7 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return 0, errors.New("tell architects of waiting tester reports: database unavailable")
 	}
-	ctx = poolguard.WithTransactionTracking(ctx)
+	ctx = s.Deps.WorkflowContext(store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx)))
 	cutoff := now.Add(-testerWaitNoticeAfter)
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, testerWaitsOwedIssues, cutoff).Scan(&issues); err != nil {
@@ -127,30 +129,41 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 
 func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff time.Time, turnWait time.Duration) (int, error) {
 	var receipts []string
-	// The wait limit holds until the transaction opens; the writes after it run under ctx alone.
-	tx, err := s.BeginInTurn(store.WithTurnRequest(store.WithTurnWait(ctx, turnWait)), func(ctx context.Context, tx pgx.Tx) error {
-		receipts = nil
-		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), testerWaitsOwedOf, []any{cutoff, issue}, &receipts); err != nil {
-			return fmt.Errorf("read the tester reports owed a wait notice: %w", err)
-		}
-		return nil
+	var told int
+	var events []model.Event
+	err := s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "tester-wait-notices", Subject: issue, Wait: turnWait,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			receipts = nil
+			if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), testerWaitsOwedOf, []any{cutoff, issue}, &receipts); err != nil {
+				return fmt.Errorf("read the tester reports owed a wait notice: %w", err)
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if len(receipts) > 0 {
+				told, events, err = s.appendTesterWaitNotices(ctx, tx, issue, receipts)
+			}
+			return err
+		},
 	})
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback(ctx)
-	if len(receipts) == 0 {
-		return 0, nil
-	}
+	s.Publish(ctx, events...)
+	return told, nil
+}
+
+func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue string, receipts []string) (int, []model.Event, error) {
 	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
 	if err != nil || architect == "" {
-		return 0, err
+		return 0, nil, err
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	var notices []core.TaskNoticeMessage
+	var notices []legionkit.TaskNoticeMessage
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
 		latest := a.LatestLaunch()
@@ -158,20 +171,13 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 			latest == nil || latest.Placement == nil {
 			continue
 		}
-		notices = append(notices, core.TaskNoticeMessage{
+		notices = append(notices, legionkit.TaskNoticeMessage{
 			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
 			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
 	}
-	events, err := core.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	s.Publish(ctx, events...)
-	return len(notices), nil
+	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
+	return len(notices), events, err
 }
 
 func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement) string {

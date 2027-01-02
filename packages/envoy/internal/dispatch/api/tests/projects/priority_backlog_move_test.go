@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,7 +83,7 @@ func (h backlogMoveHistory) Write(t testing.TB, random *rand.Rand, key, status s
 	move := func(seq int, to string, mover bool, changed ...string) {
 		current = to
 		add(seq, "issue.updated", issuestest.SeededIssuePayload(t, to, changed...), mover)
-		if slices.Contains(core.PriorityBacklogStatusesForTest, to) {
+		if slices.Contains(apiissues.PriorityBacklogStatusesForTest, to) {
 			login := backlogMoveOtherLogin
 			if mover {
 				login = backlogMoveMoverLogin
@@ -182,7 +183,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 		return key
 	}
 	backlogStatus := func(index int) string {
-		return core.PriorityBacklogStatusesForTest[index%len(core.PriorityBacklogStatusesForTest)]
+		return apiissues.PriorityBacklogStatusesForTest[index%len(apiissues.PriorityBacklogStatusesForTest)]
 	}
 
 	root := addIssue("todo", nil, backlogMoveHistory{events: 60, recorded: true}, backlogMoveFleetPriority)
@@ -216,7 +217,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 	}
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(backlogMoveProject, len(issues), base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, eventRows)
+	apitest.CopySeededEvents(t, database, eventRows)
 	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, nodes)
 	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
 	recorded := 0
@@ -236,7 +237,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 func (c backlogMoveCorpus) standingInBacklog() int {
 	listed := 0
 	for _, status := range c.statuses {
-		if slices.Contains(core.PriorityBacklogStatusesForTest, status) {
+		if slices.Contains(apiissues.PriorityBacklogStatusesForTest, status) {
 			listed++
 		}
 	}
@@ -293,8 +294,8 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		arguments       []any
 		reads           int
 	}{
-		{"the second fault", apiMoveIssues.PriorityReadQueryForTest, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"a block with ?moved=true", apiMoveIssues.IssueRowsQueryForTest, "", []any{listed, true}, corpus.standingInBacklog()},
+		{"the second fault", apiissues.PriorityReadQueryForTest, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
+		{"a block with ?moved=true", lists.IssueRowsQueryForTest, "", []any{listed, true}, corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
 		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
@@ -438,12 +439,12 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		}
 	}
 	var answer backlogMoveAnswer
-	var read apiMoveIssues.PriorityReadAnswerForTest
-	if err := tx.QueryRow(ctx, apiMoveIssues.PriorityReadQueryForTest, priorities, []string{}).Scan(apiMoveIssues.PriorityReadAnswerTargetsForTest(&read)...); err != nil {
+	var read apiissues.PriorityReadAnswerForTest
+	if err := tx.QueryRow(ctx, apiissues.PriorityReadQueryForTest, priorities, []string{}).Scan(apiissues.PriorityReadAnswerTargetsForTest(&read)...); err != nil {
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
-	answer.Count, answer.ByPriority, answer.Backlog = apiMoveIssues.PriorityFaultResolveForTest(apiMoveIssues.PriorityReadAnswerParkedForTest(&read), true)
-	keys, err := apiMoveIssues.ReadIssueKeysForTest(ctx, tx, apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))), projectListingArguments(backlogMoveProject, true)...)
+	answer.Count, answer.ByPriority, answer.Backlog = apiissues.PriorityFaultResolveForTest(apiissues.PriorityReadAnswerParkedForTest(&read), true)
+	keys, err := lists.ReadIssueKeysForTest(ctx, tx, lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))), projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
 		t.Fatalf("read the listing's keys: %v", err)
 	}
@@ -494,7 +495,7 @@ func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	movedListed := 0
 	for _, issue := range withIndex.Listing {
 		var want *backlogMove
-		if move, moved := corpus.moves[issue.Key]; moved && slices.Contains(core.PriorityBacklogStatusesForTest, issue.Status) {
+		if move, moved := corpus.moves[issue.Key]; moved && slices.Contains(apiissues.PriorityBacklogStatusesForTest, issue.Status) {
 			want = &move
 		}
 		if requireBacklogMoveCells(t, "the listing with ?moved=true", issue.Key, want, issue.MovedAt, issue.MovedBy) {

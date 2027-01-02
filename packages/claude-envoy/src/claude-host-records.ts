@@ -62,12 +62,14 @@ export interface ClaudeHostRecordsOptions {
   readonly configDir: string
   readonly transcriptPath?: string
   readonly keeper?: ClaudeKeeper
+  readonly claudeStartedAt?: number | undefined
   readonly now?: () => number
   readonly steps?: HostFileSteps | undefined
 }
 interface ClaudeLegacyRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
+  readonly markedAt?: number
 }
 export interface ClaudeHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -91,6 +93,7 @@ export interface ClaudeHostRecords extends HostFileRecords {
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   takenLines(olderPosts?: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
+  isFirstStart(): Promise<HostRead<boolean>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
@@ -423,7 +426,10 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     const read = requestedRows(snapshot.value)
     const cards = read.flatMap((row): ClaudeLegacyRow[] => {
       const card = cardOf(row, posts)
-      return card === undefined ? [] : [{ row: row.reference, identity: card.identity }]
+      if (card === undefined) return []
+      const markedAt = row.marks === undefined || row.isCopy ? undefined : row.at
+      const legacy = { row: row.reference, identity: card.identity }
+      return [markedAt === undefined ? legacy : { ...legacy, markedAt }]
     })
     return { kind: "found" as const, value: { cards, read, view } }
   }
@@ -704,6 +710,17 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         else if (mayBePost === true) unnamed.push({ at, text })
       }
       return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
+    },
+    async isFirstStart() {
+      const snapshot = await scanner.read()
+      if (snapshot.kind === "unavailable") return snapshot
+      const { claudeStartedAt = Infinity } = options
+      const isOfThisStart = ({ at = -Infinity, isCopy }: ClaudeRecordRow): boolean =>
+        isCopy !== true && at >= claudeStartedAt
+      return {
+        kind: "found",
+        value: snapshot.kind === "absent" || snapshot.value.rows.every(isOfThisStart),
+      }
     },
     async listCards(olderPosts) {
       const found = await readRows(olderPosts)

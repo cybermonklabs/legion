@@ -1,6 +1,6 @@
 /** @stack real a bare address reads as its target's current name, which is the server's own
  *  resolution of the reference, re-read after the write that names it */
-import { statusText } from "../web/src/features/project/board-model";
+import { statusText } from "../web/src/lib/issue-status";
 import {
   boxSession,
   plannerSession,

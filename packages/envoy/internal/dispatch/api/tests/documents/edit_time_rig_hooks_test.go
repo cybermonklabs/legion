@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -56,6 +58,8 @@ const (
 	workRender   = string(docs.StoredRender)
 	workBlock    = "block"
 	workReadBack = "read-back"
+	workLoad     = "load"
+	workCopy     = "copy"
 )
 
 type editStatement struct {
@@ -101,6 +105,12 @@ func (e *editTrace) counts(kind string, bytes int) {
 	}
 	e.decoded = e.decoded || kind == workDecode
 	e.work = append(e.work, editWork{kind: kind, bytes: bytes, phase: e.phase})
+}
+
+func (e *editTrace) holdsTheLock() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.phase == underTheLock
 }
 
 func (e *editTrace) begins() {
@@ -240,6 +250,7 @@ type editServer struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
+	served    *api.ServerForTest
 	stop      func()
 }
 
@@ -261,9 +272,9 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, 
 	for _, change := range customize {
 		change(&options)
 	}
-	handler, deps, _, stop := testserver.NewStoppableTestServer(t, options)
+	handler, deps, served, stop := testserver.NewStoppableTestServer(t, options)
 	testcleanup.Add(t, stop)
-	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
+	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), served: served, stop: stop}
 }
 
 func (s *editServer) issue(t *testing.T, title, spec string) string {
@@ -499,15 +510,21 @@ func newEditRigOn(server, second *editServer, tracer *editTracer) *editRig {
 func newEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
 	t.Helper()
 	rig := newServerEditRig(t, database, customize...)
-	counts := func(kind string, bytes int) {
-		if trace := rig.tracer.current.Load(); trace != nil {
-			trace.counts(kind, bytes)
-		}
-	}
-	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { counts(string(work.Kind), work.Bytes) }))
-	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counts(workBlock, bytes) }))
-	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { counts(workReadBack, bytes) }))
+	rig.tracer.countsWork(t)
 	return rig
+}
+
+func (tr *editTracer) counts(kind string, bytes int) {
+	if trace := tr.current.Load(); trace != nil {
+		trace.counts(kind, bytes)
+	}
+}
+
+func (tr *editTracer) countsWork(t *testing.T) {
+	t.Helper()
+	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { tr.counts(string(work.Kind), work.Bytes) }))
+	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { tr.counts(workBlock, bytes) }))
+	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { tr.counts(workReadBack, bytes) }))
 }
 
 type silentOwner struct {
@@ -560,6 +577,16 @@ func (e timedEdit) bytes(kind string, phases ...editPhase) int {
 		}
 	}
 	return total
+}
+
+func (e timedEdit) times(kind string, phase editPhase) int {
+	times := 0
+	for _, work := range e.work {
+		if work.kind == kind && work.phase == phase {
+			times++
+		}
+	}
+	return times
 }
 
 func (e timedEdit) allBytes(kind string) int {
@@ -794,6 +821,23 @@ func TestARowIsJudgedByItsMedianAndItsLimits(t *testing.T) {
 				t.Fatalf("%d rows are over a limit and %d are not judged, want %d and %d", missed, unjudged, test.missed, test.unjudged)
 			}
 		})
+	}
+}
+
+func TestStoredRowsAreReadInTheOrderOfTheirNumbers(t *testing.T) {
+	t.Parallel()
+	rows, err := storedRowsOf([]string{"s/A-1.10.v99.bin", "s/A-1.9.v138.bin", "s/b.2.bin", "s/b.10.bin", "s/b.1.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"A-1": {"s/A-1.9.v138.bin", "s/A-1.10.v99.bin"}, "b": {"s/b.1.bin", "s/b.2.bin", "s/b.10.bin"}}
+	if !maps.EqualFunc(rows, want, slices.Equal[[]string]) {
+		t.Errorf("the stored rows of each document are %v, want %v", rows, want)
+	}
+	for _, name := range []string{"b.bin", "b.x.bin", "b.1.138.bin", ".1.bin"} {
+		if _, err := storedRowsOf([]string{name}); err == nil {
+			t.Errorf("the file %q was taken for a stored row", name)
+		}
 	}
 }
 

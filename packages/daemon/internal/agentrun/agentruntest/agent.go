@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -27,9 +29,20 @@ const Model = "claude-scripted-1"
 // Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
-// into the conversation.
+// into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
+// one during a turn that the agent started itself too, as Oh My Pi does.
+// Each message stands there under the ID that the client gave it. Unchanged is an
+// adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
+// Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
+// prompt with the reason of its end, a steered message with its outcome. What Claude Code says of them then comes from
+// Agent.Raw, and Agent.Write puts them into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
-// a setting, and the question for the list of the conversations, with an error.
+// a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
+// the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
+// Local are commands that the agent answers itself, as Claude Code 2.1.355 does /context and /usage: with no request to
+// the model, a result with num_turns 0, and the text of the answer once more from the adapter. A message that comes into
+// such a command runs after it, with a request of its own. The adapter then gives the text of that result once more too,
+// since its open prompt is still the command, and it answers that prompt last.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -37,12 +50,17 @@ type Agent struct {
 	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
+	Aside     func(id string, answer func(string))
+	Unchanged bool
 	Steering  bool
 	Steered   func(message string) (outcome string)
 	Unshown   bool
+	Keeps     bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
+	Empty     bool
+	Local     []string
 
 	mu       sync.Mutex
 	requests []Request
@@ -67,8 +85,11 @@ func (r Request) Text() string {
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
 // Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is what this turn cost. Then is a turn that the agent
-// starts itself right after this one, before it takes another prompt. Late are messages that came with _session/steering:
-// the agent writes them into the conversation after its last request to the model, as Codex does.
+// starts itself right after this one, before it takes another prompt. It has the steered messages that wait, which a
+// failed turn without Then drops. Late are messages that came with _session/steering:
+// the agent writes them into the conversation after its last request to the model, as Codex does. Subagent says that a subagent
+// still runs: Claude Code then does not say that it is idle, nor that it runs when the next turn begins. That turn
+// begins with the request alone.
 type Outcome struct {
 	Stop     acp.StopReason
 	Error    *acp.RequestError
@@ -78,6 +99,16 @@ type Outcome struct {
 	CostUSD  float64
 	Late     []string
 	Then     func(*Turn) Outcome
+	Subagent bool
+
+	unwritten bool
+}
+
+// WithoutRow gives the outcome of a turn whose prompt is not in the conversation, as when the disk is full. Else the
+// agent writes a prompt that Show did not write before its own result, because that result names the prompt.
+func (o Outcome) WithoutRow() Outcome {
+	o.unwritten = true
+	return o
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -118,9 +149,66 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 	a.mu.Lock()
 	served := a.live
 	a.mu.Unlock()
-	if turn := served.take("task-notification", nil); turn != nil {
+	if turn := served.take("task-notification", uuid.NewString(), nil); turn != nil {
 		turn.run(play)
 	}
+}
+
+// Jobs says that these jobs of this type run now, and no other one: local_agent is a subagent, and local_bash a command.
+// While a subagent runs, Claude Code 2.1.270 and later says neither that it is idle after a result nor that it runs
+// when its next turn begins (claude-agent-acp 0.120.1, dist/v1/acp-agent.js:3558-3560 and 3766-3768), as with
+// Outcome.Subagent.
+func (a *Agent) Jobs(kind string, ids ...string) {
+	var tasks []map[string]any
+	for _, id := range ids {
+		tasks = append(tasks, map[string]any{"task_id": id, "task_type": kind, "description": "Look"})
+	}
+	a.Tasks(tasks...)
+}
+
+// Tasks is Jobs with each job as Claude Code lists it.
+func (a *Agent) Tasks(tasks ...map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.mu.Lock()
+	served.subagents = 0
+	for _, task := range tasks {
+		if task["task_type"] == "local_agent" {
+			served.subagents++
+		}
+	}
+	served.mu.Unlock()
+	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...)})
+}
+
+// Raw sends these messages of Claude Code itself at once, outside the script of a turn.
+func (a *Agent) Raw(messages ...map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	for _, message := range messages {
+		served.raw(message)
+	}
+}
+
+// Write puts a person's message into the conversation under this ID, outside the script of a turn.
+func (a *Agent) Write(id, text string) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.store.write(map[string]any{
+		"type": "user", "uuid": id, "origin": map[string]any{"kind": "human"},
+		"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock(text)})},
+	})
+}
+
+// ShowAnswer is Turn.ShowAnswer outside the script of a turn.
+func (a *Agent) ShowAnswer() {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.store.answer()
 }
 
 // Send sends this session/update of the conversation at once, outside the script of a turn.
@@ -190,6 +278,31 @@ type live struct {
 	compactions bool
 	turn        *Turn
 	idle        chan struct{}
+	busy        bool
+	subagents   int
+	steered     []steered
+}
+
+type steered struct{ id, text string }
+
+func (l *live) name(meta map[string]json.RawMessage) string {
+	var id string
+	if json.Unmarshal(meta[legionacp.KeyMessageID], &id) != nil || l.agent.Unchanged {
+		return uuid.NewString()
+	}
+	return id
+}
+
+func (l *live) named(text string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	i := slices.IndexFunc(l.steered, func(message steered) bool { return message.text == text })
+	if i < 0 {
+		return uuid.NewString()
+	}
+	id := l.steered[i].id
+	l.steered = slices.Delete(l.steered, i, i+1)
+	return id
 }
 
 func (l *live) send(message map[string]any) {
@@ -220,6 +333,7 @@ func (l *live) updateOf(session string, update map[string]any) {
 }
 
 func (l *live) raw(message map[string]any) {
+	message = maps.Clone(message)
 	message["session_id"] = l.store.conversation
 	l.send(map[string]any{"method": "_claude/sdkMessage", "params": map[string]any{
 		"sessionId": l.store.conversation, "message": message,
@@ -249,8 +363,9 @@ func (l *live) offer() {
 
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
-		Session string             `json:"sessionId"`
-		Prompt  []acp.ContentBlock `json:"prompt"`
+		Session string                     `json:"sessionId"`
+		Prompt  []acp.ContentBlock         `json:"prompt"`
+		Meta    map[string]json.RawMessage `json:"_meta"`
 		Client  struct {
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
@@ -279,9 +394,14 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			"agentInfo":   map[string]any{"name": "agentruntest", "version": "1"},
 			"authMethods": []any{},
 		}
-		if l.agent.Steering {
-			initialized["_meta"] = map[string]any{legionacp.SteeringKey: legionacp.SteeringSupported{Supported: true}}
+		meta := map[string]any{}
+		if !l.agent.Unchanged {
+			meta[legionacp.KeyMessageID] = true
 		}
+		if l.agent.Steering {
+			meta[legionacp.SteeringKey] = legionacp.SteeringSupported{Supported: true}
+		}
+		initialized["_meta"] = meta
 		l.reply(id, initialized)
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
@@ -328,10 +448,14 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 				return
 			}
 		}
-		turn := l.begin("human", asked.Prompt)
+		if l.agent.Aside != nil {
+			l.agent.Aside(l.name(asked.Meta), func(reason string) { l.reply(id, map[string]any{"stopReason": reason}) })
+			return
+		}
+		turn := l.begin("human", l.name(asked.Meta), asked.Prompt)
 		l.turns.Go(func() {
 			if turn == nil {
-				turn = l.take("human", asked.Prompt)
+				turn = l.take("human", l.name(asked.Meta), asked.Prompt)
 			}
 			if turn == nil {
 				return
@@ -350,11 +474,15 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.turn.cancel()
 		}
 	case legionacp.MethodSteering:
+		if l.agent.Aside != nil {
+			l.agent.Aside(l.name(asked.Meta), func(outcome string) { l.reply(id, legionacp.SteeringResult{Outcome: outcome}) })
+			return
+		}
 		if !l.agent.Steering {
 			l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 			return
 		}
-		l.steer(id, asked.Prompt)
+		l.steer(id, l.name(asked.Meta), asked.Prompt)
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 	}
@@ -393,19 +521,33 @@ func (l *live) replay(row row) {
 	}
 }
 
-func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
+func (l *live) steer(id json.RawMessage, message string, prompt []acp.ContentBlock) {
 	l.mu.Lock()
 	t := l.turn
 	l.mu.Unlock()
-	if t == nil || t.Prompt == nil || t.ctx.Err() != nil {
+	if t == nil || t.Prompt == nil && !l.agent.Keeps || t.ctx.Err() != nil {
 		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired})
 		return
 	}
+	l.mu.Lock()
+	l.steered = append(l.steered, steered{message, textOf(prompt)})
+	if t.local {
+		t.queued = append(t.queued, prompt)
+		l.mu.Unlock()
+		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected})
+		return
+	}
+	l.mu.Unlock()
 	outcome := legionacp.OutcomeInjected
 	if l.agent.Steered != nil {
 		outcome = l.agent.Steered(textOf(prompt))
 	} else if !l.agent.Unshown {
 		l.message(prompt)
+	}
+	if outcome == legionacp.OutcomePromptRequired {
+		l.mu.Lock()
+		l.steered = slices.DeleteFunc(l.steered, func(each steered) bool { return each.id == message })
+		l.mu.Unlock()
 	}
 	l.reply(id, legionacp.SteeringResult{Outcome: outcome})
 	t.steers <- textOf(prompt)
@@ -413,7 +555,7 @@ func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
 
 func (l *live) message(blocks []acp.ContentBlock) {
 	l.store.write(map[string]any{
-		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+		"type": "user", "uuid": l.named(textOf(blocks)), "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(blocks)},
 	})
 }
@@ -422,7 +564,7 @@ func (l *live) message(blocks []acp.ContentBlock) {
 // gave its outcome.
 func (t *Turn) Write(message string) { t.live.message([]acp.ContentBlock{acp.TextBlock(message)}) }
 
-func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
+func (l *live) take(origin, id string, prompt []acp.ContentBlock) *Turn {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for l.turn != nil {
@@ -437,36 +579,58 @@ func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
 			return nil
 		}
 	}
-	return l.open(origin, prompt)
+	return l.open(origin, id, prompt)
 }
 
-func (l *live) begin(origin string, prompt []acp.ContentBlock) *Turn {
+func (l *live) begin(origin, id string, prompt []acp.ContentBlock) *Turn {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.turn != nil {
 		return nil
 	}
-	return l.open(origin, prompt)
+	return l.open(origin, id, prompt)
 }
 
-func (l *live) open(origin string, prompt []acp.ContentBlock) *Turn {
+func (l *live) open(origin, id string, prompt []acp.ContentBlock) *Turn {
 	l.idle = make(chan struct{})
-	l.turn = l.newTurn(origin, prompt)
+	l.turn = l.newTurn(origin, id, prompt)
 	return l.turn
 }
 
-func (l *live) newTurn(origin string, prompt []acp.ContentBlock) *Turn {
+func (l *live) newTurn(origin, id string, prompt []acp.ContentBlock) *Turn {
 	ctx, cancel := context.WithCancel(l.ctx)
-	return &Turn{Prompt: prompt, live: l, id: uuid.NewString(), origin: origin, ctx: ctx, cancel: cancel, steers: make(chan string, 100)}
+	return &Turn{Prompt: prompt, live: l, id: id, origin: origin, ctx: ctx, cancel: cancel, steers: make(chan string, 100),
+		local: prompt != nil && slices.Contains(l.agent.Local, commandOf(textOf(prompt)))}
+}
+
+// commandOf gives the name of the command that a prompt starts with, such as context for /context, or "".
+func commandOf(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
+		return ""
+	}
+	return strings.TrimPrefix(fields[0], "/")
 }
 
 func (t *Turn) run(play func(*Turn) Outcome) {
+	if t.local {
+		t.runLocal()
+		return
+	}
 	for play != nil {
-		t.live.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+		if !t.live.busy {
+			t.live.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+		}
 		if t.Prompt != nil {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
 		}
+		if t.Prompt == nil && t.live.agent.Empty {
+			t.live.raw(map[string]any{
+				"type": "result", "subtype": "success", "num_turns": 0, "total_cost_usd": t.live.total, "origin": map[string]any{"kind": t.origin},
+			})
+		}
+		t.Request()
 		outcome := play(t)
 		if t.live.ctx.Err() != nil {
 			return
@@ -476,11 +640,85 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 	}
 }
 
+const localTime = 500 * time.Millisecond
+
+func (t *Turn) runLocal() {
+	l := t.live
+	defer t.cancel()
+	if !l.busy {
+		l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+	}
+	l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
+	l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
+	select {
+	case <-time.After(localTime):
+	case <-t.ctx.Done():
+		if l.ctx.Err() != nil {
+			return
+		}
+		l.reply(t.answer, map[string]any{"stopReason": acp.StopReasonCancelled})
+		l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "cancelled", "idle": true})
+		l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+		l.next(false)
+		return
+	}
+	answer := "The usage of " + t.Text() + "."
+	t.Show()
+	l.raw(map[string]any{
+		"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "duration_api_ms": 0, "total_cost_usd": l.total,
+		"origin": map[string]any{"kind": "human"}, "result": answer, "uuid": uuid.NewString(),
+	})
+	l.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock(answer)})
+	l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "completed"})
+	for {
+		l.mu.Lock()
+		if len(t.queued) == 0 {
+			t.local = false
+			l.mu.Unlock()
+			break
+		}
+		prompt := t.queued[0]
+		t.queued = t.queued[1:]
+		id := uuid.NewString()
+		if i := slices.IndexFunc(l.steered, func(message steered) bool { return message.text == textOf(prompt) }); i >= 0 {
+			id = l.steered[i].id
+		}
+		l.mu.Unlock()
+		l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": id, "state": "started"})
+		l.raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting", "user_message_uuids": []string{id}})
+		l.message(prompt)
+		said := uuid.NewString()
+		l.store.write(map[string]any{
+			"type": "assistant", "uuid": said,
+			"message": map[string]any{"role": "assistant", "model": Model, "content": []any{map[string]any{"type": "text", "text": "OK"}}},
+		})
+		l.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": said, "content": acp.TextBlock("OK")})
+		l.raw(map[string]any{
+			"type": "result", "subtype": "success", "terminal_reason": "completed", "is_error": false, "num_turns": 1, "total_cost_usd": l.total,
+			"stop_reason": "end_turn", "origin": map[string]any{"kind": "human"}, "user_message_uuids": []string{id},
+		})
+		l.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("OK")})
+		l.raw(map[string]any{"type": "command_lifecycle", "command_uuid": id, "state": "completed"})
+	}
+	l.reply(t.answer, map[string]any{"stopReason": acp.StopReasonEndTurn})
+	l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+	l.next(false)
+}
+
+// Request says that the agent asks the model now. In the turn of a prompt it names the prompt.
+func (t *Turn) Request() {
+	message := map[string]any{"type": "system", "subtype": "status", "status": "requesting"}
+	if t.Prompt != nil {
+		message["user_message_uuids"] = []string{t.id}
+	}
+	t.live.raw(message)
+}
+
 func (l *live) next(own bool) *Turn {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if own {
-		l.turn = l.newTurn("task-notification", nil)
+		l.turn = l.newTurn("task-notification", uuid.NewString(), nil)
 	} else {
 		l.turn = nil
 		close(l.idle)
@@ -499,22 +737,23 @@ type Turn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	steers chan string
+	shown  bool
+	local  bool
+	queued [][]acp.ContentBlock
 }
 
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
-// does when the model reads it.
+// does when the model reads it. Several messages that it reads together are one row, which has the ID of the last one.
 func (t *Turn) ShowSteered(text string, more ...string) {
+	id := t.live.named(text)
 	if len(more) > 0 {
-		all := append([]string{text}, more...)
-		blocks := make([]acp.ContentBlock, len(all))
-		for k, message := range all {
-			if k < len(all)-1 {
-				message += "\n"
-			}
-			blocks[k] = acp.TextBlock(message)
+		ids, blocks := []string{id}, []acp.ContentBlock{acp.TextBlock(text)}
+		for _, message := range more {
+			blocks[len(blocks)-1].Text.Text += "\n"
+			ids, blocks = append(ids, t.live.named(message)), append(blocks, acp.TextBlock(message))
 		}
 		t.live.store.write(map[string]any{
-			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"type": "user", "uuid": ids[len(more)], "mergedSendUuids": ids[:len(more)], "origin": map[string]any{"kind": "human"},
 			"message": map[string]any{"role": "user", "content": written(blocks)},
 		})
 		return
@@ -522,11 +761,18 @@ func (t *Turn) ShowSteered(text string, more ...string) {
 	t.live.store.write(map[string]any{
 		"type": "attachment", "uuid": uuid.NewString(),
 		"attachment": map[string]any{
-			"type": "queued_command", "source_uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"type": "queued_command", "source_uuid": id, "origin": map[string]any{"kind": "human"},
 			"prompt": written([]acp.ContentBlock{acp.TextBlock(text)}),
 		},
 	})
 }
+
+// Forget drops the oldest message with this text that came with _session/steering, so the agent never writes it.
+func (t *Turn) Forget(text string) { t.live.named(text) }
+
+// Lose makes the program forget a message that the client put into this turn, as when the turn fails before it wrote
+// what waits.
+func (t *Turn) Lose(message string) { t.live.named(message) }
 
 // Steers gives the text of each message that the client put into this turn with _session/steering.
 func (t *Turn) Steers() <-chan string { return t.steers }
@@ -536,6 +782,7 @@ func (t *Turn) Text() string { return textOf(t.Prompt) }
 
 // Show writes the prompt into the conversation, as Claude Code does before it asks the model.
 func (t *Turn) Show() {
+	t.shown = true
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(t.Prompt)},
@@ -571,6 +818,16 @@ func (t *Turn) Call(command string) string {
 func (t *Turn) Announce(command string) string {
 	id := callID()
 	t.announce(id, command)
+	return id
+}
+
+// Use starts a call of this tool with this input. Like the adapter of Claude Code, it first tells the client
+// the name of the tool with an empty input, and then the input.
+func (t *Turn) Use(tool, title string, input map[string]any) string {
+	id := callID()
+	meta := map[string]any{"claudeCode": map[string]any{"toolName": tool}}
+	t.live.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "kind": "other", "title": tool, "rawInput": map[string]any{}, "_meta": meta})
+	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "title": title, "rawInput": input, "_meta": meta})
 	return id
 }
 
@@ -654,12 +911,7 @@ func (t *Turn) Dismiss() {
 }
 
 // ShowAnswer writes the row of an answer of the model: it has read each message before it.
-func (t *Turn) ShowAnswer() {
-	t.live.store.write(map[string]any{
-		"type": "assistant", "uuid": uuid.NewString(),
-		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
-	})
-}
+func (t *Turn) ShowAnswer() { t.live.store.answer() }
 
 func (t *Turn) end(outcome Outcome) {
 	defer t.cancel()
@@ -669,6 +921,9 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(map[string]any{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": outcome.Status})
 	}
 	if !outcome.Silent {
+		if t.Prompt != nil && !outcome.unwritten && !t.shown {
+			t.Show()
+		}
 		l.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": map[string]any{"_claude/model": Model}})
 		result := map[string]any{
 			"type": "result", "subtype": "success", "is_error": outcome.Error != nil, "total_cost_usd": l.total,
@@ -689,7 +944,6 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(result)
 		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})
 	}
-
 	switch {
 	case outcome.Stop == acp.StopReasonCancelled:
 		l.store.write(map[string]any{
@@ -707,6 +961,11 @@ func (t *Turn) end(outcome Outcome) {
 	for _, text := range outcome.Late {
 		t.ShowSteered(text)
 	}
+	if !l.agent.Keeps && (outcome.Stop == acp.StopReasonCancelled || outcome.Error != nil && outcome.Then == nil) {
+		l.mu.Lock()
+		l.steered = nil
+		l.mu.Unlock()
+	}
 
 	switch {
 	case t.answer == nil:
@@ -717,7 +976,12 @@ func (t *Turn) end(outcome Outcome) {
 	default:
 		l.reply(t.answer, map[string]any{"stopReason": acp.StopReasonEndTurn})
 	}
-	l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+	l.mu.Lock()
+	l.busy = outcome.Subagent || l.subagents > 0
+	l.mu.Unlock()
+	if !l.busy {
+		l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+	}
 }
 
 func textOf(blocks []acp.ContentBlock) string {

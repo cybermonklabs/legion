@@ -34,7 +34,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 		}},
 		"this build opened it: its node holds no answer state": {behind: func(*testing.T, *Service, string) {}},
 		"the backfill stated it open on its node": {behind: func(t *testing.T, service *Service, askID string) {
-			change := asks.Recorded(asks.StateOpen, nil, nil)
+			change := asks.Change{State: asks.StateOpen}
 			change.Who, change.At = model.Actor{Kind: "user", ID: "seed"}, time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 			settleAskOnItsNode(t, service, askID, change)
 		}},

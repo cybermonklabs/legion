@@ -76,7 +76,7 @@ import { focusThePage } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
-import { expectView, viewButton } from "./issue-views";
+import { expectView, viewTab } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -117,12 +117,8 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
   await expect(tabs.first()).toHaveAccessibleName("Dashboard");
-  await expect(viewButton(page, "Plan")).toBeVisible();
-  await expect(
-    page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button", { exact: true, name: "Steps" })
-  ).toHaveCount(0);
+  await expect(viewTab(page, "Plan")).toBeVisible();
+  await expect(tabs.filter({ hasText: "Steps" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /^Artifacts( \d+)?$/ })).toBeVisible();
   await expectNothingLater(page, reads, () => expectView(page, "Spec"));
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
@@ -441,7 +437,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual(["approved", true]);
 
-  const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+  const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
   const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
   await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
   await changedCard.getByRole("textbox", { name: "Your change" }).fill("Count the threads apart.");
@@ -455,7 +451,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     )
     .toEqual([[READER, expect.stringContaining(seed.decisions.second.words)]]);
 
-  const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+  const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
   await itemOf(waiting, kept)
     .locator("[data-decision-card]")
     .getByRole("button", { exact: true, name: "Keep" })
@@ -822,7 +818,7 @@ test("the decision card on Dashboard draws the author from the read it makes", a
   const cards = waiting.locator("[data-decision-card]");
   await expect(cards).toHaveCount(2);
   for (const decision of [seed.decisions.second, seed.decisions.first]) {
-    const card = itemOf(waiting, { id: decision.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: decision.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     await expect(card).toContainText(decision.heading);

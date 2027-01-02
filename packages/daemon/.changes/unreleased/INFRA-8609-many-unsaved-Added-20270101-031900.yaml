@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  When the saves of more than five agents' conversations begin to fail within five minutes, the
+  project's controller hears it in one `conversations-unsaved` notice, and no further architect hears
+  of them.
+time: 2027-01-01T03:19:00Z
+custom:
+  Issue: INFRA-8609

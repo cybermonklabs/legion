@@ -116,7 +116,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 	}
 }
 
-func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *testing.T) {
+func TestAProductionCheckRoleFailedForCyberPolicyNamesItsCauseAndTheChecksNotRunClose(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError} {
 		t.Run(string(cause), func(t *testing.T) {
@@ -128,8 +128,14 @@ func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *te
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices of the ended look, want one", len(notices))
 			}
-			if reason := notices[0].Reason; !strings.Contains(reason, "look 2 retries the claim at ") || strings.Contains(reason, "does not start again") {
-				t.Fatalf("the worker-died says %q, want the look that retries the claim", reason)
+			reason := notices[0].Reason
+			for _, want := range []string{"; its cause is " + string(cause), "; the check closed as not run, since Legion starts no production look"} {
+				if !strings.Contains(reason, want) {
+					t.Fatalf("the worker-died says %q, want it to say %q", reason, want)
+				}
+			}
+			if strings.Contains(reason, "retries") {
+				t.Fatalf("the worker-died says %q, which promises a retry", reason)
 			}
 		})
 	}

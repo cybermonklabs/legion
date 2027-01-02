@@ -183,7 +183,7 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	// The first call's recorded calls, before any explained call clears the recorder.
 	requireRecordedScopeCalls(t, ctx, tx, "the first call", want)
 	// Three explained calls of one measurement, each after the recorder is cleared, all three in
-	// this transaction, as measureScopeMarkBuffers takes them. Each call's own calls are read
+	// this transaction. Each call's own calls are read
 	// before the next clears the recorder, so a fault in one call alone cannot hide behind the
 	// calls of another. The reading is the first explained call, the call this check measured
 	// before a measurement took three.
@@ -403,18 +403,6 @@ func settledScopeBuffers(t testing.TB, what string, measure func() (calls []floa
 	}
 	t.Logf("%s: three calls of the measurement that agreed %v, and the measured call read %.0f", what, taken[len(taken)-1], measured)
 	return measured
-}
-
-// measureScopeMarkBuffers counts the shared buffers one call of the production scope function
-// reads once its connection's caches hold what the call needs: the committed call of a
-// measurement whose three calls agree (settledScopeBuffers), after a warm-up. The three calls run
-// the same statement with the same seeds on one connection over the same rows, as the first two
-// roll back, so a function whose reads grow with unrelated comments reads them in each call. The
-// last call commits, so its marks are published and read back (requireScopePublished), and it is
-// the call this test reads its number from, as it was before a measurement took three.
-func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
-	t.Helper()
-	return settledScopeBuffers(t, "production scope function", scopeMarkMeasurement(t, database))
 }
 
 func scopeMarkMeasurement(t *testing.T, database *Store) func() ([]float64, float64) {

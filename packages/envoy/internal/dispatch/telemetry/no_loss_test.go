@@ -2,12 +2,15 @@ package telemetry_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,12 +68,63 @@ func newPhase(t *testing.T, name string, budget time.Duration) phase {
 	return p
 }
 
-func twoReplicaStore(t *testing.T) *telemetrytest.Store {
+// ddlWait is the wait a two-replica store's migrations keep for the other replica.
+type ddlWait bool
+
+const (
+	// clickHouseDDLWait keeps ClickHouse's own distributed DDL wait on each statement, as
+	// production's telemetry.Migrate has it.
+	clickHouseDDLWait ddlWait = false
+	// storeDDLWait makes the store wait for the other replica itself
+	// (telemetrytest.Options.OwnDDLWait).
+	storeDDLWait ddlWait = true
+)
+
+type storeFixture int
+
+const (
+	// liveMigration resets the store and applies every migration to the two live replicas.
+	liveMigration storeFixture = iota
+	// keptLiveMigration keeps, with every row but the migration ledger removed, the two replicas
+	// an earlier case of this process migrated live, when no other case kept them and no replica was
+	// stopped or killed since; otherwise it migrates the two live replicas itself, as liveMigration
+	// does.
+	keptLiveMigration
+)
+
+// twoReplicaStore starts the store on its two replicas and applies the migrations with wait, or
+// keeps the pair an earlier case migrated (keptLiveMigration). TestNoLossControls keeps
+// clickHouseDDLWait, so the shipped migration path still runs on two replicas: TestTwoReplicaRig
+// asks for it too, but keeps the pair TestNoLossCICases migrated with storeDDLWait.
+func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetrytest.Store {
 	t.Helper()
+	if state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE"); state != "" {
+		t.Fatalf("the two-replica cases migrate the live replicas, but TELEMETRY_CLICKHOUSE_STATE is %q: their target must use the clickhouse_replicas service, which restores no state", state)
+	}
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatalf("load the schema's migrations: %v", err)
+	}
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
+	options.KeepSchema = fixture == keptLiveMigration
+	options.Migrations = len(migrations)
+	options.OwnDDLWait = wait == storeDDLWait
 	store := telemetrytest.Start(t, options)
-	store.Migrate(t)
+	applied := store.MigrateSchema(t)
+	switch {
+	case len(applied) == len(migrations):
+		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
+	case fixture == keptLiveMigration && len(applied) == 0:
+		t.Logf("this case keeps the two replicas an earlier case of this process migrated live, with every row but the migration ledger removed")
+	default:
+		t.Fatalf("this case runs on two replicas migrated live, by it or by an earlier case of this process, but the store applied %d of the %d migrations: %v", len(applied), len(migrations), applied)
+	}
+	for _, server := range store.Servers() {
+		t.Logf("%s starts with these rows outside the migration ledger (table, rows): %s", server, cmp.Or(strings.ReplaceAll(store.QueryOn(t, server, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table"), "\n", "; "), "none"))
+	}
+	requireCleanStart(t, store)
+	store.StartShippedReader(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
 	}
@@ -78,6 +132,101 @@ func twoReplicaStore(t *testing.T) *telemetrytest.Store {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
 	return store
+}
+
+// tableStatement matches a statement of a migration that makes or drops a table of events, at the
+// start of a line, so not in a comment.
+var tableStatement = regexp.MustCompile(`(?im)^\s*(CREATE|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?events\.([A-Za-z0-9_]+)`)
+
+// migratedTables is the sorted names of the tables of events, but the migration ledger, that the
+// migrations make: each table a CREATE TABLE names, unless a later DROP TABLE drops it.
+func migratedTables(t *testing.T) []string {
+	t.Helper()
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatalf("load the schema's migrations: %v", err)
+	}
+	made := map[string]bool{}
+	for _, migration := range migrations {
+		for _, statement := range tableStatement.FindAllStringSubmatch(migration.SQL, -1) {
+			made[statement[2]] = strings.EqualFold(statement[1], "CREATE")
+		}
+	}
+	var tables []string
+	for _, table := range slices.Sorted(maps.Keys(made)) {
+		if made[table] && table != "legion_schema_versions" {
+			tables = append(tables, table)
+		}
+	}
+	if !slices.Contains(tables, "bus") {
+		t.Fatalf("control: the migrations make no events.bus as read here, so which tables of events they make is unknown: %v", tables)
+	}
+	return tables
+}
+
+// requireCleanStart fails the case unless each replica, read on its own before the reader starts,
+// holds no control database, exactly the tables of events but the migration ledger that the
+// migrations make (migratedTables), and no row in them other than empty snapshots a refresh writes
+// of an empty store: each one row, not deleted, of snapshot_rows 1 whose every other column but
+// snapshot_at and snapshot_id is empty, zero or NULL, as the refresh's header row writes it, and the
+// only such row of its snapshot (snapshot_at, snapshot_id). A case that keeps the pair empties it
+// table by table on each server, so a row that emptying missed is counted on the replica that holds
+// it, once, with nothing that waits for it to go. A deleted row that no merge has removed yet counts
+// as a row.
+func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	want := migratedTables(t)
+	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
+		"SELECT name, has(refreshed, name) AND name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
+		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' ORDER BY name"
+	const header = "SELECT name FROM system.columns WHERE database = 'events' AND table = '%s' AND name NOT IN ('snapshot_at', 'snapshot_id', 'snapshot_rows') AND default_kind NOT IN ('ALIAS', 'EPHEMERAL') ORDER BY position"
+	const physical = " SETTINGS apply_deleted_mask = 0, optimize_use_projections = 0"
+	for _, server := range store.Servers() {
+		if control := store.QueryOn(t, server, telemetrytest.Admin, "SELECT count() FROM system.databases WHERE name = 'control'"); control != "0" {
+			t.Fatalf("%s starts with a control database (%s), which an earlier case of this process left", server, control)
+		}
+		var tables, counts []string
+		snapshots := 0
+		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, listed)) {
+			table, snapshot, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			rows := "count()"
+			if snapshot == "1" {
+				snapshots++
+				empty := []string{"_row_exists", "snapshot_rows = 1"}
+				for column := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, fmt.Sprintf(header, table))) {
+					column = "`" + strings.TrimSpace(column) + "`"
+					empty = append(empty, "(isNull("+column+") OR assumeNotNull("+column+") = defaultValueOfArgumentType(assumeNotNull("+column+")))")
+				}
+				if len(empty) == 2 {
+					t.Fatalf("control: %s lists no column of events.%s but its snapshot's, so whether a row of it is an empty snapshot is unknown", server, table)
+				}
+				emptyHeader := strings.Join(empty, " AND ")
+				rows = "countIf(NOT (" + emptyHeader + ")) + countIf(" + emptyHeader + ") - uniqExactIf(snapshot_at, snapshot_id, " + emptyHeader + ")"
+			}
+			tables = append(tables, table)
+			counts = append(counts, "SELECT '"+table+"', "+rows+" FROM events.`"+table+"`"+physical)
+		}
+		slices.Sort(tables)
+		if !slices.Equal(tables, want) {
+			t.Fatalf("control: %s lists the tables of events but the migration ledger as %v, but the migrations make %v, so the rows it holds are unknown", server, tables, want)
+		}
+		var read, held []string
+		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, strings.Join(counts, " UNION ALL "))) {
+			table, rows, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			read = append(read, table)
+			if rows != "0" {
+				held = append(held, table+" "+rows)
+			}
+		}
+		slices.Sort(read)
+		if !slices.Equal(read, tables) {
+			t.Fatalf("control: %s answered the row counts of %v, want those of %v", server, read, tables)
+		}
+		if len(held) > 0 {
+			t.Fatalf("%s starts with rows in tables of events (table, rows that are no empty refresh snapshot): %s", server, strings.Join(held, "; "))
+		}
+		t.Logf("%s starts with no control database and no row in the %d tables of events but the migration ledger, other than empty refresh snapshots in %d of them", server, len(tables), snapshots)
+	}
 }
 
 type noLossBatch struct {
@@ -322,7 +471,7 @@ func durableInfo(t *testing.T, store *telemetrytest.Store) *nats.ConsumerInfo {
 
 const (
 	shippedAckWait = 60 * time.Second
-	redeliveryWait = 5 * time.Second
+	redeliveryWait = 10 * time.Second
 )
 
 func requireAckWait(t *testing.T, store *telemetrytest.Store, p phase, want time.Duration) nats.ConsumerConfig {
@@ -448,7 +597,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, liveMigration, storeDDLWait)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)
@@ -483,7 +632,7 @@ func TestNoLoss(t *testing.T) {
 	t.Logf("k-no-loss: the insert %s, its reader killed, ended on %s as its query log says: %q", readerHeld.QueryID, readerHeld.Server, barrier.Ended(t, readerHeld, kills.deadline))
 	killed.publishRange(t, store, killReaderAt+1, startReaderAt)
 	restore := shortenAckWait(t, store, kills)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	kills.awaitRetry(t, barrier, readerHeld)
 	t.Logf("k-no-loss: the %d messages of the held insert %s came back %s after their publish began; the shipped %s acknowledgement wait brings them back no sooner", len(readerHeld.Keys), readerHeld.QueryID, time.Since(publishing).Round(time.Millisecond), shippedAckWait)
 	requireAckWait(t, store, kills, redeliveryWait)
@@ -551,7 +700,7 @@ func TestNoLoss(t *testing.T) {
 }
 
 func TestNoLossControls(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, liveMigration, clickHouseDDLWait)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
@@ -615,7 +764,7 @@ func TestNoLossControls(t *testing.T) {
 
 	drain := newPhase(t, "control: the shipped reader drains both controls", controlBudget)
 	restore := shortenAckWait(t, store, drain)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, up, batch.n, time.Now())
 		t.Logf("control: the shipped reader, started in their place, stored %s on %s within %s: %s", batch.name, up, took, held.describe(batch.n))
@@ -726,44 +875,6 @@ func marshalReaderConfig(t *testing.T, config map[string]any) []byte {
 	return data
 }
 
-func TestTwoReplicaRig(t *testing.T) {
-	store := twoReplicaStore(t)
-	servers := store.Servers()
-	first := newPhase(t, "rig: one message on two replicas", rigBudget)
-	message := newBatch("rig one message", 1)
-	began := time.Now()
-	message.publish(t, store, 1)
-	for _, server := range servers {
-		took, held := first.await(t, store, message, server, message.n, began)
-		t.Logf("two replicas: one message gives one row on %s within %s: %s", server, took, held.describe(message.n))
-	}
-	for _, way := range []struct {
-		name     string
-		takeDown func(t testing.TB, name string)
-	}{{"stopped", store.StopServer}, {"killed", store.KillServer}} {
-		for _, down := range servers {
-			p := newPhase(t, "rig: "+down+" "+way.name, rigBudget)
-			up := other(servers, down)
-			way.takeDown(t, down)
-			if _, err := store.ServerClient(t, down, telemetrytest.Admin).Query(t.Context(), "SELECT 1"); err == nil {
-				t.Errorf("control: %s answered a query after it was %s", down, way.name)
-			}
-			batch := newBatch("rig "+way.name+" "+down, 1)
-			began := time.Now()
-			deadline := began.Add(oneDownBound)
-			batch.publish(t, store, 1)
-			s := batch.within(t, store, up, batch.n, deadline)
-			if !s.inTime(batch.n, deadline) {
-				t.Fatalf("two replicas: with %s %s, %s did not hold the message whole within %s of its publish: %s\nthe reader's log:\n%s", down, way.name, up, oneDownBound, s.describe(batch.n), tail(store.ReaderLog(t), 40))
-			}
-			t.Logf("two replicas: with %s %s, %s read the message whole %s after its publish: %s", down, way.name, up, s.at.Sub(began).Round(time.Millisecond), s.held.describe(batch.n))
-			store.StartServer(t, down)
-			took, held := p.await(t, store, batch, down, batch.n, time.Now())
-			t.Logf("two replicas: %s, started again, held it within %s: %s", down, took, held.describe(batch.n))
-		}
-	}
-}
-
 type ciMessage struct {
 	what, subject, msgID, delivery, eventID, md5 string
 	stream                                       string
@@ -775,7 +886,7 @@ func (m ciMessage) row() string {
 }
 
 func TestNoLossCICases(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, liveMigration, storeDDLWait)
 	servers := store.Servers()
 	p := newPhase(t, "k-no-loss CI cases", ciBudget)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream)
@@ -874,6 +985,101 @@ func TestNoLossCICases(t *testing.T) {
 		}
 		t.Logf("CI cases on %s: a redelivery after the %s duplicate window, a fan-out copy on a second subject and a second App's delivery are exactly the four messages published in events.bus and one row of events.ci_jobs read with FINAL, %q (keyed on nothing, %s rows)", server, window, final, noKey)
 	}
+}
+
+func TestTwoReplicaRig(t *testing.T) {
+	store := twoReplicaStore(t, keptLiveMigration, clickHouseDDLWait)
+	servers := store.Servers()
+	first := newPhase(t, "rig: one message on two replicas", rigBudget)
+	message := newBatch("rig one message", 1)
+	began := time.Now()
+	message.publish(t, store, 1)
+	for _, server := range servers {
+		took, held := first.await(t, store, message, server, message.n, began)
+		t.Logf("two replicas: one message gives one row on %s within %s: %s", server, took, held.describe(message.n))
+	}
+	for _, way := range []struct {
+		name     string
+		takeDown func(t testing.TB, name string)
+	}{{"stopped", func(t testing.TB, name string) {
+		resume := store.PauseFetches(t, other(servers, name))
+		store.DropConnections(t, name)
+		store.StopServer(t, name)
+		resume()
+	}}, {"killed", store.KillServer}} {
+		for _, down := range servers {
+			p := newPhase(t, "rig: "+down+" "+way.name, rigBudget)
+			up := other(servers, down)
+			way.takeDown(t, down)
+			if _, err := store.ServerClient(t, down, telemetrytest.Admin).Query(t.Context(), "SELECT 1"); err == nil {
+				t.Errorf("control: %s answered a query after it was %s", down, way.name)
+			}
+			batch := newBatch("rig "+way.name+" "+down, 1)
+			began := time.Now()
+			deadline := began.Add(oneDownBound)
+			batch.publish(t, store, 1)
+			s := batch.within(t, store, up, batch.n, deadline)
+			if !s.inTime(batch.n, deadline) {
+				t.Fatalf("two replicas: with %s %s, %s did not hold the message whole within %s of its publish: %s\nthe reader's log:\n%s", down, way.name, up, oneDownBound, s.describe(batch.n), tail(store.ReaderLog(t), 40))
+			}
+			t.Logf("two replicas: with %s %s, %s read the message whole %s after its publish: %s", down, way.name, up, s.at.Sub(began).Round(time.Millisecond), s.held.describe(batch.n))
+			store.StartServer(t, down)
+			took, held := p.await(t, store, batch, down, batch.n, time.Now())
+			t.Logf("two replicas: %s, started again, held it within %s: %s", down, took, held.describe(batch.n))
+			if way.name == "stopped" {
+				requireFetched(t, store, p, down, up)
+			}
+		}
+	}
+}
+
+const rigControlStream = "RIG_CONTROL"
+
+func requireFetched(t *testing.T, store *telemetrytest.Store, p phase, down, up string) {
+	t.Helper()
+	subject := "rig.control." + uuid.NewString()
+	row := "stream = '" + rigControlStream + "' AND subject = '" + subject + "'"
+	insert := "INSERT INTO events.bus (stream, subject, body) VALUES ('" + rigControlStream + "', '" + subject + "', 'a row no view reads, for " + up + " to fetch from " + down + "')"
+	inserting, stopInserting := context.WithDeadline(t.Context(), p.deadline)
+	err := store.ServerClient(t, down, telemetrytest.Admin).Exec(inserting, insert)
+	stopInserting()
+	if err != nil {
+		t.Fatalf("control: insert on %s the row %s for %s to fetch, by the phase's end at %s: %v", down, subject, up, p.deadline.Format(time.RFC3339), err)
+	}
+	inserted := time.Now()
+	deadline := inserted.Add(oneDownBound)
+	if p.deadline.Before(deadline) {
+		deadline = p.deadline
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	count := "SELECT count() FROM events.bus WHERE " + row
+	var lastErr error
+	fetched := testwait.Until(t, fmt.Sprintf("control: %s to fetch the row %s from %s by %s", up, subject, down, deadline.Format(time.RFC3339)), func() (time.Time, bool) {
+		answer, err := store.ServerClient(t, up, telemetrytest.Admin).Query(ctx, count+" FORMAT TabSeparated")
+		lastErr = err
+		if err == nil && strings.TrimSpace(answer) == "1" {
+			return time.Now(), true
+		}
+		return time.Time{}, !time.Now().Before(deadline)
+	})
+	if fetched.IsZero() || fetched.After(deadline) {
+		show := func(server, query string) string {
+			reading, stopReading := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stopReading()
+			answer, err := store.ServerClient(t, server, telemetrytest.Admin).Query(reading, query+" FORMAT TabSeparated")
+			if err != nil {
+				return fmt.Sprintf("unread (%v)", err)
+			}
+			return cmp.Or(strings.TrimSuffix(answer, "\n"), "none")
+		}
+		t.Fatalf("control: %s did not fetch from %s the row %s by %s, %s after its insert there (the last read's error: %v): %s holds it (part, rows): %s; %s holds %s rows of it; %s's replication queue of events.bus (type, part, source replica, tries, postponements, postpone_reason, last_exception):\n%s",
+			up, down, subject, deadline.Format(time.RFC3339Nano), deadline.Sub(inserted).Round(time.Millisecond), lastErr,
+			down, show(down, "SELECT _part, count() FROM events.bus WHERE "+row+" GROUP BY _part"),
+			up, show(up, count),
+			up, show(up, "SELECT type, new_part_name, source_replica, num_tries, num_postponed, postpone_reason, last_exception FROM system.replication_queue WHERE database = 'events' AND table = 'bus'"))
+	}
+	t.Logf("control: %s fetched from %s the row %s %s after its insert there, so its fetches run again", up, down, subject, fetched.Sub(inserted).Round(time.Millisecond))
 }
 
 func md5Hex(data []byte) string {

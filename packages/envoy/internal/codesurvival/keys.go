@@ -1,9 +1,13 @@
 package codesurvival
 
-import "regexp"
+import (
+	"regexp"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+)
 
 var (
-	issueKey        = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
+	issueKey        = regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`)
 	dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 )
 

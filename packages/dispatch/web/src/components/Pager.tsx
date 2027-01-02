@@ -1,7 +1,7 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useState } from "react";
 import { textSecondaryOnCanvas } from "../theme/shell-classes";
-import { CONTROL, type ControlSize } from "./control-names";
+import { CONTROL } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { StepButton } from "./StepButton";
@@ -10,6 +10,7 @@ export interface PagerOptions {
   readonly pageSizes: readonly number[];
   readonly allRows?: number;
   readonly testId: string;
+  readonly total?: false;
 }
 
 export interface PagerProps<TData> extends PagerOptions {
@@ -18,7 +19,6 @@ export interface PagerProps<TData> extends PagerOptions {
   readonly loading?: boolean;
   readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
-  readonly size?: ControlSize;
 }
 
 const sentence = (word: string) => `${word.charAt(0).toLocaleUpperCase()}${word.slice(1)}`;
@@ -29,15 +29,15 @@ export function Pager<TData>({
   noun,
   pageSizes,
   pagerRef,
-  size = "comfortable",
   table,
   testId,
+  total: totals,
   unread,
 }: PagerProps<TData>): ReactNode {
   const [choosing, setChoosing] = useState(false);
   const { pageIndex, pageSize } = table.getState().pagination;
   const { grouping } = table.getState();
-  const rowsOnPages = table.getPrePaginationRowModel().rows.length;
+  const rowsOnPages = table.getRowCount();
   const leafCount = table.getFilteredRowModel().rows.length;
   const groupCount = table.getGroupedRowModel().rows.length;
   const total = table.options.data.length;
@@ -49,7 +49,7 @@ export function Pager<TData>({
       data-testid={testId}
       className={`flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
     >
-      {loading ? null : (
+      {loading || totals === false ? null : (
         <span>
           {leafCount} of {total} {total === 1 ? noun.one : noun.many}
           {grouping.length > 0
@@ -62,7 +62,7 @@ export function Pager<TData>({
           ? null
           : pageSize >= allRows
             ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
-            : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)} of ${rowsOnPages}`}
+            : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)}${totals === false ? "" : ` of ${rowsOnPages}`}`}
       </span>
       <StepButton
         onClick={() => table.previousPage()}
@@ -99,7 +99,6 @@ export function Pager<TData>({
         }
         options={pageSizes.map(String)}
         searchLabel="Search page sizes"
-        size={size}
         value={String(pageSize)}
       />
     </div>

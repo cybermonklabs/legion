@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) {
+func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -31,9 +31,20 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 	}{
 		{name: "the implementer the setting names", role: claim.RoleImplementer, backend: runtime.BackendClaude, named: true,
 			want: shimwire.AgentProgramClaudeCode},
+		{name: "the planner the setting names", role: claim.RolePlanner, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the tester the setting names", role: claim.RoleTester, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the reviewer the setting names", role: claim.RoleReviewer, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the merger the setting names", role: claim.RoleMerger, backend: runtime.BackendClaude, named: true,
+			want: shimwire.AgentProgramClaudeCode},
+		{name: "the implementer the setting names, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true,
+			want: shimwire.AgentProgramOhMyPi},
 		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},
-		{name: "control: a named role whose backend is not claude", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true},
+		{name: "control: the setting is empty, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp},
+		{name: "control: a named role on Codex, which the launcher does not run", role: claim.RoleImplementer, backend: runtime.BackendCodex, named: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +72,7 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if commanded := strings.Contains(text, "run `dispatch start-task` before you act"); commanded != (tc.want != "") {
+			if commanded := strings.Contains(text, "run `dispatch task start` before you act"); commanded != (tc.want != "") {
 				t.Errorf("the start's role text tells it to get its task by command %t, want %t", commanded, tc.want != "")
 			}
 			if tc.want != "" && (strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {

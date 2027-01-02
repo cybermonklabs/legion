@@ -18,9 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -143,6 +146,75 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 	}
 }
 
+// The floor-age gauge of a held durable reads 0 at a check that sees no message wait for its
+// acknowledgement, and after the process stops, loses its hold, or checks with no subscription held,
+// whatever it read before. The age of a waiting message, which needs the stream, is read by
+// TestTheAckFloorAgeOfANewSubscriptionIsTheStreamAgeOfTheMessageItsDurableWaitsOn.
+//
+// Fails where a check that sees no message wait sets no gauge, and where a stop or the loss of the
+// hold leaves the last sample, as it does at e2d631e0.
+func TestTheAckFloorAgeReadsZeroWhileNoMessageWaitsAndOnceTheProcessLetsGo(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	d := &heldDurable{name: "delivery-events-under-test", tuning: tuningFor(t), holdClock: fakeIntakeClock(), subject: "_INBOX.first"}
+	floorAge := func() string { return registryValue(registry, floorAgeGauge, `name="delivery-events-under-test"`) }
+	seed := func(before string) {
+		t.Helper()
+		d.tuning.metrics.ackFloorAge(d.name, time.Minute)
+		if got := floorAge(); got != "60" {
+			t.Fatalf("control: before %s the floor age reads %q, want the 60 set", before, got)
+		}
+	}
+	seed("a check with no message waiting")
+	d.observeAckFloor(t.Context(), &natsgo.ConsumerInfo{AckFloor: natsgo.SequenceInfo{Stream: 11}})
+	if got := floorAge(); got != "0" {
+		t.Fatalf("after a check with no message waiting the floor age reads %q, want 0:\n%s", got, registry.Text(floorAgeGauge))
+	}
+	for _, ending := range []struct {
+		what string
+		end  func()
+	}{
+		{what: "a stop", end: func() { d.stop(t.Context()) }},
+		{what: "the loss of the hold", end: d.letGoOfLostHold},
+		{what: "a check with no subscription held", end: func() {
+			d.subject = ""
+			d.check(t.Context())
+		}},
+	} {
+		d.subject = "_INBOX.before " + ending.what
+		seed(ending.what)
+		ending.end()
+		if got := floorAge(); got != "0" {
+			t.Fatalf("after %s the floor age reads %q, want 0", ending.what, got)
+		}
+	}
+}
+
+// A check of a held durable that still delivers to the intake's subscription sets the durable's
+// floor-age gauge from the consumer it reads.
+//
+// Fails where a check reads the durable and sets no gauge.
+func TestACheckOfAHeldDurableSetsItsFloorAge(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	client := intakeTestClient(t)
+	config := deliveryConsumerConfig(tuningFor(t))
+	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	d := newHeldDurable(tuningFor(t), client, nil, deliveryConsumerConfig, nil, nil)
+	d.subject = config.DeliverSubject
+	d.check(t.Context())
+	if d.subject != config.DeliverSubject {
+		t.Fatalf("control: the check let go of the subscription the durable delivers to: %q, want %q", d.subject, config.DeliverSubject)
+	}
+	if got := registryValue(registry, "dispatch_delivery_ack_floor_age_seconds", `name="`+config.Durable+`"`); got != "0" {
+		t.Fatalf("after a check of a durable with no message waiting the floor age reads %q, want 0:\n%s", got, registry.Text("dispatch_delivery_ack_floor_age_seconds"))
+	}
+}
+
 func TestAFoundDurablesSavedFloorControlsItsGapAndAFailedGapWriteKeepsThatFloor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -237,6 +309,16 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			t.Fatal(err)
 		}
 	}
+	text := func(statement string) func(*testing.T, context.Context, *store.Pool) string {
+		return func(t *testing.T, ctx context.Context, pool *store.Pool) string {
+			t.Helper()
+			var rows string
+			if err := pool.QueryRow(ctx, statement).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			return rows
+		}
+	}
 	route := func(windowRepos []string, envelope contracts.Envelope) func(*testing.T, *store.Pool) func(context.Context) error {
 		return func(t *testing.T, pool *store.Pool) func(context.Context) error {
 			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
@@ -252,8 +334,14 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 	if len(revoked) != 1 {
 		t.Fatalf("a revocation is %d envelopes, want 1", len(revoked))
 	}
-	const mergedRows = `select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`
-	const keptEvents = `select coalesce(string_agg(format('%s tried %s times', delivery_guid, attempts), ', '), 'none') from delivery_owed_envelopes`
+	granted := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "late", EventID: "late", TraceID: "late",
+		Body: map[string]any{"action": "created", "installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+			"repositories": []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}}}, "@legion")
+	if len(granted) != 1 {
+		t.Fatalf("a grant is %d envelopes, want 1", len(granted))
+	}
+	mergedRows := text(`select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`)
+	keptEvents := text(`select coalesce(string_agg(format('%s tried %s times', delivery_guid, attempts), ', '), 'none') from delivery_owed_envelopes`)
 	oweOne := func(t *testing.T, ctx context.Context, pool *store.Pool) {
 		oweEnvelope(t, ctx, pool, "owed", "a subject", `{"kind":"push"}`, "refused")
 	}
@@ -261,20 +349,20 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		name   string
 		seed   func(t *testing.T, ctx context.Context, pool *store.Pool)
 		write  func(t *testing.T, pool *store.Pool) func(ctx context.Context) error
-		stored string
+		stored func(t *testing.T, ctx context.Context, pool *store.Pool) string
 	}{
 		{"a run", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error { return UpsertRun(ctx, pool, attemptRun(1, true)) }
-		}, `select count(*)::text from delivery_runs`},
+		}, text(`select count(*)::text from delivery_runs`)},
 		{"a run's jobs", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 				t.Fatal(err)
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
+				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
 			}
-		}, `select count(*)::text from delivery_run_jobs`},
+		}, text(`select count(*)::text from delivery_run_jobs`)},
 		{"a merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error { return UpsertPullRequest(ctx, pool, mergedPull) }
 		}, mergedRows},
@@ -294,21 +382,32 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				return err
 			}
 		}, mergedRows},
-		{"the end of a person's GitHub connection", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation)
-				values ('https://issuer.example', 'octocat', 'connected', 1, 'octocat', 'gh1:throwaway', 2)`)
-		}, route(nil, revoked[0]), `select state || coalesce(' with ' || access_token, '') from github_connections`},
+		{"the end of a person's GitHub connection", func(t *testing.T, _ context.Context, pool *store.Pool) {
+			githubtest.SeedConnection(t, pool, github.ReaderKey{Issuer: "https://issuer.example", Subject: "octocat", GitHubUserID: 1,
+				ConnectionGeneration: 2, TokenGeneration: 1}, "octocat")
+		}, route(nil, revoked[0]), func(t *testing.T, _ context.Context, pool *store.Pool) string {
+			t.Helper()
+			return githubtest.StoredConnection(t, pool, "https://issuer.example", "octocat")
+		}},
+		{"a grant's claim of its delivery, with its marks of the architecture sources", nil, func(t *testing.T, pool *store.Pool) func(context.Context) error {
+			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
+			in.pushes = &recordingPushes{}
+			return func(ctx context.Context) error {
+				_, failures := in.route(ctx, nil, &granted[0])
+				return joined(failures)
+			}
+		}, text(`select count(*)::text from applied_deliveries where effect = 'github_authority'`)},
 		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
 				values ('acme/widgets', 7, 'h1', $1, '{build}', true)`, windowOlderBuildsView)
 		}, route([]string{deliveryRepo}, contracts.Envelope{SourceEventID: "late", Topic: "notifications.github.acme.widgets.pr.7.checks",
-			Payload: settlementPayload(deliveryRepo, 7, "h1")}), `select case when unread then 'unread' else 'read' end from pull_request_window_checks`},
+			Payload: settlementPayload(deliveryRepo, 7, "h1")}), text(`select case when unread then 'unread' else 'read' end from pull_request_window_checks`)},
 		{"a parked event of the merge window", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, "")
+				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, nil)
 				return err
 			}
-		}, `select count(*)::text from merge_window_event_gaps`},
+		}, text(`select count(*)::text from merge_window_event_gaps`)},
 		{"an issue.deployed event", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			settings := seedDeliverySettings(t, ctx, pool)
 			seedDeployedIssues(t, ctx, pool)
@@ -320,7 +419,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue, RunID: 900, CompletedAt: merged})
 				return err
 			}
-		}, `select count(*)::text from events where type = 'issue.deployed'`},
+		}, text(`select count(*)::text from events where type = 'issue.deployed'`)},
 		{"a production deploy", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedDeliverySettings(t, ctx, pool)
 			seedDeployRun(t, ctx, pool, 900, created, merged, DeliveryJobConclusionSuccess)
@@ -333,7 +432,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				_, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
 				return err
 			}
-		}, `select count(*)::text from deploys`},
+		}, text(`select count(*)::text from deploys`)},
 		{"the move of a parent's pull request", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "open", seedHeadIssue(t, ctx, pool, 61), created)
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
@@ -342,7 +441,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo})
 				return err
 			}
-		}, `select string_agg(repo, ',') from pull_request_heads`},
+		}, text(`select string_agg(repo, ',') from pull_request_heads`)},
 		{"a kept event", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
 				_, err := saveOwedEnvelope(ctx, pool, "late", "a subject", `{"kind":"push"}`, "refused", time.Time{})
@@ -377,11 +476,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			}
 			stored := func() string {
 				t.Helper()
-				var rows string
-				if err := pool.QueryRow(ctx, row.stored).Scan(&rows); err != nil {
-					t.Fatal(err)
-				}
-				return rows
+				return row.stored(t, ctx, pool)
 			}
 			hold := func() context.Context {
 				t.Helper()

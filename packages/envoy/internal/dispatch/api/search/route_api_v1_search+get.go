@@ -7,23 +7,25 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightFilteredForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightFiltered,
 	Describe: func(s *core.Server) string {
 		slots := s.MeaningSlotCount()
 		return searchDescription(searchDeclaresFour) +
 			" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 			"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
 			fmt.Sprintf("took_ms, and search_id. limit is %d to %d and defaults to %d. offset is non-negative and defaults to "+
-				"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap. At a past time total counts every match. reachable counts the results available to pages. ",
-				searchMinLimit, searchMaxLimit, core.SearchDefaultLimit, contracts.SearchTotalCap) +
+				"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap, or ran out of the search's time and total is reachable. At a past time total counts every match. reachable counts the results available to pages. ",
+				searchMinLimit, searchMaxLimit, searchkit.SearchDefaultLimit, contracts.SearchTotalCap) +
 			"search_id identifies the search record. The command bar uses " +
 			"it to report an opened hit. Builds without search records omit search_id. An ask hit includes ask " +
 			"with its search-time state. For open it gives {state: \"open\"}. For answered it gives {state: " +
@@ -41,8 +43,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			"because q travels in the URL. A malformed project key returns 400 INVALID_PROJECT. If no project is " +
 			"given, search spans the projects the caller can read. Invalid paging values return 400 INVALID_LIMIT " +
 			"or 400 INVALID_OFFSET. " + searchTimingDescription() +
-			"For present-time searches, " +
-			"DISPATCH_SEARCH_HEDGE_AFTER can start the keyword query beside the meaning query. A nonempty keyword " +
+			"A nonempty keyword " +
 			"fallback page after a meaning timeout carries degraded: \"meaning_timeout\". Otherwise the statement " +
 			"timeout returns 503 SEARCH_TIMEOUT. The web app and CLI do not automatically retry that refusal. The " +
 			"web app does not repeat a search just because the answer says meaning_timeout. " +
@@ -58,26 +59,26 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 			"keyword index uses the opening part of the text."
 	},
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).search(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).search(arg0, arg1)
 	},
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
-	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
+	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
 	AbsentFields: asof.SearchFields(),
 })
 
 func searchTimingDescription() string {
-	meaning, keyword := (&Server{Server: &core.Server{}}).SearchBoundsAtACut()
+	meaning, keyword := searchkit.Of(&core.Server{}).SearchBoundsAtACut()
 	return fmt.Sprintf(
 		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
 			"A search at a cut of only comments, documents or both runs no meaning statement, and its keyword statement has the regular limit. "+
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement times out, the server logs it and tries one keyword query while the request still "+
 			"waits. The fallback has up to %s, or %s at a cut. ",
-		core.WholeDurationUnits(core.SearchStatementBound, time.Second), secondsDescription(meaning),
-		intervalInWords(core.WholeDurationUnits(core.SearchClientConnectionCheckInterval, time.Second), "second"),
-		secondsDescription(core.SearchTimeoutFallbackBudget), secondsDescription(keyword),
+		core.WholeDurationUnits(searchkit.SearchStatementBound, time.Second), secondsDescription(meaning),
+		intervalInWords(core.WholeDurationUnits(searchkit.SearchClientConnectionCheckInterval, time.Second), "second"),
+		secondsDescription(searchkit.SearchTimeoutFallbackBudget), secondsDescription(keyword),
 	)
 }
 

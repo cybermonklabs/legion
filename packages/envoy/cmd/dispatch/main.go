@@ -7,22 +7,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type buildOptions struct {
-	limits               delivery.IntakeLimits
-	grace                time.Duration
-	githubRateFirstAfter time.Duration
-	holds                testHolds
+	grace time.Duration
+	holds testHolds
 }
 
 func mustBuildSettings() buildOptions {
 	build := buildOptions{grace: stopGrace}
-	if err := build.readTestSettings(); err != nil {
-		slog.Error("dispatch: read the build's settings", "error", err)
-		os.Exit(1)
-	}
+	build.applyTestSettings()
 	return build
 }
 
@@ -86,9 +80,8 @@ func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.stopping.wait("access lines", startup.startAccessLines())
-	closeStream, closeNATS := startup.connectMessageBus()
+	closeNATS := startup.connectMessageBus()
 	defer startup.stopping.wait("NATS connections", closeNATS)
-	defer startup.stopping.wait("NATS connection of the agent stream", closeStream)
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -118,7 +111,7 @@ func runDispatch(startup *startupState) {
 	}()
 	startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, func() { waitAll(startup.intakeStops) })
+		defer stopIntakesOnExit(startup.cancel, startup.intakes)
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)

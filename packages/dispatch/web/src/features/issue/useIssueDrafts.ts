@@ -1,6 +1,5 @@
+import type { Issue } from "@legion/contracts";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-
-import type { Issue } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 
 export type IssueUpdateInput = Partial<Pick<Issue, "parent" | "route" | "status" | "title">>;
@@ -156,7 +155,15 @@ const fieldAt = (value: string): FieldState => ({
   queued: null,
 });
 
-export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): IssueDrafts {
+export interface IssueDraftsOptions {
+  readonly sendQueuedAfterFailure?: boolean;
+}
+
+export function useIssueDrafts(
+  issue: Issue,
+  updateIssue: IssueUpdateMutation,
+  options: IssueDraftsOptions = {}
+): IssueDrafts {
   const states = useRef<Record<Field, FieldState>>({
     title: fieldAt(issue.title),
     route: fieldAt(issue.route ?? ""),
@@ -182,8 +189,9 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
     drawAgain();
   }, []);
 
-  function drainPendingSubmits(): void {
+  function drainPendingSubmits(held: readonly Field[] = []): void {
     for (const field of fields) {
+      if (held.includes(field)) continue;
       const value = states.current[field].queued;
       if (value === null) continue;
       updateIssueGuard.guard(() => {
@@ -218,11 +226,11 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
     }
   };
   const onIssueSettled = (error: unknown) => {
+    const ended = fields.filter((field) => states.current[field].out !== null);
     for (const field of fields) apply(field, { type: "settled", landed: error === null });
     updateIssueGuard.release();
-    if (error === null) {
-      drainPendingSubmits();
-    }
+    if (error === null) drainPendingSubmits();
+    else if (options.sendQueuedAfterFailure === true) drainPendingSubmits(ended);
   };
   const retry = () => {
     const { variables } = updateIssue;

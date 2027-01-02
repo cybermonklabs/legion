@@ -5,12 +5,14 @@ import "slices"
 // RenderedDocument is a document with what rendering it gave: Tree is the document as it was
 // rendered, and Markdown, Offsets and Layout are what RenderWithLayout answered for it. Schema is
 // the mark that ServedSchema gave before Tree was read. A document can have no Layout, and Schema
-// then still says which schema its Markdown was written under.
+// then still says which schema its Markdown was written under. Token is the edit token of Tree, or
+// empty where nobody has made it.
 //
 // RunsTo and Layout.Splice both read Tree after an edit, so nothing may change it. An edit works on
 // a tree of its own.
 type RenderedDocument struct {
 	Tree     *Node
+	Token    string
 	Markdown string
 	Offsets  []BlockOffset
 	Layout   *Layout
@@ -21,32 +23,53 @@ type RenderedDocument struct {
 // Layout.Splice takes it. Two blocks are one if they have the same id and stand in the same order
 // in both documents. That one is kept if nothing in it differs, ids included, and changed if
 // anything does. Each other block was deleted or inserted. So a block that moved is deleted and
-// inserted, and as few blocks as possible count as moved. A block without an id matches none, and
-// of the blocks that share an id only the first can match.
+// inserted, and as few blocks as possible count as moved. A block without an id matches none. Of the
+// blocks that share an id, only the first can match, outside the blocks that both documents begin or
+// end with.
 func (d *RenderedDocument) RunsTo(after *Node) []BlockRun {
-	partners := partnersOf(d.Tree.Children, after.Children)
-	var runs []BlockRun
-	next := 0
-	for old, block := range d.Tree.Children {
-		partner := partners[old]
+	return blockRuns(d.Tree.Children, after.Children)
+}
+
+func blockRuns(before, after []*Node) (runs []BlockRun) {
+	add := func(edit BlockEdit, blocks int) {
+		if blocks > 0 {
+			runs = AppendBlockRun(runs, edit, blocks)
+		}
+	}
+	first, last := sameEnds(before, after)
+	add(BlockKept, first)
+	next := first
+	for index, partner := range partnersOf(before[first:len(before)-last], after[first:len(after)-last]) {
 		if partner < 0 {
-			runs = AppendBlockRun(runs, BlockDeleted, 1)
+			add(BlockDeleted, 1)
 			continue
 		}
-		if partner > next {
-			runs = AppendBlockRun(runs, BlockInserted, partner-next)
-		}
+		partner += first
+		add(BlockInserted, partner-next)
 		edit := BlockChanged
-		if block.EqualWithBlockIDs(after.Children[partner]) {
+		if before[first+index].EqualWithBlockIDs(after[partner]) {
 			edit = BlockKept
 		}
-		runs = AppendBlockRun(runs, edit, 1)
+		add(edit, 1)
 		next = partner + 1
 	}
-	if next < len(after.Children) {
-		runs = AppendBlockRun(runs, BlockInserted, len(after.Children)-next)
-	}
+	add(BlockInserted, len(after)-last-next)
+	add(BlockKept, last)
 	return runs
+}
+
+func sameEnds(before, after []*Node) (first, last int) {
+	same := func(before, after *Node) bool {
+		return before.ID() != "" && before.ID() == after.ID() && before.EqualWithBlockIDs(after)
+	}
+	both := min(len(before), len(after))
+	for first < both && same(before[first], after[first]) {
+		first++
+	}
+	for last < both-first && same(before[len(before)-1-last], after[len(after)-1-last]) {
+		last++
+	}
+	return first, last
 }
 
 func partnersOf(before, after []*Node) []int {

@@ -220,7 +220,7 @@ func (f forgery) requireListenersReplayChangesNothing(t *testing.T) {
 		config.Subjects = append(slices.Clone(config.Subjects), envoybus.RoomSubjectPrefix+">")
 	}, func() {
 		plain, relay = trial.relayOf(t, captured)
-		wire = f.lastStoredForListener(t, trial.subject)
+		wire = f.lastStoredForListener(t, trial.subject, func([]byte) bool { return true })
 	})
 	if carriesText(wire, captured) {
 		t.Errorf("the relay that the listener's user captured carries the text of bob's edit %q", captured)
@@ -261,9 +261,9 @@ func (f forgery) withStreamChangedByListener(t *testing.T, change func(*natsgo.S
 	}
 }
 
-func (f forgery) lastStoredForListener(t *testing.T, subject string) []byte {
+func (f forgery) lastStoredForListener(t *testing.T, subject string, wanted func(data []byte) bool) []byte {
 	t.Helper()
-	return testwait.Until(t, "the listener's read of the last message stored on "+subject, func() ([]byte, bool) {
+	return testwait.Until(t, "the listener's read of the message this test waits for, stored last on "+subject, func() ([]byte, bool) {
 		var read struct {
 			Message struct {
 				Subject string `json:"subject"`
@@ -275,7 +275,7 @@ func (f forgery) lastStoredForListener(t *testing.T, subject string) []byte {
 		if err != nil || json.Unmarshal(answer.Data, &read) != nil {
 			return nil, false
 		}
-		return read.Message.Data, read.Message.Subject == subject
+		return read.Message.Data, read.Message.Subject == subject && wanted(read.Message.Data)
 	})
 }
 
@@ -345,10 +345,7 @@ func (f forgery) byDirectGet(t *testing.T, subject, key string, body []byte) {
 func (f forgery) byPushConsumer(t *testing.T, subject, key string, body []byte) {
 	t.Helper()
 	from := "notifications.team.forged-" + key
-	if err := f.listener.Publish(from, body); err != nil {
-		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
-	}
-	f.flushRefused(t)
+	f.storeInStream(t, from, from, body)
 	f.pushStored(t, from, subject, body)
 }
 
@@ -357,16 +354,17 @@ func (f forgery) byRenamedPushConsumer(t *testing.T, subject, key string, body [
 	from := "notifications.team.renamed-" + key
 	f.withStreamChangedByListener(t, func(config *natsgo.StreamConfig) {
 		config.SubjectTransform = &natsgo.SubjectTransformConfig{Source: from, Destination: subject}
-	}, func() {
-		if err := f.listener.Publish(from, body); err != nil {
-			t.Fatalf("publish the forged bytes as the listener's user: %v", err)
-		}
-		f.flushRefused(t)
-		if stored := f.lastStoredForListener(t, subject); !bytes.Equal(stored, body) {
-			t.Fatalf("the stream holds %q under the room's subject, want the forged bytes", stored)
-		}
-	})
+	}, func() { f.storeInStream(t, from, subject, body) })
 	f.pushStored(t, subject, subject, body)
+}
+
+func (f forgery) storeInStream(t *testing.T, from, stored string, body []byte) {
+	t.Helper()
+	if err := f.listener.Publish(from, body); err != nil {
+		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
+	}
+	f.flushRefused(t)
+	f.lastStoredForListener(t, stored, func(data []byte) bool { return bytes.Equal(data, body) })
 }
 
 func (f forgery) pushStored(t *testing.T, stored, subject string, body []byte) {
@@ -548,7 +546,14 @@ func startForgeryHub(t *testing.T) forgeryHub {
 			}
 			return account, false, issued, expires, nil
 		})
-	admin := hub.Admin(t)
+	admin, js := provisionCalloutHub(t, hub)
+	interest := testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: envoybustest.InterestBucket})
+	return forgeryHub{Hub: hub, admin: admin, js: js, interest: interest, dispatchToken: dispatchToken, listenerToken: listenerToken}
+}
+
+func provisionCalloutHub(t *testing.T, hub *testnatscallout.Hub) (admin *natsgo.Conn, js natsgo.JetStreamContext) {
+	t.Helper()
+	admin = hub.Admin(t)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -564,8 +569,7 @@ func startForgeryHub(t *testing.T) forgeryHub {
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	interest := testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: envoybustest.InterestBucket})
-	return forgeryHub{Hub: hub, admin: admin, js: js, interest: interest, dispatchToken: dispatchToken, listenerToken: listenerToken}
+	return admin, js
 }
 
 func tokenEnvironment(file string) func(string) (string, bool) {

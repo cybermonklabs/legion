@@ -4,6 +4,10 @@ package pmdoc
 
 import "testing"
 
+const displayWorkCounted = true
+
+func displayWorkSoFar() (nodes int) { return int(displayNodes.Load()) }
+
 //nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
 func TestDisplayJSONBoundedColdAndWarmLimits(t *testing.T) {
 	useEmptyDisplayCache(t, 1<<20)
@@ -12,20 +16,20 @@ func TestDisplayJSONBoundedColdAndWarmLimits(t *testing.T) {
 	const exactBytes = 207
 	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
 		sum := TextSum(markdown)
-		if _, held := HeldDisplayTree(sum, mode); held {
+		if _, held := HeldDisplayTreeUnder(ServedSchema(), sum, mode); held {
 			t.Fatalf("mode %d started warm", mode)
 		}
 		if got, fits := DisplayJSONBounded(markdown, mode, exactBytes-1); fits || got != nil {
 			t.Fatalf("mode %d cold refusal: got %s, fits %v", mode, got, fits)
 		}
-		if _, held := HeldDisplayTree(sum, mode); held {
+		if _, held := HeldDisplayTreeUnder(ServedSchema(), sum, mode); held {
 			t.Fatalf("mode %d cached a refused tree", mode)
 		}
 		got, fits := DisplayJSONBounded(markdown, mode, exactBytes)
 		if !fits || string(got) != want || len(got) != exactBytes {
 			t.Fatalf("mode %d exact fit: got %s (%d bytes), fits %v", mode, got, len(got), fits)
 		}
-		held, ok := HeldDisplayTree(sum, mode)
+		held, ok := HeldDisplayTreeUnder(ServedSchema(), sum, mode)
 		if !ok || len(held) != exactBytes || &held[0] != &got[0] {
 			t.Fatalf("mode %d did not cache the complete fitting tree", mode)
 		}
@@ -45,7 +49,7 @@ func TestDisplayJSONBoundedColdAndWarmLimits(t *testing.T) {
 		}
 		const storedMarkdown = markdown + "\n"
 		storedSum := TextSum(storedMarkdown)
-		PutStoredDisplayTree(storedSum, mode, held)
+		PutStoredDisplayTreeUnder(ServedSchema(), storedSum, mode, held)
 		if got, fits := DisplayJSONBounded(storedMarkdown, mode, exactBytes-1); fits || got != nil {
 			t.Fatalf("mode %d oversized stored cache entry: got %s, fits %v", mode, got, fits)
 		}

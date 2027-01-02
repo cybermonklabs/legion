@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { type ValueStore, valueStore } from "../../../lib/value-store";
 import type { Preset } from "../page-words";
 
 export interface ViewPress {
@@ -16,31 +17,12 @@ export interface ViewPress {
   readonly to: string;
 }
 
-export interface ViewPresses {
-  readonly held: () => ViewPress | undefined;
-  readonly set: (press: ViewPress | undefined) => void;
-  readonly subscribe: (listener: () => void) => () => void;
+export interface ViewPresses extends ValueStore<ViewPress | undefined> {
   take: ((preset: Preset, to: string) => boolean) | undefined;
 }
 
 function createViewPresses(): ViewPresses {
-  let held: ViewPress | undefined;
-  const listeners = new Set<() => void>();
-  return {
-    held: () => held,
-    set: (press) => {
-      if (held === press) return;
-      held = press;
-      for (const listener of listeners) listener();
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    take: undefined,
-  };
+  return { ...valueStore<ViewPress | undefined>(undefined), take: undefined };
 }
 
 const ViewPressContext = createContext<ViewPresses | undefined>(undefined);
@@ -59,8 +41,8 @@ export function useViewPresses(): ViewPresses {
 }
 
 export function useViewPress(following: string): ViewPress | undefined {
-  const { held, subscribe } = useViewPresses();
-  const press = useSyncExternalStore(subscribe, held);
+  const { get, subscribe } = useViewPresses();
+  const press = useSyncExternalStore(subscribe, get);
   return press?.from === following ? press : undefined;
 }
 

@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -49,7 +51,21 @@ func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
 
-func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing.T) {
+func wantWriter(t *testing.T, r *rig, delivery, want string) {
+	t.Helper()
+	lines := r.view("watch").messages()
+	for _, line := range lines {
+		if strings.HasPrefix(line, fmt.Sprintf("%q: ", delivery)) {
+			if !strings.Contains(line, fmt.Sprintf(" by %q at ", want)) {
+				t.Errorf("a client sees %s, want it by %q", line, want)
+			}
+			return
+		}
+	}
+	t.Errorf("no line of a client is %s: %q", delivery, lines)
+}
+
+func TestTwoEqualMessagesThatAreReadTogetherKeepTheirWritersOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -62,11 +78,13 @@ func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing
 		began := time.Now().UnixMilli()
 		r.turn("m-1", "Do it.").next()
 		pass(time.Second)
+		went := time.Now().UnixMilli()
 		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
 		b.steer("m-3", "Yes.", legionacp.OutcomeInjected)
 		pass(time.Minute)
 		r.dies()
-		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("", "Yes.\n", "", 0), message("", "Yes.", "", 0))
+		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began),
+			message("m-2", "Yes.\n", ana, went), message("m-3", "Yes.", ben, went))
 	})
 }
 
@@ -118,8 +136,7 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				if tc.together {
-					went("m-2", "Use main.\n", ben)
-					want = append(want, message("", "By nobody.\n", "", 0))
+					want = append(want, message("", "Use main.\n", "", 0), message("", "By nobody.\n", "", 0))
 				} else {
 					went("m-2", "Use main.", ben)
 				}
@@ -144,6 +161,42 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 					r.dies()
 				}
 				wantLines(t, r.view("watch").messages(), want...)
+			})
+		})
+	}
+}
+
+func TestEachMessageHasItsWriterAfterARestartAlsoWhenTheEndOfItsTurnCouldNotSaveIt(t *testing.T) {
+	t.Parallel()
+	for name, unread := range map[string]bool{"the conversation cannot be read": true, "the writer cannot be written": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, begins(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) }))
+				file := filepath.Join(r.dir, "writers.jsonl")
+				var fails atomic.Bool
+				fails.Store(true)
+				if unread {
+					r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &fails} }
+				} else if err := os.Mkdir(file, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				r.turn("m1", "Do it.").within(time.Second)
+				turn := r.running()
+				pass(time.Hour + time.Minute)
+				r.viewAs(ana, "write").prompt("m2", "Then this.")
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", wasCancelled, "Then this.")
+				r.wrap = nil
+				if !unread {
+					if err := os.Remove(file); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.dies()
+				wantWriter(t, r, "cancelled-call/"+turn, legionacp.ActorLegion)
+				wantWriter(t, r, "m2", ana)
 			})
 		})
 	}
@@ -195,5 +248,20 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 		told("")
 		r.dies()
 		told("saved-report-refused/" + *key)
+	})
+}
+
+func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.stoppedTurn()
+		pass(time.Minute)
+		went := time.Now().UnixMilli()
+		r.viewAs(ana, "write").prompt("m-2", "Go on.")
+		pass(time.Minute)
+		r.dies()
+		wantLines(t, r.view("watch").messages()[1:],
+			message("job:One", "The stop ended your background subagent One"+stopped, "legion", went), message("m-2", "Go on.", ana, went))
 	})
 }

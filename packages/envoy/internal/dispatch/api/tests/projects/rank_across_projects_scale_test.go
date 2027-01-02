@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -72,10 +72,10 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
-	everyProject, oneProject := []string{"issues_rank_order", "issues_rank_list_order"}, []string{"issues_project_rank_order"}
+	everyProject, oneProject := []string{"issues_rank_list_order"}, []string{"issues_project_rank_order"}
 	var v1Pages []string
-	for _, texts := range []issues.ListingTextsForTest{issues.RankListingsV1ForTest, issues.RankProjectListingsV1ForTest} {
-		v1Pages = append(v1Pages, issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&texts))), issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsRoutedForTest(&texts))))
+	for _, texts := range []lists.ListingTextsForTest{lists.RankListingsV1ForTest, lists.RankProjectListingsV1ForTest} {
+		v1Pages = append(v1Pages, lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&texts))), lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsRoutedForTest(&texts))))
 	}
 	for _, row := range []struct {
 		target  string
@@ -152,8 +152,8 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 				input += child.Rows * max(child.Loops, 1)
 			}
 		}
-		if input > scalePlanPage {
-			t.Errorf("%s takes %.0f rows into %s, more than a page of %d:\n%s", subject, input, node, scalePlanPage, explaintest.Outline(t, plan))
+		if input > scalePlanPage+1 {
+			t.Errorf("%s takes %.0f rows into %s, more than a page of %d and the row that shows a next one:\n%s", subject, input, node, scalePlanPage, explaintest.Outline(t, plan))
 		}
 	}
 }

@@ -3,16 +3,19 @@
 package checks_test
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -28,7 +31,7 @@ const (
 //nolint:paralleltest // it swaps the default logger (CaptureDebugLog).
 func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T) {
 	const unreadDefaultRepository = "dispatch: read a project's default repository from GitHub"
-	snippet := apitest.SnippetTarget(failedReadRepo, apitest.SnippetCommit, "main.go", 1, 1)
+	snippet := apitest.SnippetsTarget(failedReadRepo, apitest.SnippetCommit, "main.go", 1, 1)
 	for _, row := range []struct {
 		name, logs   string
 		setup        func(*testing.T, failedReadRig)
@@ -68,7 +71,7 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 			http.StatusCreated, `"verdict":"pass"`},
 		{"the commit of a deploy", "dispatch: GitHub could not prove a deploy's commit",
 			nil, failGitHub(commitRoute, http.StatusInternalServerError),
-			http.MethodPost, "/api/v1/deploys", apitest.DeployBody("renderer", apitest.HeadCommit),
+			http.MethodPost, "/api/v2/deploys", apitest.DeployBody("renderer", apitest.HeadCommit),
 			http.StatusCreated, `"commit":"` + apitest.HeadCommit + `"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -116,7 +119,12 @@ func newRequestReadRig(t *testing.T) (rig failedReadRig, settle func()) {
 	reader.Header = apitest.HeaderIdentity(database)
 	issue := testserver.IssueInRepository(t, handler, "LOGR", failedReadRepo, "Go on without a read that fails")
 	return failedReadRig{handler: handler, database: database, issue: issue.Key, gitHub: gitHub},
-		func() { testserver.WaitBackgroundOf(t, served) }
+		func() {
+			apitest.FinishTestServerCleanup(t, "wait for the setup's background work", func(context.Context) error {
+				api.ServerWaitBackgroundForTest(served)
+				return nil
+			})
+		}
 }
 
 func storeAListenerAnswerForARoutedIssue(t *testing.T, rig failedReadRig) {
@@ -128,10 +136,10 @@ func storeAListenerAnswerForARoutedIssue(t *testing.T, rig failedReadRig) {
 
 func linkAnExpiredGitHubToken(t *testing.T, rig failedReadRig) {
 	t.Helper()
-	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey), "alice", apitest.DrivePrincipal,
+	githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), apitest.DrivePrincipal,
 		githuboauth.User{ID: 10, Login: "alice"},
 		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
-	apitest.SeedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+	githubrows.ExpireAccessToken(t, rig.database.Pool, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 }
 
 func createBareProject(t *testing.T, rig failedReadRig) {

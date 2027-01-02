@@ -1,7 +1,7 @@
 # lib/live-rig.sh
 
 The run a live proof on the daemon's rig (`startRig`, [`rig_live_test.go`](../../../../packages/daemon/internal/daemon/rig_live_test.go)) makes around its driver: the run [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
-[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh) and [`message-refused-rig.sh`](../message-refused-rig.md#message-refused-rigsh) make it.
+[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh), [`message-refused-rig.sh`](../message-refused-rig.md#message-refused-rigsh), and [`goal-check-live.sh`](../goal-check-live.md) make it.
 It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` that `live_daemon_proof` makes too (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
 
 ```sh
@@ -14,9 +14,9 @@ The caller sets `set -euo pipefail` and `root`, the checkout, and calls `live_ri
 | argument | is |
 | :--- | :--- |
 | `LABEL` | the run's name in its last line: `live rig smoke` |
-| `SLUG` | the name of the run's own files under `TMPDIR` (or `/tmp` when it is unset): the work directory `legion-e2e-SLUG.<pid>.*`, which holds the run's own git repository, the two pinned trees, the listener binary, the driver and the driver's own `TMPDIR`, and is removed on any exit, and the evidence directory `legion-e2e-SLUG-evidence.*` when `EVIDENCE` is empty |
+| `SLUG` | the name of the run's own directories under `TMPDIR` (or `/tmp` when unset): `legion-e2e-SLUG.<pid>.*` for scratch and `legion-e2e-SLUG-evidence.*` for evidence when `EVIDENCE` is empty |
 | `PATTERN` | the driver's `-test.run`; the top-level test it names is the one `proof` reads |
-| `EVIDENCE` | the evidence directory the script's own variable names (`LIVE_RIG_SMOKE_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the driver's `proof.log`, `model.txt`, `listener.txt` (both pins, the image, where each commit was fetched from and the binary's build information), `listener-build.log` (every fetch and build of `pinned-listener`), `grants.json`, and what the driver writes beside `daemon.log`: the daemon's log, the nats-server's `nats.log` and each pane's log under `panes/` |
+| `EVIDENCE` | the evidence directory the script's own variable names (`LIVE_RIG_SMOKE_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the driver's `proof.log`, `model.txt`, `listener.txt` (both pins, the image, where each commit was fetched from and the binary's build information), `listener-build.log` (every fetch and build of `pinned-listener`), `work-removal.log` (each removal attempt), `grants.json`, and what the driver writes beside `daemon.log`: the daemon's log, the nats-server's `nats.log` and each pane's log under `panes/` |
 | `EXPECT` | `pass`, the default, holds that the driver exited 0 and printed the test's own `--- PASS` line; `fail` only that it ran the test |
 | `MODEL` | the model the proof's panes take their turns from, `standin`, `gateway` or `either`, the default (`live_rig_model`) |
 
@@ -32,7 +32,13 @@ Each of its five checks prints `== <check>`, what it observed and `ok <check> (<
 | `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](../../lib/live-rig.sh) says why) |
 
 Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
-The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
+The EXIT trap (`live_rig_cleanup`) ends every marked process still alive (`stop_marked_processes`) before attempting to remove the work directory.
+The driver leaves its packed plugins, Oh My Pi home, pane state and JetStream store under that directory, which the wrapper names to it as `LEGION_E2E_RIG_WORK`; the driver refuses any other value, and without it owns and removes its own scratch.
+If a long work path would prevent binding the worker socket, the driver instead owns a short state directory under `/tmp` and gives its removal a separate five-second budget.
+The wrapper makes up to three removal attempts, logs them to `work-removal.log` and waits at most 20 seconds for a result.
+If it cannot confirm removal, the warning names the directory that may remain.
+This does not change the proof's status.
+The trap prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end` and exited successfully, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` otherwise.
 If that final sweep fails, it diagnoses the failure while the remaining cleanup still runs.
 An otherwise passing run then prints `FAIL at process-sweep` and exits 1.
 An existing non-zero status is preserved.

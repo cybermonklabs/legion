@@ -32,6 +32,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
+    shards = 1,  # keep
     deps = [
         ":eventstore",
         "//packages/envoy/infra/core",

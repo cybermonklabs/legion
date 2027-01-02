@@ -1,0 +1,14 @@
+# nats-calls-list-read-when-finished: a list counts as read as soon as its copy has it.
+# package: ./internal/catchup/calls/
+# must fail: TestAListIsReadOnlyOnceFanoutNamesIt
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -49,7 +49,7 @@
+ 	mail.Newest[session] = chains.Index(at.Row, at.Mailboxes).Newest
+ 	if mail.ListSeq != nil {
+ 		row, id := forms.Row(at.Row)
+-		mail.ListRead = at.RowStands && row.LogID == at.Log.Name && row.LogSeq == at.Newest.Number && id == at.Newest.WriteID
++		mail.ListRead = at.Copy.Writing == nil || at.RowStands && row.LogID == at.Log.Name && row.LogSeq == at.Newest.Number && id == at.Newest.WriteID
+ 		mail.TakenOff = at.NewestList.TakenOff
+ 	}
+ 	return mail, read, nil

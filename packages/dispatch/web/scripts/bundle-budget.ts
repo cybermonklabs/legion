@@ -24,9 +24,8 @@ export interface Counts {
   readonly other: number;
 }
 
-const lineCounts = (counts: Counts): (readonly [string, number])[] => [
+const budgetedCounts = (counts: Counts): (readonly [string, number])[] => [
   ...counts.routes,
-  [ENTRY, counts.entry],
   [OTHER, counts.other],
 ];
 
@@ -88,7 +87,7 @@ export function budgetBreaks(
   const lines: string[] = [];
   const breaks: string[] = [];
   let unbudgeted = false;
-  for (const [id, bytes] of lineCounts(counts)) {
+  for (const [id, bytes] of budgetedCounts(counts)) {
     const budget = Object.hasOwn(budgets, id) ? budgets[id] : undefined;
     lines.push(`route=${id} bytes=${bytes} budget=${budget ?? "none"}`);
     if (budget === undefined) {
@@ -99,8 +98,9 @@ export function budgetBreaks(
       unbudgeted = true;
     }
   }
+  lines.push(`route=${ENTRY} bytes=${counts.entry}`);
   for (const id of Object.keys(budgets)) {
-    if (id !== ENTRY && id !== OTHER && !routeIds.includes(id)) {
+    if (id !== OTHER && !routeIds.includes(id)) {
       breaks.push(
         `web/route-budgets.json holds a budget for ${id}, which no route of ROUTES holds`
       );
@@ -114,7 +114,9 @@ export const RAISE_ADVICE =
   "which the diff shows a reviewer; `bun web/scripts/bundle-budget.ts dist --init` prints every count so";
 
 export function initialBudgets(counts: Counts): Record<string, number> {
-  return Object.fromEntries(lineCounts(counts).map(([id, bytes]) => [id, bytes + HEADROOM_BYTES]));
+  return Object.fromEntries(
+    budgetedCounts(counts).map(([id, bytes]) => [id, bytes + HEADROOM_BYTES])
+  );
 }
 
 function readBudgets(): Record<string, number> {

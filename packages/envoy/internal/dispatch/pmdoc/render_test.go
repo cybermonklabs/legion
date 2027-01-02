@@ -279,7 +279,7 @@ func TestRenderTableEscapedPipeMapsToFlattenedText(t *testing.T) {
 		want, _ := doc.JSON()
 		t.Fatalf("Parse(Render(table)) changed escaped-pipe text\n got: %s\nwant: %s", got, want)
 	}
-	r, err := FindQuote(doc, "a|b", nil, nil)
+	r, err := FindQuote(doc, "a|b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

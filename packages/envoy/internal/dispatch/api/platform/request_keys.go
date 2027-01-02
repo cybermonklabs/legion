@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +20,7 @@ func RequestKeyExpired(lifetime string) string {
 	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
 		and not exists (
 			select 1 from issues i
-			where i.key = request_keys.recovery->>'admission_issue'
+			where i.key = ` + core.RecoveryPointAdmits + `
 			  and i.status = 'in_progress' and i.closed_at is null
 		)`
 }
@@ -30,5 +30,5 @@ func SweepRequestKeys(ctx context.Context, pool *store.Pool) error {
 		delete from request_keys where ctid in (
 			select ctid from request_keys where `+RequestKeyExpired("$1")+` limit $2
 		)
-	`, contracts.IdempotencyKeyTTL.Seconds(), apiMoveCore.MaintenanceSweepBatch)
+	`, contracts.IdempotencyKeyTTL.Seconds(), core.MaintenanceSweepBatch)
 }

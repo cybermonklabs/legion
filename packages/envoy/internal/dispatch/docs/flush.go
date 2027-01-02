@@ -44,6 +44,14 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 	return point, read, s.drainReadPoint(room, rendering, point.seq), nil
 }
 
+func (s *Service) pointNow(room string, live *crdt.Doc) (roomPoint, pointRead, error) {
+	point, read, settles, err := s.atPoint(room, live, func(roomPoint, *crdt.ApplyView) {})
+	if settles {
+		s.scheduleSettle(room)
+	}
+	return point, read, err
+}
+
 func (s *Service) drainReadPoint(room string, rendering *roomRendering, seq uint64) (settles bool) {
 	s.commitHooks.readPointDrain(room)
 	_, before, after := rendering.drain(seq)
@@ -360,7 +368,7 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	version, err := l.service.persistence.AppendUpdateTx(ctx, tx, room, update, changed)
 	if err != nil {
 		if errors.Is(err, ErrRoomBehindHead) {
-			l.service.failRoom(room, err)
+			l.service.failRoomOf(l.attempt, room, err)
 		}
 		return err
 	}

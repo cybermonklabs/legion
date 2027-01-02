@@ -1,5 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type Artifact,
+  type CommentWithTrees,
+  type DispatchEvent,
+  type GraphReferences,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueReferences,
+  type MessageRead,
+  type MessageWithTrees,
+  type ReferenceLink,
+} from "@legion/contracts";
 import {
   type FetchStatus,
   QueryClient,
@@ -33,17 +44,7 @@ import { markCorrectedPost } from "./corrected-post";
 import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
-import type {
-  Artifact,
-  CommentWithTrees,
-  DispatchEvent,
-  GraphReferences,
-  IDCandidate,
-  IssueReferences,
-  MessageRead,
-  MessageWithTrees,
-  ReferenceLink,
-} from "./types";
+import { backgroundRead, readContext, readingAs } from "./read-purpose";
 
 const POST = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
 const OTHER = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
@@ -834,6 +835,43 @@ test("references to: a delete that arrives while a refused prefix is read again 
     client.clear();
   }
 });
+
+test.each([
+  ["no answer", undefined],
+  ["an answer", { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) }],
+])(
+  "references to: the read that a delete starts in place of a person's Retry of a refusal beside %s stays the person's",
+  async (_name, held) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (held !== undefined) client.setQueryData(PREFIX_READ, held);
+    const purposes: string[] = [];
+    const observer = new QueryObserver(client, {
+      queryFn: () => {
+        purposes.push(readContext().purpose);
+        return purposes.length === 1
+          ? Promise.reject(prefixRefusal())
+          : new Promise<never>(() => undefined);
+      },
+      queryKey: PREFIX_READ,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await waitFor(() => expect(client.getQueryState(PREFIX_READ)?.status).toBe("error"));
+      void readingAs({ purpose: "interactive" }, () => observer.refetch());
+      await waitFor(() => expect(purposes).toHaveLength(2));
+
+      readingAs(backgroundRead(), () =>
+        markCorrectedPost(client, correction("comment", POST, false))
+      );
+
+      await waitFor(() => expect(purposes).toHaveLength(3));
+      expect(purposes.slice(1)).toEqual(["interactive", "interactive"]);
+    } finally {
+      unsubscribe();
+      client.clear();
+    }
+  }
+);
 
 test("references to: a delete writes its mark into an answer a refused prefix read holds beside its refusal, which stays the read's error", async () => {
   const answer = { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) };

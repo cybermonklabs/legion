@@ -17,7 +17,7 @@ import {
   sessionDispatchSettings,
 } from "../session-settings";
 
-const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
+export const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
 
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
@@ -35,14 +35,15 @@ const NO_FILE: EnvoyConfig = {
 export type HostSession =
   | {
       readonly host: DispatchHost;
-      readonly sessionId: string;
+      readonly localSessionId: string;
       readonly file: SessionConfigFile;
     }
   | { readonly problem: string };
 
 function hostSession(
   hostName: string | undefined,
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  fallbackSession?: string
 ): HostSession {
   const host = HOSTS.find((name) => name === hostName);
   if (host === undefined) {
@@ -53,24 +54,25 @@ function hostSession(
           : `dispatch: DISPATCH_HOST is ${JSON.stringify(hostName)}, not omp, claude or codex.`,
     };
   }
-  const [sessionId, sessionVariable] =
+  const [localSession, sessionVariable] =
     host === "claude"
       ? [
-          env.ENVOY_SESSION_ID ?? env.CLAUDE_CODE_SESSION_ID,
+          env["ENVOY_SESSION_ID"] ?? env["CLAUDE_CODE_SESSION_ID"],
           "ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID",
         ]
       : host === "codex"
-        ? [registeredCodexSession(env) ?? env.CODEX_THREAD_ID, "CODEX_THREAD_ID"]
-        : [env.DISPATCH_SESSION_ID, "DISPATCH_SESSION_ID"];
-  if (sessionId === undefined) {
+        ? [registeredCodexSession(env) ?? env["CODEX_THREAD_ID"], "CODEX_THREAD_ID"]
+        : [env["DISPATCH_SESSION_ID"], "DISPATCH_SESSION_ID"];
+  const localSessionId = localSession ?? fallbackSession;
+  if (localSessionId === undefined) {
     return {
       problem: `dispatch: ${sessionVariable} is not set, so this call has no session to act as. The host plugin sets it in an agent's shell.`,
     };
   }
   const file =
-    (env.DISPATCH_HOST === undefined ? null : handedConfigFile(env)) ??
+    (env["DISPATCH_HOST"] === undefined ? null : handedConfigFile(env)) ??
     sessionConfigFile(host, env);
-  return { host, sessionId, file };
+  return { host, localSessionId, file };
 }
 
 export type HostSessionDirectory =
@@ -79,12 +81,13 @@ export type HostSessionDirectory =
 
 export function hostSessionDirectory(
   hostName: string | undefined,
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  fallbackSession?: string
 ): HostSessionDirectory {
-  const hosted = hostSession(hostName, env);
+  const hosted = hostSession(hostName, env, fallbackSession);
   if ("problem" in hosted) return hosted;
   try {
-    return { ...hosted, dir: sessionDirectory(env, hosted.sessionId) };
+    return { ...hosted, dir: sessionDirectory(env, hosted.localSessionId) };
   } catch (error) {
     return { problem: messageFor(error) };
   }
@@ -127,14 +130,16 @@ function namesNoCredential(env: DispatchEnvironment): boolean {
   }
 }
 
+export function dispatchWithoutFile(env: DispatchEnvironment, session: string | undefined) {
+  return dispatchSettings(env, NO_FILE, { session, tokenFiles: true });
+}
+
 export async function unhostedDispatch(
   env: DispatchEnvironment,
-  command: string
+  command: string,
+  session = env["DISPATCH_SESSION_ID"]
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
-  const resolution = await dispatchSettings(env, NO_FILE, {
-    session: env.DISPATCH_SESSION_ID,
-    tokenFiles: true,
-  });
+  const resolution = await dispatchWithoutFile(env, session);
   if (resolution.enabled) return { config: resolution };
   return {
     problem:
@@ -145,10 +150,13 @@ export async function unhostedDispatch(
 }
 
 export type CallSession =
-  | Exclude<HostSessionDirectory, { readonly problem: string }>
+  | (Exclude<HostSessionDirectory, { readonly problem: string }> & {
+      readonly dispatchSessionId: string;
+    })
   | {
       readonly host: undefined;
-      readonly sessionId: string | undefined;
+      readonly dispatchSessionId: string | undefined;
+      readonly localSessionId: string | undefined;
       readonly file: undefined;
       readonly dir: undefined;
     };
@@ -156,10 +164,22 @@ export type CallSession =
 export function callSession(
   hostless: boolean,
   hostName: string | undefined,
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  managedSession?: string
 ): CallSession | { readonly problem: string } {
-  if (!hostless) return hostSessionDirectory(hostName, env);
-  return { host: undefined, sessionId: env.DISPATCH_SESSION_ID, file: undefined, dir: undefined };
+  if (hostless) {
+    const localSessionId = managedSession ?? env["DISPATCH_SESSION_ID"];
+    return {
+      host: undefined,
+      localSessionId,
+      dispatchSessionId: localSessionId,
+      file: undefined,
+      dir: undefined,
+    };
+  }
+  const local = hostSessionDirectory(hostName, env, managedSession);
+  if ("problem" in local) return local;
+  return { ...local, dispatchSessionId: managedSession ?? local.localSessionId };
 }
 
 export async function callDispatch(
@@ -168,8 +188,11 @@ export async function callDispatch(
   options: { readonly cwd: string; readonly command: string }
 ): Promise<HostedDispatch> {
   return session.file === undefined
-    ? { warnings: [], ...(await unhostedDispatch(env, options.command)) }
-    : await hostedDispatch(session.file, env, { cwd: options.cwd, session: session.sessionId });
+    ? { warnings: [], ...(await unhostedDispatch(env, options.command, session.dispatchSessionId)) }
+    : await hostedDispatch(session.file, env, {
+        cwd: options.cwd,
+        session: session.dispatchSessionId,
+      });
 }
 
 function dispatchOffText(off: SectionOff): string {
@@ -187,7 +210,7 @@ export async function dryRunDispatch(
   )
 > {
   if (session.file === undefined) {
-    const resolved = await unhostedDispatch(env, options.command);
+    const resolved = await unhostedDispatch(env, options.command, session.dispatchSessionId);
     return "problem" in resolved
       ? { warnings: [], off: resolved.problem }
       : { warnings: [], config: resolved.config };
@@ -195,7 +218,7 @@ export async function dryRunDispatch(
   const { file } = session;
   const resolved = await sessionDispatchSettings(file, env, {
     cwd: options.cwd,
-    session: session.sessionId,
+    session: session.dispatchSessionId,
     tokenFiles: true,
   });
   const settings = resolved.dispatch;

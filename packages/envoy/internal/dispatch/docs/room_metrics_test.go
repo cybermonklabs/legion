@@ -22,6 +22,7 @@ import (
 	ygws "github.com/reearth/ygo/provider/websocket"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,6 +107,9 @@ func TestRoomResidentBytesAndLargestQueue(t *testing.T) {
 	if resident := gauge(t, registry, roomResidentBytesGauge); resident <= 0 || resident != service.RoomFigures().ResidentBytes {
 		t.Errorf("the resident bytes gauge reads %d, want the %d bytes RoomFigures reads, above 0", resident, service.RoomFigures().ResidentBytes)
 	}
+	if charged := gauge(t, registry, roomChargedBytesGauge); charged <= 0 || charged != service.RoomFigures().ChargedBytes {
+		t.Errorf("the charged bytes gauge reads %d, want the %d bytes RoomFigures reads, above 0", charged, service.RoomFigures().ChargedBytes)
+	}
 	for _, unlock := range unlocks {
 		unlock()
 	}
@@ -154,13 +158,14 @@ func TestOnlyAwarenessCountsRoomSyncSends(t *testing.T) {
 	registry := metrics.New()
 	service := newMeteredService(t, database, registry)
 	seedServiceText(t, service, artifactID, "First.\n")
+	requireSilence := hearRoomNotifications(t, database)
 	requireSends := func(want int64, what string) {
 		t.Helper()
 		if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: want}) {
 			t.Fatalf("%s the room-sync sends read %v, want %d on %s alone", what, sends, want, documentAwarenessChannel)
 		}
 	}
-	requireSends(0, "after a joined write")
+	requireSends(0, "after a seeded document")
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := AnnounceDocumentRemoved(ctx, ledgerFrom(ctx).tx, artifactID)
 		return err
@@ -168,6 +173,7 @@ func TestOnlyAwarenessCountsRoomSyncSends(t *testing.T) {
 		t.Fatalf("announce the document's removal: %v", err)
 	}
 	requireSends(0, "after a removal")
+	requireSilence("a removal")
 	if err := service.notifyPostgresAwareness(testwait.Context(t), "{}"); err != nil {
 		t.Fatalf("send awareness on PostgreSQL: %v", err)
 	}
@@ -313,6 +319,7 @@ func TestAReplacedHistorySendsOnlyCommittedBusSignals(t *testing.T) {
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	number := 0
+	requireSilence := hearRoomNotifications(t, database)
 	for _, sender := range []struct {
 		name     string
 		send     func(artifactID string) error
@@ -334,7 +341,7 @@ func TestAReplacedHistorySendsOnlyCommittedBusSignals(t *testing.T) {
 		}, []outcome{{none, []roombus.Change{roombus.ChangeHead}}, {first, nil}}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
-				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
+				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, events.NewBroker(), artifactID, alice, "The test retires it.")
 				return err
 			})
 		}, []outcome{{none, []roombus.Change{roombus.ChangeRetired}}, {first, nil}}},
@@ -360,6 +367,7 @@ func TestAReplacedHistorySendsOnlyCommittedBusSignals(t *testing.T) {
 			if len(rose) != 0 {
 				t.Errorf("the %s (commit refused: %s) raised PostgreSQL sends %v, want none", sender.name, commit.refused, rose)
 			}
+			requireSilence(fmt.Sprintf("the %s (commit refused: %s)", sender.name, commit.refused))
 			var want []roombus.Signal
 			if len(commit.want) > 0 {
 				generation, head := docRoomStateRow(t, database, artifactID)

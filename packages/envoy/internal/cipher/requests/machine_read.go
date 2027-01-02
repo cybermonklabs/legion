@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -196,9 +197,8 @@ type grantRelease struct {
 	expires                         *time.Time
 	granted                         []requestedSecret
 	set                             *policy.Set
-	// facts are what Dispatch answered for this release, kept so the airlock's own reads
-	// (channelLimit) ask it nothing a second time; enr is the enrollment they were read for, so
-	// channelLimit can read them again once they aged past the bound.
+	// facts are what Dispatch answered for this release, and enr is the enrollment they were read
+	// for.
 	facts projectFacts
 	enr   enrollmentRow
 }
@@ -443,17 +443,24 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	// its project is private, and whether the session's person may still see it, are Dispatch's
 	// and not in the policy version (anyProjectTagged), so they are read here, on the pool and
 	// outside any transaction (projectFacts), before the names are re-evaluated. A grant holding
-	// a project-channels name is read every time too (anyChannelLimited): which channels its
-	// credential may post to is Dispatch's as well, and the airlock hands the pod that list.
-	if r.restricted, err = m.restrictedOperator(ctx, *enr); err != nil || r.restricted {
-		return r, err
-	}
+	// a project-channels name is read every time too (anyChannelLimited): whether its credential
+	// names a private project, which that tag's rule reads, is Dispatch's as well.
 	names := make([]string, len(r.granted))
 	for i, g := range r.granted {
 		names[i] = g.name
 	}
-	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
-	if r.recheck {
+	tagged := anyProjectTagged(set, r.granted)
+	channelLimited := anyChannelLimited(set, names)
+	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || tagged || channelLimited || personPodGrant(*enr)
+	return settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (releaseReads, error) {
+		read := r
+		var err error
+		if read.restricted, err = m.restrictedOperator(ctx, *enr); err != nil {
+			return releaseReads{}, err
+		}
+		if read.restricted || !read.recheck {
+			return read, nil
+		}
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
@@ -461,12 +468,15 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		if err != nil {
 			return releaseReads{}, err
 		}
-		if r.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
+		if owner != "" && tagged && !channelLimited {
+			ctx = context.WithValue(ctx, keptReleaseProjectStatusKey{}, true)
+		}
+		if read.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
 			return releaseReads{}, err
 		}
-		r.requester = r.facts.requester(own)
-	}
-	return r, nil
+		read.requester = read.facts.requester(own)
+		return read, nil
+	})
 }
 
 // preflight is a release's checks of grantID under set, the set the release captured:
@@ -583,7 +593,12 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 // call is what the session says of this release: the command it starts and the reason its own
 // call gave. The release records both, with the reason of the grant's request, in its grant.used
 // row and its ReleasedMessage line (auditGrantUsed); nothing else reads them, and they decide
-// nothing about the release.
+// nothing about the release. call also carries the check its route made of the session.
+//
+// A release whose reads, mint and locks took longer than CheckLife makes every check again, its
+// route's among them, before it answers (auditGrantUsed): a person who has lost the grant's project,
+// has become a restricted member or is held since gets no value. It reads and mints nothing a second
+// time.
 //
 // The release decides under the one policy set it captures at its start, and only while that set
 // is the committed head's: its preflight's fenced transaction (preflight), which commits any
@@ -616,21 +631,23 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 
 // valuesUnder is one run of values under set, the set it captured.
 func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
-	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
-		return Release{}, ErrGrantNotLive
-	} else if err != nil {
-		return Release{}, err
+	began := m.clock().Now()
+	if !call.CheckedAt.IsZero() && call.CheckedAt.Before(began) {
+		began = call.CheckedAt
 	}
-	checked, err := m.preflight(ctx, set, grantID, enrollmentID, "values")
+	checked, asked, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
 	if err != nil {
 		return Release{}, err
 	}
-	asked := ""
-	if narrowing != nil {
-		if asked, err = m.narrowedRelease(ctx, checked, *narrowing); err != nil {
-			return Release{}, err
+	check := releaseCheck{began: began, again: func(ctx context.Context) error {
+		if call.Recheck != nil {
+			if err := call.Recheck(ctx, deref(checked.enr.Operator)); err != nil {
+				return err
+			}
 		}
-	}
+		_, _, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
+		return err
+	}}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing})
 	if err != nil {
 		return Release{}, err
@@ -686,7 +703,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, check, use, read); err != nil {
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}
@@ -694,6 +711,23 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
+}
+
+// checkValues is every check of the grant that the session's release makes before it reads a value,
+// and for one with narrowing the name its value is handed over as.
+func (m *Machine) checkValues(ctx context.Context, set *policy.Set, grantID, enrollmentID string, narrowing *GitHubAppNarrowing) (checked grantRelease, asked string, err error) {
+	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
+		return grantRelease{}, "", ErrGrantNotLive
+	} else if err != nil {
+		return grantRelease{}, "", err
+	}
+	if checked, err = m.preflight(ctx, set, grantID, enrollmentID, "values"); err != nil {
+		return grantRelease{}, "", err
+	}
+	if narrowing != nil {
+		asked, err = m.narrowedRelease(ctx, checked, *narrowing)
+	}
+	return checked, asked, err
 }
 
 // grantLocations is the target granted names recorded, as the request signed it
@@ -1629,19 +1663,20 @@ func (m *Machine) readPolicyRequester(ctx context.Context, enr enrollmentRow, se
 		return policy.Requester{}, err
 	}
 	// Membership and project facts share the judge's bound for Dispatch reads.
-	reads, cancel := m.judgeDispatch(ctx)
-	restricted, err := m.restrictedOperator(reads, enr)
-	if err != nil {
-		cancel()
-		return policy.Requester{}, err
-	}
-	facts, err := m.projectFacts(reads, enr, names, set)
-	cancel()
-	if err != nil {
-		return policy.Requester{}, err
-	}
-	own.Restricted = restricted
-	return facts.requester(own), nil
+	reads, cancel := m.judgeDispatch(m.expectCredential(ctx, enr, names, set))
+	defer cancel()
+	return settled(reads, func(ctx context.Context) (policy.Requester, error) {
+		restricted, err := m.restrictedOperator(ctx, enr)
+		if err != nil {
+			return policy.Requester{}, err
+		}
+		facts, err := m.projectFacts(ctx, enr, names, set)
+		if err != nil {
+			return policy.Requester{}, err
+		}
+		own.Restricted = restricted
+		return facts.requester(own), nil
+	})
 }
 
 // JudgeRequestState answers the state a decision on recordID would meet now: the second
@@ -2685,12 +2720,12 @@ const recordStateSQL = `case cr.kind
 // (createPending), so the record's own expires_at stands in for a request row with none.
 const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 
-// pendingListFrom is the select list, the joins and the approver filter of both of
-// PendingForApprover's statements, which differ only in what they keep of the approver's records
-// and in their order. The approver scan is credential_requests_approver
-// (store/migrations/0011_credential_requests_approver.up.sql) in both: either one reads every
-// record of the approver, as the one statement before records had a state already did, and
-// keeps those of the states it lists. Each row's state is recordStateSQL's, read once in a
+// pendingListFrom is the select list and the joins of both of PendingForApprover's statements and of
+// a page's (pendingPageQuery), and pendingOfApprover the approver filter of the first two, which
+// differ only in what they keep of the approver's records and in their order. The approver scan is
+// credential_requests_page (store/migrations/0088_credential_requests_page.up.sql) in each: either of
+// the first two reads every record of the approver and keeps those of the states it lists, and a
+// page's stops at its size. Each row's state is recordStateSQL's, read once in a
 // lateral of its own, so a statement that filters on it, orders by it and answers it reads one
 // value. The lateral's `offset 0` keeps the planner from pulling it up into the statement, which
 // would copy recordStateSQL into the filter, the select list and the sort key and run a machine
@@ -2729,7 +2764,9 @@ var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_a
 	left join enrollments enr on enr.id = cr.enrollment_id
 	left join enrollments cur on cur.id = req.enrollment_id
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
-	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
+`
+
+const pendingOfApprover = `	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
 // credentialColumnsOf is the one SQL text of the columns of the enrollment aliased alias that
 // namedProjects and unmappedPersonPod read, in the order a scan into enrollmentRow's Kind,
@@ -2778,7 +2815,7 @@ func (e *enrollmentRow) credentialDest() []any {
 // nothing about how Postgres joins in req and enr (a hash join over requests and enrollments,
 // measured locally at 5,000 enrollments — free to change with the planner's own cost estimates,
 // and not this test's concern).
-var pendingForApproverQuery = pendingListFrom + `(
+var pendingForApproverQuery = pendingListFrom + pendingOfApprover + `(
 		cr.kind='agent_secret' and cr.id in (select r.record_id from requests r where r.state='pending' and (r.judge_until is null or r.judge_until <= now()))
 		or cr.kind='launcher_credential' and not exists (
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
@@ -2793,7 +2830,7 @@ var pendingForApproverQuery = pendingListFrom + `(
 // nobody can.
 // TestPendingForApproverAvoidsSequentialScans holds the dismissal's NOT EXISTS to the table's
 // primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes.
-var pendingOrExpiredForApproverQuery = pendingListFrom + `(
+var pendingOrExpiredForApproverQuery = pendingListFrom + pendingOfApprover + `(
 		s.state = 'pending' and $4::boolean
 		or s.state = 'expired' and $5::boolean and not exists (
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
@@ -2830,8 +2867,8 @@ var pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // login has no request row and is pending while it carries no terminal decision event, matching
 // credential_request_decision's own partial index — see pendingForApproverQuery's own comment for
 // why that match requires a literal predicate, not record.TerminalEventNames() bound as a
-// parameter. The approver scan itself is credential_requests_approver
-// (store/migrations/0011_credential_requests_approver.up.sql): with 300,000 historical rows and
+// parameter. The approver scan itself is credential_requests_page
+// (store/migrations/0088_credential_requests_page.up.sql): with 300,000 historical rows and
 // no index, this was one sequential scan of the whole table on every 15 s poll tick of every open
 // Dispatch tab (336 ms).
 //
@@ -2857,35 +2894,47 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	if err != nil {
 		return nil, err
 	}
+	out, reads, err := m.readPending(rows, login, !byState)
+	if err != nil {
+		return nil, err
+	}
+	return m.visiblePending(ctx, approver, out, reads)
+}
+
+// pendingSeen is what each row's listing reads beside it: for an agent-secret row the credential
+// projects and reason the person rule (maySeeRecord) reads, and the person the record names as
+// responsible (notify); and for every row whether it waits on the reader only as one of its
+// approvers. It is kept beside the rows and read only once they are closed, so no call to Dispatch
+// holds the pooled connection the read does.
+type pendingSeen struct {
+	sessionProjects []string
+	reason          string
+	notify          string
+	// approverRow is a row that waits on the reader only as one of its approvers (approverRow):
+	// every agent-secret row, and every service's machine login.
+	approverRow bool
+}
+
+// readPending reads and closes rows, each pendingListFrom's columns and then beside's. It leaves out
+// a record whose signed request does not verify here, and logs an expired one only with logExpired
+// (PendingForApprover says why).
+func (m *Machine) readPending(rows pgx.Rows, login string, logExpired bool, beside ...any) ([]PendingSummary, []pendingSeen, error) {
 	defer rows.Close()
 	var out []PendingSummary
-	// seen is what each row's listing reads beside it: for an agent-secret row the credential
-	// projects and reason the person rule (maySeeRecord) reads, and the person the record names as
-	// responsible (notify); and for every row whether it waits on the reader only as one of its
-	// approvers. It is kept beside out and read only once the rows are closed, so no call to
-	// Dispatch holds the pooled connection the read does.
-	type seen struct {
-		sessionProjects []string
-		reason          string
-		notify          string
-		// approverRow is a row that waits on the reader only as one of its approvers
-		// (approverRow): every agent-secret row, and every service's machine login.
-		approverRow bool
-	}
-	var reads []seen
+	var reads []pendingSeen
 	for rows.Next() {
 		var id, kind, approverOf, canonical, requestSession, enrollmentSession, state, notify string
 		var createdAt, expiresAt time.Time
 		var dispatchScopes *[]string
 		var asked, current enrollmentRow
 		if err := rows.Scan(slices.Concat([]any{&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &state, &expiresAt, &notify, &dispatchScopes},
-			asked.credentialDest(), current.credentialDest())...); err != nil {
-			return nil, err
+			asked.credentialDest(), current.credentialDest(), beside)...); err != nil {
+			return nil, nil, err
 		}
 		m.readRoster(&asked, &current)
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
-			if !byState || state != "expired" {
+			if logExpired || state != "expired" {
 				m.leaveOut(id, kind, expiresAt, err)
 			}
 			continue
@@ -2895,12 +2944,20 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 			Session: Session{Request: requestSession, Enrollment: enrollmentSession},
 			State:   state, ExpiresAt: expiresAt, DispatchScopes: dispatchScopes, Reason: reason,
 		})
-		reads = append(reads, seen{sessionProjects: m.credentialsProjects(asked, current), reason: reason, notify: notify, approverRow: approverRow(kind, approverOf, login, service == "")})
+		reads = append(reads, pendingSeen{sessionProjects: m.credentialsProjects(asked, current), reason: reason, notify: notify, approverRow: approverRow(kind, approverOf, login, service == "")})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return out, reads, rows.Err()
+}
+
+// visiblePending is the rows of out that approver may see, each read with what readPending kept
+// beside it.
+func (m *Machine) visiblePending(ctx context.Context, approver string, out []PendingSummary, reads []pendingSeen) ([]PendingSummary, error) {
+	login := record.CanonicalLogin(approver)
+	ctx = projectaccess.AsOfNow(ctx)
+	for i, p := range out {
+		ctx = m.expectRow(ctx, login, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
+		ctx = projectaccess.Expect(ctx, reads[i].notify)
 	}
-	rows.Close()
 	// Every agent-secret row here waits on the reader as one of its approvers: by their own login,
 	// record.AnyoneApprover or a group; and so does every service's machine login an older broker
 	// opened, which waits on record.AnyoneApprover or on a person it named, and is no person's own.
@@ -2910,7 +2967,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// when the list holds such a row, so a list of the reader's own machine logins asks Dispatch
 	// nothing.
 	approves := true
-	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
+	if slices.ContainsFunc(reads, func(s pendingSeen) bool { return s.approverRow }) {
 		approves = m.listApprovesSecrets(ctx, login, "pending")
 	}
 	// Each agent-secret row is listed for the person responsible for it, and for everyone where it
@@ -2938,13 +2995,12 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// name, an issue key a stored reason names among them, costs the list one read. The list reads
 	// at most listRowsAtOnce rows at once, and a row whose read panics is left off and logged as
 	// one Dispatch did not answer for (readRow).
-	own, cancelOwn := m.clock().WithTimeout(ctx, listOwnRowsBound)
+	own, cancelOwn := m.ownRowsClock(ctx)
 	defer cancelOwn()
-	own = withAccessMemo(own)
 	fallback, cancel := m.clock().WithTimeout(own, listFallbackBound)
 	defer cancel()
 	insteadOf := func(i int) string {
-		if notify := reads[i].notify; notify != "" && notify != record.CanonicalLogin(approver) {
+		if notify := reads[i].notify; notify != "" && notify != login {
 			return notify
 		}
 		return ""
@@ -3002,7 +3058,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		}
 	}
 	if cut > 0 {
-		m.logFallbackCut(record.CanonicalLogin(approver), cut, fallback.Err())
+		m.logFallbackCut(login, cut, fallback.Err())
 	}
 	return visible, nil
 }
@@ -3024,11 +3080,30 @@ const listFallbackBound = 2 * time.Second
 // to the project-access client's own 10, so without it one project Dispatch does not answer would
 // keep every row of the list from its caller on every poll. Three seconds leaves the rest of the
 // pending route's bound (wire.RelayedDeadline, 4 seconds) for the rows' own read of the database
-// before it, and Dispatch's last second for the answer's way back, and holds the densest stored
+// before it and for the stored answers after it (listStoredBound), which get less than their second
+// there, and Dispatch's last second for the answer's way back, and holds the densest stored
 // reason, 80 projects, six times over at 100 ms an answer (MaySeeAtOnce). A row
 // whose reads have not answered when it runs out is left off and logged (logRowUnanswered); a row
 // whose projects the list or the client had already answered is still listed.
 const listOwnRowsBound = 3 * time.Second
+
+// listStoredBound is how much longer than listOwnRowsBound the reads of the stored answers may run, all of
+// them together, that decide the rows where Dispatch did not answer. A row that they leave open is left
+// off like one without an answer, so a slow database costs the list this time and not as much for each row.
+const listStoredBound = time.Second
+
+// ownRowsClock is ctx for the reads of a list's own rows: for listOwnRowsBound they ask Dispatch, each
+// question once (withAccessMemo), and until listStoredBound later they read the stored answers where
+// Dispatch did not answer, each for a second of the same clock at most (projectaccess.KeptWithin). A
+// context that is on such a clock keeps it.
+func (m *Machine) ownRowsClock(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, on := ctx.Value(accessMemoKey{}).(*accessMemo); on {
+		return ctx, func() {}
+	}
+	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
+	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
+	return withAccessMemo(projectaccess.KeptWithin(m.clock(), own, whole)), func() { cancel(); cancelWhole() }
+}
 
 // listRowsAtOnce is how many of a list's rows are read at once: each of the reader's own rows, and
 // the pending list's rows that name another person as responsible (listedInStead), which are read
@@ -3636,6 +3711,10 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		return nil, err
 	}
 	rows.Close()
+	ctx = projectaccess.AsOfNow(ctx)
+	for i, g := range out {
+		ctx = m.expectRow(ctx, login, g.Names, reads[i].sessionProjects, reads[i].reason)
+	}
 	// A person Dispatch calls a restricted member lists no grant of a session that does not act for
 	// them, and nor does a person Dispatch could not answer for (listApprovesSecrets), asked once
 	// the rows are closed and only when the list holds such a grant.
@@ -3653,9 +3732,8 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	// for the list, on that clock, and the list asks Dispatch at most MaySeeAtOnce questions at a
 	// time (withAccessMemo), as PendingForApprover's are. A grant whose read panics is left off
 	// and logged as one Dispatch did not answer for (readRow).
-	own, cancelOwn := m.clock().WithTimeout(ctx, listOwnRowsBound)
+	own, cancelOwn := m.ownRowsClock(ctx)
 	defer cancelOwn()
-	own = withAccessMemo(own)
 	verdicts := make([]rowVerdict, len(out))
 	var judging errgroup.Group
 	judging.SetLimit(listRowsAtOnce)

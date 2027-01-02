@@ -135,7 +135,7 @@ func (w *world) serve(c call) []byte {
 			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Result: &native.SessionListResult{Status: native.SessionListStatusEnded}}))
 		}
 		if time.Now().Before(w.listWaitsUntil) {
-			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Refusal: tryAgain(20 * time.Second)}))
+			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Refusal: tryAgain(w.listWait)}))
 		}
 		if carries := len(c.list.Add)+len(c.list.Remove) > 0; carries && !c.list.Whole && time.Now().Before(w.changesFindNone) {
 			w.stores.restore("lists", "none", false, false)

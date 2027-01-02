@@ -28,16 +28,22 @@ type harnessConfig struct {
 	Driver          struct {
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
 	} `yaml:"driver"`
-	ToolEnv      map[string]string `yaml:"tool_env"`
-	CompactAt    *int              `yaml:"compact_at"`
-	OutputTokens *int              `yaml:"output_tokens"`
-	CostLimit    *float64          `yaml:"cost_limit"`
-	Operators    []string          `yaml:"operators"`
-	StdioActor   string            `yaml:"stdio_actor"`
-	RecordDir    string            `yaml:"record_dir"`
-	OutputDir    string            `yaml:"output_dir"`
-	Toolwrap     string            `yaml:"toolwrap"`
-	Executor     struct {
+	ToolEnv              map[string]string `yaml:"tool_env"`
+	ToolSecretEnv        []string          `yaml:"tool_secret_env"`
+	CompactAt            *int              `yaml:"compact_at"`
+	OutputTokens         *int              `yaml:"output_tokens"`
+	MaxModelSteps        yaml.Node         `yaml:"max_model_steps"`
+	maxModelSteps        *int
+	MaxActiveDescendants yaml.Node `yaml:"max_active_descendants"`
+	maxActiveDescendants *int
+	CostLimit            *float64 `yaml:"cost_limit"`
+	MemoryBudgetMiB      *int     `yaml:"memory_budget_mib"`
+	Operators            []string `yaml:"operators"`
+	StdioActor           string   `yaml:"stdio_actor"`
+	RecordDir            string   `yaml:"record_dir"`
+	OutputDir            string   `yaml:"output_dir"`
+	Toolwrap             string   `yaml:"toolwrap"`
+	Executor             struct {
 		ID        string `yaml:"id"`
 		Workdir   string `yaml:"workdir"`
 		ToolUser  string `yaml:"tool_user"`
@@ -89,6 +95,23 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 	if err := dec.Decode(&file); err != nil {
 		return harnessConfig{}, fmt.Errorf("--config %s: %w", path, err)
 	}
+	for _, bound := range []struct {
+		node      *yaml.Node
+		value     **int
+		flag, key string
+	}{
+		{&file.Harness.MaxModelSteps, &file.Harness.maxModelSteps, "max-model-steps", "max_model_steps"},
+		{&file.Harness.MaxActiveDescendants, &file.Harness.maxActiveDescendants, "max-active-descendants", "max_active_descendants"},
+	} {
+		if bound.node.Kind == 0 {
+			continue
+		}
+		var limit int
+		if bound.node.Tag != "!!int" || bound.node.Decode(&limit) != nil || limit < 1 {
+			return harnessConfig{}, fmt.Errorf("--config %s: --%s must be positive (harness.%s)", path, bound.flag, bound.key)
+		}
+		*bound.value = &limit
+	}
 	return file.Harness, nil
 }
 
@@ -108,9 +131,13 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"stop", cfgDuration(cfg.Stop)},
 		{"executor-call-timeout", cfgDuration(cfg.Driver.ExecutorCallTimeout)},
 		{"tool-env", cfgEnv(cfg.ToolEnv)},
+		{"tool-secret-env", cfg.ToolSecretEnv},
 		{"compact-at", cfgInt(cfg.CompactAt)},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},
+		{"max-model-steps", cfgInt(cfg.maxModelSteps)},
+		{"max-active-descendants", cfgInt(cfg.maxActiveDescendants)},
 		{"cost-limit", cfgFloat(cfg.CostLimit)},
+		{"memory-budget", cfgInt(cfg.MemoryBudgetMiB)},
 		{"record-dir", cfgString(cfg.RecordDir)},
 		{"output-dir", cfgString(cfg.OutputDir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},

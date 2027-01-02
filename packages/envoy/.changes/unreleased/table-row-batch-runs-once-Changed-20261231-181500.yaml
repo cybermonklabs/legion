@@ -6,10 +6,10 @@ body: |-
   the words of each refusal are the same. If the document changes between the batch's run and its
   write, the batch runs once more on the changed document. In that case alone, two answers change,
   each to what every other batch answers: a refused insert or move can name the place next to its
-  target where it would be taken, and a delete that names a list item by its marker is taken where a
-  browser made that item again with the same text. The access log's line of a document edit has two
-  more fields: `edit_operations`, the number of operations in the batch, and `edit_document_bytes`,
-  the size of the document as Markdown with the edit in it.
+  target where it would be taken; and a batch that deletes a block and then one that stands before
+  it is taken where a browser gave the second one's id to a block inside the first. The access
+  log's line of a document edit has two more fields: `edit_operations`, the number of operations in
+  the batch, and `edit_document_bytes`, the size of the document as Markdown with the edit in it.
 time: 2026-12-31T18:15:00Z
 custom:
     Issue: table-row-batch-runs-once

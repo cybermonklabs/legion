@@ -904,6 +904,39 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 	}
 }
 
+func TestASessionThatNativeCannotNameStaysOnLegacy(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-native", Native)
+	for _, row := range []struct {
+		name    string
+		rules   Rules
+		request TokenRequest
+	}{
+		{"a-new-session", Rules{Offer: Offered, NewSessions: Native}, TokenRequest{Session: "example:new", Holder: owner, Programs: both}},
+		{"an-actor", offered, TokenRequest{Session: "example@actor", Holder: "service:example-actor", Actor: true}},
+		{"a-successor-of-one-on-native", offered, TokenRequest{Session: "example+successor", Holder: owner, Programs: both, Replaces: []string{"example-native"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := row.request.Session
+			told := tell(t, s, row.rules, row.request)
+			if told != (Told{Path: Legacy}) {
+				t.Fatalf("Tell = %+v, want legacy", told)
+			}
+			got := admit(t, s, row.rules, Login{Session: session, Holder: row.request.Holder, Told: told, Programs: row.request.Programs, Actor: row.request.Actor})
+			if got.Path != Legacy || got.TwoSubscribes {
+				t.Fatalf("Admit = %+v, want all of legacy", got)
+			}
+			refuseChange(t, s, row.rules, change(session, 1, Legacy, Native), RefusedNotOffered)
+		})
+	}
+	t.Run("a-restore", func(t *testing.T) {
+		restoring := Rules{Offer: Restoring}
+		refuseExactly(t, s, restoring, restore("example:restored", 0, 0, Native), RefusedInvalid)
+		refuseExactly(t, s, restoring, restore("example:restored", 1, 1, Native), RefusedInvalid)
+		move(t, s, restoring, restore("example:restored", 0, 0, Legacy))
+	})
+}
+
 func TestAnOfferHoldsForTheSessionsThatItNames(t *testing.T) {
 	s := fixture(t)
 	rules := Rules{Offer: Offered, OfferedTo: []string{"example-first", "Example-Named"}}

@@ -53,7 +53,10 @@ func RequireLegacyLocks(t *testing.T, database *store.Store, locks []LegacyLock)
 					if err := hold(ctx, holder); err != nil {
 						t.Fatal(err)
 					}
-					pid := waiter.Conn().PgConn().PID()
+					var pid uint32
+					if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+						t.Fatal(err)
+					}
 					done := make(chan error, 1)
 					exited := make(chan struct{})
 					go func() {
@@ -195,9 +198,6 @@ func RequireLegacyLockBindings(t *testing.T, locks []LegacyLock) {
 				}
 				database = Reopened(t, database, func(config *pgxpool.Config) {
 					config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
-					if binding.category == LegacyTextCast {
-						config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-					}
 				})
 				if binding.category == LegacyAdvisory {
 					probe, err := database.Pool.Begin(t.Context())

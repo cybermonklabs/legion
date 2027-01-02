@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -306,7 +307,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("begin the first write: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-		if err := core.LockDeploymentIssueDependenciesForTest(ctx, tx); err != nil {
+		if err := issuekit.LockDeploymentIssueDependenciesForTest(ctx, tx); err != nil {
 			t.Fatalf("take the deployment dependency lock: %v", err)
 		}
 		return tx
@@ -506,7 +507,7 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	if comment.actor != core.ParentStatusRuleActorForTest || comment.text != body {
 		t.Errorf("the comment is %q by %+v, want %q by %+v", comment.text, comment.actor, body, core.ParentStatusRuleActorForTest)
 	}
-	appended := eventsAfter(t, core.IssueWriteResultPreviousLastSeqForTest(&written))
+	appended := eventsAfter(t, issuekit.IssueWriteResultPreviousLastSeqForTest(&written))
 	if len(appended) != 2 ||
 		appended[0].kind != "issue.closed" || appended[0].actor != alice ||
 		appended[1].kind != "comment.created" || appended[1].actor != core.ParentStatusRuleActorForTest || appended[1].text != comment.id {
@@ -532,14 +533,14 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	// the project's quiet rank-order event after the comment (queueRankOrderChanges, R58). That event
 	// is no event of the parent: the parent's last event is the comment.
 	var last *model.Event
-	for _, event := range core.IssueWriteResultAppendedForTest(&written) {
+	for _, event := range issuekit.IssueWriteResultAppendedForTest(&written) {
 		if event.IssueKey != nil && *event.IssueKey == parent {
 			last = event
 		}
 	}
-	if last == nil || last.Type != "comment.created" || strconv.FormatInt(last.ID, 10) != created.id || core.IssueWriteResultIssueForTest(&written).LastSeq != created.seq {
+	if last == nil || last.Type != "comment.created" || strconv.FormatInt(last.ID, 10) != created.id || issuekit.IssueWriteResultIssueForTest(&written).LastSeq != created.seq {
 		t.Errorf("the write answered the last event %+v of %s and last_seq %d, want the comment.created %s at %d",
-			last, parent, core.IssueWriteResultIssueForTest(&written).LastSeq, created.id, created.seq)
+			last, parent, issuekit.IssueWriteResultIssueForTest(&written).LastSeq, created.id, created.seq)
 	}
 }
 

@@ -1,6 +1,7 @@
 package acphub_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -29,7 +30,7 @@ func (r *rig) joinAs(person, access string) *client {
 func written(message, writer string) map[string]any {
 	meta := map[string]any{}
 	if message != "" {
-		meta[legionacp.KeyDeliveryID] = message
+		meta[legionacp.KeyDeliveryID], meta[legionacp.KeyMessageKey] = message, "key-of-"+message
 	}
 	if writer != "" {
 		meta[legionacp.KeyActingFor] = writer
@@ -73,8 +74,8 @@ func TestWhoMayWriteAMessage(t *testing.T) {
 					if string(answer.Result) != want {
 						t.Fatalf("%s answered %s and the error %v, want %s", method, answer.Result, answer.Error, want)
 					}
-					if got := r.agent.messages; len(got) != 1 || got[0].ID != "m-81" || got[0].Actor != tc.by || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text.Text != "Use main." {
-						t.Fatalf("the agent got %+v, want m-81 by %q", got, tc.by)
+					if got := r.agent.messages; len(got) != 1 || got[0].ID != "m-81" || got[0].Key != "key-of-m-81" || got[0].Actor != tc.by || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text.Text != "Use main." {
+						t.Fatalf("the agent got %+v, want m-81 with its key, by %q", got, tc.by)
 					}
 				})
 			}
@@ -194,4 +195,48 @@ func TestAStopComesDuringTheTurnOfALargeMessage(t *testing.T) {
 			t.Fatalf("the message got the error %v", answer.Error)
 		}
 	})
+}
+
+// TestTheRefusalWhileAdmissionIsClosedHasItsWordsOnTheWire sends a message while the agent refuses it with
+// AdmissionClosed, by steering and by a prompt: the client gets the code -32003, the message and the reason
+// admission_closed, by which Envoy's clients know the refusal.
+func TestTheRefusalWhileAdmissionIsClosedHasItsWordsOnTheWire(t *testing.T) {
+	const want = `{"error":{"code":-32003,"data":{"reason":"admission_closed"},"message":"Admission closed"},"id":2,"jsonrpc":"2.0"}`
+	for _, method := range []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				r.agent.refusal = acphub.AdmissionClosed()
+				c := r.dial()
+				lines := bufio.NewReader(c.conn)
+				answerTo := func(id int) string {
+					t.Helper()
+					for {
+						got, err := lines.ReadBytes('\n')
+						if err != nil {
+							t.Fatal(err)
+						}
+						var line map[string]any
+						if err := json.Unmarshal(got, &line); err != nil {
+							t.Fatalf("%s: %v", got, err)
+						}
+						if line["id"] == float64(id) {
+							sorted, err := json.Marshal(line)
+							if err != nil {
+								t.Fatal(err)
+							}
+							return string(sorted)
+						}
+					}
+				}
+				answerTo(c.ask(legionacp.MethodAttach, joiningAs(ana)))
+				if got := answerTo(c.ask(method, written("m-81", ""))); got != want {
+					t.Fatalf("the hub sent\n%s\nwant\n%s", got, want)
+				}
+				if len(r.agent.messages) != 0 {
+					t.Fatalf("the agent took %+v", r.agent.messages)
+				}
+			})
+		})
+	}
 }

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session whose interest record the NATS server cannot read keeps its roles.
+  Each of its registrations is refused with 503 until the record is repaired or removed, and such a refusal did
+  not renew the session. After five minutes another session could claim its role, and after an hour the session
+  counted as gone. Each such registration now renews the session's entry if the same machine sends it, for the
+  same projects. The answer is still the 503.
+time: 2027-01-01T19:15:00Z
+custom:
+  Issue: INFRA-7052

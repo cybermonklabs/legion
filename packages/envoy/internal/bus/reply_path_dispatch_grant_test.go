@@ -18,7 +18,7 @@ func TestTheFirstConfirmationSettlesBeforeDialReturns(t *testing.T) {
 		Publish:   testnats.GrantRules{Allow: dispatch.Publish, Deny: dispatch.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: dispatch.Subscribe, Deny: dispatch.SubscribeDeny},
 	}})
-	rp, err := bus.DialReplyPath([]string{server.URL()}, natsgrant.DispatchOutboxInbox(machine), nil,
+	rp, err := bus.DialReplyPath([]string{server.URL()}, natsgrant.DispatchOutboxInbox(machine),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithName(t.Name()), bus.WithConnectInBackground())
 	if err != nil {
 		t.Fatalf("dial the reply path: %v", err)

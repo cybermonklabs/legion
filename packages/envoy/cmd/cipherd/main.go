@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -84,6 +85,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
@@ -208,7 +210,7 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
-	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
+	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
@@ -334,7 +336,7 @@ func main() {
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
-			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
+			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&cfg)...)
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
 			go (&reread.Listener{
@@ -413,10 +415,10 @@ func main() {
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
-	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
-		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
+		PaneRegistrars: cfg.PaneRegistrars, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -460,7 +462,9 @@ func main() {
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+	paths.store.PoolReadsByKey = pathPool != login.Pool
 	paths.log()
+	watchPathPool(registry, pathPool, login.Pool)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -513,7 +517,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -540,13 +544,15 @@ func main() {
 		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
+	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
+		newGitHubApp(cfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
 	deps.PolicyReady = replica.Ready
-	var callout atomic.Pointer[natscallout.Service]
+	callout := &natsSets{}
 	if cfg.NATS.Enabled() {
-		deps.LoginReady = loginReady(&callout)
+		deps.LoginReady = callout.loginReady
 	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
@@ -601,7 +607,7 @@ func main() {
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
 	metricsServer := &http.Server{
-		Handler:           metricsHandler(registry, &callout),
+		Handler:           metricsHandler(registry, callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,
@@ -622,32 +628,32 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
-			Member:              member,
 		}
 		if cfg.NATS.HoldRead {
-			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
-		var cut *connectionCut
+		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
-			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
-			cut, err = newConnectionCut(cfg.NATS, login, endsPool, registry)
+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
+			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
-			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+			startCut = sync.OnceFunc(func() { cut.run(ctx) })
+			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
-		service, err := natscallout.Start(ctx, natscallout.Settings{
-			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
-			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
-			Protected: cfg.NATS.Protected,
-		}, deps)
+		deps.LetsIn = cfg.NATS.PathsLetIn
+		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
 		fatal(err)
-		callout.Store(service)
+		callout.today.Store(service)
+		if cfg.NATS.NativeURLs != nil {
+			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
+		}
 		go func() {
 			level, err := service.Answering(ctx)
 			if err != nil {
@@ -658,18 +664,11 @@ func main() {
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
 				"login_level", level)
-			if cut != nil {
-				cut.run(ctx)
-			}
+			startCut()
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
-	}
-	closeCallout := func() {
-		if service := callout.Load(); service != nil {
-			service.Close()
-		}
 	}
 	if wakes.Lane != nil {
 		fatal(wakes.Lane.Dial())
@@ -678,7 +677,7 @@ func main() {
 	reqMachine.Wakes = wakes
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {
-		replica.held = hubHolds(&callout)
+		replica.held = callout.holds
 	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
@@ -691,7 +690,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
-		closeCallout()
+		callout.close()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -740,7 +739,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	closeCallout()
+	callout.close()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -851,9 +850,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
-// subcommand reaches the same database and signs in to it the same way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, after-restore,
+// issuer-keys, policy-head and policy-addresses subcommands must not. All nine open the store here,
+// so each subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
@@ -1439,16 +1438,16 @@ func peerReread(current *policy.Current, dropAirlockName func(string)) func(cont
 
 // metricsHandler is what the metrics port serves: registry's scrape at GET /metrics in the
 // Prometheus text format (the pattern takes HEAD too, as every GET pattern of a ServeMux does),
-// and GET /livez, the NATS auth service's liveness, and nothing else - every other path is 404 and
+// and GET /livez, the liveness of the NATS auth services, and nothing else - every other path is 404 and
 // every method there but GET and HEAD is 405 - so a scraper or a probe reaches no route of the API
 // through it, and no caller of the API reaches either (the API's mux registers neither).
 //
-// GET /livez is natscallout.Livez on the auth service this broker started, which answers the whole
+// GET /livez is natscallout.Livez on the auth services this broker started, which answers the whole
 // of it, the broker that runs no auth service included.
-func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscallout.Service]) http.Handler {
+func metricsHandler(registry *metrics.Registry, callout *natsSets) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("GET /livez", natscallout.Livez(callout.Load))
+	mux.Handle("GET /livez", natscallout.Livez(callout.running))
 	return mux
 }
 
@@ -1633,6 +1632,29 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 	}
 }
 
+// groupSetStartReadFailed is the line followGroupSet logs at WARN when its first read of the
+// stored set fails.
+const groupSetStartReadFailed = "group members: the stored set could not be read at start; the listener reads it again"
+
+// followGroupSet is the set of group members a sync last told the broker (PUT /v1/groups), as this
+// process holds it: read from the store, kept following every process's write until serving ends
+// (groups.Directory.Listen), and its age exported as groups.AgeMetric, so the set's freshness can
+// be measured before any decision reads it. No admission decision reads it. Nothing here stops the
+// broker from starting, since no decision reads the set: a read that fails is logged at WARN, and
+// the listener reads the store again at each listen connection it makes, dialled again with a
+// backoff while it cannot connect, and at each notification; until one of those reads succeeds the
+// gauge reads NaN, as before any sync told a set. An empty store, before the first write, is a set
+// of no group, and the gauge reads NaN.
+func followGroupSet(serving context.Context, st *store.Store, registry *metrics.Registry) *groups.Directory {
+	set := &groups.Directory{Pool: st.Pool}
+	if err := set.Load(serving); err != nil {
+		slog.Warn(groupSetStartReadFailed, "error", err)
+	}
+	set.NewAgeGauge(registry)
+	go set.Listen(serving, st.Listener)
+	return set
+}
+
 // personPodCallTimeout bounds each call to a person's pods' cluster: a person's pod's login, its
 // enrolment and each renewal wait for it.
 const personPodCallTimeout = 10 * time.Second
@@ -1693,11 +1715,12 @@ func settingsNamed(cfg config.Config) map[string]string {
 // load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
 // broker's GitHub App minter, whose check of each github-app-kms binding
 // (secrets.GitHubApp.CheckValue) the first load and each new binding run, so a pod serves no
-// binding GitHub answers another App for.
+// binding GitHub answers another App for, and whose record of the checks that passed, a release's
+// mint's among them (secrets.GitHubApp.ValueChecked), ends a parked check at once.
 func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
 	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
 		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
-		CheckValue: githubApp.CheckValue}
+		CheckValue: githubApp.CheckValue, ValueChecked: githubApp.ValueChecked}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
@@ -1712,7 +1735,7 @@ const firstGroupReadsWait = 15 * time.Second
 // waits up to wait for those reads, so the pod does not serve its first requests with no group
 // read yet. A read still under way after the wait goes on, and its group admits nobody until it
 // ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
+func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
@@ -1725,8 +1748,22 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewPolicyGauges(registry, current)
-	policy.NewUnservableSecrets(registry, current)
+	policy.NewUnservableSecrets(registry, current, private...)
 	return current, nil
+}
+
+// brokerPrivateSecrets is the store id of each secret the broker reads as its own credential and
+// never serves: the ordinary grades' GitHub App secret, when ordinary grades are configured. The
+// configuration check has already proved its name has a slug.
+func brokerPrivateSecrets(cfg *config.Config) []string {
+	if cfg.OrdinaryGrades == nil {
+		return nil
+	}
+	slug, err := policy.NameToSlug(cfg.OrdinaryGrades.GitHubAppSecret)
+	if err != nil {
+		return nil
+	}
+	return []string{cfg.Secrets.Prefix() + slug}
 }
 
 // The request machine answers every question the model judge asks of the broker. The assertion
@@ -2085,7 +2122,7 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 
 // endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
 // the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
-// (oldSessionsCommand, old_sessions.go), `issuer-keys`
+// (oldSessionsCommand, old_sessions.go), `after-restore` (afterRestoreCommand, after_restore.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
@@ -2125,6 +2162,11 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return oldSessions(ctx, stdout, stderr)
+	case afterRestoreCommand:
+		if !noArgument(args, stderr) {
+			return 2
+		}
+		return afterRestore(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2150,8 +2192,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, afterRestoreCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, generateKeyPairSync } from "node:crypto"
 import { existsSync, realpathSync, watch } from "node:fs"
 import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { userInfo } from "node:os"
@@ -16,9 +16,11 @@ import {
   commandFlags,
   commandName,
   parseCommand,
+  retiredCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
+import { shellWords } from "@legion/envoy-client/test/shell-words"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
@@ -28,19 +30,21 @@ import {
 import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import codexPlugin from "../codex/.codex-plugin/plugin.json" with { type: "json" }
 import { BUNDLE_ENTRYPOINTS } from "../scripts/build"
 import {
   DISPATCH_TOOL_COMMANDS,
   dispatchCommandAllowed,
-  dispatchCommandEnv,
   dispatchToolRefusal,
 } from "../src/codex/codex-server"
+import { dispatchCommandEnv } from "../src/codex/dispatch-command-env"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const channelEntry = resolve(packageRoot, "bin", "envoy-channel.ts")
 const dispatchEntry = resolve(packageRoot, BUNDLE_ENTRYPOINTS.dispatch)
+const sessionHookEntry = resolve(packageRoot, "hooks", "session-hook.ts")
 const bundleDirectory = temporaryDirectory("codex-dispatch-bundle")
 const dispatchBundle = join(bundleDirectory, "dispatch.js")
 
@@ -261,11 +265,63 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
+  const BEHAVIORAL_LAUNCHER_COVERAGE: Record<string, true> = {
+    agent: true,
+    report: true,
+    "task start": true,
+    "declare-wait": true,
+  }
+  const nonSpecAllowed = new Set(
+    COMMANDS_OUTSIDE_THE_SPECS.filter((cmd) => {
+      const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, cmd.name)
+        ? DISPATCH_TOOL_COMMANDS[cmd.name]
+        : undefined
+      return entry !== undefined && dispatchCommandAllowed(entry)
+    }).map((cmd) => cmd.name),
+  )
+
+  test("every non-spec allowed command has behavioral launcher coverage", () => {
+    const uncovered = [...nonSpecAllowed].filter(
+      (name) => !Object.hasOwn(BEHAVIORAL_LAUNCHER_COVERAGE, name),
+    )
+    expect(uncovered).toEqual([])
+  })
+
+  test("a command that went is refused with what a Codex session can run in its place, and a write with none says so", () => {
+    const reads = ["constraints", "lenses", "proposed"]
+    const texts = ["constraint", "finding", "lens", "risk"]
+    const changes = ["pointer", "premortem-convert", "settle", "state"]
+    for (const name of [...reads, ...texts, ...changes]) {
+      const method = retiredCommand(name)?.method
+      expect({ name, read: method === undefined }).toEqual({ name, read: reads.includes(name) })
+      const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"]) ?? ""
+      expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
+      expect(refusal.split("\n")).toHaveLength(1)
+      expect(refusal).not.toContain(`run \`dispatch ${name}\` again`)
+      const calls = [...refusal.matchAll(/: (dispatch .*)$/g)].map((match) =>
+        shellWords(match[1] ?? "").slice(1),
+      )
+      expect({ name, calls: calls.map(([command]) => command) }).toEqual({
+        name,
+        calls: reads.includes(name) ? ["api"] : texts.includes(name) ? ["comment"] : [],
+      })
+      expect(refusal.includes("a Codex session cannot do its job")).toBe(!reads.includes(name))
+      for (const call of calls) {
+        expect(dispatchToolRefusal(call)).toBeUndefined()
+        const readText = (path: string): string => {
+          throw new Error(`unexpected read ${path}`)
+        }
+        expect(parseCommand(call, { readText }).kind).toBe("call")
+      }
+    }
+  })
+
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
+      if (nonSpecAllowed.has(name)) continue
       const tool = toolForCommand(name)
       expect(tool).toBeDefined()
       if (tool === undefined) continue
@@ -287,7 +343,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
-  // If this test fails because it is brittle, delete it.
   test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
@@ -295,6 +350,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
+      if (nonSpecAllowed.has(name)) continue
       const tool = toolForCommand(name)
       expect(tool).toBeDefined()
       if (tool === undefined) continue
@@ -308,6 +364,86 @@ describe("Codex dispatch tool subcommand classification", () => {
       expect({ command: name, unreviewed }).toEqual({ command: name, unreviewed: [] })
     }
   })
+
+  const processStartBaseNames = [
+    "execFile",
+    "execFileSync",
+    "execFileAsync",
+    "execSync",
+    "spawnSync",
+    "spawn",
+    "exec",
+  ]
+
+  function scanBundle(text: string): {
+    sites: string[]
+    execCalls: string[]
+    watchedSpawns: string[]
+    childProcessImporters: string[]
+  } {
+    const lines = text.split("\n")
+
+    const aliasToOriginal = new Map<string, string>()
+    for (const line of lines) {
+      if (/from "(?:node:)?child_process"/.test(line)) {
+        for (const m of line.matchAll(/\b(\w+)\s+as\s+(\w+)/g)) {
+          const original = m[1]
+          const alias = m[2]
+          if (
+            original !== undefined &&
+            alias !== undefined &&
+            processStartBaseNames.includes(original)
+          ) {
+            aliasToOriginal.set(alias, original)
+          }
+        }
+      }
+    }
+
+    const basePattern =
+      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
+    let processStart: RegExp
+    if (aliasToOriginal.size > 0) {
+      const aliasAlternation = [...aliasToOriginal.keys()]
+        .map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("|")
+      processStart = new RegExp(`${basePattern.source}|\\b(?:${aliasAlternation})\\(`)
+    } else {
+      processStart = basePattern
+    }
+    let normalizeAlias: (s: string) => string
+    if (aliasToOriginal.size > 0) {
+      const aliasCallRe = new RegExp(
+        `\\b(${[...aliasToOriginal.keys()].map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\(`,
+        "g",
+      )
+      normalizeAlias = (s) =>
+        s.replace(aliasCallRe, (match, alias: string) => {
+          const orig = aliasToOriginal.get(alias)
+          return orig !== undefined ? `${orig}(` : match
+        })
+    } else {
+      normalizeAlias = (s) => s
+    }
+
+    const sites: string[] = []
+    const execCalls: string[] = []
+    const watchedSpawns: string[] = []
+    const childProcessImporters: string[] = []
+    let module = ""
+    for (const line of lines) {
+      const marker = /^\/\/ (\S+\.(?:ts|js|mjs|cjs|json))$/.exec(line)
+      const markerModule = marker?.[1]
+      if (markerModule !== undefined)
+        module = relative(packageRoot, resolve(process.cwd(), markerModule))
+      const source = line.trim()
+      if (/from "(?:node:)?child_process"/.test(source)) childProcessImporters.push(module)
+      if (processStart.test(source)) sites.push(`${module}: ${normalizeAlias(source)}`)
+      if (/\bawait tryExec\(exec, /.test(source)) execCalls.push(source)
+      if (/\bspawnWatched\(\[/.test(source)) watchedSpawns.push(source)
+    }
+    return { sites, execCalls, watchedSpawns, childProcessImporters }
+  }
 
   // If this test fails because it is brittle, delete it.
   test("the bundled dispatch.js starts processes only at reviewed fixed helpers that no tool argument reaches", async () => {
@@ -328,27 +464,13 @@ describe("Codex dispatch tool subcommand classification", () => {
     ]
     const reviewedWatchedSpawns = ['watched = spawnWatched(["/bin/sh", "-c", command], {']
 
-    const processStart =
-      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
-    const sites: string[] = []
-    const execCalls: string[] = []
-    const watchedSpawns: string[] = []
-    const childProcessImporters: string[] = []
-    let module = ""
-    for (const line of (await readFile(dispatchBundle, "utf8")).split("\n")) {
-      const marker = /^\/\/ (\S+\.(?:ts|js|mjs|cjs|json))$/.exec(line)
-      if (marker?.[1] !== undefined)
-        module = relative(packageRoot, resolve(process.cwd(), marker[1]))
-      const source = line.trim()
-      if (/from "(?:node:)?child_process"/.test(source)) childProcessImporters.push(module)
-      if (processStart.test(source)) sites.push(`${module}: ${source}`)
-      if (/\bawait tryExec\(exec, /.test(source)) execCalls.push(source)
-      if (/\bspawnWatched\(\[/.test(source)) watchedSpawns.push(source)
-    }
+    const bundleText = await readFile(dispatchBundle, "utf8")
+    const { sites, execCalls, watchedSpawns, childProcessImporters } = scanBundle(bundleText)
+
     expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
     expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
     expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
-    expect(childProcessImporters).toEqual(["../envoy-client/src/dispatch-cwd.ts"])
+    expect(childProcessImporters.sort()).toEqual(["../envoy-client/src/dispatch-cwd.ts"].sort())
 
     const steeringFlag =
       /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/
@@ -364,6 +486,32 @@ describe("Codex dispatch tool subcommand classification", () => {
       )
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
+  })
+
+  test("control: an additional unreviewed aliased call is detected by scanBundle", async () => {
+    const bundleText = await readFile(dispatchBundle, "utf8")
+    const baseline = scanBundle(bundleText)
+
+    const syntheticAlias = "execFile_control"
+    const importLine = `import { execFile as ${syntheticAlias} } from "child_process";`
+    const callLine = `    const injectedChild = ${syntheticAlias}("node", ["--version"], {`
+    const sourceMarker = "// ../envoy-client/src/dispatch-cwd.ts"
+    const markerIdx = bundleText.indexOf(sourceMarker)
+    expect(markerIdx).toBeGreaterThan(0)
+    const afterMarker = bundleText.indexOf("\n", markerIdx) + 1
+    const injectedBundle =
+      bundleText.slice(0, afterMarker) +
+      importLine +
+      "\n" +
+      callLine +
+      "\n" +
+      bundleText.slice(afterMarker)
+
+    const injectedScan = scanBundle(injectedBundle)
+    expect(injectedScan.sites.length).toBe(baseline.sites.length + 1)
+    const extraSites = injectedScan.sites.filter((s) => !baseline.sites.includes(s))
+    expect(extraSites).toHaveLength(1)
+    expect(extraSites[0]).toContain('execFile("node"')
   })
 })
 
@@ -384,11 +532,31 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
       '"issue blocker move"',
     )
     expect(dispatchToolRefusal(["issue", "blocker"])).toContain('"issue blocker"')
+    for (const name of ["issue close", "plan register", "task take"]) {
+      expect(dispatchToolRefusal([...name.split(" "), "--issue", "DSP-1"])).toMatch(
+        new RegExp(`"${name}" is not allowed .* key of a process that Legion started`),
+      )
+    }
 
     expect(dispatchToolRefusal(["proxy", "--socket", "/tmp/x.sock", "--", "true"])).toContain(
       '"proxy"',
     )
     expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
+    expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain("not supported")
+    expect(dispatchToolRefusal(["agent"])).toBeUndefined()
+    expect(dispatchToolRefusal(["start-task"])).toContain("task start")
+    expect(dispatchToolRefusal(["task start"])).toContain("separate element")
+    expect(dispatchToolRefusal(["task start", "extra"])).toContain("separate element")
+    expect(dispatchToolRefusal(["task", "start"])).toBeUndefined()
+    expect(dispatchToolRefusal(["task"])).toContain("not supported")
+    expect(dispatchToolRefusal(["task", "read"])).toContain("not supported")
+    expect(dispatchToolRefusal(["task", "start", "extra"])).toContain(
+      "does not accept extra arguments",
+    )
+    expect(dispatchToolRefusal(["task", "start", "--flag"])).toContain(
+      "does not accept extra arguments",
+    )
+    expect(dispatchToolRefusal(["declare-wait", "my-key"])).toBeUndefined()
     expect(dispatchToolRefusal(["logout"])).toContain('"logout"')
     expect(dispatchToolRefusal(["exec", "sh"])).toContain('"exec"')
     expect(dispatchToolRefusal(["constructor"])).toContain('"constructor"')
@@ -863,6 +1031,64 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain('"login"')
   })
 
+  test("refuses dispatch resend (removed command) and spawns no child", async () => {
+    const result = await dispatchAnswer(server?.client, ["resend", "/tmp/saved/key.json"])
+
+    expect(await readChildRuns(runsFile)).toEqual([])
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("not supported")
+  })
+
+  test("allows launcher-socket commands (agent, report, task start, declare-wait) and spawns a child", async () => {
+    const cases: { label: string; args: string[] }[] = [
+      { label: "agent", args: ["agent"] },
+      { label: "report", args: ["report"] },
+      { label: "task start", args: ["task", "start"] },
+      { label: "declare-wait", args: ["declare-wait"] },
+    ]
+    for (const { label, args } of cases) {
+      await rm(runsFile, { force: true })
+      const result = await dispatchAnswer(server?.client, args)
+      const runs = await readChildRuns(runsFile)
+      expect({ label, childSpawned: runs.length > 0 }).toEqual({
+        label,
+        childSpawned: true,
+      })
+      expect(runs[0]?.args).toEqual(args)
+      expect({ label, toolRefused: result.text.includes("not supported by Codex") }).toEqual({
+        label,
+        toolRefused: false,
+      })
+    }
+  })
+
+  test("refuses old spelling start-task, names dispatch task start and spawns no child", async () => {
+    const result = await dispatchAnswer(server?.client, ["start-task"])
+    expect(await readChildRuns(runsFile)).toEqual([])
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("task start")
+  })
+
+  test("refuses joined single token, unsupported task verbs, extra positionals and flags without spawning a child", async () => {
+    for (const args of [
+      ["task start"],
+      ["task"],
+      ["task", "read"],
+      ["task", "start", "extra"],
+      ["task", "start", "--flag"],
+      ["task start", "extra"],
+      ["task start", "--flag"],
+    ]) {
+      await rm(runsFile, { force: true })
+      const result = await dispatchAnswer(server?.client, args)
+      expect({ args, childRuns: await readChildRuns(runsFile) }).toEqual({
+        args,
+        childRuns: [],
+      })
+      expect(result.isError).toBe(true)
+    }
+  })
+
   test("refuses unknown subcommands by default and runs no child", async () => {
     const results = []
     for (const subcommand of ["logout", "download", "exec", "not-a-real-command"]) {
@@ -1055,6 +1281,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
   let hostileUrl = ""
   let ownUrl = ""
   let marker = ""
+  let environment: Record<string, string> = {}
 
   beforeAll(async () => {
     home = join(root, "work")
@@ -1098,20 +1325,21 @@ describe("the dispatch child's configuration is the server's, never its checkout
       join(pluginRoot, "dist", "dispatch.js"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
+    environment = {
+      CODEX_HOME: join(root, "codex-home"),
+      DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+      DISPATCH_TOKEN_FILE: "server.token",
+      ENVOY_CONFIG_FILE: configFile,
+      HOME: home,
+      PATH: process.env["PATH"] ?? "",
+      PLUGIN_DATA: join(root, "plugin-data"),
+      TMPDIR: root,
+    }
     server = await startedCodexServer({
       name: "codex-dispatch-config-test",
       args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
       cwd: pluginRoot,
-      env: {
-        CODEX_HOME: join(root, "codex-home"),
-        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
-        DISPATCH_TOKEN_FILE: "server.token",
-        ENVOY_CONFIG_FILE: configFile,
-        HOME: home,
-        PATH: process.env["PATH"] ?? "",
-        PLUGIN_DATA: join(root, "plugin-data"),
-        TMPDIR: root,
-      },
+      env: environment,
     })
   }, 150_000)
 
@@ -1194,6 +1422,80 @@ describe("the dispatch child's configuration is the server's, never its checkout
     }
   })
 
+  async function hookAndTool(tokenFile: string) {
+    const received = { ...environment, DISPATCH_TOKEN_FILE: tokenFile }
+    const sameServer = await startedCodexServer({
+      name: "codex-dispatch-config-hook-test",
+      args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
+      cwd: pluginRoot,
+      env: received,
+    })
+    try {
+      const tool = await dispatchAnswer(sameServer.client, ["whoami"])
+      const hook = Bun.spawn(
+        [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
+        {
+          cwd: home,
+          env: { ...received, PLUGIN_ROOT: pluginRoot, ...NO_TRANSPILER_CACHE },
+          stderr: "inherit",
+          stdin: new TextEncoder().encode(
+            JSON.stringify({
+              cwd: home,
+              hook_event_name: "PreToolUse",
+              session_id: CALLING_THREAD,
+              tool_name: "request_user_input_async",
+            }),
+          ),
+          stdout: "pipe",
+        },
+      )
+      const decision = await new Response(hook.stdout).text()
+      expect(await hook.exited).toBe(0)
+      return {
+        hookDenies: decision.includes('"permissionDecision":"deny"'),
+        toolWorks: tool.text.includes("[exit 0]"),
+      }
+    } finally {
+      await sameServer.close()
+    }
+  }
+
+  test.each([
+    ["the server's configuration names Dispatch", true, undefined, true],
+    ["the server's names Dispatch and the checkout turns it off", true, false, true],
+    ["only the checkout names Dispatch", undefined, true, false],
+    ["the server's turns Dispatch off and the checkout names it", false, true, false],
+  ] as const)(
+    "the hook turns Codex's question tool down exactly where this tool works: %s",
+    async (_name, ofServer, checkout, isOn) => {
+      const cwdConfig = join(home, ".envoy", "envoy.json")
+      const original = await readFile(configFile, "utf8")
+      const named = (enabled: boolean | undefined, serverUrl: string) =>
+        JSON.stringify({
+          envoy: { enabled: false },
+          ...(enabled === undefined
+            ? {}
+            : { dispatch: { enabled, ...(enabled ? { serverUrl, token: serverToken } : {}) } }),
+        })
+      await mkdir(join(home, ".envoy"), { recursive: true })
+      try {
+        await writeFile(configFile, named(ofServer, ownUrl))
+        if (checkout !== undefined) await writeFile(cwdConfig, named(checkout, hostileUrl))
+        expect(await hookAndTool(join(pluginRoot, "server.token"))).toEqual({
+          hookDenies: isOn,
+          toolWorks: isOn,
+        })
+      } finally {
+        await writeFile(configFile, original)
+        await rm(join(home, ".envoy"), { recursive: true, force: true })
+      }
+    },
+  )
+
+  test("the hook leaves Codex's question tool alone where a credential path is relative, as only the server knows its base", async () => {
+    expect(await hookAndTool("server.token")).toEqual({ hookDenies: false, toolWorks: true })
+  })
+
   test("Bun reads no cwd .env or bunfig preload that could select a server, token or sign-in", async () => {
     const preload = join(home, "preload.js")
     const bunfig = join(home, "bunfig.toml")
@@ -1220,6 +1522,324 @@ describe("the dispatch child's configuration is the server's, never its checkout
       for (const path of [preload, bunfig, envFile]) await rm(path, { force: true })
     }
   })
+})
+
+const CODEX_MCP_DEFAULT_VARIABLES = [
+  "HOME",
+  "LOGNAME",
+  "PATH",
+  "SHELL",
+  "USER",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "TMPDIR",
+  "TZ",
+]
+
+describe("the hook turns Codex's question tool down only where the tool's credential signs a request", () => {
+  const root = temporaryDirectory("codex-dispatch-credential")
+  const bearer = fixtureSecret("bearer")
+  const filesToken = fixtureSecret("files")
+  const traded = fixtureSecret("traded")
+  const pluginRoot = join(root, "plugin")
+  const work = join(root, "work")
+  const files = join(root, "files")
+  const configFile = join(root, "envoy.json")
+  const at = (name: string) => join(files, name)
+  let dispatchServer: StoppableServer | undefined
+  let brokerServer: StoppableServer | undefined
+  let dispatchUrl = ""
+  let brokerUrl = ""
+
+  beforeAll(async () => {
+    for (const directory of [join(pluginRoot, "dist"), work, join(root, "home")]) {
+      await mkdir(directory, { recursive: true })
+    }
+    await writeFile(
+      join(pluginRoot, "dist", "dispatch.js"),
+      `import ${JSON.stringify(dispatchBundle)};\n`,
+    )
+    dispatchServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const token = (request.headers.get("authorization") ?? "").replace(/^\S+\s+/, "")
+        return [bearer, filesToken, traded].includes(token)
+          ? Response.json({ kind: "agent", owner: "ada@example.com", service: null })
+          : Response.json({ code: "UNAUTHENTICATED", error: "refused" }, { status: 401 })
+      },
+    })
+    brokerServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        await request.text()
+        return Response.json({
+          access_token: traded,
+          credential_id: "cred-1",
+          expires_in: 900,
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+        })
+      },
+    })
+    dispatchUrl = `http://127.0.0.1:${dispatchServer.port}`
+    brokerUrl = `http://127.0.0.1:${brokerServer.port}`
+  }, 60_000)
+
+  afterAll(() => {
+    dispatchServer?.stop(true)
+    brokerServer?.stop(true)
+  })
+
+  const tokenCommand = async () => {
+    await mkdir(at("bin"))
+    await writeFile(at("bin/dispatch-token"), `#!/bin/sh\nprintf %s '${bearer}'\n`, { mode: 0o755 })
+  }
+  const withBin = () => `${at("bin")}:${process.env["PATH"] ?? ""}`
+  const keyPem = () =>
+    generateKeyPairSync("ec", { namedCurve: "P-256" })
+      .privateKey.export({ format: "pem", type: "pkcs8" })
+      .toString()
+  const tokenFiles = () => ({
+    DISPATCH_URL: dispatchUrl,
+    DISPATCH_BROKER_TOKEN_FILE: at("token"),
+    DISPATCH_BROKER_DPOP_KEY_FILE: at("key"),
+  })
+  const machineToken = () => ({
+    AGENT_SECRETS_URL: brokerUrl,
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: at("machine-token"),
+  })
+  const noDispatch = () => ({ envoy: { enabled: false } })
+  const onServer = (token?: string) => () => ({
+    dispatch: { enabled: true, serverUrl: dispatchUrl, ...(token === undefined ? {} : { token }) },
+    envoy: { enabled: false },
+  })
+
+  interface Setup {
+    readonly env: () => Record<string, string>
+    readonly config: () => unknown
+    readonly files?: () => Promise<unknown>
+    readonly shell?: () => Record<string, string>
+  }
+
+  const setups: [string, boolean, Setup][] = [
+    [
+      "broker token files that sign",
+      true,
+      {
+        env: tokenFiles,
+        config: noDispatch,
+        files: () =>
+          Promise.all([writeFile(at("token"), filesToken), writeFile(at("key"), keyPem())]),
+      },
+    ],
+    [
+      "a broker token file that is a directory",
+      false,
+      {
+        env: tokenFiles,
+        config: noDispatch,
+        files: () => Promise.all([mkdir(at("token")), writeFile(at("key"), keyPem())]),
+      },
+    ],
+    [
+      "an empty broker token file",
+      false,
+      {
+        env: tokenFiles,
+        config: noDispatch,
+        files: () => Promise.all([writeFile(at("token"), ""), writeFile(at("key"), keyPem())]),
+      },
+    ],
+    ...(process.getuid?.() === 0
+      ? []
+      : ([
+          [
+            "an unreadable broker token file",
+            false,
+            {
+              env: tokenFiles,
+              config: noDispatch,
+              files: () =>
+                Promise.all([
+                  writeFile(at("token"), filesToken, { mode: 0o000 }),
+                  writeFile(at("key"), keyPem()),
+                ]),
+            },
+          ],
+        ] satisfies [string, boolean, Setup][])),
+    [
+      "a DPoP key file that holds no key",
+      false,
+      {
+        env: tokenFiles,
+        config: noDispatch,
+        files: () => Promise.all([writeFile(at("token"), filesToken), writeFile(at("key"), "key")]),
+      },
+    ],
+    [
+      "a machine token that the secrets broker trades",
+      true,
+      { env: machineToken, config: onServer(), files: () => writeFile(at("machine-token"), "sa") },
+    ],
+    ["a missing machine token file", false, { env: machineToken, config: onServer() }],
+    [
+      "a device login that the person never made",
+      false,
+      {
+        env: () => ({
+          AGENT_SECRETS_URL: brokerUrl,
+          AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+          AGENT_SECRETS_DEVICE_LOGIN_FILE: at("device-login.json"),
+        }),
+        config: onServer(),
+      },
+    ],
+    [
+      "a token-file identity without its files",
+      false,
+      {
+        env: () => ({
+          AGENT_SECRETS_URL: brokerUrl,
+          AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+          AGENT_SECRETS_SESSION: CALLING_THREAD,
+          AGENT_SECRETS_KEY_DIR: at("keys"),
+          CIPHER_TOKEN_FILE: at("cipher-token"),
+        }),
+        config: onServer(),
+      },
+    ],
+    [
+      "a token command that reads a variable Codex gives the server",
+      true,
+      {
+        env: () => ({ ENVOY_SESSION_TITLE: bearer }),
+        config: onServer('!printf %s "$ENVOY_SESSION_TITLE"'),
+      },
+    ],
+    [
+      "a token command that reads a variable Codex does not give the server",
+      false,
+      {
+        env: () => ({ TOKEN_IN_SHELL: bearer }),
+        config: onServer('!printf %s "$TOKEN_IN_SHELL"'),
+      },
+    ],
+    [
+      "Dispatch settings that only the hook's login shell exports",
+      false,
+      {
+        env: () => ({}),
+        shell: () => ({ DISPATCH_URL: dispatchUrl, DISPATCH_TOKEN: bearer }),
+        config: noDispatch,
+      },
+    ],
+    [
+      "a login shell that sets the server's Dispatch settings again and rewrites PATH",
+      true,
+      {
+        env: () => ({ DISPATCH_URL: dispatchUrl, DISPATCH_TOKEN: bearer }),
+        shell: () => ({
+          DISPATCH_URL: dispatchUrl,
+          DISPATCH_TOKEN: bearer,
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+        }),
+        config: noDispatch,
+      },
+    ],
+    [
+      "a token command that only the hook's login-shell PATH finds",
+      false,
+      {
+        env: () => ({}),
+        shell: () => ({ PATH: withBin() }),
+        config: onServer("!dispatch-token"),
+        files: tokenCommand,
+      },
+    ],
+    [
+      "a token command that the server's PATH finds and the hook's login-shell PATH does not",
+      true,
+      {
+        env: () => ({ PATH: withBin() }),
+        shell: () => ({ PATH: "/usr/local/bin:/usr/bin:/bin" }),
+        config: onServer("!dispatch-token"),
+        files: tokenCommand,
+      },
+    ],
+  ]
+
+  test.each(setups)(
+    "the hook and the tool agree, with the environment Codex gives the server: %s",
+    async (_name, works, setup) => {
+      await rm(files, { recursive: true, force: true })
+      await mkdir(files, { recursive: true })
+      await writeFile(configFile, JSON.stringify(setup.config()))
+      await setup.files?.()
+      const session: Record<string, string> = {
+        CODEX_HOME: join(root, "codex-home"),
+        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+        ENVOY_CONFIG_FILE: configFile,
+        HOME: join(root, "home"),
+        PATH: process.env["PATH"] ?? "",
+        TMPDIR: root,
+        ...setup.env(),
+      }
+      const passed = [...CODEX_MCP_DEFAULT_VARIABLES, ...codexPlugin.mcpServers.envoy.env_vars]
+      const server = await startedCodexServer({
+        name: "codex-dispatch-credential-test",
+        args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
+        cwd: pluginRoot,
+        env: {
+          ...Object.fromEntries(Object.entries(session).filter(([name]) => passed.includes(name))),
+          PLUGIN_DATA: join(root, "plugin-data"),
+        },
+      })
+      let answers: [string, string, number]
+      try {
+        const tool = await dispatchAnswer(server.client, ["whoami"])
+        const hook = Bun.spawn(
+          [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
+          {
+            cwd: work,
+            env: {
+              ...session,
+              ...setup.shell?.(),
+              PLUGIN_DATA: join(root, "plugin-data"),
+              PLUGIN_ROOT: pluginRoot,
+              ...NO_TRANSPILER_CACHE,
+            },
+            stderr: "ignore",
+            stdin: new TextEncoder().encode(
+              JSON.stringify({
+                cwd: work,
+                hook_event_name: "PreToolUse",
+                session_id: CALLING_THREAD,
+                tool_name: "request_user_input_async",
+              }),
+            ),
+            stdout: "pipe",
+          },
+        )
+        answers = [
+          tool.text,
+          ...(await Promise.all([new Response(hook.stdout).text(), hook.exited])),
+        ]
+      } finally {
+        await server.close()
+      }
+      const [toolText, decision, exitCode] = answers
+      expect(exitCode).toBe(0)
+      expect({
+        hookDenies: decision.includes('"permissionDecision":"deny"'),
+        toolWorks: toolText.includes("[exit 0]"),
+      }).toEqual({ hookDenies: works, toolWorks: works })
+    },
+    60_000,
+  )
 })
 
 describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch child", () => {

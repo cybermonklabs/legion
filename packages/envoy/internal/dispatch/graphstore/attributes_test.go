@@ -23,19 +23,19 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	node := Node{
-		Kind: KindSession, ID: "typed-attributes", Supertag: KindSession,
+		Type: TypeSession, ID: "typed-attributes",
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "system", ID: "test"},
 	}
 	want := testNodeAttributes{Title: "stored title", Rank: 3}
 	node.Attributes = want
 	writeNode(t, ctx, database, node)
-	if got, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID); err != nil || !held || got.Attributes != want {
+	if got, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Type.Kind(), node.ID); err != nil || !held || got.Attributes != want {
 		t.Fatalf("read the typed node: attributes %+v, held %t, err %v; want %+v", got.Attributes, held, err, want)
 	}
-	node.Kind, node.ID, node.Supertag = KindArtifact, "bare-attributes", SupertagDocument
-	if _, _, err := WriteArms(1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Supertag) {
-		t.Fatalf("encode a node with the wrong struct: %v, want an error naming %q", err, node.Supertag)
+	node.Type, node.ID = TypeDocument, "bare-attributes"
+	if _, _, err := WriteArms(1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Type.Supertag()) {
+		t.Fatalf("encode a node with the wrong struct: %v, want an error naming %q", err, node.Type.Supertag())
 	}
 	node.Attributes = nil
 	arms, args, err := WriteArms(1, []Node{node}, nil, nil)
@@ -45,11 +45,11 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, "with "+arms+" select 1", args...); err != nil {
 		t.Fatal(err)
 	}
-	if got, held, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID); err != nil || !held || got.Attributes != (NoAttributes{}) {
+	if got, held, err := ReadNode[NoAttributes](ctx, database.Pool, node.Type.Kind(), node.ID); err != nil || !held || got.Attributes != (NoAttributes{}) {
 		t.Fatalf("read the bare node: attributes %+v, held %t, err %v; want an empty object", got.Attributes, held, err)
 	}
-	if _, _, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID); err == nil || !strings.Contains(err.Error(), node.Supertag) {
-		t.Fatalf("read a node with the wrong struct: %v, want an error naming %q", err, node.Supertag)
+	if _, _, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Type.Kind(), node.ID); err == nil || !strings.Contains(err.Error(), node.Type.Supertag()) {
+		t.Fatalf("read a node with the wrong struct: %v, want an error naming %q", err, node.Type.Supertag())
 	}
 }
 
@@ -67,12 +67,12 @@ func TestAgentInteractionProjectsOnlySourceAndConversation(t *testing.T) {
 		t.Fatal("the run has no interaction node")
 	}
 	node := nodes[0]
-	if node.ID != runID || node.Kind != KindInteraction || node.Project != "CORE" ||
+	if node.ID != runID || node.Type.Kind() != KindInteraction || node.Project != "CORE" ||
 		node.Visibility != VisibilityAuthor || node.State != StateLive ||
 		node.MadeBy != wantAuthor || !node.MadeAt.Equal(at) || node.SourceEvent != NoEvent {
 		t.Fatalf("run node: %+v, want a live, private interaction owned by %v", node, wantAuthor)
 	}
-	stored, err := encodeAttributes(node.Supertag, node.Attributes)
+	stored, err := encodeAttributes(node.Type.Supertag(), node.Attributes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestAgentInteractionProjectsOnlySourceAndConversation(t *testing.T) {
 	if attrs.Source != "going_runs" || attrs.Conversation != conversation {
 		t.Fatalf("run attributes did not round-trip: %+v", attrs)
 	}
-	values, err := carriedValues(node.Supertag, node.Attributes)
+	values, err := carriedValues(node.Type.Supertag(), node.Attributes)
 	if err != nil || len(values) != 2 || values["source"] != "going_runs" || values["conversation"] != conversation {
 		t.Fatalf("run node carries %+v (%v), want source and conversation alone", values, err)
 	}
@@ -95,12 +95,12 @@ func TestAgentInteractionProjectsOnlySourceAndConversation(t *testing.T) {
 		}
 		if tuple.ToKind == KindValue {
 			valueCount++
-			if want, ok := values[tuple.Kind]; !ok || tuple.ToID != want {
+			if want, ok := values[tuple.Name()]; !ok || tuple.ToID != want {
 				t.Errorf("unexpected run value tuple: %+v", tuple)
 			}
-			delete(values, tuple.Kind)
+			delete(values, tuple.Name())
 		}
-		if tuple.Kind == TupleAuthoredBy && tuple.ToKind == KindPerson && tuple.ToID == wantAuthor.ID {
+		if tuple.Name() == TupleAuthoredBy && tuple.ToKind == KindPerson && tuple.ToID == wantAuthor.ID {
 			authored = true
 		}
 	}

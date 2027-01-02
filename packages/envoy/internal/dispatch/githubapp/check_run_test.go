@@ -153,31 +153,6 @@ func TestCheckRunWritesRefused(t *testing.T) {
 	}
 }
 
-func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {
-	var body map[string]any
-	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprint(w, `{"id":501}`)
-	})
-	id, err := client.CreateCheckRun(t.Context(), "token", "acme", "web", CheckRunPost{
-		Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent",
-	})
-	if err != nil || id != 501 {
-		t.Fatalf("create = %d, %v", id, err)
-	}
-	if body["status"] != "in_progress" {
-		t.Fatalf("status = %v, want in_progress", body["status"])
-	}
-	for _, key := range []string{"conclusion", "completed_at"} {
-		if _, present := body[key]; present {
-			t.Fatalf("in_progress posted %s: %v", key, body)
-		}
-	}
-}
-
 func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
 	var body map[string]any
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
@@ -228,11 +203,6 @@ func TestCheckRunWritesSendTheirExactBodies(t *testing.T) {
 			"a completed run with every optional value empty",
 			CheckRunPost{Name: "merge-window", HeadSHA: checkRunCommit},
 			`{"completed_at":"2026-12-29T10:00:00Z","conclusion":"","external_id":"","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-window","output":{"title":"","summary":""},"status":"completed"}`,
-		},
-		{
-			"an in-progress run given a conclusion",
-			CheckRunPost{Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent"},
-			`{"external_id":"intent","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-bot","output":{"title":"","summary":""},"status":"in_progress"}`,
 		},
 	} {
 		_, err := client.CreateCheckRun(t.Context(), "installation-token", "acme", "web", row.run)

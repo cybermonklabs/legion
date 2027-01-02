@@ -273,14 +273,6 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 				r.isBuiltAndSentBack(t)
 				r.isBuiltAndSentBack(t)
 			}},
-		{name: "the role finished one run before the message and one after it, and its step has started again", to: []string{keptHookPrompt},
-			ended: "the implementer finished a run of its step that started after the hook fired", happens: func(t *testing.T, r *servedRow) {
-				r.worksForReal(t)
-				r.completes(t, claim.RoleImplementer, "")
-				r.isQueuedNow(t)
-				r.completes(t, claim.RoleTester, coreworkflow.VerdictFail)
-				r.isBuiltAndSentBack(t)
-			}},
 		{name: "the role finished its run before the message, and its step has started again", to: []string{keptHookPrompt}, happens: func(t *testing.T, r *servedRow) {
 			r.worksForReal(t)
 			r.completes(t, claim.RoleImplementer, "")

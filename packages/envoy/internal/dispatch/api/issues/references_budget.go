@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +30,7 @@ func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read 
 	started := s.Clock().Now()
 	bounded, cancel := s.Clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
-	err := s.InSettingsReadWith(bounded, options, closureSettings, func(tx pgx.Tx) error {
+	err := graphkit.Of(s.Server).InSettingsReadWith(bounded, options, closureSettings, func(tx pgx.Tx) error {
 		return read(bounded, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound})
 	})
 	if err != nil && closureBoundHit(ctx, err) {
@@ -40,8 +42,8 @@ func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read 
 
 func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
 	ctx = core.WithRequestViewer(ctx, who)
-	return s.inClosureRead(ctx, core.ReadOneSnapshot, func(ctx context.Context, q store.Queryer) error {
-		ctx, err := core.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
+	return s.inClosureRead(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, q store.Queryer) error {
+		ctx, err := access.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
 		if err != nil {
 			return err
 		}
@@ -58,6 +60,15 @@ func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey s
 	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
 		out, in, err = refs.ClosureSummary(ctx, q, who, issueKey, projectSeen(ctx), summaryMentions, s.Deps.Origins)
+		return err
+	})
+	return out, in, err
+}
+
+func (s *Server) closureDeliberate(ctx context.Context, who model.Actor, issueKey string) (out, in []refs.SummaryLink, err error) {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+		var err error
+		out, in, err = refs.ClosureDeliberate(ctx, q, who, issueKey, projectSeen(ctx), s.Deps.Origins)
 		return err
 	})
 	return out, in, err

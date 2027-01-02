@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,15 +33,14 @@ func (d *importDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (*importDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A transaction that BeginImport opens at a cut reads the snapshot another transaction
+// A transaction that BeginImportAtOnce opens at a cut reads the snapshot another transaction
 // exported, bound to the cut: a row committed after the export to a table that a read at a cut
 // reads as it stands now (access_group_members) is not in it, while a transaction opened at the same
 // cut without the import reads it; a project created after the cut, which the snapshot holds, is not
 // in it either, since each statement reads projects through its shadow at the cut. The transaction
-// is REPEATABLE READ and read-only, under the settings its caller gave, and its begin runs under the
-// caller's context, whose deadline the wait for a connection does not shorten. A context with no cut,
-// a snapshot id of another form and a setting that is no plain `set` are refused before anything is
-// sent.
+// is REPEATABLE READ and read-only, and its begin runs under the caller's context, whose deadline the
+// bound of the wait for a connection does not shorten. A context with no cut and a snapshot id of
+// another form are refused before a connection is taken.
 func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -64,16 +64,15 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 	cut := asof.WithCut(ctx, asof.CutAt(cutAt))
 
 	type reading struct {
-		isolation, readOnly, timeout string
-		members, projects            int
+		isolation, readOnly string
+		members, projects   int
 	}
 	read := func(tx pgx.Tx) reading {
 		t.Helper()
 		var r reading
 		if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only'),
-				current_setting('statement_timeout'),
 				(select count(*) from access_group_members where person = 'bob'), (select count(*) from projects where key = 'CUTP')`).
-			Scan(&r.isolation, &r.readOnly, &r.timeout, &r.members, &r.projects); err != nil {
+			Scan(&r.isolation, &r.readOnly, &r.members, &r.projects); err != nil {
 			t.Fatalf("read in the transaction: %v", err)
 		}
 		return r
@@ -83,22 +82,27 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 		t.Fatalf("control: the exported snapshot holds %d projects CUTP (%v), want the one created before the export", present, err)
 	}
 
-	imported, err := asof.BeginImport(cut, db.Pool, importWait, snapshot, `set local statement_timeout = '7s'`)
+	acquire, cancel := context.WithTimeout(ctx, importWait)
+	defer cancel()
+	imported, err := asof.BeginImportAtOnce(cut, acquire, db.Pool, snapshot)
 	if err != nil {
-		t.Fatalf("BeginImport: %v", err)
+		t.Fatalf("BeginImportAtOnce: %v", err)
 	}
 	got := read(imported)
 	if err := imported.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if want := (reading{"repeatable read", "on", "7s", 0, 0}); got != want {
+	if want := (reading{"repeatable read", "on", 0, 0}); got != want {
 		t.Errorf("the imported transaction reads %+v, want %+v", got, want)
 	}
 
 	var begun importDeadline
 	traced := storetest.Traced(t, db.Pool, &begun, nil)
-	if imported, err = asof.BeginImport(cut, traced, importWait, snapshot); err != nil {
-		t.Fatalf("BeginImport on a traced pool: %v", err)
+	if _, err := traced.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	if imported, err = asof.BeginImportAtOnce(cut, acquire, traced, snapshot); err != nil {
+		t.Fatalf("BeginImportAtOnce on a traced pool: %v", err)
 	}
 	if err := imported.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -124,28 +128,21 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 		why      string
 		ctx      context.Context
 		snapshot string
-		settings []string
+		want     func(error) bool
 	}{
-		{"a context with no cut", ctx, snapshot, nil},
-		{"a snapshot id of another form", cut, snapshot + "'; select 1; --", nil},
-		{"a setting of the transaction's modes", cut, snapshot, []string{`set transaction read write`}},
-		{"a setting that turns the read-only flag off", cut, snapshot, []string{`set local transaction_read_only = off`}},
-		{"two statements in one setting", cut, snapshot, []string{`set local statement_timeout = '1s'; set local work_mem = '1MB'`}},
-		{"a read in place of a setting", cut, snapshot, []string{`select 1`}},
+		{"a context with no cut", ctx, snapshot, func(err error) bool { return errors.Is(err, asof.ErrImportNeedsACut) }},
+		{"a snapshot id of another form", cut, snapshot + "'; select 1; --", func(err error) bool {
+			var form *store.ImportSnapshotError
+			return errors.As(err, &form)
+		}},
 	} {
 		before := db.Pool.Stat().AcquireCount()
-		tx, err := asof.BeginImport(refused.ctx, db.Pool, importWait, refused.snapshot, refused.settings...)
+		tx, err := asof.BeginImportAtOnce(refused.ctx, acquire, db.Pool, refused.snapshot)
 		if err == nil {
 			_ = tx.Rollback(ctx)
-			t.Errorf("%s: BeginImport opened a transaction, want a refusal", refused.why)
-			continue
 		}
-		if acquired := db.Pool.Stat().AcquireCount() - before; acquired != 0 {
-			t.Errorf("%s: BeginImport took %d connections before it refused (%v), want none", refused.why, acquired, err)
+		if acquired := db.Pool.Stat().AcquireCount() - before; !refused.want(err) || acquired != 0 {
+			t.Errorf("%s: BeginImportAtOnce answered %v after it took %d connections, want its own refusal before it takes one", refused.why, err, acquired)
 		}
-	}
-	var asofRefusal *asof.RefusedError
-	if _, err := asof.BeginImport(cut, db.Pool, importWait, snapshot, `set transaction read write`); !errors.As(err, &asofRefusal) {
-		t.Errorf("a setting of the transaction's modes answered %v, want asof's refusal", err)
 	}
 }

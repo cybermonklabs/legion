@@ -6,12 +6,12 @@ import {
   parseRoleToken,
   ROLE_TOPIC_PREFIX,
   roleClaimKey,
+  type TmuxPlace,
   topicForms,
 } from "@legion/contracts";
 import { type KV, Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import type { TmuxPlace } from "../web/src/api/types";
 import {
   dispatchPostRefusal,
   keptAnswer,

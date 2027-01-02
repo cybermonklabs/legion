@@ -2,9 +2,11 @@ package logindb_test
 
 import (
 	"context"
+	"io/fs"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -118,6 +121,38 @@ func TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer(t *testing.T) {
 	require.True(t, pgmigrate.IsRefusal(login.Migrate(t.Context())), "another build's file for a version of this release has to stop the start")
 	record(`insert into nats_login_schema_migrations select 2, applied_at, name, checksum, applied_checksum from nats_login_schema_migrations where version = 9999`)
 	requireDue(t, login, true, "where each version is recorded and one has another build's file")
+}
+
+func TestEachDatabaseHasItsOwnId(t *testing.T) {
+	t.Parallel()
+	idOf := func(login *logindb.Database) (id string) {
+		t.Helper()
+		require.NoError(t, login.Pool.QueryRow(t.Context(), `select id::text from login_database`).Scan(&id))
+		return id
+	}
+	first, second, older := open(t, storetest.DatabaseURL(t)), open(t, storetest.DatabaseURL(t)), open(t, storetest.DatabaseURL(t))
+	require.NoError(t, first.Migrate(t.Context()))
+	require.NoError(t, second.Migrate(t.Context()))
+	id := idOf(first)
+	require.NotEqual(t, id, idOf(second), "the ids of two new databases")
+	require.NoError(t, first.Migrate(t.Context()))
+	require.Equal(t, id, idOf(first), "the id after a second Migrate")
+
+	toVersion6 := logindb.Migrations()
+	names, err := fs.Glob(toVersion6.Files, "migrations/000[1-6]_*")
+	require.NoError(t, err)
+	require.Len(t, names, 6)
+	files := fstest.MapFS{}
+	for _, name := range names {
+		text, err := fs.ReadFile(toVersion6.Files, name)
+		require.NoError(t, err)
+		files[name] = &fstest.MapFile{Data: text}
+	}
+	toVersion6.Files = files
+	require.NoError(t, (&store.Store{Pool: older.Pool}).MigrateSet(t.Context(), toVersion6))
+	requireDue(t, older, true, "in a database at version 6")
+	require.NoError(t, older.Migrate(t.Context()))
+	require.NotContains(t, []string{id, idOf(second)}, idOf(older), "the id of a database that was at version 6")
 }
 
 func TestAReadThatASilentConnectionHoldsEndsWithItsTime(t *testing.T) {

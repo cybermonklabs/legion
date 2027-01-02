@@ -54,6 +54,22 @@
       "format": "int64",
       "type": "integer"
     },
+    "check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "check_in_reminders": {
+      "items": {
+        "$ref": "#/components/schemas/CheckInReminderView"
+      },
+      "type": "array"
+    },
     "children": {
       "items": {
         "$ref": "#/components/schemas/IssueChild"
@@ -157,6 +173,12 @@
     },
     "legion": {
       "$ref": "#/components/schemas/LegionIssueResponse"
+    },
+    "milestones": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneRead"
+      },
+      "type": "array"
     },
     "needs": {
       "items": {
@@ -285,6 +307,9 @@
         "done"
       ],
       "type": "string"
+    },
+    "timeline": {
+      "$ref": "#/components/schemas/IssueTimeline"
     },
     "title": {
       "type": "string"

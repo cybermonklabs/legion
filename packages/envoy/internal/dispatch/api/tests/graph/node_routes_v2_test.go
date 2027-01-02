@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -53,7 +54,7 @@ func TestAV2NodeRouteAnswersAnIssueItsReaderMayNotSeeAsOneNobodyFiled(t *testing
 		}), http.StatusCreated},
 		{"a finding", post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "A finding."}), http.StatusCreated},
 		{"a pointer", post(apitest.NodePath(lens.Address, "pointers"), map[string]any{
-			"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": graphstore.LensKindPreMortem,
+			"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": graphstore.LensKindPreMortem,
 		}), 0},
 		{"a settle", state(graphstore.StateSettled), http.StatusOK},
 		{"an overtaken", state(graphstore.StateOvertaken), http.StatusOK},
@@ -116,7 +117,7 @@ func TestAStateSentTwiceIsWrittenOnce(t *testing.T) {
 		}
 		address = lens()
 		_, again, written = sendTwice("", settle(address))
-		apitest.RequireRefusedNaming(t, "a settle sent again with no key", again, http.StatusConflict, apicode.NodeNotProposed.V1Name(), address, graphstore.StateSettled)
+		apitest.RequireRefused(t, again, http.StatusConflict, apicode.NodeNotProposed.V1Name(), address, graphstore.StateSettled)
 		if written != 1 {
 			t.Errorf("a settle sent twice with no key writes %d state tuples, want 1", written)
 		}
@@ -174,11 +175,17 @@ func TestTheV2NodeListsAnswerTheWholeListOrThePageAsked(t *testing.T) {
 			page.Total != held || page.Limit != 1 || page.Offset != 1 {
 			t.Errorf("%s at limit=1&offset=1 answer %d %s, want %v of %d", list.name, response.Code, response.Body.String(), list.whole[1:2], held)
 		}
-		apitest.RequireRefusedNaming(t, list.name+" at limit=0", get(list.target+"limit=0"), http.StatusBadRequest, apicode.InvalidLimit.Name(), "limit")
-		apitest.RequireRefusedNaming(t, list.name+" at offset=-1", get(list.target+"offset=-1"), http.StatusBadRequest, apicode.InvalidOffset.Name(), "offset")
+		atLimitZero, atOffsetBelowZero := get(list.target+"limit=0"), get(list.target+"offset=-1")
+		t.Run(list.name, func(t *testing.T) {
+			apitest.RequireRefused(t, atLimitZero, http.StatusBadRequest, apicode.InvalidLimit.Name(), "limit")
+			apitest.RequireRefused(t, atOffsetBelowZero, http.StatusBadRequest, apicode.InvalidOffset.Name(), "offset")
+		})
 	}
 	nodes := routes.Under(rig.Issue, "/nodes")
 	for _, query := range []string{"", "?state=", "?state=settled", "?limit=1"} {
-		apitest.RequireRefusedNaming(t, "GET /nodes"+query, get(nodes+query), http.StatusBadRequest, apicode.InvalidQuery.Name(), "state", graphstore.StateProposed)
+		response := get(nodes + query)
+		t.Run("GET /nodes"+query, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.InvalidQuery.Name(), "state", graphstore.StateProposed)
+		})
 	}
 }

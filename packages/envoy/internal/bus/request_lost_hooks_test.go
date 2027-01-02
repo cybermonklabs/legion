@@ -187,7 +187,7 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 			ends := make(chan ended, 1)
 			began := clk.Now()
 			go func() {
-				reply, err := client.requestRead(ctx, subject, nil, time.Second)
+				reply, err := client.requestRead(ctx, subject, nil, leaderReadTry)
 				ends <- ended{reply, err}
 			}()
 			clk.AwaitArmedAt(t, "the read's wait before it asks again", began.Add(time.Second))

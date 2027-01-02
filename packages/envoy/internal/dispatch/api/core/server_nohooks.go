@@ -4,17 +4,14 @@ package core
 
 import (
 	"context"
-
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"net/http"
 )
 
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
 type TestHooks struct{}
-
-func (TestHooks) skipsStoredRoster() bool { return false }
 
 type serverTestHooks struct{}
 
@@ -26,19 +23,19 @@ func (*serverTestHooks) RunBeforeCommentCommit(context.Context, *docs.Ledger, pg
 	return nil
 }
 
-func (*serverTestHooks) beforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
+func (*serverTestHooks) BeforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
 	return nil
 }
 
-func (*serverTestHooks) afterDeliveryCommit(context.Context, DeliveryWrite) {}
-
-func (*serverTestHooks) afterIssueLoad(context.Context, string) {}
+func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite) {}
 
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
 
-func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
+func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
+
+func (*serverTestHooks) afterDecodedWriteStep() {}
 
 func (*serverTestHooks) RunBeforeUpgradeWait() {}
 

@@ -1,3 +1,4 @@
+import type { DisplayTree } from "@legion/contracts";
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
@@ -11,33 +12,28 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import { dispatchOrigins } from "../../api/origins";
-import type { DisplayTree } from "../../api/types";
-import { focusLost } from "../../components/focus-place";
 import { keepTheReadersPlace } from "../doc/readers-place";
-import {
-  type AskBlockHost,
-  applyAskBlockShell,
-  askShellSlots,
-  TYPED_BLOCK_TYPE_ATTRIBUTE,
-} from "../doc/typed-block-drawing";
+import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawAgentTimestamps } from "./agent-timestamps";
+import { readAuthoredAttributes } from "./authored-attributes";
 import { drawCodeHighlights } from "./code-highlighting";
-import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
-import {
-  collectPictureAnchors,
-  DispatchPicture,
-  FramedPicture,
-  PICTURE_CAPTION,
-  PICTURE_SOURCE,
-  type PictureAnchor,
-  pictureFrameClassName,
-} from "./DispatchPicture";
-import { focusCopy } from "./focus-copies";
+import { DispatchPicture, FramedPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawGitHubSnippets } from "./github-snippets";
-import { HELD_IMAGE_SOURCE, releaseHeldImages, useHeldMarkdown } from "./held-markdown";
+import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
+import {
+  type DecorateMarkdown,
+  type FocusedNode,
+  type FocusHold,
+  type HeldFocus,
+  holdFocus,
+  NO_ANCHORS,
+  NO_PICTURES,
+  type PortalAnchors,
+  portalAnchors,
+  prepareDraftMarkdown,
+  type TransformReferenceAnchors,
+} from "./markdown-anchors";
 import { TextAskCard } from "./markdown-cards";
 import {
   type AnswerSlot,
@@ -48,74 +44,42 @@ import {
   type SoftBreaks,
 } from "./markdown-engine";
 import {
+  ATTACH_BATCH,
+  bindPaint,
+  collectAskHosts,
+  NO_ASK_HOSTS,
+  type PreparedPaint,
+  PreservingPaintRunner,
+  paintAcrossTasks,
+  paintOutlets,
+  paintsAcrossTasks,
+} from "./markdown-paint";
+import {
   drawMermaidDiagrams,
   endsInOpenMermaidFence,
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
-import {
-  collectReferenceAnchors,
-  linkifyDispatchRefs,
-  type ReferenceAnchor,
-  type ReferenceLinking,
-  RefLink,
-} from "./RefLink";
-import {
-  type PaintOutlet,
-  type PaintOutlets,
-  reconcileMarkdown,
-  type SliceYield,
-} from "./reconcile-markdown";
-import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { type ReferenceAnchor, type ReferenceLinking, RefLink } from "./RefLink";
+import type { PaintOutlets, SliceYield } from "./reconcile-markdown";
+import { useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import { buildDispatchReference } from "./routes";
+import {
+  type ClassifyStandaloneParagraph,
+  collectParagraphHosts,
+  NO_PARAGRAPH_HOSTS,
+  ParagraphReadTiming,
+  portalKey,
+  type StandaloneParagraphHost,
+  type TimedParagraphHost,
+} from "./standalone-paragraphs";
 import type { TaskCommentScope } from "./task-comments";
 import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
-import { type HoldsTreeRow, useHoldsTreeRow } from "./tree-row-words";
-
-const NO_ANCHORS: readonly ReferenceAnchor[] = [];
-const NO_PICTURES: readonly PictureAnchor[] = [];
-const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+import { useHoldsTreeRow } from "./tree-row-words";
 
 interface CellLineWatch {
   readonly element: HTMLElement;
   readonly stop: () => void;
-}
-
-function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonly AskBlockHost[] {
-  const shells = element.querySelectorAll<HTMLElement>(
-    `section[${TYPED_BLOCK_TYPE_ATTRIBUTE}="ask"]`
-  );
-  if (shells.length === 0) {
-    return NO_ASK_HOSTS;
-  }
-  const nodes: ProseMirrorNode[] = [];
-  parsed.descendants((node) => {
-    if (node.type.name === "ask") {
-      nodes.push(node);
-    }
-    return !node.isTextblock;
-  });
-  if (nodes.length !== shells.length) {
-    return NO_ASK_HOSTS;
-  }
-  const paired: {
-    readonly content: HTMLElement;
-    readonly host: AskBlockHost;
-    readonly shell: HTMLElement;
-  }[] = [];
-  for (const [index, node] of nodes.entries()) {
-    const slots = askShellSlots(shells[index]);
-    if (slots === undefined) {
-      return NO_ASK_HOSTS;
-    }
-    const { content, footer, header } = slots;
-    paired.push({ content, host: { footer, header, key: index, node }, shell: shells[index] });
-  }
-  for (const { content, host, shell } of paired) {
-    applyAskBlockShell(shell, content, host.node);
-  }
-  return paired.map(({ host }) => host);
 }
 
 export type BeforeMarkdownAttach = (body: ParentNode) => void;
@@ -131,6 +95,7 @@ export type PaintMarkdown = (
 interface PortalledParts {
   readonly asks: readonly AskBlockHost[];
   readonly Card: ComponentType<{ host: AskBlockHost }> | undefined;
+  readonly paragraphs: readonly TimedParagraphHost[];
   readonly pictures: readonly PictureAnchor[];
   readonly pictureVariant: "block" | "framed" | "inline";
   readonly preserving: boolean;
@@ -144,13 +109,6 @@ export interface RenderedMarkdown {
   isSource: boolean;
   portals: PortalledParts;
 }
-
-export type DecorateMarkdown = (element: HTMLElement) => void;
-
-export type TransformReferenceAnchors = (
-  element: HTMLElement,
-  anchors: readonly ReferenceAnchor[]
-) => readonly ReferenceAnchor[];
 
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
@@ -166,78 +124,9 @@ type BuildMarkdownInSlices = (
   taskComments: TaskCommentScope
 ) => Generator<undefined, HTMLElement>;
 
-const SLICE_MS = 50;
-
-export const ATTACH_BATCH = 500;
-
-function nodesInDocument(node: ProseMirrorNode, limit: number): number {
-  let count = 1;
-  for (let child = 0; child < node.childCount && count < limit; child += 1) {
-    count += nodesInDocument(node.child(child), limit - count);
-  }
-  return count;
-}
-
-function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
-  return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
-}
-
-function paintSlice(
-  slices: Generator<SliceYield>,
-  afterPageBatch: () => void,
-  cancelled?: () => boolean
-): boolean {
-  const until = performance.now() + SLICE_MS;
-  do {
-    const piece = slices.next();
-    if (piece.done || cancelled?.()) return true;
-    if (piece.value === "page") {
-      afterPageBatch();
-      break;
-    }
-  } while (performance.now() < until);
-  return false;
-}
-
-function paintAcrossTasks(
-  slices: Generator<SliceYield>,
-  afterPageBatch: () => void,
-  onComplete: () => void,
-  beforeSlice: () => void,
-  onFail: () => void
-): () => void {
-  let timer: number | undefined;
-  const fail = (): void => {
-    try {
-      slices.return(undefined);
-    } finally {
-      onFail();
-    }
-  };
-  const nextSlice = (): void => {
-    try {
-      beforeSlice();
-      if (paintSlice(slices, afterPageBatch)) {
-        onComplete();
-        return;
-      }
-    } catch (error) {
-      try {
-        fail();
-      } catch {}
-      throw error;
-    }
-    timer = window.setTimeout(nextSlice, 0);
-  };
-  nextSlice();
-  return () => {
-    window.clearTimeout(timer);
-    slices.return(undefined);
-  };
-}
-
 export type RenderedMarkdownOptions = {
   pictures?: "block" | "framed" | "inline";
+  classifyParagraph?: ClassifyStandaloneParagraph;
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
@@ -255,323 +144,6 @@ export type RenderedMarkdownOptions = {
   | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
 );
 
-interface PortalAnchors {
-  readonly pictures: readonly PictureAnchor[];
-  readonly references: readonly ReferenceAnchor[];
-}
-
-function inertLinks(
-  root: HTMLElement,
-  found: readonly ReferenceAnchor[]
-): readonly ReferenceAnchor[] {
-  const replaced = new Map<HTMLElement, HTMLElement>();
-  for (const link of root.querySelectorAll("a")) {
-    const span = document.createElement("span");
-    for (const { name, value } of link.attributes) {
-      if (name !== "href" && name !== "rel" && name !== "target") {
-        span.setAttribute(name, value);
-      }
-    }
-    span.setAttribute("data-markdown-link", "");
-    span.append(...link.childNodes);
-    link.replaceWith(span);
-    replaced.set(link, span);
-  }
-  return found.map((reference) => {
-    if (!(reference.anchor instanceof HTMLAnchorElement)) {
-      return reference;
-    }
-    const span = replaced.get(reference.anchor);
-    if (span === undefined) {
-      throw new Error("A reference anchor is not a link of the body it was found in.");
-    }
-    return {
-      ...reference,
-      anchor: span,
-      host: reference.host === reference.anchor ? span : reference.host,
-    };
-  });
-}
-
-function prepareDraftMarkdown(body: ParentNode): void {
-  const origins = dispatchOrigins();
-  for (const link of body.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")) {
-    if (
-      link.hasAttribute("data-dispatch-href") ||
-      link.protocol === "dispatch:" ||
-      (link.getAttribute("href")?.startsWith("#") !== true && origins.includes(link.origin))
-    ) {
-      link.replaceWith(...link.childNodes);
-    }
-  }
-}
-
-function framePictures(body: HTMLElement): void {
-  for (const anchor of body.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
-    anchor.className = pictureFrameClassName;
-  }
-  for (const picture of body.querySelectorAll("img")) {
-    const src = picture.getAttribute("src") ?? picture.getAttribute(HELD_IMAGE_SOURCE);
-    if (src === null) continue;
-    const frame = picture.ownerDocument.createElement("span");
-    frame.className = pictureFrameClassName;
-    frame.setAttribute(PICTURE_SOURCE, src);
-    frame.setAttribute(PICTURE_CAPTION, picture.getAttribute("alt") ?? "");
-    picture.replaceWith(frame);
-  }
-}
-
-const referenceWords = new WeakMap<Element, string>();
-
-function wordsBeside(link: Element, picture: Element | null): string | null {
-  if (picture === null) return link.textContent;
-  let words = "";
-  const texts = link.ownerDocument.createTreeWalker(link, NodeFilter.SHOW_TEXT);
-  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-    if (!picture.contains(text)) words += text.nodeValue ?? "";
-  }
-  return words;
-}
-
-function focusKeys(node: Element): readonly string[] {
-  const picture = node.getAttribute("data-dispatch-picture");
-  const reference = node.getAttribute("data-dispatch-ref");
-  const kind = [node.tagName, node.getAttribute("data-dispatch-bare"), picture, reference];
-  const held = picture === null ? node.querySelector("[data-dispatch-picture], img") : null;
-  const shows =
-    held === null
-      ? []
-      : held.hasAttribute("data-dispatch-picture")
-        ? [held.getAttribute("data-dispatch-picture"), held.getAttribute("data-picture-caption")]
-        : [
-            held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
-            held.getAttribute("alt"),
-          ];
-  const plain = picture === null && reference === null;
-  const named = plain
-    ? [...kind, node.getAttribute("href"), node.getAttribute("type"), wordsBeside(node, held)]
-    : [
-        ...kind,
-        picture === null
-          ? (referenceWords.get(node) ?? node.textContent)
-          : node.getAttribute("data-picture-caption"),
-      ];
-  return [
-    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
-    JSON.stringify([...named, ...shows]),
-    JSON.stringify(plain ? named : kind),
-  ];
-}
-
-function focusMatches(
-  element: HTMLElement,
-  tagName: string,
-  rank: number,
-  key: string
-): HTMLElement[] {
-  return Array.from(element.getElementsByTagName(tagName)).filter(
-    (node): node is HTMLElement => node instanceof HTMLElement && focusKeys(node)[rank] === key
-  );
-}
-
-interface FocusedNode {
-  readonly keys: readonly string[];
-  readonly node: HTMLElement;
-  readonly matches: readonly (readonly HTMLElement[])[];
-}
-
-function focusTwin(
-  element: HTMLElement,
-  { keys, node, matches }: FocusedNode
-): HTMLElement | undefined {
-  for (const [rank, key] of keys.entries()) {
-    const found = focusMatches(element, node.tagName, rank, key);
-    const was = matches[rank] ?? [];
-    if (found.length !== was.length || (rank > 0 && was.length !== 1)) continue;
-    const twin = found[was.indexOf(node)];
-    if (twin !== undefined) return twin;
-  }
-  return undefined;
-}
-
-interface FocusHold {
-  readonly focused: () => FocusedNode | undefined;
-  readonly release: () => void;
-  readonly restore: () => boolean;
-  readonly sample: () => void;
-}
-
-interface HeldFocus {
-  readonly hold: FocusHold;
-  readonly anchors?: PortalAnchors;
-  readonly asks?: readonly AskBlockHost[];
-}
-
-function focusedNode(element: HTMLElement, node: HTMLElement): FocusedNode {
-  const keys = focusKeys(node);
-  return {
-    keys,
-    matches: keys.map((key, rank) => focusMatches(element, node.tagName, rank, key)),
-    node,
-  };
-}
-
-function holdFocus(
-  element: HTMLElement,
-  carried: FocusedNode | undefined,
-  acrossTasks: boolean
-): FocusHold {
-  const page = element.ownerDocument;
-  let held = carried;
-  let released = false;
-  const drop = (): void => {
-    held = undefined;
-  };
-  const left = ({ target }: FocusEvent): void => {
-    if (target instanceof Node && (target === element || !element.contains(target))) drop();
-  };
-  const sample = (): void => {
-    if (released) return;
-    const now = page.activeElement;
-    if (now instanceof HTMLElement && now !== element && element.contains(now)) {
-      if (now !== held?.node) held = focusedNode(element, now);
-    } else if (held?.node.isConnected === true || !focusLost()) {
-      drop();
-    }
-  };
-  sample();
-  if (acrossTasks) {
-    page.addEventListener("pointerdown", drop, true);
-    page.addEventListener("focusin", left, true);
-  }
-  return {
-    focused: () => held,
-    release: () => {
-      released = true;
-      drop();
-      page.removeEventListener("pointerdown", drop, true);
-      page.removeEventListener("focusin", left, true);
-    },
-    restore: () => {
-      if (held === undefined) return false;
-      if (page.activeElement === held.node || !focusLost()) return false;
-      const match = element.contains(held.node) ? held.node : focusTwin(element, held);
-      if (match === undefined) return true;
-      focusCopy(match, held.node);
-      return false;
-    },
-    sample,
-  };
-}
-
-function portalAnchors(
-  element: HTMLElement,
-  decorate: DecorateMarkdown | undefined,
-  framed: boolean,
-  transformReferences: TransformReferenceAnchors | undefined,
-  references: ReferenceLinking | undefined,
-  host: ReferenceHost,
-  holdsTreeRow: HoldsTreeRow | undefined,
-  extent?: TextExtent
-): PortalAnchors {
-  let found: readonly ReferenceAnchor[] = NO_ANCHORS;
-  if (references !== undefined) {
-    linkifyDispatchRefs(element, references, extent);
-    found = collectReferenceAnchors(element, holdsTreeRow);
-  }
-  const live = hostLinksReferences(host) ? found : inertLinks(element, found);
-  const drawn = transformReferences?.(element, live) ?? live;
-  for (const { anchor, text } of drawn) referenceWords.set(anchor, text);
-  decorate?.(element);
-  if (framed) framePictures(element);
-  const placeholders = collectPictureAnchors(element);
-  return {
-    pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
-    references: drawn.length === 0 ? NO_ANCHORS : drawn,
-  };
-}
-
-interface PreparedPaint extends PortalAnchors {
-  readonly asks: readonly AskBlockHost[];
-}
-
-function paintOutlets({
-  references,
-  pictures,
-  asks,
-}: PreparedPaint): Map<HTMLElement, PaintOutlet> {
-  const outlets = new Map<HTMLElement, PaintOutlet>();
-  for (const { anchor, host, route, text, marked, reads, address, holdsPicture } of references) {
-    outlets.set(anchor, {
-      opaque: !holdsPicture && anchor === host,
-      reference: {
-        address: buildDispatchReference(route),
-        words: JSON.stringify([text, marked, reads, address, holdsPicture]),
-      },
-    });
-    if (anchor !== host) outlets.set(host, { opaque: true });
-  }
-  for (const { anchor } of pictures) outlets.set(anchor, { opaque: true });
-  for (const { header, footer } of asks) {
-    outlets.set(header, { opaque: true });
-    outlets.set(footer, { opaque: true });
-  }
-  return outlets;
-}
-
-const portalKeys = new WeakMap<HTMLElement, number>();
-let nextPortalKey = 0;
-
-function portalKey(element: HTMLElement): number {
-  let key = portalKeys.get(element);
-  if (key === undefined) {
-    key = nextPortalKey++;
-    portalKeys.set(element, key);
-  }
-  return key;
-}
-
-interface BoundPaint {
-  readonly paint: PreparedPaint;
-  readonly outlets: PaintOutlets;
-}
-
-function bindPaint(
-  paint: PreparedPaint,
-  outlets: Map<HTMLElement, PaintOutlet>,
-  kept: ReadonlyMap<HTMLElement, HTMLElement>
-): BoundPaint {
-  if (kept.size === 0) return { paint, outlets };
-  const bound = (built: HTMLElement): HTMLElement => kept.get(built) ?? built;
-  const liveOutlets = new Map<HTMLElement, PaintOutlet>();
-  for (const [built, outlet] of outlets) liveOutlets.set(bound(built), outlet);
-  return {
-    outlets: liveOutlets,
-    paint: {
-      references:
-        paint.references.length === 0
-          ? NO_ANCHORS
-          : paint.references.map((entry) => ({
-              ...entry,
-              anchor: bound(entry.anchor),
-              host: bound(entry.host),
-            })),
-      pictures:
-        paint.pictures.length === 0
-          ? NO_PICTURES
-          : paint.pictures.map((entry) => ({ ...entry, anchor: bound(entry.anchor) })),
-      asks:
-        paint.asks.length === 0
-          ? NO_ASK_HOSTS
-          : paint.asks.map((entry) => ({
-              ...entry,
-              header: bound(entry.header),
-              footer: bound(entry.footer),
-            })),
-    },
-  };
-}
-
 type LatePaintListener = (element: HTMLElement) => void;
 
 const latePaintListeners = new Set<LatePaintListener>();
@@ -583,92 +155,6 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
   };
 }
 
-interface PreservingPaintJob {
-  readonly slices: Generator<SliceYield>;
-  readonly inSlices: boolean;
-  readonly afterPageBatch: () => void;
-  readonly abandon: (failed: boolean, queued: boolean) => void;
-}
-
-class PreservingPaintRunner {
-  private job: PreservingPaintJob | undefined;
-  private timer: number | undefined;
-  private latest: (() => void) | undefined;
-  private stepping = false;
-
-  constructor(readonly element: HTMLElement) {}
-
-  get busy(): boolean {
-    return this.job !== undefined || this.latest !== undefined;
-  }
-
-  accept(ready: () => void): void {
-    if (this.busy) this.latest = ready;
-    else ready();
-  }
-
-  start(job: PreservingPaintJob): void {
-    this.job = job;
-    this.advance();
-  }
-
-  cancel(): void {
-    window.clearTimeout(this.timer);
-    this.timer = undefined;
-    this.latest = undefined;
-    const job = this.job;
-    this.job = undefined;
-    if (job !== undefined && !this.stepping) this.close(job, false);
-  }
-
-  private close(job: PreservingPaintJob, failed: boolean): void {
-    try {
-      job.slices.return(undefined);
-    } finally {
-      job.abandon(failed, this.latest !== undefined);
-    }
-  }
-
-  private readonly cancelled = (): boolean => this.job === undefined;
-
-  private readonly advance = (): void => {
-    this.timer = undefined;
-    const job = this.job;
-    if (job === undefined) {
-      const ready = this.latest;
-      this.latest = undefined;
-      ready?.();
-      return;
-    }
-
-    let done: boolean;
-    this.stepping = true;
-    try {
-      if (job.inSlices) {
-        done = paintSlice(job.slices, job.afterPageBatch, this.cancelled);
-      } else {
-        while (!job.slices.next().done && !this.cancelled()) {}
-        done = true;
-      }
-    } catch (error) {
-      this.job = undefined;
-      try {
-        this.close(job, true);
-      } catch {}
-      if (this.latest !== undefined) this.timer = window.setTimeout(this.advance, 0);
-      throw error;
-    } finally {
-      this.stepping = false;
-    }
-    if (this.job === undefined) {
-      this.close(job, false);
-      return;
-    }
-    if (done) this.job = undefined;
-    if (this.busy) this.timer = window.setTimeout(this.advance, 0);
-  };
-}
-
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
   markdown: string,
@@ -676,6 +162,7 @@ export function useRenderedMarkdown(
   paint: PaintMarkdown,
   {
     pictures = "block",
+    classifyParagraph,
     decorate,
     keepsPlace = true,
     localizeAgentTimestamps = false,
@@ -727,6 +214,9 @@ export function useRenderedMarkdown(
   const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  const [paragraphHosts, setParagraphHosts] =
+    useState<readonly TimedParagraphHost[]>(NO_PARAGRAPH_HOSTS);
+  const [paragraphReads] = useState(() => new ParagraphReadTiming());
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const [isSource, setIsSource] = useState(false);
@@ -839,6 +329,8 @@ export function useRenderedMarkdown(
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
+      paragraphReads.clear();
+      setParagraphHosts(NO_PARAGRAPH_HOSTS);
       const anchors = portalAnchors(
         element,
         decorate,
@@ -908,12 +400,29 @@ export function useRenderedMarkdown(
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
+      const paragraphsOf = (root: HTMLElement): readonly StandaloneParagraphHost[] =>
+        classifyParagraph === undefined
+          ? NO_PARAGRAPH_HOSTS
+          : collectParagraphHosts(root, parsed, classifyParagraph, tree !== undefined);
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         markSource(false);
         settlePending();
         const asks =
           prepared?.asks ??
           (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument));
+        const paragraphs = prepared?.paragraphs ?? paragraphsOf(element);
+        for (const { element, ordinal, paragraph } of paragraphs) {
+          const label = `${paragraph.kind}-${ordinal}`;
+          if (element.dataset.standaloneParagraph !== label) {
+            element.dataset.standaloneParagraph = label;
+          }
+        }
+        if (classifyParagraph === undefined) {
+          paragraphReads.clear();
+          setParagraphHosts(NO_PARAGRAPH_HOSTS);
+        } else {
+          setParagraphHosts(paragraphReads.draw(element, paragraphs));
+        }
         const anchors =
           prepared ??
           portalAnchors(
@@ -1049,6 +558,7 @@ export function useRenderedMarkdown(
         beforeAttach?.(draft);
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
+          paragraphs: paragraphsOf(draft),
           ...portalAnchors(
             draft,
             decorate,
@@ -1063,7 +573,7 @@ export function useRenderedMarkdown(
         yield;
         reconciling = true;
         markSource(false);
-        const kept = yield* reconcileMarkdown(
+        const kept = yield* engine.reconcile(
           element,
           draft,
           previous?.outlets,
@@ -1140,6 +650,7 @@ export function useRenderedMarkdown(
   }, [
     Card,
     buildInSlices,
+    classifyParagraph,
     decorate,
     framed,
     holdsTreeRow,
@@ -1148,6 +659,7 @@ export function useRenderedMarkdown(
     markdown,
     paint,
     paintInSlices,
+    paragraphReads,
     rawHtml,
     references,
     root,
@@ -1195,6 +707,7 @@ export function useRenderedMarkdown(
       ...useHeldMarkdown(referenceAnchors, pictureAnchors),
       asks: askHosts,
       Card,
+      paragraphs: paragraphHosts,
       pictureVariant: pictures,
       preserving,
     },
@@ -1204,6 +717,7 @@ export function useRenderedMarkdown(
 export function MarkdownPortals({
   asks,
   Card,
+  paragraphs,
   pictures,
   pictureVariant,
   preserving,
@@ -1212,13 +726,27 @@ export function MarkdownPortals({
   return (
     <>
       {references.map(
-        ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
+        ({
+          address,
+          anchor,
+          host,
+          holdsPicture,
+          key,
+          marked,
+          nativeHref,
+          reads,
+          route,
+          text,
+          wordsKept,
+        }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
               holdsPicture={holdsPicture}
               marked={marked}
+              nativeHref={nativeHref}
+              readAuthoredAttributes={readAuthoredAttributes}
               reads={reads}
               route={route}
               text={text}
@@ -1240,6 +768,7 @@ export function MarkdownPortals({
           ) : (
             <DispatchPicture
               caption={picture.caption}
+              inText
               linked={picture.linked}
               linkRoute={picture.linkRoute}
               route={picture.route}
@@ -1255,6 +784,13 @@ export function MarkdownPortals({
         : asks.map((host) => (
             <Card host={host} key={preserving ? portalKey(host.header) : host.key} />
           ))}
+      {paragraphs.map(({ element, ordinal, paragraph, readAfter }) =>
+        createPortal(
+          paragraph.children(ordinal, readAfter),
+          element,
+          `paragraph-${portalKey(element)}`
+        )
+      )}
     </>
   );
 }

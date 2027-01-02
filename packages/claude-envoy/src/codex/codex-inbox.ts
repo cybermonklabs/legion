@@ -6,6 +6,8 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
   HandledIdentitySchema,
+  MAY_BE_A_REPEAT,
+  REPEAT_LINES,
   sayingRepeat,
 } from "@legion/envoy-client/host/identity"
 import type { StatusLine } from "@legion/envoy-client/host/records-outage"
@@ -29,6 +31,7 @@ export interface CodexInboxItem {
   readonly cardIdentity?: HandledIdentity
   /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
+  readonly githubWithheld?: true
   readonly line?: StatusLine
   readonly cameBy?: CameBy
   readonly mayBeRepeat?: true
@@ -348,13 +351,15 @@ export function returnServerTake(directory: string, name: string): void {
 
 export async function discardWaiting(
   directory: string,
-  keep: (name: string) => boolean | Promise<boolean> = () => false,
+  keep: (name: string, item?: CodexInboxItem) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
   const lines = await linesWithHooks(directory).catch((error: unknown) => {
     sayUnread(join(directory, "takes"), error)
     return []
   })
-  for (const { name } of lines) forgetHookTakes(directory, name)
+  for (const { name, item } of lines) {
+    if (item.githubWithheld !== true) forgetHookTakes(directory, name)
+  }
   const waiting = join(directory, "waiting")
   let names: string[]
   try {
@@ -364,7 +369,14 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || (await keep(name))) continue
+    if (!name.endsWith(".json")) continue
+    const item = await readWaiting(directory, name).catch((error: unknown) => {
+      sayUnread(join(waiting, name), error)
+      return null
+    })
+    if (item === null) continue
+    if (item?.status === true && item.githubWithheld === true) continue
+    if (await keep(name, item)) continue
     try {
       await rm(join(waiting, name))
       removed++
@@ -375,8 +387,7 @@ export async function discardWaiting(
 
 export async function discardStatusLines(directory: string): Promise<void> {
   await returnLostLines(directory)
-  await discardWaiting(directory, async (name) => {
-    const item = await readWaiting(directory, name).catch(() => undefined)
+  await discardWaiting(directory, async (_name, item) => {
     if (item?.status !== true) return true
     return item.line?.isOver === true && (await hasReadOutage(directory, item.line))
   })
@@ -716,6 +727,9 @@ function takenMessage(value: unknown): TakenMessage | undefined {
     : undefined
 }
 
+const withOwnRepeatLines = (text: string): string =>
+  REPEAT_LINES.reduce((words, line) => words.replaceAll(line, MAY_BE_A_REPEAT), text)
+
 function indexedContext(
   directory: string,
   digest: string,
@@ -724,7 +738,9 @@ function indexedContext(
   const items = readKeptFileSync(join(directory, "contexts", `${digest}.json`), (value) =>
     ContextFile.parse(value).items.map(asItem),
   )
-  return items !== undefined && inboxContext(items) === text ? items : undefined
+  const isSame =
+    items !== undefined && withOwnRepeatLines(inboxContext(items)) === withOwnRepeatLines(text)
+  return isSame ? items : undefined
 }
 
 export function contextOfAnyThread(

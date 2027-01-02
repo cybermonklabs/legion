@@ -35,6 +35,14 @@ func issuesTourSteps() []TourStep {
 			return request
 		}
 	}
+	createMilestone := map[string]any{
+		"milestones": map[string]any{DriveMilestoneID: map[string]any{"name": "First evaluation"}},
+	}
+	seedMilestone := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, createMilestone, "alice")
+		apitest.WantStatus(t, "store a milestone", response, http.StatusOK)
+	}
 	onIssueCitingADocument := func(t *testing.T, tour *RouteTour) TourRequest {
 		issue, project := tour.Issue(t), tour.Project(t)
 		cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
@@ -122,11 +130,12 @@ func issuesTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps,plan_facts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
+				tour.WritePlan(t, issue, uuid.NewString(), apitest.TourDefaultPlan())
 				tour.WriteStep(t, issue, uuid.NewString(), apitest.TourStepStart())
-				return TourRequest{Query: url.Values{"project": {tour.ProjectOf(t, issue)}, "include": {"steps"}}, As: alice}
+				return TourRequest{Query: url.Values{"project": {tour.ProjectOf(t, issue)}, "include": {"steps,plan_facts"}}, As: alice}
 			},
 		},
 		{
@@ -188,11 +197,12 @@ func issuesTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps,plan_facts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
+				tour.WritePlan(t, issue, uuid.NewString(), apitest.TourDefaultPlan())
 				tour.WriteStep(t, issue, uuid.NewString(), apitest.TourStepStart())
-				return TourRequest{Path: map[string]string{"key": tour.ProjectOf(t, issue)}, Query: url.Values{"include": {"steps"}}, As: alice}
+				return TourRequest{Path: map[string]string{"key": tour.ProjectOf(t, issue)}, Query: url.Values{"include": {"steps,plan_facts"}}, As: alice}
 			},
 		},
 		{
@@ -244,6 +254,14 @@ func issuesTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with its milestones", Status: http.StatusOK, Missing: issueMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				seedMilestone(t, tour, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"include": {"milestones"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Status: http.StatusOK,
 			Setup: onIssue(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
 				return map[string]any{"title": "The tour renamed this issue", "labels_add": []string{"tour"}}
@@ -251,11 +269,32 @@ func issuesTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,
-			Setup: onIssue(nil, func(_ *testing.T, _ *RouteTour, issue apitest.TourIssue) any {
-				return map[string]any{"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}}}
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a milestone recorded", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+			Setup: onIssue(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any { return createMilestone }),
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a milestone removed", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+			Setup: onIssue(nil, func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) any {
+				seedMilestone(t, tour, issue)
+				return map[string]any{"milestones": map[string]any{DriveMilestoneID: nil}}
 			}),
-			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				request := OutageByItsDaemon(t, tour, tour.ProjectOf(t, issue), map[string]any{
+					"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}},
+				})
+				request.Path["key"] = issue.Key
+				return request
+			},
+			Missing: []TourMissing{{
+				Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound,
+				As: func(*testing.T, *RouteTour, string) TourCaller { return alice },
+			}},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
@@ -539,7 +578,17 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
+	project, named := contracts.IssueProject(key)
+	if !named {
+		t.Fatalf("%s is no issue key", key)
+	}
+	return tour.subscriber(t, project, contracts.LegacyDispatchIssueSubject(key, ">"))
+}
+
+func (tour *RouteTour) subscriber(t *testing.T, project, topic string) string {
+	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.LegacyDispatchIssueSubject(key, ">")}}})
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{topic}}})
+	apitest.SeedExec(t, tour.Database, "record "+session+" in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 	return session
 }

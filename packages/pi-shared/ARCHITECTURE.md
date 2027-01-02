@@ -12,10 +12,21 @@ This file owns the interface between those two plugins and the rules both follow
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  The goal context reader reads the selected plan and task states through the daemon and joins them with Dispatch's approved spec and last goal-check document.
   A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
   The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
   A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
   The task report sender saves the submission and its request key in the session's SQLite store so it can retry after a restart.
+  A conflict refusal gets a fresh key for the next send, so Dispatch can make a new decision.
+  After a conflict refusal, a call with the same text asks under the new key, and a call with other text saves a new report, also when the refused report was since accepted under its new key.
+  Once a newer report is saved for the same task identity, no older report of it is sent again, in the send loop or after a restart.
+  If Dispatch already holds different facts for the submission, the conflict ends the pending report.
+  When the report that Dispatch took is in the store with another verdict, the answer names that verdict and the issue's architect: only the issue's daemon can return a taken report.
+  When the store does not know the verdict that Dispatch took, a report with a verdict hears that, and to write to the architect if it is not its own.
+  An input refusal, an in-flight key response, or a send whose outcome is unknown keeps the same key for replay.
+  Startup replay includes an unanswered resend of a previously refused report.
+  When Dispatch takes a replayed report that it refused before, the sender tells the agent that the report now stands.
+  A delayed refusal notice leaves a newer send pending while its outcome is unknown.
   Changing the pull request repository or number replaces the pending report under a new key.
   An accepted response settles its own submission, and Dispatch decides which of two in-flight reports counts.
   After ten minutes of waiting for Dispatch to confirm the pull request's identity, the sender uses the host's Envoy publisher to tell the architect and records the acknowledgment in SQLite.
@@ -25,6 +36,16 @@ This file owns the interface between those two plugins and the rules both follow
   A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
+
+- The check-in timer (`src/check-in-timer.ts`): it reads the check-ins that name a session, waits for each due time, has Dispatch record the reminder and gives the host the message Dispatch composed for the agent, unchanged.
+  It reads them from the issue list with `check_in=<session>&include=check_in`, every page; a Dispatch that refuses `check_in` as an unknown query key is older than the filter, and the client reads that Dispatch's session list of check-ins in its place.
+  It keeps the request key while the write's outcome is unknown and reads the schedule again after an unavailable answer.
+  A refusal whose answer echoes the request key is one Dispatch kept under that key: it ends that check-in's wait, and the timer sends the reminder again only after it reads the list again, so the same refused write does not go out each minute.
+  It reads the list at once after a refusal of a paused check-in, a closed issue or another session's check-in, and after a kept refusal whose key was made before the latest `check_in.changed` notice or Envoy connection, or for a due time other than the one the refused attempt read, since such a refusal can be stale.
+  A refusal without the echo, such as a `403` for a token that may only read, kept nothing, so the timer sends it again each minute with the same key.
+  When Dispatch confirms a write without returning the reminder, the timer waits for the next due time.
+  A Dispatch that has no check-in routes gets one info line and no retry each minute: the timer reads the list again only at the next Envoy connection or `check_in.changed` notice.
+  pi-envoy runs it today; the Dispatch plugin takes it over when the plugins split.
 
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
@@ -56,9 +77,14 @@ This file owns the interface between those two plugins and the rules both follow
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
+- Each tool a plugin registers passes through `withoutHostIntent` (`src/host-intent.ts`), before any check of its fields:
+  with `tools.intentTracing` off, Oh My Pi hands a tool the intent `i` that a model still sends out of habit, and our tools refuse a field they do not name.
+
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
+  A host whose records say whether the message was shown asks for its earlier take (`resumesTake`): where Dispatch shows that this session took this attempt, and the records hold neither its end nor its line, the message is the person's turn.
+  The records are asked for the message and the attempt alone, since a frame can name any edit time and any recipient.
 
 - A message whose person was told of a Stop neither runs nor shows by itself, and Dispatch can hold what the person was told before the host's records do.
   So a host with a Stop reads the attempt at Dispatch (`src/stop-told.ts`) before it goes on with one that was begun here and has no completion, and after a refused accept that does not itself say that a Stop withdrew it.
@@ -66,7 +92,10 @@ This file owns the interface between those two plugins and the rules both follow
   It also follows an accept without an answer, where the message came again or the session was stopped after Dispatch made it: a Stop speaks of the newest attempt that Dispatch made before it, also of one whose frame is still on its way.
   A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
   A notice is known again only by its words, so a host that reads what a Stop told sends the texts of that file, and a changed wording adds one to its list.
-  An attempt that failed after a session accepted it is read as failed by that session, whatever its words, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
+  An attempt that failed after a session accepted it is read as failed by that session, whatever its words but one, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
+  The one exception is the text that a Stop withdrew the attempt (`STOP_WITHDREW`): a host sends it only for a withdrawal that its records hold, so it reads as Dispatch's own mark of a withdrawal does.
+  A start tells a withdrawal that Dispatch does not show with that text where Dispatch made a later attempt, since only the newest attempt gets the mark, and otherwise says that the outcome is not known.
+  A host on Envoy's native path tells a Stop that its records hold as `stop-not-known` in the same way, at each look until Dispatch shows an end of the attempt (`untoldStops`).
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
@@ -88,10 +117,16 @@ This file owns the interface between those two plugins and the rules both follow
   The cursor names the row by its history tie, which has a fixed length however long the tool call's id is, and the picture by its content part and a digest of its bytes.
   The history request finds the row in the ring or the transcript and answers with the bytes of the part that match the digest, in pieces within the page budget; each piece names the cursor of the next.
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
-  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
+  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, a part that stands for such a picture with `omitted: true`, or no attached history.
   Base64 without padding or with line breaks is listed and sent padded.
-  A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
-  Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
+  A picture part with neither data nor a byte count, and no `omitted: true`, lists nothing and counts nothing, so it keeps its `[image]` text.
+  A picture part with a type and a byte count but no data is a picture whose bytes only the runtime's record keeps, as Claude Code's mod posts a picture too large for its post: it is listed, its cursor names the picture by that byte count in place of a digest, and the record answers with the part at that place when its bytes have that count, and with no other part.
+  Claude Code's publisher gives a picture part its type and bytes wherever Claude Code recorded the picture as base64, in a message, an event or a tool result.
+  Codex's rows do the same for a picture that a person's message or a tool's output records as a base64 data URL with a type; a person's picture that Codex records only by its local path or by a remote address lists nothing, and Codex passes the text `[image]` for a generated image.
+  In the Codex live view, `sizedImage` replaces each picture part as an event enters the drawing, so no waiting event, row or kept tool result holds picture bytes, and the rollout answers the read.
+  The rollout's follower keeps the last line it read, with any picture in it, until the next one.
+  `sizedImage` gives a picture it can read as its type and byte count, a part that counts in `imagesOmitted` as `{ type: "image", omitted: true }`, and any other part as a bare picture part that lists and counts nothing; none of them holds a string cut from the data URL, so the row lists and counts what a row read from the rollout does, before and after a late failure.
+  The rows of Claude Code and Oh My Pi keep their pictures' bytes in the ring.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
   A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.
@@ -151,6 +186,9 @@ This file owns the interface between those two plugins and the rules both follow
   Exclusively owned private-build population, snapshot and metadata APIs run without a test's deadline or shared-cache lock, and pi-envoy's cache build is their one caller; each Oh My Pi that they or the build start is killed after 300 s, which only a hang reaches.
   Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
   Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
+
+- A real-host test's home is removed only after every process that has it as its `HOME` has ended.
+  Oh My Pi leaves a worker daemon in its home that outlives a killed host by up to 18 s, and a daemon that is still starting makes a removed home again.
 
 ## Build and deploy
 

@@ -14,9 +14,9 @@ import (
 // The write counts' triggers on embeddings are the server's to install, not a migration's: CREATE
 // TRIGGER takes SHARE ROW EXCLUSIVE on embeddings, which waits for every SHARE UPDATE EXCLUSIVE
 // holder, and Postgres cancels none of the long ones for it - a vacuum to prevent wraparound, a
-// manual VACUUM such as the HNSW freeze's, a concurrent index build. A migration behind one for
-// longer than the runner's retry budget (pgmigrate.LockTimeoutRetryBudget, three minutes) fails the
-// boot. The maintenance sweep instead makes one attempt each pass (api's maintenancePass), which
+// manual VACUUM, a concurrent index build. A migration run ends the server's own (GiveWayKeys), and
+// one behind another for longer than the runner's retry budget (pgmigrate.LockTimeoutRetryBudget,
+// three minutes) fails the boot. The maintenance sweep instead makes one attempt each pass (api's maintenancePass), which
 // gives up within EmbeddingsWriteCountsTriggersLockTimeout, so such a holder delays the counts and
 // never the boot. A routine autovacuum holds it off too: Postgres cancels one for a lock request
 // only after deadlock_timeout (1 s by default), and an attempt gives up before then. While the

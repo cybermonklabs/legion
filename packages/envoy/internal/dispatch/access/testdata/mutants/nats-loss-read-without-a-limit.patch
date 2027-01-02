@@ -1,0 +1,14 @@
+# nats-loss-read-without-a-limit: a read of the notes that hangs is never given up
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestTheGaugeReportsTheAgeOfTheOldestWaitingNote
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -135,7 +135,7 @@
+ }
+ 
+ func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err error) {
+-	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
++	reading, end := context.WithCancel(ctx)
+ 	defer end()
+ 	readLimit := cipherwire.MaxAccessLosses + len(s.acknowledged) + 1
+ 	rows, err := s.pool.Query(reading, `

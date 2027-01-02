@@ -64,6 +64,9 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !record.InWorkflow(issue) {
 		return owedStep{}, false, nil
 	}
+	if owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key); err != nil || owned {
+		return owedStep{}, false, err
+	}
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return owedStep{}, false, err
@@ -252,6 +255,10 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !ok {
 			continue
 		}
+		owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+		if err != nil {
+			return err
+		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			if err != nil {
 				return err
@@ -266,7 +273,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if latest.Mark == record.RunOpen && latest.Claim != owner {
+		if !owned && latest.Mark == record.RunOpen && latest.Claim != owner {
 			if err := e.restartOwnersRun(ctx, tx, s, step, latest.Claim); err != nil {
 				return err
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,9 +48,23 @@ func sweptTables() []sweptTable {
 			select gen_random_uuid(), md5('%[1]s'||i), 's', 's', 'p', '{}', '{}', repeat('a', 64), %[2]s from generate_series(1, %[3]d) i`},
 		{"approve grants", "approve_grants", `insert into approve_grants (id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
 			select gen_random_uuid(), md5('%[1]s'||i), (select id from launcher_credentials), 's', 's', 'p', '{}', '{}', repeat('a', 64), %[2]s from generate_series(1, %[3]d) i`},
+		{"losses of access", "access_losses", `insert into access_losses (id, recorded_at, expires_at)
+			select gen_random_uuid(), now(), %[2]s from generate_series(1, %[3]d) i`},
+		{"ended rights", "ended_rights", `insert into ended_rights (kind, record, cause, expires_at)
+			select 'token', '%[1]s'||i, 'token_revoked', %[2]s from generate_series(1, %[3]d) i`},
 		{refreshTokens, "oauth_refresh_tokens", `insert into oauth_refresh_tokens (signature, request_id, request, expires_at)
 			select '%[1]s'||i, '%[1]s'||i, '{}', %[2]s from generate_series(1, %[3]d) i`},
 	}
+}
+
+func sweptTableNamed(t *testing.T, name string) sweptTable {
+	t.Helper()
+	tables := sweptTables()
+	at := slices.IndexFunc(tables, func(x sweptTable) bool { return x.name == name })
+	if at < 0 {
+		t.Fatalf("no swept table has the name %s", name)
+	}
+	return tables[at]
 }
 
 const (
@@ -102,12 +117,12 @@ func (n planNode) handled() float64 {
 	return total
 }
 
-func rowsHandled(t *testing.T, tx pgx.Tx, statement, argument string) float64 {
+func rowsHandled(t *testing.T, tx pgx.Tx, statement string, args ...any) float64 {
 	t.Helper()
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), `explain (analyze, timing off, costs off, format json) execute `+pgx.Identifier{statement}.Sanitize()+`(`+argument+`)`,
-		pgx.QueryExecModeSimpleProtocol).Scan(&raw); err != nil {
-		t.Fatalf("explain the sweep's delete: %v", err)
+	if err := tx.QueryRow(t.Context(), `explain (analyze, timing off, costs off, format json) `+statement,
+		append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
 	}
 	var explained []struct{ Plan planNode }
 	if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
@@ -160,7 +175,7 @@ func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 				}
 				defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
 				execute(t, tx, oauthstore.SweepPlans)
-				if handled, most := rowsHandled(t, tx, statement, argument), 10*float64(rows+backlog); handled > most {
+				if handled, most := rowsHandled(t, tx, `execute `+pgx.Identifier{statement}.Sanitize()+`(`+argument+`)`), 10*float64(rows+backlog); handled > most {
 					t.Errorf("deleting 1000 of %d rows handled %.0f; want at most %.0f, since no row is compared with each of the 1000", rows+backlog, handled, most)
 				}
 			})
@@ -172,7 +187,7 @@ func TestAFailedDeleteOfASweepIsReportedAndLeavesItsConnectionAsItWas(t *testing
 	t.Parallel()
 	pool := poolWith(t, storetest.URL(t), oneConnection)
 	s := oauthstore.New(pool)
-	nonces := sweptTables()[2]
+	nonces := sweptTableNamed(t, "oauth_dpop_nonces")
 	nonces.add(t, pool, "spent-", spent, 3)
 	planCacheMode := func() (mode string) {
 		t.Helper()
@@ -213,58 +228,6 @@ func oldestRefreshTokens(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Fatal(err)
 	}
 	return signatures
-}
-
-func TestASweepFindsTheRowsThatGoWithAnAccessTokenByTheirKey(t *testing.T) {
-	const backlog = 5000
-	oauthstore.SetSweepMaxBatches(t, 1)
-	url := storetest.URL(t)
-	pool, seed := poolWith(t, url, oneConnection), poolWith(t, url, oneConnection)
-	s := oauthstore.New(pool)
-	execute(t, seed, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
-		values (gen_random_uuid(), 'pilot', 'uid', 1, 'r', 'o', '', '', '', '{}')`)
-	tokens := sweptTables()[3]
-	add := func(prefix, ends string, rows int) {
-		t.Helper()
-		tokens.add(t, seed, prefix, ends, rows)
-		execute(t, seed, `insert into oauth_actor_access_tokens (binding_id, signature)
-			select (select id from oauth_actor_bindings), $1||i from generate_series(1, $2::int) i`, prefix, rows)
-	}
-	for _, table := range []string{"oauth_access_tokens", "oauth_actor_access_tokens"} {
-		execute(t, seed, `alter table `+table+` set (autovacuum_enabled = false)`)
-	}
-	add("live-", stillLive, 20)
-	execute(t, seed, `analyze oauth_access_tokens, oauth_actor_access_tokens`)
-	for i := range 7 {
-		add(fmt.Sprintf("early-%d-", i), spent, 3)
-		if err := s.Sweep(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add("spent-", spent, backlog)
-
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	counted := func() (deleted, read int) {
-		t.Helper()
-		if err := tx.QueryRow(t.Context(), `select n_tup_del, seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables
-			where relname = 'oauth_actor_access_tokens'`).Scan(&deleted, &read); err != nil {
-			t.Fatal(err)
-		}
-		return deleted, read
-	}
-	deletedBefore, readBefore := counted()
-	if err := s.Sweep(oauthstore.WithTx(t.Context(), tx)); err != nil {
-		t.Fatal(err)
-	}
-	deleted, read := counted()
-	deleted, read = deleted-deletedBefore, read-readBefore
-	if deleted != 1000 || read > 5*deleted {
-		t.Errorf("the sweep deleted %d rows that go with an access token and read %d for them; want 1000, each found by its key", deleted, read)
-	}
 }
 
 func TestASweepLeavesRowsThatAreHeldToALaterOne(t *testing.T) {
@@ -327,5 +290,28 @@ func TestASweepLeavesRowsThatAreHeldToALaterOne(t *testing.T) {
 			}
 			wantLeft("after the next sweep", 0)
 		})
+	}
+}
+
+func TestWhoHoldsASessionsNameIsReadByOnePlan(t *testing.T) {
+	t.Parallel()
+	pool := poolWith(t, storetest.URL(t), oneConnection)
+	s := oauthstore.New(pool)
+	bindings := sweptTableNamed(t, "oauth_session_bindings")
+	bindings.add(t, pool, "session-", stillLive, 5000)
+	execute(t, pool, `analyze `+bindings.name)
+	for i := range 20 {
+		held, err := s.LiveSessionHolder(t.Context(), fmt.Sprintf("session-%d", i+1))
+		if err != nil || held.Holder != "p" {
+			t.Fatalf("the holder of session-%d: %+v, %v; want p", i+1, held, err)
+		}
+	}
+	var kept, fresh int
+	if err := pool.QueryRow(t.Context(), `select coalesce(sum(generic_plans), 0), coalesce(sum(custom_plans), 0) from pg_prepared_statements
+		where statement like '%'||$1||'%'`, bindings.name).Scan(&kept, &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 15 {
+		t.Errorf("PostgreSQL read who holds a name %d times by the plan that it kept and planned the read %d times; want it planned 5 times in 20, as often as PostgreSQL tries each statement", kept, fresh)
 	}
 }

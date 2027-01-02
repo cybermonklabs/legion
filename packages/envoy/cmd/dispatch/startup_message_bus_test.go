@@ -91,7 +91,7 @@ type laterConnection struct {
 func laterConnections(state *startupState) []laterConnection {
 	return []laterConnection{
 		{"dispatch-agent-stream", func() (func(), error) {
-			_, closeConnection, err := state.openAgentStream(state.natsClient)
+			_, closeConnection, _, err := state.openAgentStream(state.natsClient)
 			return closeConnection, err
 		}},
 		{"dispatch-rooms", func() (func(), error) {
@@ -147,12 +147,11 @@ func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (st
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
-		natsTries:   envoybustest.StartTries{Clock: startClock},
+		natsTries: envoybustest.StartTries{Clock: startClock}, natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
-	closeStream, closeNATS := state.connectMessageBus()
+	closeNATS := state.connectMessageBus()
 	exit = sync.OnceFunc(func() {
 		cancel()
-		closeStream()
 		closeNATS()
 	})
 	t.Cleanup(exit)

@@ -299,11 +299,6 @@ func quintDefinitions(source []byte, module string) map[string]string {
 	return defs
 }
 
-// HasQuintModule reports whether the source declares the named top-level module.
-func HasQuintModule(source []byte, module string) bool {
-	return quintDefinitions(source, module) != nil
-}
-
 func (v validator) model(ctx context.Context, m object) error {
 	if _, err := v.fields(m, "", "id kind protocol owner dir code properties faults depths inputs", "quint lean go_tests"); err != nil {
 		return err

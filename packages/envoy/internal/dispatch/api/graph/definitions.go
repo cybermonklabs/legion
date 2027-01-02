@@ -3,8 +3,6 @@ package graph
 import (
 	"cmp"
 	"context"
-
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,14 +16,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,17 +40,17 @@ var (
 	defineModelRefusal       = apicode.Refusal{Condition: apicode.DefineModelUnconfigured, Code: apicode.DefineNoModel}
 	definitionInputRefusal   = apicode.Refusal{Condition: apicode.DefinitionInvalid, Code: apicode.DefinitionInput}
 	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
-	definedAskRefusal        = apicode.Refusal{Condition: apicode.DefinedAskMissing, Code: apicode.NotFound}
-	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
+	definedAskRefusal        = apicode.Refusal{Condition: apicode.AskMissing, Code: apicode.NotFound}
 )
 
-func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.createDefinition)
+func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.DefinitionRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.createDefinition(w, r, recovery)
+	}) {
 		return
 	}
 	started := s.Clock().Now()
-	deadline := started.Add(s.DefineBound())
+	deadline := started.Add(graphkit.Of(s.Server).DefineBound())
 	bounded, cancel := s.Clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 	r = r.WithContext(bounded)
@@ -63,14 +62,14 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input := core.V2Body[core.DefineInput](r)
+	input := core.V2Body[graphkit.DefineInput](r)
 	if s.Deps.RewriteDefine == nil {
 		core.WriteError(w, r, apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
 		return
 	}
 	rd := s.Deps.RewriteDefine
-	chosen, err := s.RequestModel(r, rd.Config.Model)
+	chosen, err := graphkit.Of(s.Server).RequestModel(r, rd.Config.Model)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -81,7 +80,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := core.WithRequestViewer(r.Context(), caller)
-	where, err := s.DefineSubject(ctx, input, person.ID, words)
+	where, err := graphkit.Of(s.Server).DefineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -102,14 +101,20 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	id := uuid.NewString()
 	writer, question := "", ""
-	if len(held) > 0 && s.SideQuestionSession(ctx, where.Subject.Writer) {
-		if question, err = reviewer.DefineQuestion(s.AskAddress(ctx, *where.AskID), where.Subject.Text.Kind, oneLineWords(held)); err != nil {
+	if len(held) > 0 && conversationkit.Of(s.Server).SideQuestionSession(ctx, where.Subject.Writer) {
+		if question, err = reviewer.DefineQuestion(conversationkit.Of(s.Server).AskAddress(ctx, *where.AskID), where.Subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", append([]any{"ask", *where.AskID}, apirefusal.LogFields(err)...)...)
 			question = ""
 		} else {
 			writer = where.Subject.Writer
 		}
 	}
+	run, admitted := s.Detached.Reserve()
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return
+	}
+	defer run.Release()
 	inputs := recordInputs(record)
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -137,7 +142,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
+	if err := recovery.Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -145,20 +150,20 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	agent := core.DefinitionAgent{State: core.DefinitionAgentNone}
+	agent := graphkit.DefinitionAgent{State: graphkit.DefinitionAgentNone}
 	if writer != "" {
-		core.PartialWriteRecipients(ctx)
+		conversationkit.PartialWriteRecipients(ctx)
 		until := created.Add(core.SideQuestionWait).UTC()
-		agent = core.DefinitionAgent{State: core.DefinitionAgentWaiting, Session: writer, Question: question, Until: &until}
+		agent = graphkit.DefinitionAgent{State: graphkit.DefinitionAgentWaiting, Session: writer, Question: question, Until: &until}
 	}
-	read := core.DefinitionRead{
+	read := graphkit.DefinitionRead{
 		ID: id, Person: person.ID, AskID: where.AskID, ArtifactID: where.ArtifactID, Version: where.Version,
-		Words: words, Inputs: inputs, State: core.DefinitionDefining, Definitions: []reviewer.Definition{},
-		Agent: agent, Calls: []core.ReviewerCall{}, CreatedAt: created,
+		Words: words, Inputs: inputs, State: graphkit.DefinitionDefining, Definitions: []reviewer.Definition{},
+		Agent: agent, Calls: []conversationkit.ReviewerCall{}, CreatedAt: created,
 	}
-	core.WriteJSON(w, http.StatusCreated, read)
-	s.Detached.Go(func() {
-		s.RunDefinition(core.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
+	routing.WriteJSON(w, http.StatusCreated, read)
+	core.GoReserved(ctx, run, func() {
+		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
 	})
 }
 
@@ -167,7 +172,7 @@ func (s *Server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 	if left <= 0 {
 		return fmt.Errorf("bound a Define's statements: %w", context.DeadlineExceeded)
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(left)))
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
 	return err
 }
 
@@ -176,21 +181,16 @@ func (s *Server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	if !ok {
 		return
 	}
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
+	read, err := graphkit.Of(s.Server).DefinitionOf(r.Context(), point.DefinitionID, person.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if read.State == core.DefinitionDefining {
-		if err := s.ResumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
+	if read.State == graphkit.DefinitionDefining {
+		if err := graphkit.Of(s.Server).ResumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
 			s.Log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", point.DefinitionID, "error", err)
 		}
-		read, err = s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
+		read, err = graphkit.Of(s.Server).DefinitionOf(r.Context(), point.DefinitionID, person.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -230,7 +230,7 @@ func heldWords(own string, words []string) []string {
 	return held
 }
 
-func (s *Server) definedText(ctx context.Context, where apiMoveCore.DefineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
+func (s *Server) definedText(ctx context.Context, where graphkit.DefineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
 	wording := where.Block
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
@@ -273,11 +273,11 @@ func (s *Server) referenceNames(ctx context.Context, person, caller model.Actor,
 	for _, part := range shown {
 		for _, span := range text.DispatchSpans(part) {
 			reference := part[span[0]:span[1]]
-			if seen[reference] || len(written) == core.ReferenceTargetsMax {
+			if seen[reference] || len(written) == graphkit.ReferenceTargetsMax {
 				continue
 			}
 			seen[reference] = true
-			if ref, err := core.ParseRequestRef(reference, s.Deps.Origins); err == nil {
+			if ref, err := graphkit.ParseRequestRef(reference, s.Deps.Origins); err == nil {
 				written, parsed = append(written, reference), append(parsed, ref)
 			}
 		}
@@ -285,7 +285,7 @@ func (s *Server) referenceNames(ctx context.Context, person, caller model.Actor,
 	if len(written) == 0 {
 		return nil, nil
 	}
-	targets, err := s.ReferenceTargets(ctx, caller, person, written, nil)
+	targets, err := graphkit.Of(s.Server).ReferenceTargets(ctx, caller, person, written, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -379,37 +379,49 @@ func defineDeployment(chosen reviewer.Model) string {
 	return cmp.Or(chosen.Model.Endpoint.Deployment, chosen.Model.ID)
 }
 
-func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where apiMoveCore.DefineSubject, words []string, deployment string) error {
+func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where graphkit.DefineSubject, words []string, deployment string) error {
 	return s.Deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
 		DefinitionID: id, Person: person, Project: where.Project, Words: words, Answers: where.Answers, Model: lineending.ToLF(deployment),
 		At: s.Clock().Now(),
 	})
 }
 
-func (s *Server) loadDefinition(ctx context.Context, id, person string, viewer model.Viewer) (core.DefinitionRead, error) {
-	read, err := core.ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, `
-		select `+core.DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", "$4"),
-		id, core.IntervalOf(core.SideQuestionWait), person, access.VisibilityArgument(viewer)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return core.DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
-	}
-	return read, err
+type definitionsQuery struct {
+	Limit int `query:"limit"`
 }
 
-func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
+// DefinitionList is the newest of a person's definitions, and how many the person has.
+type DefinitionList struct {
+	Items []graphkit.DefinitionRead `json:"items"`
+	Total int                       `json:"total"`
+}
+
+func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.ActingPerson(w, r)
-	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
+	if !ok {
 		return
 	}
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	read, err := s.loadDefinition(r.Context(), r.PathValue("id"), person.ID, viewer)
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
+}
+
+func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
+	if draftstream.Asked(w, r) {
+		s.streamDefinition(w, r)
+		return
+	}
+	person, ok := s.ActingPerson(w, r)
+	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
+		return
+	}
+	read, err := graphkit.Of(s.Server).DefinitionOf(r.Context(), r.PathValue("id"), person.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, read)
 }

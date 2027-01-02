@@ -1,22 +1,26 @@
 package route
 
 import (
-	"cmp"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var start = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+
+const maxFinishedBody = copyrules.MaxFinishedBody
 
 const nonce = "0123456789abcdef0123456789abcdef"
 
@@ -69,13 +73,13 @@ type fakeVisibility struct {
 	asked   []Judgement
 }
 
-func (f *fakeVisibility) Judge(j Judgement) (Answer, []byte, error) {
+func (f *fakeVisibility) Judge(j Judgement) visible.Verdict {
 	f.asked = append(f.asked, j)
 	answer, set := f.answers[j.Session]
 	if !set {
-		return Whole, nil, nil
+		return visible.Verdict{Answer: Whole}
 	}
-	return answer, f.cut[j.Session], nil
+	return visible.Verdict{Answer: answer, Data: f.cut[j.Session]}
 }
 
 type world struct {
@@ -96,7 +100,7 @@ func newWorld(t *testing.T, opts ...Option) *world {
 func (w *world) message(subject string, data []byte) Message {
 	w.seq++
 	w.at += int64(time.Second)
-	return Message{LogID: w.logID, Seq: w.seq, StoredAt: w.at, Subject: subject, Header: map[string][]string{}, Data: data}
+	return Message{LogID: w.logID, Seq: w.seq, StoredAt: w.at, Subject: subject, First: subject, Header: map[string][]string{}, Data: data}
 }
 
 func (w *world) apply(m Message) Verdict {
@@ -184,6 +188,8 @@ type copyBodyText struct {
 	MentionDedupeKeys map[string]string `json:"mention_dedupe_keys"`
 	OriginSubject     string            `json:"origin_subject"`
 	OriginProject     string            `json:"origin_project"`
+	ProtectedProjects []string          `json:"protected_projects"`
+	SourceProjects    []string          `json:"source_projects"`
 	Body              string            `json:"body"`
 }
 
@@ -254,7 +260,7 @@ func TestDirectMailOfEachLaneReachesTheSessionItNames(t *testing.T) {
 			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) {
 				t.Fatalf("copies for %v, want ses_a alone (verdict %+v)", got, v)
 			}
-			if c := v.Copies[0]; c.Kind != KindMessage || c.Context != "ctx-ses_a" || c.MessageID != idOf(t, m, "evt-1") || c.ListSeq != 1 {
+			if c := v.Copies[0]; c.Kind != KindMessage || c.Context != "ctx-ses_a" || c.MessageID != idOf(t, m) || c.ListSeq != 1 {
 				t.Errorf("copy = %+v, want a message judged by ses_a's list at 1 with the message's id", c)
 			}
 		})
@@ -364,6 +370,62 @@ func TestDirectMailOfAReplacedSessionGoesToTheEndOfItsChain(t *testing.T) {
 			t.Fatalf("copies for %v, want ses_c", got)
 		}
 	})
+	t.Run("with nothing of the sender but the id", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		w.list("ses_a")
+		w.list("ses_b")
+		stored := envelope(agentA, "sender", map[string]any{"session_id": "ses_x", "title": "a title", "roles": []string{"legion-priv-priv-7-implementer"}})
+		if got := bodyOf(t, w.apply(w.message(agentA, stored)).Copies[0]).Body; got != string(stored) {
+			t.Errorf("the named session's copy holds %s, want the stored text %s", got, stored)
+		}
+		w.handover("ses_a", "ses_b")
+		want := string(envelope(agentA, "sender", map[string]any{"session_id": "ses_x"}))
+		w.vis.cut["ses_b"] = stored
+		for _, answer := range []Answer{Whole, Cut} {
+			w.vis.answers["ses_b"] = answer
+			if got := bodyOf(t, w.apply(w.message(agentA, stored)).Copies[0]).Body; got != want {
+				t.Errorf("answer %v: the successor's copy holds %s, want %s", answer, got, want)
+			}
+		}
+	})
+	t.Run("with the name of the session that it replaced", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole, Projects: []string{"HIDE"}}))
+		for _, id := range []string{"ses_a", "ses_b"} {
+			w.entry(entryText{Session: id, Kind: EntryList, Projects: []string{"ACME"}})
+		}
+		w.handover("ses_a", "ses_b")
+		v := w.apply(w.message(agentA, dispatchText(agentA, event("ACME", "comment.created", `{"id":"1","body":"See it.","ask_sessions":["ses_a","ses_x"]}`))))
+		if got := copied(v); !slices.Equal(got, []string{"ses_b"}) {
+			t.Fatalf("copies for %v, want ses_b", got)
+		}
+		if got := bodyOf(t, v.Copies[0]).Body; !strings.Contains(got, `\"ask_sessions\":[\"ses_a\"]`) {
+			t.Errorf("the successor's copy holds %s, want ses_a alone asked", got)
+		}
+	})
+	t.Run("with the projects that protect it", func(t *testing.T) {
+		t.Parallel()
+		hidden := []string{"HIDE"}
+		w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole, Projects: hidden}))
+		for _, id := range []string{"ses_a", "ses_b"} {
+			w.entry(entryText{Session: id, Kind: EntryList, Projects: hidden})
+		}
+		w.handover("ses_a", "ses_b")
+		said := directTo("ses_a", aPerson, "")
+		protected := strings.Replace(said, `{"event":{`, `{"event":{"protected_projects":["HIDE"],`, 1)
+		v := w.apply(w.message(agentA, envelope(agentA, "source", "dispatch", "payload", protected, "sender", map[string]any{"session_id": "ses_x", "roles": []string{"legion-hide-hide-7-implementer"}})))
+		if got := copied(v); !slices.Equal(got, []string{"ses_b"}) {
+			t.Fatalf("copies for %v, want ses_b", got)
+		}
+		got := bodyOf(t, v.Copies[0])
+		if !slices.Equal(got.ProtectedProjects, hidden) {
+			t.Errorf("the successor's copy names the protecting projects %q, want HIDE", got.ProtectedProjects)
+		}
+		if want := string(envelope(agentA, "source", "dispatch", "payload", said, "sender", map[string]any{"session_id": "ses_x"})); got.Body != want {
+			t.Errorf("the successor's copy holds %s, want %s", got.Body, want)
+		}
+	})
 	t.Run("to an end that has left the log, before its list", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)
@@ -409,6 +471,9 @@ func TestAChainThatLeadsNowhereLeavesTheMailInTheNamedSessionsMailbox(t *testing
 			if c := v.Copies[0]; c.Context != "ctx-ses_a-handover" {
 				t.Errorf("copy judged by %q, want the rights ses_a's handover repeats", c.Context)
 			}
+			if end, err := EndOf("ses_a", func(id string) (*ListEntry, error) { return w.s.sessions[id].current, nil }); err != nil || end != "ses_a" {
+				t.Errorf("by the newest entries alone the chain ends at %q (%v), want ses_a", end, err)
+			}
 		})
 	}
 }
@@ -446,6 +511,7 @@ func TestTheBorderOfDaemonInstructions(t *testing.T) {
 		}{
 			{"with no border, none is copied and each is counted", nil, DropNoBorder, Counts{NoBorder: 1}},
 			{"stored before the border, not copied and counted", []Option{InstructionsFrom(start.Add(3 * time.Second))}, DropBeforeBorder, Counts{BeforeBorder: 1}},
+			{"stored before a border in the year 9999, not copied and counted", []Option{InstructionsFrom(time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))}, DropBeforeBorder, Counts{BeforeBorder: 1}},
 			{"stored at the border, copied", []Option{InstructionsFrom(start.Add(2 * time.Second))}, "", Counts{}},
 			{"stored after the border, copied", []Option{InstructionsFrom(start.Add(time.Second))}, "", Counts{}},
 		} {
@@ -458,7 +524,7 @@ func TestTheBorderOfDaemonInstructions(t *testing.T) {
 					t.Errorf("counts %+v, want %+v", w.s.Counts(), row.counts)
 				}
 				if row.drop != "" {
-					if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", row.drop}}) {
+					if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{Session: "ses_a", Reason: row.drop}}) {
 						t.Errorf("verdict %+v, want ses_a dropped as %s", v, row.drop)
 					}
 					return
@@ -486,6 +552,10 @@ func TestTopicsMatchByNATSWildcards(t *testing.T) {
 		{"notifications.team.>", "notifications.team", false},
 		{"notifications.team.alpha.>", "notifications.team.alpha", false},
 		{"notifications.dispatch.issue.ACME-1", "notifications.dispatch.issue.ACME.ACME-1", true},
+		{"notifications.dispatch.issue.ACME.ACME-1", "notifications.dispatch.issue.ACME-1", true},
+		{"notifications.dispatch.issue.ACME-1.>", "notifications.dispatch.issue.ACME.ACME-1.task.changed", true},
+		{"notifications.dispatch.issue.ACME.ACME-1.>", "notifications.dispatch.issue.ACME-1.task.changed", true},
+		{"notifications.dispatch.issue.ACME-1.>", "notifications.dispatch.issue.ACME.ACME-2.task.changed", false},
 		{"notifications.github.acme.widgets.*", "notifications.github.acme.widgets.push", true},
 		{"notifications.github.acme.widgets.*", "notifications.github.acme.widgets.body", false},
 		{"notifications.github.>", "notifications.github.acme.widgets.ci.workflow_run", false},
@@ -499,6 +569,12 @@ func TestTopicsMatchByNATSWildcards(t *testing.T) {
 			got := copied(w.send(row.subject))
 			if want := row.match; (len(got) == 1) != want || len(got) > 1 {
 				t.Errorf("copies for %v, want a copy %t", got, want)
+			}
+			w.list("ses_a", "notifications.elsewhere", row.pattern, row.pattern)
+			w.list("ses_b", "notifications.elsewhere")
+			at, followers := w.s.Followers(row.subject, w.at)
+			if at != w.seq || (len(followers) == 1) != row.match || row.match && (followers[0].Session != "ses_a" || !slices.Equal(followers[0].Topics, []string{row.pattern, row.pattern})) {
+				t.Errorf("at %d the followers are %+v, want at %d ses_a alone by each of its topics that match: %t", at, followers, w.seq, row.match)
 			}
 		})
 	}
@@ -521,6 +597,29 @@ func TestAListCountsOnlyFromItsOwnNumber(t *testing.T) {
 	w.seq = 10
 	if v := w.send("notifications.team.alpha"); len(v.Copies) != 1 || v.Copies[0].Context != "ctx-new" {
 		t.Fatalf("the topic at 11 copied as %+v, want one by the list at 10", v.Copies)
+	}
+}
+
+func TestAWaitingListCountsWhateverTheMessageAtItsNumberIs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		at   func(w *world)
+	}{
+		{"an ordinary message", func(w *world) { w.send("notifications.team.beta") }},
+		{"another session's list", func(w *world) { w.list("ses_b", "notifications.team.beta") }},
+		{"another session's end", func(w *world) { w.entry(entryText{Session: "ses_b", Kind: EntryOwnEnd}) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.seq = 10
+			w.s.Load([]ListEntry{{Session: "ses_a", Kind: EntryList, Topics: []string{"notifications.team.alpha"}, Rights: rights("ctx-a"), Seq: 11, WriteID: "write-a"}})
+			row.at(w)
+			if got := copied(w.send("notifications.team.alpha")); !slices.Equal(got, []string{"ses_a"}) {
+				t.Errorf("a list counts from 11, where %s stands: the message at 12 is copied for %v, want ses_a", row.name, got)
+			}
+		})
 	}
 }
 
@@ -595,12 +694,12 @@ func TestVisiblesAnswers(t *testing.T) {
 			}
 		}},
 		{Withheld, func(t *testing.T, v Verdict) {
-			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropWithheld}}) {
+			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{Session: "ses_a", Reason: DropWithheld}}) {
 				t.Errorf("verdict %+v, want ses_a dropped as withheld", v)
 			}
 		}},
 		{AnotherSession, func(t *testing.T, v Verdict) {
-			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropAnotherSession}}) {
+			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{Session: "ses_a", Reason: DropAnotherSession}}) {
 				t.Errorf("verdict %+v, want ses_a dropped as another session's", v)
 			}
 		}},
@@ -632,6 +731,7 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 	}{
 		{"a notice with no header block", nil, noticeA, nil, envelope(noticeA), "lane_message_id"},
 		{"a notice in a direct get's answer", nil, noticeA, []byte("NATS/1.0\r\nNats-Msg-Id: notice.kept." + nonce + "\r\nNats-Stream: KV_x\r\n\r\n"), envelope(noticeA), "lane_direct_get"},
+		{"a team's message that is no JSON", nil, "notifications.team.alpha", nil, []byte("hello"), copyrules.ForgedTopic},
 		{"a wake in no writer's form", nil, wakeA, laneBlock("brokerwake.short"), envelope(wakeA), "lane_message_id"},
 		{"Dispatch stated off its lane, sources checked", []Option{CheckSources()}, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "dispatch"), native.ForgedSourceReason},
 		{"Dispatch stated off its lane, sources not checked", nil, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "dispatch"), ""},
@@ -649,10 +749,36 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 			if v.Forged != row.forged {
 				t.Fatalf("Forged = %q, want %q", v.Forged, row.forged)
 			}
-			if forged := row.forged != ""; forged == (len(v.Copies) != 0) {
-				t.Errorf("copies %+v for a message forged %t", v.Copies, forged)
+			if forged := row.forged != ""; forged == (len(v.Copies) != 0) || len(v.Dropped) != 0 {
+				t.Errorf("copies %+v and drops %+v for a message forged %t", v.Copies, v.Dropped, forged)
 			}
 		})
+	}
+}
+
+func TestRouteKeepsTheTopicsOfTheSessionsThatTopicsOfNames(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.alpha"
+	w := newWorld(t, TopicsOf(func(id string) bool { return id != "ses_other" }))
+	own := map[string]bool{"ses_a": true}
+	w.s.Owns(func(id string) bool { return own[id] })
+	for _, id := range []string{"ses_a", "ses_joins", "ses_other"} {
+		w.list(id, topic)
+	}
+	first := *w.s.sessions["ses_joins"].current
+	w.list("ses_joins", topic)
+	followers := w.s.index.matchPublic(nil, topic)
+	slices.Sort(followers)
+	if !slices.Equal(followers, []string{"ses_a", "ses_joins"}) {
+		t.Errorf("the index names %v, want the two sessions whose topics route keeps", followers)
+	}
+	if kept := w.s.sessions["ses_other"].current.Topics; kept != nil {
+		t.Errorf("route keeps the topics %v of another slice's session", kept)
+	}
+	own["ses_joins"] = true
+	w.s.Load([]ListEntry{first})
+	if got := copied(w.send(topic)); !slices.Equal(got, []string{"ses_a", "ses_joins"}) {
+		t.Errorf("copies for %v, want one for the session that joins after its list was renewed, too", got)
 	}
 }
 
@@ -691,31 +817,46 @@ func TestAnyEventIDGivesAMessageWithTheMessagesID(t *testing.T) {
 			if len(v.Copies) != 1 {
 				t.Fatalf("copies %+v, want one", v.Copies)
 			}
-			if c := v.Copies[0]; c.Kind != KindMessage || c.MessageID != idOf(t, m, row.id) {
+			if c := v.Copies[0]; c.Kind != KindMessage || c.MessageID != idOf(t, m) {
 				t.Errorf("copy %+v, want a message with the message's id", c)
 			}
 		})
 	}
 }
 
-func TestAMessageWhoseEnvelopeDoesNotReadIsDropped(t *testing.T) {
+func notUTF8(topic string) []byte {
+	return bytes.Replace(envelope(topic), []byte("hello"), []byte("hell\xff"), 1)
+}
+
+func TestAMessageOfWhichNoCopyCanBeMadeIsDropped(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.team.alpha"
+	const push, updated, team = "notifications.github.acme.widgets.push", "notifications.dispatch.project.ACME.updated", "notifications.team.alpha"
 	for _, row := range []struct {
-		name string
-		data []byte
+		name, subject, first string
+		data                 []byte
+		says                 string
 	}{
-		{"an event id alone", []byte(`{"event_id":"evt-1"}`)},
-		{"no event id", envelope(subject, "event_id", nil)},
-		{"an empty event id", envelope(subject, "event_id", "")},
+		{"an event id alone", push, push, []byte(`{"event_id":"evt-1"}`), "malformed envelope"},
+		{"no event id", push, push, envelope(push, "event_id", nil), "event_id"},
+		{"an empty event id", push, push, envelope(push, "event_id", ""), "event_id"},
+		{"a text that is no JSON", updated, updated, []byte("hello"), "not JSON"},
+		{"a text that is not UTF-8", updated, updated, notUTF8(updated), "not UTF-8"},
+		{"a team's message that is not UTF-8", team, team, notUTF8(team), "not UTF-8"},
+		{"a first name longer than a subject can be", agentA, longestFirstName + "s", envelope(agentA), "first_subject"},
+		{"a first name with a control character", agentA, agentB + "\x01", envelope(agentA), "first_subject"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
-			w.list("ses_a", subject)
-			v := w.apply(w.message(subject, row.data))
-			if len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropUnreadable}}) {
-				t.Errorf("verdict %+v, want ses_a dropped as unreadable", v)
+			w.list("ses_a", row.subject)
+			m := w.message(row.subject, row.data)
+			m.First = row.first
+			v := w.apply(m)
+			if len(v.Copies) != 0 || v.Forged != "" || len(v.Dropped) != 1 || v.Dropped[0].Session != "ses_a" || v.Dropped[0].Reason != DropUnreadable {
+				t.Fatalf("%s: copies for %v, %d dropped and forged %q, want ses_a dropped as unreadable", row.name, copied(v), len(v.Dropped), v.Forged)
+			}
+			if err := v.Dropped[0].Err; err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("%s: the drop's error is %v, want one that names %q", row.name, err, row.says)
 			}
 		})
 	}
@@ -876,74 +1017,10 @@ func TestAnEntryThatDropsAProjectGivesAProjectRemovedWord(t *testing.T) {
 	})
 }
 
-func TestPublisherOfEachSubject(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ subject, publisher string }{
-		{dispatchA, "dispatch"},
-		{"notifications.dispatch.issue.ACME.ACME-1", "dispatch"},
-		{"envoy.roles.v1.send.dispatch.ses_a", "dispatch"},
-		{"notifications.github.acme.widgets.push", "github"},
-		{mergeA, "github"},
-		{"notifications.ci.acme", "github"},
-		{noticeA, "envoy"},
-		{wakeA, "envoy"},
-		{instructionA, "legion-daemon"},
-		{"notifications.team.alpha", "agent"},
-		{contracts.LegacyAgentSubject("ses_a"), "agent"},
-		{"notifications.legion.acme.ACME-1", "agent"},
-		{"notifications.envoy.github_rate.acme._", "legion-daemon"},
-		{"notifications.envoy.github_rate._app.5341305", "legion-daemon"},
-		{"notifications.envoy.github_rate._none.dispatch", "legion-daemon"},
-		{"notifications.envoy.github_rate._none.legion-daemon", "legion-daemon"},
-	} {
-		if got := publisherOf(row.subject); got != row.publisher {
-			t.Errorf("publisherOf(%s) = %q, want %q", row.subject, got, row.publisher)
-		}
-	}
-}
-
-func TestPublisherOfEachSourcesLanes(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("../../../../contracts/fixtures/envoy-native/publisher-source.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Vectors []struct {
-			Source        string `json:"source"`
-			OriginSubject string `json:"origin_subject"`
-			Allowed       bool   `json:"allowed"`
-		} `json:"vectors"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	publishers := make(map[string]string)
-	for _, v := range fixture.Vectors {
-		if !v.Allowed {
-			continue
-		}
-		publisher := v.Source
-		for _, first := range []string{"github", "legion-daemon"} {
-			if native.PublisherSourceAllowed(first, v.OriginSubject) {
-				publisher = first
-			}
-		}
-		if publisher != "" && publisher != "agent" || publishers[v.OriginSubject] == "" {
-			publishers[v.OriginSubject] = cmp.Or(publisher, "agent")
-		}
-	}
-	for subject, publisher := range publishers {
-		if got := publisherOf(subject); got != publisher {
-			t.Errorf("publisherOf(%s) = %q, want %q", subject, got, publisher)
-		}
-	}
-}
-
 func TestTheCopyBodyHoldsTheMessagesFields(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.project.ACME.updated"
-	data := envelope(subject, "mention_dedupe_keys", map[string]string{"ses_b": "mention-b"}, "sender", map[string]string{"session_id": "ses_sender"})
+	data := envelope(subject, "mention_dedupe_keys", map[string]string{"ses_b": "mention-b", "no session": "mention-c"}, "sender", map[string]string{"session_id": "ses_sender"})
 	w := newWorld(t)
 	w.list("ses_a", subject)
 	m := w.message(subject, data)
@@ -991,57 +1068,19 @@ func kinds(v Verdict) []string {
 	return kinds
 }
 
-func TestGitHubsBodyDoesNotCountInTheSize(t *testing.T) {
-	t.Parallel()
-	subject := "notifications.github.acme.widgets.pull_request"
-	w := newWorld(t)
-	w.list("ses_a", subject)
-	alone := `{"text":"` + strings.Repeat("x", 1_000_000) + `"}`
-	v := w.apply(w.message(subject, envelope(subject, "github_body", alone, "github_event", "pull_request")))
-	if len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
-		t.Fatalf("a github_body of %d bytes alone became %v, want one message", len(alone), kinds(v))
+func paddedBy(t *testing.T, size int64, text func(pad string) []byte) []byte {
+	t.Helper()
+	bare, _ := copyrules.FinishedText(text(""))
+	data := text(strings.Repeat("x", int(size-bare)))
+	if got, _ := copyrules.FinishedText(data); got != size {
+		t.Fatalf("the padded text measures %d, want %d", got, size)
 	}
-	if got, want := bodyOf(t, v.Copies[0]).Body, string(envelope(subject, "github_event", "pull_request")); got != want {
-		t.Errorf("body holds %d bytes, want the %d of the event without github_body", len(got), len(want))
-	}
-}
-
-func TestMentionKeysPastTheirBoundLeaveTheObjectEmpty(t *testing.T) {
-	t.Parallel()
-	mentions := map[string]string{}
-	for i := range 300 {
-		mentions[fmt.Sprintf("ses_%03d", i)] = strings.Repeat("k", 64)
-	}
-	w := newWorld(t)
-	w.list("ses_a", "notifications.team.alpha")
-	v := w.apply(w.message("notifications.team.alpha", envelope("notifications.team.alpha", "mention_dedupe_keys", mentions)))
-	if len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
-		t.Fatalf("copies %+v, want one message", v.Copies)
-	}
-	if got := bodyOf(t, v.Copies[0]).MentionDedupeKeys; got == nil || len(got) != 0 {
-		t.Errorf("mention_dedupe_keys = %v, want an empty object", got)
-	}
+	return data
 }
 
 func paddedTo(t *testing.T, subject string, size int64, set ...any) []byte {
 	t.Helper()
-	measured := func(data []byte) int64 {
-		item, err := listenerwire.DecodeEnvelope(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, _, err := measure(item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	base := measured(envelope(subject, append(set, "payload", "x")...))
-	data := envelope(subject, append(set, "payload", strings.Repeat("x", int(size-base+1)))...)
-	if got := measured(data); got != size {
-		t.Fatalf("padded envelope measures %d, want %d", got, size)
-	}
-	return data
+	return paddedBy(t, size, func(pad string) []byte { return envelope(subject, append(slices.Clone(set), "payload", pad)...) })
 }
 
 func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
@@ -1063,7 +1102,7 @@ func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
 		data := paddedTo(t, subject, maxFinishedBody+1)
 		m := w.message(subject, data)
 		v := w.apply(m)
-		if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge || v.Copies[0].MessageID != idOf(t, m, "evt-1") {
+		if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge || v.Copies[0].MessageID != idOf(t, m) {
 			t.Fatalf("copies %+v, want one too_large word with the message's id", v.Copies)
 		}
 		body := bodyOf(t, v.Copies[0])
@@ -1075,15 +1114,52 @@ func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
 			t.Errorf("word envelope %+v, want envoy's word on the message's topic", word)
 		}
 		payload := wordPayload(t, word)
-		for name, want := range map[string]any{"reason": "too_large", "event_id": "evt-1", "original_topic": subject, "stream_seq": float64(m.Seq), "size": float64(len(data)), "max_payload": float64(maxFinishedBody), "payload_summary": "a summary"} {
+		for name, want := range map[string]any{"reason": "too_large", "event_id": "evt-1", "original_topic": subject, "stream_seq": float64(m.Seq), "size": float64(len(data)), "frame_size": float64(maxFinishedBody + 1), "max_payload": float64(maxFinishedBody), "payload_summary": "a summary"} {
 			if got := payload[name]; got != want {
 				t.Errorf("word payload %s = %v, want %v", name, got, want)
 			}
 		}
-		if frame, _ := payload["frame_size"].(float64); frame <= maxFinishedBody {
-			t.Errorf("word payload frame_size = %v, want the size past the bound", payload["frame_size"])
-		}
 	})
+}
+
+func TestTheWordTellsOfTheTextThatGoesOutAlone(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.acme.my_lib.push.branch.main"
+	text := func(repo, pad string) []byte {
+		return envelope(subject, "payload", `{"repo":"`+repo+`","text":"`+pad+`"}`, "mention_dedupe_keys", map[string]string{"ses_b": "mention-b", "no session": "mention-c"})
+	}
+	shown := paddedBy(t, maxFinishedBody+1, func(pad string) []byte { return text("acme/my.lib", pad) })
+	pad := strings.Repeat("x", 2*maxFinishedBody)
+	for _, row := range []struct {
+		name   string
+		answer Answer
+		stored []byte
+	}{
+		{"the whole text", Whole, shown},
+		{"a text without the body that GitHub sent", Whole, bytes.Replace(shown, []byte(`"issued_at"`), []byte(`"github_body":"`+pad+`","issued_at"`), 1)},
+		{"the part that the session may see", Cut, text("acme/hidden", pad)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.list("ses_a", subject)
+			w.vis.answers["ses_a"], w.vis.cut["ses_a"] = row.answer, shown
+			v := w.apply(w.message(subject, row.stored))
+			if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge {
+				t.Fatalf("%s: copies of the kinds %v, want one word", row.name, kinds(v))
+			}
+			body := bodyOf(t, v.Copies[0])
+			payload := wordPayload(t, readWord(t, body.Body))
+			for name, want := range map[string]any{"size": float64(len(shown)), "frame_size": float64(maxFinishedBody + 1), "repo": "acme/my.lib"} {
+				if got := payload[name]; got != want {
+					t.Errorf("%s: the word's %s = %v, want %v", row.name, name, got, want)
+				}
+			}
+			if !maps.Equal(body.MentionDedupeKeys, map[string]string{"ses_b": "mention-b"}) {
+				t.Errorf("%s: the word's mention keys = %v, want the one of a session", row.name, body.MentionDedupeKeys)
+			}
+		})
+	}
 }
 
 func readWord(t *testing.T, text string) contracts.Envelope {

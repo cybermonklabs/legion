@@ -16,18 +16,23 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type repairIssue struct {
@@ -133,16 +138,12 @@ func newRepairRig(t *testing.T) repairRig {
 }
 
 func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error {
-	rule, err := apiMoveIssues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
+	rule, err := apiissues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
 	}
 	deps.ParentStatusRule = rule
-	boot, err := api.RunParentStatusRepairAtBootForTest(ctx, deps)
-	if boot != nil {
-		api.ServerDetachedForTest(boot).Wait()
-	}
-	return err
+	return usecases.RunParentStatusRepairAtBoot(ctx, deps)
 }
 
 func (rig repairRig) repair(t *testing.T, projects ...string) []slog.Record {
@@ -240,6 +241,30 @@ func TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress(t *testing.T) {
 	requireLoggedReopened(t, records, len(repairMoved))
 }
 
+func TestTheBootRepairReturnsOnceItsHeldTreeStoreEnded(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	deps := rig.Deps
+	deps.Store = storetest.Reopened(t, rig.Database, func(config *pgxpool.Config) { config.MaxConns = apitest.HeldTreeStorePool })
+	holder := apitest.LockedTable(t, rig.Database, "text_trees")
+	repaired := make(chan error, 1)
+	go func() { repaired <- repairAtBoot(context.Background(), deps, []string{"ACME", "ZETA"}) }()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Until(t, "the repair to commit every issue it moves, its tree stores held", func() (int64, bool) {
+		moved := apitest.CountRows(t, rig.Database, `select count(*) from issues where key = any($1) and status = 'in_progress'`, repairMoved)
+		return moved, moved == int64(len(repairMoved))
+	})
+	testwait.Quiet(t, "the boot repair's return", repaired, apitest.HeldTreeStoreQuiet,
+		"the repair has committed every issue, its tree stores wait on the test's lock of text_trees, and no state shows a return that the stores' end did not precede")
+	apitest.ReleaseLock(t, holder)
+	if err := testwait.Receive(t, "the boot repair to return once its tree store ended", repaired); err != nil {
+		t.Fatalf("the repair at a start: %v", err)
+	}
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from text_trees`); stored == 0 {
+		t.Fatal("the repair returned with no display tree stored, want its tree store ended before it returned")
+	}
+}
+
 func TestTheRepairTouchesOnlyTheListedProjects(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -253,7 +278,7 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	rig := newRepairRig(t)
 	apitest.SeedExec(t, rig.Database, "make ZETA private", `update projects set visibility = 'private', owner = 'alice' where key = 'ZETA'`)
 	rig.repair(t, "ACME")
-	named := storedComments(t, rig.Database, "ACME-901")
+	named := issuestatetest.StoredComments(t, rig.Database, "ACME-901")
 	if len(named) != 1 || !strings.Contains(named[0], "ACME-902") {
 		t.Fatalf("same-project repair comment = %q, want it to name ACME-902", named)
 	}
@@ -263,7 +288,7 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 			t.Errorf("repair comment = %q, want an explanation that does not name %s", comments, hidden)
 		}
 	}
-	checkCrossProject(t, storedComments(t, rig.Database, "ACME-951"), "ZETA-2002")
+	checkCrossProject(t, issuestatetest.StoredComments(t, rig.Database, "ACME-951"), "ZETA-2002")
 
 	other := newListedRuleRig(t)
 	parent := other.FileIn(t, apitest.RuleProject, "Public parent", "in_progress", "")
@@ -271,7 +296,7 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	apitest.SetIssueStatus(t, other.Handler, parent, "done")
 	apitest.SeedExec(t, other.Database, "make the child's project private", `update projects set visibility = 'private', owner = 'alice' where key = $1`, ruleUnlistedProject)
 	apitest.SetIssueStatus(t, other.Handler, child, "todo")
-	checkCrossProject(t, storedComments(t, other.Database, parent), child)
+	checkCrossProject(t, issuestatetest.StoredComments(t, other.Database, parent), child)
 }
 
 func TestASecondStartRepairsNothing(t *testing.T) {
@@ -491,10 +516,59 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	}
 }
 
+func TestTheRepairRunsAgainAfterADeadlock(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	if _, err := rig.Database.Pool.Exec(t.Context(), `
+		create sequence updates_of_acme_921;
+		create function deadlock_acme_921_once() returns trigger language plpgsql as $$
+		begin
+			if new.key = 'ACME-921' then
+				if nextval('updates_of_acme_921') = 1 then raise exception 'planted deadlock' using errcode = '40P01'; end if;
+			end if;
+			return new;
+		end $$;
+		create trigger deadlock_acme_921_once before update on issues for each row execute function deadlock_acme_921_once();
+	`); err != nil {
+		t.Fatalf("end the first update of ACME-921 as a deadlock: %v", err)
+	}
+	began := time.Now()
+	records := rig.repair(t, "ACME", "ZETA")
+	if took := time.Since(began); took < time.Second {
+		t.Errorf("the repair ended after %s, want a pause of one second before the write runs again", took)
+	}
+	rig.requireIssues(t, rig.repaired("ACME", "ZETA"))
+	requireLoggedReopened(t, records, len(repairMoved))
+	var met []string
+	for _, record := range records {
+		if record.Message != "dispatch: a write met another in the database" {
+			continue
+		}
+		line := record.Level.String()
+		record.Attrs(func(attribute slog.Attr) bool {
+			if attribute.Key != "error" {
+				line += " " + attribute.String()
+			}
+			return true
+		})
+		met = append(met, line)
+	}
+	if want := []string{"WARN issue=ACME-922 attempt=1"}; !slices.Equal(met, want) {
+		t.Errorf("the repair logged the deadlock as %q, want %q: the reopen of ACME-922 reopens ACME-921 above it", met, want)
+	}
+	var updates int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select last_value from updates_of_acme_921`).Scan(&updates); err != nil {
+		t.Fatalf("read the updates of ACME-921: %v", err)
+	}
+	if updates < 2 {
+		t.Errorf("ACME-921 was updated %d times, want the planted deadlock and an update after it", updates)
+	}
+}
+
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
-	rule, err := apiMoveIssues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
+	rule, err := apiissues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
 	if err != nil {
 		t.Fatalf("make the rule: %v", err)
 	}
@@ -519,7 +593,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}
-	if core.IssueWriteResultWroteForTest(&written) {
+	if issuekit.IssueWriteResultWroteForTest(&written) {
 		t.Errorf("the reopen of ACME-921 wrote, with no open issue below it any more")
 	}
 	apitest.AssertUnchanged(t, "the reopen of an issue with nothing open below it", before, apitest.DatabaseFingerprint(t, rig.Database))

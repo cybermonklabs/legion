@@ -244,12 +244,16 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}
 }
 
+// A batch of the fill takes up to 500 events, and the test needs two batches beside the requests
+// after the first.
+const keywordBacklogOfThreeBatches = 1100
+
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t), newKeywordServer(t)
-	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, 2000)
-	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, 2000)
+	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, keywordBacklogOfThreeBatches)
+	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, keywordBacklogOfThreeBatches)
 	last := backlog[len(backlog)-1].ID
 
 	turns := newKeywordBatchTurns()
@@ -657,16 +661,7 @@ func keywordSettleUntilIndexed(t *testing.T, handler http.Handler, documents *cl
 
 func keywordSettleDocument(t *testing.T, handler http.Handler, documents *clocktest.Fake, artifactID, marker string) {
 	t.Helper()
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-		"ops": []map[string]string{{
-			"op":       "insert",
-			"after":    "end",
-			"markdown": ":::ask{#" + marker + " urgency=\"low\" multiple=\"false\"}\nMarker " + marker + "?\n:::\n",
-		}},
-	}, "alice")
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit the document to trigger settlement: status=%d body=%s", edited.Code, edited.Body.String())
-	}
+	apitest.AppendMarkerAsk(t, handler, artifactID, marker)
 	keywordSettleUntilIndexed(t, handler, documents, artifactID, marker)
 	apitest.AwaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
 }

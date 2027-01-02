@@ -15,10 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -686,9 +687,9 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(wire)) <= api.KeyedBodyInMemoryForTest || int64(len(wire)) > issues.HandoffRequestLimitForTest {
+	if int64(len(wire)) <= requestkit.KeyedBodyInMemoryForTest || int64(len(wire)) > issues.HandoffRequestLimitForTest {
 		t.Fatalf("the write is %d bytes on the wire, want one past the %d the keyed layer holds in memory and inside the handoff write's %d",
-			len(wire), api.KeyedBodyInMemoryForTest, issues.HandoffRequestLimitForTest)
+			len(wire), requestkit.KeyedBodyInMemoryForTest, issues.HandoffRequestLimitForTest)
 	}
 	write := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -780,13 +781,13 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 		"a-worker-token"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	other := apitest.LiveNamedToken(caller.Jkt)
-	other.Session, other.Projects, other.Scope = core.LegionDaemonSessionPrefixForTest+"OTH", []string{"OTH"}, ciphertoken.ScopeLegionStatus
+	other.Session, other.Projects, other.Scope = core.LegionDaemonSessionPrefixForTest+"OTH", []string{"OTH"}, cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(otherDaemonToken, other)
 	unscoped := testserver.LiveDaemonToken(caller.Jkt)
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedDaemonToken, unscoped)
 	role := apitest.LiveNamedToken(caller.Jkt)
-	role.Scope = ciphertoken.ScopeLegionStatus
+	role.Scope = cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(roleToken, role)
 	rig.Broker.Says(workerToken, apitest.LiveNamedToken(caller.Jkt))
 	write := func(token, version string, body map[string]any) *httptest.ResponseRecorder {

@@ -3,11 +3,14 @@ import {
   type ActOutcome,
   type ExploreRun,
   explore,
+  judge,
   type MailView,
   playSteps,
   recordStep,
   removable,
   type ScheduleEntry,
+  savedLists,
+  takenRemovals,
   topicIdentity,
   unsettled,
 } from "@legion/envoy-client/test/harness-invariants"
@@ -104,7 +107,8 @@ async function unfollowed(
   const identities = topics.map(topicIdentity)
   const followed = session.topics().some((each) => identities.includes(topicIdentity(each)))
   const { removed, registration_error: error } = await session.unfollow([topic])
-  if (!followed || !removed.some((each) => topics.includes(each))) return "failed"
+  if (!followed || !removed.some((each) => identities.includes(topicIdentity(each))))
+    return "failed"
   return error === undefined ? "removed" : "owed"
 }
 
@@ -112,7 +116,10 @@ function openRun(run: number): ExploreRun {
   const sessionID = `ses_claude_explore_${run}`
   const stateDirectory = scratchState()
   const model = createListenerModel()
-  const { scheduler, start, saved } = scheduledClaude(model, { seed: EXPLORE.seed, product })
+  const { scheduler, start, records, saved } = scheduledClaude(model, {
+    seed: EXPLORE.seed,
+    product,
+  })
   const schedule: ScheduleEntry[] = []
   const hosts = new Map<string, Host>()
   const held = new Set<string>()
@@ -167,6 +174,7 @@ function openRun(run: number): ExploreRun {
     started += 1
     const name = `p${started}`
     const claude = start(name, { offset: started * 1_000 })
+    const found = saved(sessionID).state ?? { topics: [] }
     const notifier = new FakeNotifier()
     const openSession = async () => {
       const session = await claude.start(stateDirectory, sessionID, {
@@ -176,7 +184,11 @@ function openRun(run: number): ExploreRun {
       hosts.set(name, { claude, session, notifier, handoff })
     }
     await inject({ claude }, "start", () =>
-      recordStep(schedule, (outcome) => ({ kind: "start", process: name, outcome }), openSession()),
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "start", process: name, outcome, saved: found }),
+        openSession(),
+      ),
     )
   }
 
@@ -192,14 +204,18 @@ function openRun(run: number): ExploreRun {
     const entry: Act = {
       kind,
       process: name,
+      session: host.claude.session(),
+      saves: savedLists(records(sessionID)).length,
+      taken: takenRemovals(records(sessionID)),
       topics,
+      named: [topic],
       at: process.now(),
       calls: model.log().length,
       outcome: "pending",
     }
     const at = schedule.push(entry) - 1
     const settle = (outcome: ActOutcome) => {
-      schedule[at] = { ...entry, outcome }
+      schedule[at] = { ...entry, outcome, entriesAtEnd: schedule.length }
     }
     if (mode === "hold" || mode === "fail") held.add(name)
     if (mode === "lost") lost.add(name)
@@ -233,17 +249,30 @@ function openRun(run: number): ExploreRun {
     const storedAt = process.now() - (stale ? STALE_BY_MS : 0)
     relayed += 1
     const seq = relayed
+    const eventId = `removal-${run}-${seq}`
     schedule.push({
       kind: "removal",
       process: process.name,
-      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt),
+      session: sessionID,
+      saves: savedLists(records(sessionID)).length,
+      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
+      message: { eventId, topics: expandSubscriptionTopics([ISSUE]), storedAt },
+      named: [ISSUE],
       at: process.now(),
       calls: model.log().length,
     })
     await inject(host, "dispatch-removal", async () =>
-      dispatchRemoval(host.claude, sessionID, `removal-${run}-${seq}`, storedAt, [ISSUE], seq),
+      dispatchRemoval(host.claude, sessionID, eventId, storedAt, [ISSUE], seq),
     )
     await takeFrame(host)
+  }
+
+  const removalBetweenFollows = async (host: Host): Promise<void> => {
+    await act(host, "follow", ISSUE, "hold")
+    await removal(host, false)
+    while (scheduler.choices().some(choicesOf(host.claude.process.name, "frame")))
+      await takeFrame(host)
+    await act(host, "follow", ISSUE, undefined)
   }
 
   const delivery = async (host: Host, old: boolean): Promise<void> => {
@@ -271,7 +300,12 @@ function openRun(run: number): ExploreRun {
     await inject(host, "visit", () =>
       recordStep(
         schedule,
-        (outcome) => ({ kind: "visit", process: process.name, outcome }),
+        (outcome) => ({
+          kind: "visit",
+          process: process.name,
+          outcome,
+          saved: saved(sessionID).state,
+        }),
         thereAndBack(),
       ),
     )
@@ -306,6 +340,7 @@ function openRun(run: number): ExploreRun {
       `${name}:unfollow:team:fail`,
       `${name}:dispatch-removal`,
       `${name}:dispatch-removal:stale`,
+      `${name}:dispatch-removal:between-follows`,
       `${name}:mail`,
       `${name}:mail:old`,
       ...(handoff ? [`${name}:visit`] : []),
@@ -337,7 +372,10 @@ function openRun(run: number): ExploreRun {
       }
       const host = hosts.get(name)
       if (host === undefined) throw new Error(`${id} names no process of this run`)
-      if (verb === "dispatch-removal") return await removal(host, topic === "stale")
+      if (verb === "dispatch-removal") {
+        if (topic === "between-follows") return await removalBetweenFollows(host)
+        return await removal(host, topic === "stale")
+      }
       if (verb === "mail") return await delivery(host, topic === "old")
       if (verb === "visit") return await visit(host)
       if (verb === "reconnect") {
@@ -372,7 +410,7 @@ function openRun(run: number): ExploreRun {
               followed: session.topics(),
             }))
           : [],
-        durable: { state, consumer: position },
+        durable: { state, saves: savedLists(records(sessionID)), consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
         drained,
@@ -402,6 +440,7 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["p1:unfollow:team:fail"],
   ["p1:dispatch-removal"],
   ["p1:dispatch-removal:stale"],
+  ["p1:dispatch-removal:between-follows"],
   ["p1:mail"],
   ["p1:mail:old"],
   ["p1:reconnect"],
@@ -411,11 +450,52 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["p1:unfollow:team", "kill:p1", "start"],
 ]
 
+const FOLLOWED_AGAIN_ELSEWHERE: readonly string[] = [
+  "start",
+  "p1:unfollow:issue",
+  "p2:follow:issue",
+  "p1:stop",
+  "start",
+  "kill:p2",
+]
+
 describe("the explorer over Claude sessions in simulated processes", () => {
   test("every step that the explorer can take plays on the Claude host, and its schedule is judged", async () => {
     let runs = 0
     for (const steps of ALPHABET) await playSteps(await opening(++runs), steps)
     expect(runs).toBe(ALPHABET.length)
+  })
+
+  test.each([
+    { wait: [], what: "at once may be ended by it", stays: false },
+    { wait: ["advance:3000"], what: "3 s later stays", stays: true },
+  ])(
+    "a follow made while the message of an older removal still waits: one made $what",
+    async ({ wait, stays }) => {
+      const run = await opening(1)
+      try {
+        for (const step of ["p1:reconnect", "p1:dispatch-removal", ...wait, "p1:follow:issue"]) {
+          await run.play(step)
+        }
+        await run.drain()
+        const seen = await run.observe(true)
+        expect({ stays: seen.row?.topics.includes(ISSUE), found: judge(seen) }).toEqual({
+          stays,
+          found: [],
+        })
+      } finally {
+        await run.close()
+      }
+    },
+  )
+
+  test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
+  test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
+    expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
 
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
@@ -446,12 +526,51 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     expect(claude.connection.repliesOn("_INBOX.shown-row")).toContain("done")
   })
 
+  test.each([
+    ["p1:dispatch-removal:between-follows"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:issue"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:base"],
+    ["p1:dispatch-removal:between-follows", "p1:stop"],
+    ["p1:reconnect", "p1:dispatch-removal:between-follows"],
+    ["p1:follow:base", "p1:unfollow:issue"],
+    ["p1:follow:base", "p1:unfollow:twin"],
+    ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal:between-follows"],
+    ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
+  ])(
+    "a removal beside or between follows is judged by what was asked for last: %s %s %s",
+    async (...steps: readonly unknown[]) => {
+      expect(
+        await playSteps(
+          await opening(1),
+          steps.filter((step): step is string => typeof step === "string"),
+        ),
+      ).toEqual([])
+    },
+  )
+
+  test.each([
+    { steps: ["start", "p1:follow:github"] },
+    { steps: ["start", "p2:unfollow:issue", "p1:follow:issue"] },
+    { steps: ["start", "p1:unfollow:issue", "p2:follow:issue", "kill:p2"] },
+  ])(
+    "a topic that only one of two live processes was asked for stays followed: $steps",
+    async ({ steps }) => {
+      expect(await playSteps(await opening(1), steps)).toEqual([])
+    },
+  )
+
   test.skipIf(process.env["HARNESS_EXPLORE_PRODUCT"] !== "1")(
     "the Claude host keeps every invariant over the explored schedules",
     async () => {
       useRowGuard(EXPLORE_GUARD_MS)
       let runs = 0
-      const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) })
+      const { found } = await explore({
+        ...EXPLORE,
+        open: () => opening(++runs),
+      })
       expect(found).toEqual({})
     },
   )

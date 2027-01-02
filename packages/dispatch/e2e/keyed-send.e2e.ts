@@ -299,8 +299,12 @@ for (const { arrived, name } of [
       const [first] = posted;
       if (first?.key === undefined) throw new Error("the page sent the broadcast without a key");
       if (arrived) {
-        const taken = await alice.request.post("/api/v1/broadcasts", {
-          data: first.input,
+        const anotherRequestUnderTheSameKey = {
+          ...first.input,
+          session_ids: [...(first.input.session_ids ?? [])].reverse(),
+        };
+        const taken = await alice.request.post(broadcasts, {
+          data: anotherRequestUnderTheSameKey,
           headers: { "Idempotency-Key": first.key, Origin: dashboardOrigin },
         });
         expect(taken.status()).toBe(201);
@@ -321,7 +325,7 @@ for (const { arrived, name } of [
       await expect(
         arrived
           ? sends.getByText(
-              /it may have been delivered\. With a Retry, it can be delivered twice\./
+              /it may have been delivered\. Dispatch's last answer: .+ With a Retry, it can be delivered twice\./
             )
           : sends.getByRole("link", { name: "Sent to 2 agents" })
       ).toBeVisible();

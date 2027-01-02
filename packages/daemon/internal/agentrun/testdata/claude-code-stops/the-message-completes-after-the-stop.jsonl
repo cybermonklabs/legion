@@ -1,0 +1,17 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's changes","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":97.7,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":97.9,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":97.9,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":110.6,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":3041.9,"launcher":"steer","id":"p2"}
+{"ms":3042.8,"adapter":"answers","id":"p2","result":"injected"}
+{"ms":3043.2,"launcher":"cancel"}
+{"ms":3599.5,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.013445,"stop_reason":"end_turn","num_turns":1,"user_message_uuids":["p1"]}}
+{"ms":3606.7,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":3606.7,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":3607.5,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":3627.7,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":3627.8,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":3627.8,"claude":{"type":"command_lifecycle","state":"cancelled","idle":true,"command_uuid":"p2"}}
+{"ms":3627.8,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

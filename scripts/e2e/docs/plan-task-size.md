@@ -181,7 +181,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
 - Make size creatable at version 16, below the reader's 18:
-  set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in the newest baseline of `packages/envoy/internal/dispatch/store/migrations`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
   Keep the build versions at 18 and 19, as in the recipe.
   Neither build version comes from the mutated creation threshold.
   The reader then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
@@ -207,7 +207,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
 - Refuse a size the document a write starts from lacks, as the element check refuses each other element this build reads but cannot create yet: in `refuseUncreatableIn` in `packages/envoy/internal/dispatch/pmdoc/manifest.go`, drop `!manifest.minutesAttribute(element)` from the test of each element a write makes, so that check judges `size` too.
   The ordinary build's edit that adds `size` 90 to a task of a document that holds none, which must be taken, must fail: the build refuses it 400 with `INVALID_OP`, saying it reads `size` but cannot write it yet.
 
-- Judge the scratch copy of a whole-document upload against an empty document instead of the tree it writes: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/mutation.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `writeJudged(txn, scratchFragment, target)`.
+- Judge the scratch copy of a whole-document upload against an empty document instead of the tree it writes: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/whole_text_writes.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `writeJudged(txn, scratchFragment, target)`.
   The first upload of `stored-anchored.md` over its open comment, repeating `a`'s size as `90m`, must fail; no write before it writes a scratch copy, since none is a whole-document upload over an open anchor.
 
 - Refuse the change in the markdown write alone: in `packages/proof-editor/src/typed-block-commands.ts`, `clientAttributes`, drop the refusal of an attribute value the editor cannot create yet, so the editor's update of a typed block's attribute refuses no size and only the parse of a markdown write does.

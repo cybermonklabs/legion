@@ -1,119 +1,68 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import type { Artifact, IssueChild, IssueDetails } from "@legion/contracts";
+import { MD_CLEARANCE_FOR_28, PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
-import { PriorityEditor } from "../../components/list/priority";
-import { StatusSelect } from "../../components/list/status-select";
-import { approvalPillClassName } from "../../components/Pill";
-import {
-  pageSegmentBg,
-  pageSegmentProgressBg,
-  pageWaitingBg,
-  pageWaitingChip,
-} from "../../theme/classes";
+import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
-import { ApprovalChip } from "../doc/ApprovalChip";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
+import { ApprovalChip, ApprovalText, approvalRequested } from "../doc/ApprovalChip";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
-import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { PAGE_WORDS } from "./NoTooltips";
-import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
-import { useWaitingPress, WaitingPressHold } from "./waiting";
 
 export function IssuePropertiesRow({
   documentArtifact,
+  children: lead,
   isClosed,
   issue,
   onOpenLabels,
-  priorityWrite,
   writes,
 }: {
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  children: ReactNode;
   onOpenLabels: () => void;
-  priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const status = writes.pendingStatus ?? issue.status;
-  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const waiting = useWaitingItems(issue.key, { trees: true }).items;
   const requested = waiting.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
   const entries = gatedStepEntries(issue);
   const stepHoldsPrimaryDocument = entries.some(
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
-  const approval = documentArtifact?.approval;
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-2 md:any-pointer-coarse:pb-2 ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 ${MD_CLEARANCE_FOR_28} md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
-      {}
-      <WaitingPressHold />
-      {}
-      <StatusSelect
-        isClosed={isClosed}
-        label={PROPERTY_LABELS.status}
-        onPick={writes.pickStatus}
-        status={status}
-      />
-      {}
-      <PriorityEditor
-        disabled={isClosed}
-        issueKey={issue.key}
-        variant="header"
-        write={priorityWrite}
-      />
+      {lead}
       <AssigneeControl
         assignee={issue.assignee}
         disabled={isClosed}
         issueKey={issue.key}
         variant="header"
       />
-      <PullRequestLink pullRequest={issue.pull_request} />
       <ChildrenProgress childIssues={issue.children ?? []} />
-      {waiting.length > 0 ? (
-        <WaitingCount count={waiting.length} issueKey={issue.key} />
-      ) : agentsTurn > 0 && knowsWhoseTurn ? (
-        <span
-          className={`inline-flex shrink-0 items-center text-xs font-semibold ${pageQuietText}`}
-          data-testid="issue-whose-turn"
-          {...pageChrome}
-        >
-          {}
-          <span>
-            {PROPERTY_LABELS.waiting_on_agents} (<span {...authorText}>{agentsTurn}</span>)
-          </span>
-        </span>
-      ) : null}
       {}
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
-        approval.state === "draft" ? (
-        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-          {CONTROL_LABELS.not_requested}
-        </span>
+      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : !approvalRequested(
+          documentArtifact.approval
+        ) ? (
+        <ApprovalText size="page" wrap />
       ) : (
         <ApprovalChip
           artifact={documentArtifact}
@@ -140,34 +89,6 @@ export function IssuePropertiesRow({
       ) : null}
       <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
     </div>
-  );
-}
-
-function WaitingCount({ count, issueKey }: { count: number; issueKey: string }): ReactNode {
-  const press = useWaitingPress(issueKey);
-  return (
-    <PaletteScope name="page">
-      <span
-        className={`inline-flex min-h-9 max-w-full shrink-0 rounded-full border text-xs font-semibold md:min-h-7 any-pointer-coarse:my-1 ${pageWaitingChip}`}
-      >
-        <TextButton
-          corner="full"
-          data-testid="issue-whose-turn"
-          onClick={press}
-          tone="inherit"
-          wrap
-          {...pageChrome}
-        >
-          <span className="flex items-center gap-1 px-2">
-            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
-            {}
-            <span>
-              {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{count}</span>)
-            </span>
-          </span>
-        </TextButton>
-      </span>
-    </PaletteScope>
   );
 }
 

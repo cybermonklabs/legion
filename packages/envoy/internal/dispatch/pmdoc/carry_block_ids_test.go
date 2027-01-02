@@ -606,7 +606,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := text.Extract(stored, text.Origins{})
+		found := text.Refs(text.ExtractAt(stored, text.Origins{}))
 		if len(found) != 1 || found[0].Kind != "block" {
 			t.Fatalf("the markdown the upload stored holds %d references (%v), want the one block reference:\n%s", len(found), found, stored)
 		}
@@ -1797,15 +1797,15 @@ func TestAnUploadSupplyingAnAnchorSpanKeepsTheOriginalParagraphsIDAndStandIn(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			_, _, live, _ := liveMarkdown(t, liveMD)
-			if stripAnchorMarksShared(live) != live {
-				t.Fatal("stripAnchorMarksShared cloned a live document that holds no anchor marks")
+			if asReadBack(live) != live {
+				t.Fatal("asReadBack cloned a live document that holds no anchor marks")
 			}
 			parsed, aligned, _, err := ParseWritten(row.upload, live)
 			if err != nil {
 				t.Fatalf("ParseWritten: %v", err)
 			}
-			if stripAnchorMarksShared(parsed) == parsed {
-				t.Fatal("stripAnchorMarksShared returned the marked upload node unchanged")
+			if asReadBack(parsed) == parsed {
+				t.Fatal("asReadBack returned the marked upload node unchanged")
 			}
 			if len(parsed.Children) != 4 {
 				t.Fatalf("parsed upload holds %d blocks, want 4", len(parsed.Children))

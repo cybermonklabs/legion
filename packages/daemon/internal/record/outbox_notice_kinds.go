@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 type NoticeKind string
@@ -73,6 +75,9 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
 const MessageRefusedNotice NoticeKind = "message-refused"
 
+// ConversationsUnsavedNotice tells the controller that the conversations of many agents are not saved.
+const ConversationsUnsavedNotice NoticeKind = "conversations-unsaved"
+
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
@@ -102,19 +107,31 @@ var retiredControllerNoticeKinds = []NoticeKind{
 	TreeStalledNotice,
 }
 
-// RetiredControllerNotice names the kind of a queued controller notice that an earlier release
-// wrote and this one settles unsent.
-func RetiredControllerNotice(row OutboxRow) (NoticeKind, bool) {
-	if row.Kind != OutboxKindControllerNotice {
+// RetiredNoticeOf names the kind of a queued notice that an earlier release wrote and this one settles
+// unsent. Two notices of these kinds ask for an act and are still sent: a checks-red in accepting, where the
+// architect waits for the reviewer's approval of the merged head, and a controller's held that gives its reason.
+func RetiredNoticeOf(row OutboxRow) (NoticeKind, bool) {
+	if row.Kind != OutboxKindNotice && row.Kind != OutboxKindControllerNotice {
 		return "", false
 	}
 	var notice struct {
-		Kind NoticeKind `json:"kind"`
+		Kind   NoticeKind  `json:"kind"`
+		Phase  phase.Phase `json:"phase"`
+		Reason string      `json:"reason"`
 	}
 	if err := json.Unmarshal(row.Payload, &notice); err != nil {
 		return "", false
 	}
-	return notice.Kind, slices.Contains(retiredControllerNoticeKinds, notice.Kind)
+	switch {
+	case row.Kind == OutboxKindControllerNotice && notice.Kind == "held":
+		return notice.Kind, notice.Reason == ""
+	case row.Kind == OutboxKindControllerNotice:
+		return notice.Kind, slices.Contains(retiredControllerNoticeKinds, notice.Kind)
+	case notice.Kind == "checks-red":
+		return notice.Kind, notice.Phase != phase.Accepting
+	default:
+		return notice.Kind, notice.Kind == "pr-merged"
+	}
 }
 
 // SettleRetiredControllerNotice clears what a queued controller notice of a retired kind held, in the
@@ -122,7 +139,7 @@ func RetiredControllerNotice(row OutboxRow) (NoticeKind, bool) {
 // back a second notice of the same stall: once the marker is clear, the next admission pass tells the root's
 // architect if the tree is still quiet.
 func SettleRetiredControllerNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if kind, retired := RetiredControllerNotice(row); !retired || kind != TreeStalledNotice {
+	if kind, retired := RetiredNoticeOf(row); !retired || kind != TreeStalledNotice {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `update issues i set tree_stalled_told_at = null

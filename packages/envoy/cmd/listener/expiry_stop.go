@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -92,23 +95,30 @@ func (e *stopEvidence) judgement(look expiryLook) relayRead {
 	return read
 }
 
-func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID string, evidence *stopEvidence) {
+type sessionEntryRead func(ctx context.Context, sessionID string) (session.SessionEntry, error)
+
+func (m *sessionDelivery) keepSettledPosition(ctx context.Context, readEntry sessionEntryRead, sessionID string, evidence *stopEvidence) (registered bool, unread error) {
 	relays := m.expiryRelays()
 	if relays == nil {
-		return
+		return false, nil
 	}
-	if err := relays.judgeStop(ctx, sessionID, evidence); err != nil {
+	registered, unread, err := relays.judgeStop(ctx, readEntry, sessionID, evidence)
+	switch {
+	case unread != nil:
+		return false, unread
+	case err != nil:
 		m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return
+	case !registered:
+		m.settleLateAnswers(ctx, sessionID, evidence)
 	}
-	m.settleLateAnswers(ctx, sessionID, evidence)
+	return registered, nil
 }
 
-func (m *sessionRelays) judgeStop(ctx context.Context, sessionID string, evidence *stopEvidence) error {
+func (m *sessionRelays) judgeStop(ctx context.Context, readEntry sessionEntryRead, sessionID string, evidence *stopEvidence) (registered bool, unread, err error) {
 	look, err := m.lookAtOneExpiry(ctx, sessionID)
 	if err != nil || look.answer == nil {
-		return err
+		return false, nil, err
 	}
 	read := evidence.judgement(look)
 	first := look.answer.Position.Start
@@ -117,6 +127,18 @@ func (m *sessionRelays) judgeStop(ctx context.Context, sessionID string, evidenc
 	}
 	walk, _ := m.expiryWalkOf(read.StreamID)
 	err = m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+		_, err := readEntry(ctx, sessionID)
+		registered = err == nil
+		switch {
+		case registered && record.Expiry.Untold():
+			record.Expiry.Stop()
+			return nil
+		case registered:
+			return nil
+		case !errors.Is(err, nats.ErrKeyNotFound):
+			unread = err
+			return err
+		}
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
@@ -125,10 +147,10 @@ func (m *sessionRelays) judgeStop(ctx context.Context, sessionID string, evidenc
 		record.Expiry.Stop()
 		return nil
 	})
-	if err == nil {
+	if err == nil && !registered {
 		m.expiryGone(sessionID, read)
 	}
-	return err
+	return registered, unread, err
 }
 
 func (m *sessionDelivery) settleLateAnswers(ctx context.Context, sessionID string, evidence *stopEvidence) {

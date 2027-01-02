@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 
 import type { IssueSummary } from "../../api/types";
+import type { IssueStatus } from "../../lib/issue-status";
 import { announceMove, focusTarget, keyboardMove } from "./board-keys";
-import { groupIssuesByStatus, type IssueStatus } from "./board-model";
+import { groupIssuesByStatus } from "./board-model";
 
 function issue(key: string, status: IssueStatus): IssueSummary {
   return {

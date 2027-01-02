@@ -16,13 +16,14 @@ import (
 func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 	const token = "a-token-of-a-session-on-native"
 	type path struct {
-		stored, problem, install, differs string
-		place                             *int64
+		stored, problem, install, differs, only string
+		place                                   *int64
 	}
-	told := path{"native", "another_list", "example-program 1.2.3 or later", "projects access", new(int64(0))}
+	told := path{"native", "another_list", "example-program 1.2.3 or later", "projects access", "legacy", new(int64(0))}
 	for _, row := range []struct {
 		name         string
 		asks         bool
+		serves       bool
 		brokerBefore bool
 		form         url.Values
 		want         path
@@ -30,6 +31,8 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 		{name: "a verifier that does not ask", form: url.Values{"token": {token}}},
 		{name: "a verifier that asks", asks: true, form: url.Values{"token": {token}, "envoy_path": {"stored"}}, want: told},
 		{name: "a verifier that asks a broker from before the question", asks: true, brokerBefore: true, form: url.Values{"token": {token}, "envoy_path": {"stored"}}},
+		{name: "a verifier that serves asks a broker from before that word", asks: true, serves: true,
+			form: url.Values{"token": {token}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}, want: told},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller := newSigner(t)
@@ -46,18 +49,23 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 				answer := liveToken(caller.jkt, time.Hour)
 				if r.PostForm.Get("envoy_path") == "stored" && !row.brokerBefore {
 					answer.StoredPath, answer.PathProblem, answer.PathInstall, answer.ListDiffers = told.stored, told.problem, told.install, told.differs
-					answer.StoredPathPlace = told.place
+					answer.StoredPathPlace, answer.OnlyPath = told.place, told.only
 				}
 				_ = json.NewEncoder(w).Encode(answer)
 			}))
 			t.Cleanup(broker.Close)
-			rig := newRig(t, func(o *ciphertoken.Options) { o.BrokerURL, o.AsksStoredPath = broker.URL, row.asks })
+			rig := newRig(t, func(o *ciphertoken.Options) {
+				o.BrokerURL, o.AsksStoredPath = broker.URL, row.asks
+				if row.serves {
+					o.ServesSession = func(*http.Request) bool { return true }
+				}
+			})
 			for request := range 2 {
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				if err != nil {
 					t.Fatalf("Verify %d: %v", request, err)
 				}
-				if got := (path{decided.StoredPath, decided.PathProblem, decided.PathInstall, decided.ListDiffers, decided.StoredPathPlace}); !reflect.DeepEqual(got, row.want) {
+				if got := (path{decided.StoredPath, decided.PathProblem, decided.PathInstall, decided.ListDiffers, decided.OnlyPath, decided.StoredPathPlace}); !reflect.DeepEqual(got, row.want) {
 					t.Errorf("Verify %d answers the path %+v, want %+v", request, got, row.want)
 				}
 			}

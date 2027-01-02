@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An issue that the daemon stopped because its pod failed `launch_failure_limit` times in a row goes
+  on when it is reopened. Before, an issue whose pod failed for its retrospective, after the issue was
+  closed, started nothing when somebody reopened it, and nobody was told.
+time: 2027-01-01T19:46:50Z
+custom:
+  Issue: INFRA-8609

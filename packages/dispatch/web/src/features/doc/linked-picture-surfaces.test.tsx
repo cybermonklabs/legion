@@ -4,6 +4,7 @@ import { cleanup, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
@@ -20,7 +21,13 @@ beforeAll(async () => {
 });
 
 function summary(key: string): IssueReferenceSummary {
-  return { documents: [], key, project: "CORE", status: "in_progress", title: `Issue ${key}` };
+  return {
+    documents: [pictureDocument("shot-png")],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  };
 }
 
 const testWindow = window as unknown as HappyDOMWindow;
@@ -59,7 +66,7 @@ const PICTURES: readonly Picture[] = [
     markdown: "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
     name: "a Dispatch artifact picture",
     ownLink: (surface) => (surface.editor ? null : "/issues/CORE-1/artifacts/shot-png?v=1"),
-    src: "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+    src: "/api/v2/artifacts/artifact-shot-png/versions/1",
   },
 ];
 
@@ -81,8 +88,9 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   });
   view.setProps({
     nodeViews: {
-      image: pictureNodeView(view, () => {
-        throw new Error("a picture pinned to its version watches nothing");
+      image: pictureNodeView(view, (_route, onPicture) => {
+        onPicture("/api/v2/artifacts/artifact-shot-png/versions/1");
+        return () => {};
       }),
     },
   });

@@ -164,8 +164,8 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		}
 	}
 	var again time.Time
-	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&again); err != nil || !again.Equal(written) {
-		t.Errorf("the pull request's row was written at %s and again at %s, %v: want the second hand-over to write nothing", written, again, err)
+	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&again); err != nil || !again.After(written) {
+		t.Errorf("replay left the measured row at %s, %v, want it refreshed after %s by the live classification", again, err, written)
 	}
 	for _, effect := range []struct {
 		what      string
@@ -193,7 +193,6 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, 951)
 	fake := deliveryGitHub(t, issue, time.Date(2024, 1, 1, 7, 0, 0, 0, time.UTC))
 	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.mergedHeadRecords = recordsOfOneSuccess()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",

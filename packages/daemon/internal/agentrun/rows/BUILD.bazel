@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "rows",
@@ -9,4 +9,11 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "@org_golang_x_sys//unix",
     ],
+)
+
+go_test(
+    name = "rows_test",
+    size = "small",
+    srcs = ["rows_test.go"],
+    embed = [":rows"],
 )

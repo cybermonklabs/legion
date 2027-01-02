@@ -13,37 +13,36 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var listingStatements = slices.Concat(statements(*issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest)), statements(*issues.ListingTextsRoutedForTest(&issues.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{issues.PriorityListingTextsKeysForTest(&issues.PriorityListingsForTest)}, priorityPageStatements)
+var listingStatements = slices.Concat(statements(*lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest)), statements(*lists.ListingTextsRoutedForTest(&lists.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{lists.PriorityListingTextsKeysForTest(&lists.PriorityListingsForTest)}, priorityPageStatements)
 
-var priorityPageStatements = []string{issues.PriorityListingTextsAtOffsetForTest(&issues.PriorityListingsForTest), issues.PriorityListingTextsAfterForTest(&issues.PriorityListingsForTest)}
+var priorityPageStatements = []string{lists.PriorityListingTextsAtOffsetForTest(&lists.PriorityListingsForTest), lists.PriorityListingTextsAfterForTest(&lists.PriorityListingsForTest)}
 
 var keyedListingCounts = map[string]string{
-	issues.ListingTextKeysForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))):  issues.ListingTextCountForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))):  issues.ListingTextCountForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.ListingTextKeysForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))): issues.ListingTextCountForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.ListingTextPageForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))): issues.ListingTextCountForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.PriorityListingTextsKeysForTest(&issues.PriorityListingsForTest):                                                          issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest),
-	issues.PriorityListingTextsAtOffsetForTest(&issues.PriorityListingsForTest):                                                      issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest),
-	issues.PriorityListingTextsAfterForTest(&issues.PriorityListingsForTest):                                                         issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest),
+	lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))):  lists.ListingTextCountForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))):  lists.ListingTextCountForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.ListingTextKeysForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))): lists.ListingTextCountForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.ListingTextPageForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))): lists.ListingTextCountForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.PriorityListingTextsKeysForTest(&lists.PriorityListingsForTest):                                                        lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest),
+	lists.PriorityListingTextsAtOffsetForTest(&lists.PriorityListingsForTest):                                                    lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest),
+	lists.PriorityListingTextsAfterForTest(&lists.PriorityListingsForTest):                                                       lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest),
 }
 
-var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{issues.IssueFactsQueryForTest, issues.IssueRowsQueryForTest})
+var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{lists.IssueFactsQueryForTest, lists.IssueRowsQueryForTest})
 
 func plainV2KeysTexts() []string {
 	var texts []string
-	for key, text := range core.V2IssueListBuiltByKeyForTest {
-		if !core.V2IssueFilterSetHasFilterForTest(core.V2IssueListTextKeyFiltersForTest(&key)) && !core.V2IssueListTextKeyCountForTest(&key) && !core.V2IssueListTextKeyRoutesForTest(&key) {
+	for key, text := range lists.V2IssueListBuiltByKeyForTest {
+		if !lists.V2IssueFilterSetHasFilterForTest(lists.V2IssueListTextKeyFiltersForTest(&key)) && !lists.V2IssueListTextKeyCountForTest(&key) && !lists.V2IssueListTextKeyRoutesForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
@@ -52,16 +51,16 @@ func plainV2KeysTexts() []string {
 
 func plainV2CountTexts() []string {
 	var texts []string
-	for key, text := range core.V2IssueListBuiltByKeyForTest {
-		if !core.V2IssueFilterSetHasFilterForTest(core.V2IssueListTextKeyFiltersForTest(&key)) && core.V2IssueListTextKeyCountForTest(&key) {
+	for key, text := range lists.V2IssueListBuiltByKeyForTest {
+		if !lists.V2IssueFilterSetHasFilterForTest(lists.V2IssueListTextKeyFiltersForTest(&key)) && lists.V2IssueListTextKeyCountForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
 	return texts
 }
 
-func statements(texts issues.ListingTextPairForTest) []string {
-	return []string{issues.ListingTextKeysForTest(issues.ListingTextPairEveryForTest(&texts)), issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(&texts)), issues.ListingTextKeysForTest(issues.ListingTextPairPinnedForTest(&texts)), issues.ListingTextPageForTest(issues.ListingTextPairPinnedForTest(&texts))}
+func statements(texts lists.ListingTextPairForTest) []string {
+	return []string{lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(&texts)), lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(&texts)), lists.ListingTextKeysForTest(lists.ListingTextPairPinnedForTest(&texts)), lists.ListingTextPageForTest(lists.ListingTextPairPinnedForTest(&texts))}
 }
 
 func isPriorityPageText(statement string) bool {
@@ -161,16 +160,16 @@ type forcedPlanReading struct {
 func (p forcedPlan) explain(t *testing.T, statement apitest.SpeedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := p.store.Pool.Acquire(ctx)
+	tx, err := p.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
+		t.Fatalf("begin on the forced plan's connection: %v", err)
 	}
-	defer connection.Release()
+	defer func() { _ = tx.Rollback(ctx) }()
 	var reading forcedPlanReading
-	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
+	if err := tx.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	reading.generic, reading.custom = plannedRuns(t, connection, statement)
+	reading.generic, reading.custom = plannedRuns(t, tx, statement)
 	ran, other := reading.custom, reading.generic
 	if p.mode == "force_generic_plan" {
 		ran, other = reading.generic, reading.custom
@@ -179,7 +178,7 @@ func (p forcedPlan) explain(t *testing.T, statement apitest.SpeedStatement, runs
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	analysed(t, connection, statement, &reading)
+	analysed(t, tx, statement, &reading)
 	if reading.buffers() == 0 {
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
@@ -188,31 +187,31 @@ func (p forcedPlan) explain(t *testing.T, statement apitest.SpeedStatement, runs
 
 func (p forcedPlan) explainPlanted(t *testing.T, statement apitest.SpeedStatement) forcedPlanReading {
 	t.Helper()
-	connection, err := p.store.Pool.Acquire(context.Background())
+	tx, err := p.store.Pool.Begin(context.Background())
 	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
+		t.Fatalf("begin on the forced plan's connection: %v", err)
 	}
-	defer connection.Release()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	reading := forcedPlanReading{mode: p.mode}
-	analysed(t, connection, statement, &reading)
+	analysed(t, tx, statement, &reading)
 	return reading
 }
 
-func analysed(t *testing.T, connection *pgxpool.Conn, statement apitest.SpeedStatement, reading *forcedPlanReading) {
+func analysed(t *testing.T, tx pgx.Tx, statement apitest.SpeedStatement, reading *forcedPlanReading) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.Sql); err != nil {
+	if _, err := tx.Exec(ctx, "prepare forced_plan_statement as "+statement.Sql); err != nil {
 		t.Fatalf("prepare the statement: %v", err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+		if _, err := tx.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
 			t.Errorf("deallocate the statement: %v", err)
 		}
 	}()
 	var raw []byte
 	const afterTheCatalogReads = 2
 	for range afterTheCatalogReads {
-		if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+issuestest.SpeedLiterals(t, statement.Arguments)).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+issuestest.SpeedLiterals(t, statement.Arguments)).Scan(&raw); err != nil {
 			t.Fatalf("explain the statement under %s: %v", reading.mode, err)
 		}
 	}

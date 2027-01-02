@@ -121,7 +121,7 @@ export const REPAIRED_TOPICS: readonly KnownOrder[] = [
       "the list is asked",
       "the list is judged",
       "the list is answered",
-      "five seconds pass",
+      "ten seconds pass",
       "the list is asked",
     ],
   },

@@ -71,6 +71,7 @@ type reviveSession struct {
 	// an asked fresh session or an exempt spawn is a start written after the stop.
 	liftsStop      bool
 	retryAdmission bool
+	charged        bool
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -116,7 +117,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
-		bound, err = m.deps.Store.AdmitClaim(ctx, c)
+		bound, err = m.deps.Store.AdmitClaim(m.withOwedTaskStartRefusal(ctx), c)
 	}
 	switch {
 	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
@@ -137,7 +138,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if m.claim.Tree != bound.Tree {
 		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
 	}
-	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	m.claim.Tree, m.claim.OperatorTree = bound.Tree, bound.OperatorTree
 	m.claim.Start = start.kept()
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
@@ -160,7 +161,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	return m.launchAfter(ctx, session.charged, exempt, requested, place, noEnd)
 }
 
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
@@ -221,7 +222,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return err
 	}
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
-		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+		if (errors.Is(err, treelifecycle.ErrCleanupReserved) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
 		}
@@ -335,6 +336,8 @@ func (c Claim) RunsNothing() bool { return RunsNothingState(c.State) }
 
 func (c Claim) Gone() bool { return IsGone(c.State) }
 
+// Retree re-points a claim that runs nothing to tree. A Standing on ctx is judged under the machine's lock
+// before the claim moves: one that no longer holds refuses the move with ErrStepLeft.
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -348,8 +351,11 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	if !m.claim.RunsNothing() {
 		return wait.Errorf("re-point claim %s from tree %s to %s: it is %s there", m.claim.Token, m.claim.Tree, tree, m.claim.State)
 	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return err
+	}
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
-	m.claim.Tree, m.claim.TreeEpoch = tree, 0
+	m.claim.Tree, m.claim.OperatorTree = tree, false
 	return m.persist(ctx)
 }
 

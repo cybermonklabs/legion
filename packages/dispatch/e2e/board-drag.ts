@@ -57,7 +57,13 @@ export async function viewAtRest(element: Locator): Promise<string> {
   });
 }
 
-export async function mouseDrag(page: Page, source: Locator, target: Locator, yOffset?: number) {
+export async function mouseDrag(
+  page: Page,
+  source: Locator,
+  target: Locator,
+  yOffset?: number,
+  reachTarget?: () => Promise<unknown>
+) {
   await boardAtRest(page);
   await source.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
   await viewAtRest(source);
@@ -68,6 +74,7 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
   }
   await page.mouse.down();
   await page.mouse.move(sourceBox.x + sourceBox.width / 2 + 10, sourceBox.y + sourceBox.height / 2);
+  await reachTarget?.();
   await target.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
   const aimedAt = await viewAtRest(target);
   await boardAtRest(page);

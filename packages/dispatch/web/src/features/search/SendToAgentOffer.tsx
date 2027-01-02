@@ -1,14 +1,13 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { agentMessageThreadQuery, issueQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { claimHoldingFromRead } from "../../components/list/holder";
 import { queuedParts } from "../conversation/delivery";
 import { AgentParts, useCachedAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   barNoteClassName,
   type Offer,
@@ -180,6 +179,7 @@ export function SendToAgentSaid({ issue, state }: SendToAgentSaidProps): ReactNo
       <p className={barNoteClassName} data-testid="search-send-to-agent-said" role="alert">
         {stoppedWriteNote(`your message to the agent on ${issue}`, "sent", {
           anew: "Pressing Send this to the agent again sends it as a new message.",
+          stopped: state.stopped,
         })}
       </p>
     );

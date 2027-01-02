@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
@@ -18,6 +19,9 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	repo, day, ok := parseMergeBotDay(w, r)
 	if !ok {
+		return
+	}
+	if !mergeBotKeepsDay(w, r, day, s.Clock().Now()) {
 		return
 	}
 	pool, err := s.ReadyPool()
@@ -44,5 +48,5 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	for k, group := range groups {
 		answer.Groups[k] = mergeBotGroupV2Of(group, sight)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

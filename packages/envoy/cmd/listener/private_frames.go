@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -20,20 +23,66 @@ const mailProjectCheckLifetime = 9 * time.Minute
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name, or an event whose list of protecting projects asks for a project of the session's login, public ones too, of which that token names none; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project, and, as frame_unread, an event whose list of protecting projects cannot be read; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
 }
 
 func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
+	return m.private.frameVerdict(sessionID, origin, frame, func() mailAccess { return m.privateScope(sessionID) })
+}
+
+func (p *privateProjects) frameVerdict(sessionID, origin string, frame copyrules.StoredFrame, access func() mailAccess) frameVerdict {
 	if refusal := frame.Refusal(); refusal != "" {
 		return frameDrops(refusal)
 	}
-	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) {
+	if p == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
 		return framePasses()
 	}
-	held, private := m.privateScope(sessionID), m.private.visibilityList()
+	held, private := access(), p.visibilityList()
 	verdict := privateFrameVerdict(held, private, checkedCopyScope(sessionID, origin, frame))
 	verdict.unnamedRole = verdict.reason == withheldPrivateProject && unnamedPrivateRole(held, private, frame.Role())
 	return verdict
+}
+
+func (p *privateProjects) mailAccessOf(entry session.SessionEntry) mailAccess {
+	now := time.Now
+	if p != nil {
+		now = p.now
+	}
+	return mailScope(entry, now())
+}
+
+func frameToStore(sessionID, subject string, item contracts.Envelope) (copyrules.StoredFrame, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return copyrules.StoredFrame{}, fmt.Errorf("encode the message to %s: %w", sessionID, err)
+	}
+	frame, _ := copyrules.ReadStoredFrame(subject, data)
+	return frame, nil
+}
+
+func (p *privateProjects) withholdsPost(target sendTarget, subject string, item contracts.Envelope) (bool, error) {
+	if !target.namesProjects() || target.mayHaveAnotherReader() || item.Source != "dispatch" || item.Role != "" {
+		return false, nil
+	}
+	frame, err := frameToStore(target.sessionID, subject, item)
+	if err != nil {
+		return false, err
+	}
+	verdict := p.frameVerdict(target.sessionID, subject, frame, func() mailAccess { return p.mailAccessOf(target.entry) })
+	return verdict.reason == withheldPrivateProject, nil
+}
+
+func (d *listenerDeps) refusesPost(ctx context.Context, target sendTarget, subject string, item contracts.Envelope) (bool, error) {
+	withheld, err := d.privateProjects.withholdsPost(target, subject, item)
+	if !withheld || !target.hasEntry {
+		return withheld, err
+	}
+	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(sendSessionReadTimeout))
+	defer cancel()
+	if target.entry, err = d.sessions.RefreshFromLeader(ctx, target.sessionID); err != nil {
+		return false, nil
+	}
+	return d.privateProjects.withholdsPost(target, subject, item)
 }
 
 func unnamedPrivateRole(held mailAccess, private visible.PrivateList, role string) bool {
@@ -85,11 +134,7 @@ func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 	if err != nil {
 		return mailAccess{}
 	}
-	now := time.Now
-	if m.private != nil {
-		now = m.private.now
-	}
-	return mailScope(entry, now())
+	return m.private.mailAccessOf(entry)
 }
 
 func mailScope(entry session.SessionEntry, now time.Time) mailAccess {

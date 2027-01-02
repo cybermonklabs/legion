@@ -82,6 +82,8 @@ func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
 	require.Equal(t, "30m", timeouts.GetCreate())
 	require.Equal(t, "30m", timeouts.GetUpdate())
 	require.Empty(t, timeouts.GetDelete())
+	require.Equal(t, []string{"*"}, job.RPC.GetReplaceOnChanges())
+	require.False(t, job.RPC.GetDeleteBeforeReplace())
 }
 
 func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {

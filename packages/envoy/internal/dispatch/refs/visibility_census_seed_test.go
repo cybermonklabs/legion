@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,22 +43,22 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 
 func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now() + interval '30 seconds')
-		returning id::text
-	`).Scan(&id); err != nil {
-		t.Fatalf("record a run of the command bar: %v", err)
-	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var id string
+		if err := tx.QueryRow(ctx, `
+			insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now() + interval '30 seconds')
+			returning id::text
+		`).Scan(&id); err != nil {
+			return err
+		}
 		written, err := graphstore.WriteRun(ctx, tx, id)
 		if err == nil && !written.Held {
 			err = fmt.Errorf("the record holds no run %s", id)
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("state the run in the store through its writer: %v", err)
+		t.Fatalf("record a run of the command bar with its node: %v", err)
 	}
 }
 
@@ -76,15 +77,15 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			Project: "CENSUS", MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
 	}
 	tuple := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{
-			FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
-		}
+		})
 	}
 	nodes := []graphstore.Node{
 		node(graphstore.KindConstraint, constraint),
