@@ -171,7 +171,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			from stat_blocks b join asks k on k.question = 'question 1'
 			where b.n <= 3
 			union all
-			select b.artifact_id, b.block_id, 'ask_block', part.node_id
+			select b.artifact_id, b.block_id, 'block', part.node_id
 			from stat_blocks b join asks k on k.question = 'question 2' join ask_blocks part on part.ask_id = k.id and part.block_id = 'b1'
 			where b.n in (4, 5)`},
 		{"carry each mention", `

@@ -60,8 +60,7 @@ func (s staleExcerptsSeams) runAfterBatch(documents []string) {
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
-// parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
-// 1c54deae, and use the frozen statements as slow controls for count plan checks.
+// parameters.
 type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
 
 // countStatementKey is the context key WithCountStatement stores a rewrite under.

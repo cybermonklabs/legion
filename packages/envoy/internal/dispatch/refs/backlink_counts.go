@@ -70,10 +70,7 @@ func queueCountStatement(b *pgx.Batch, toKind, statement string, args []any, cou
 // whose source who may not see raises no count. Each arm binds its source's predicate whole,
 // whatever the source's kind, where the list (readEdgeRows) binds it through the gate
 // (authorOnlyGate). The gate and predicate agree on every row the store's writers store, so a count
-// and its list agree on every such row. The count is
-// held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which tests every
-// source, over whatever rows the tables hold, a row that reserves for its author a node of a kind
-// no writer reserves so among them.
+// and its list agree on every such row.
 //
 // One address is bound as itself rather than as an array, so the planner knows the read
 // addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
