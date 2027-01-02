@@ -5540,7 +5540,7 @@
     {
       "event_type": "milestone.recorded",
       "files": ["milestone.recorded-writer.json"],
-      "payload_members": ["expected_change", "id", "issue", "removed"]
+      "payload_members": ["expected_change", "id", "issue", "removed", "status_change"]
     },
     {
       "event_type": "node.changed",

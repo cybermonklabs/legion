@@ -6,18 +6,16 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type identityThatFails struct{ fail func(context.Context) error }
@@ -34,13 +32,7 @@ func TestTheBoundarysRefusalsHoldToTheDocument(t *testing.T) {
 	logged, logger := apitest.ServerLog()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Identity: identity, Logger: logger})
 	contract := testserver.NewTourContract(t)
-	routes := api.OpenAPIRoutesForTest(core.ApiV2ForTest)
-	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodGet && route.Pattern == "/api/v2/me"
-	})
-	if index < 0 {
-		t.Fatal("the /api/v2 table has no GET /api/v2/me")
-	}
+	route := apptest.TableRoute(t, "GET /api/v2/me")
 	for _, refusal := range []struct {
 		code    apicode.Code
 		headers map[string]string
@@ -73,7 +65,7 @@ func TestTheBoundarysRefusalsHoldToTheDocument(t *testing.T) {
 					t.Errorf("GET /api/v2/me answered %s %q, want %q", name, got, want)
 				}
 			}
-			contract.HoldRefusalAnswer(t, routes[index], answer, refusal.code)
+			contract.HoldRefusalAnswer(t, route, answer, refusal.code)
 		})
 	}
 }

@@ -93,12 +93,20 @@ type MilestoneRecordedEventPayload struct {
 	ID             string                   `json:"id"`
 	Removed        bool                     `json:"removed"`
 	ExpectedChange *MilestoneExpectedChange `json:"expected_change,omitempty"`
+	StatusChange   *MilestoneStatusChange   `json:"status_change,omitempty"`
 }
 
 // MilestoneExpectedChange records the previous and new expected delivery times.
 type MilestoneExpectedChange struct {
 	Before *time.Time `json:"before"`
 	After  *time.Time `json:"after"`
+}
+
+// MilestoneStatusChange records a change to the explicit status or its reason.
+type MilestoneStatusChange struct {
+	Before      *string `json:"before" enum:"not_started,under_way,blocked"`
+	After       *string `json:"after" enum:"not_started,under_way,blocked"`
+	NoteChanged bool    `json:"note_changed"`
 }
 
 // MilestoneRecorded binds milestone.recorded writers and readers to its payload type.

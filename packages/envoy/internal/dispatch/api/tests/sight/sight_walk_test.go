@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+var sightOutsiderSeeded = []string{"GET /api/v2/me/answers"}
+
 var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
@@ -163,6 +165,10 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 // decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
 // DECIDED for each decided field, with the number of readers that it let through.
 //
+// After the walk HIDDEN is made public, and each row sightOutsiderSeeded names must then answer
+// sightOutsider something of HIDDEN: else the seeds gave the outsider no row there, and the walk's
+// check of that row as the outsider could not have seen a leak.
+//
 // The route list deals the rows to sightWalkParts parts, the longest by a table. All writes of one
 // route run in one part, and so do the reads of the caller's own rows and the writes that make
 // them, so that the part knows whether a known leak is gone; the searches have a part of their own,
@@ -297,7 +303,10 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
-	f := world.fixture(t, sightTourRig(tour), func(f *routedrives.SightFixture) { seeds = plantSight(t, tour, f) })
+	f := world.fixture(t, sightTourRig(tour), func(f *routedrives.SightFixture) {
+		seeds = plantSight(t, tour, f)
+		seedHiddenAnswers(t, tour, f)
+	})
 	seenChild, seenHub := seeds.seenChild, seeds.hub
 	w.routed = seeds.routed
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
@@ -544,6 +553,29 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.judge.gets.report(t, world, mine, w.judge.strict)
 	w.judge.report(w.routes)
 	w.everyoneHeard()
+	f.HiddenNoLonger(t)
+	for _, name := range sightOutsiderSeeded {
+		route, mounted := w.routes[name]
+		if !mounted {
+			t.Errorf("sightOutsiderSeeded names %s, which the server does not mount", name)
+			continue
+		}
+		if !mine[name] {
+			continue
+		}
+		calls := f.Calls(route, f.Hidden)
+		if len(calls) == 0 {
+			t.Errorf("UNKNOWN: the sight walk has no request for %s", name)
+		}
+		for _, call := range calls {
+			response := f.Serve(route, call, apitest.SightOutsider)
+			if response.Code != http.StatusOK || len(apitest.HeldMarkers(w.judge.markers, call, response.Body.String())) == 0 {
+				t.Errorf("UNKNOWN: once HIDDEN is public, %s at %s answers %s %d %.600s, which holds no successful read of HIDDEN: "+
+					"the walk could see no leak in the outsider's answer to that request",
+					name, call.Target, apitest.SightOutsider, response.Code, response.Body.String())
+			}
+		}
+	}
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)
