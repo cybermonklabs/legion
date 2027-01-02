@@ -128,6 +128,17 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a live session starts again at the commit of the task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 		}, StartStep{Do: RestartProcess}},
+		{"a live process on another plugin contract starts again in its session", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read, f.Confirmed = free, PlaceMatches, true, true
+			f.Worker.StalePlugin = true
+		}, StartStep{Do: RestartProcess}},
+		{"the restart of a process on another plugin contract is confirmed first", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read = free, PlaceMatches, true
+			f.Worker.StalePlugin = true
+		}, StartStep{Do: ConfirmLaunch, Way: RestartProcess}},
+		{"a worker in its turn on another plugin contract is given no task", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Worker.StalePlugin = WorkerInTurn, true
+		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a refused launch is settled", func(f *StartFacts) { f.Failure = FailureRefused }, StartStep{Do: RefuseLaunch}},
 		{"a failure that nothing explains is given back", func(f *StartFacts) { f.Failure = FailureOther }, StartStep{Do: ReturnFailure}},
 		{"a start behind a pod round waits for it", func(f *StartFacts) { f.Failure = FailurePodRound }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
@@ -181,6 +192,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Worker.InPodRound = true },
 		func(f *StartFacts) { f.Worker.Generation = 2 },
 		func(f *StartFacts) { f.Worker.KeyRegistered = true },
+		func(f *StartFacts) { f.Worker.StalePlugin = true },
 		func(f *StartFacts) { f.Dispatch.Session = "kept" },
 		func(f *StartFacts) { f.Dispatch.Session = "other" },
 		func(f *StartFacts) { f.Dispatch.Open = true },
@@ -242,7 +254,8 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		byKey := f.Dispatch.KeyBound || f.RunsWithKey && !knownBySession
 		rightKey := step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)
 		// A session that Dispatch already bound to the launch was found to fit before it was bound.
-		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
+		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound &&
+			!f.Worker.StalePlugin
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
 		case step.Do == DropMessage && f.Message == MessageRelaunch:

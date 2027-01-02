@@ -1207,7 +1207,6 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 		{name: "plan role retries without historical type", plan: true, refusals: 1, resume: true, queuedType: "testing", answeredModel: model},
 		{name: "plan role retries with historical type", plan: true, refusals: 1, resume: true, servedType: "testing", answeredModel: model},
 		{name: "plan role with incompatible historical type", plan: true, servedType: "implementation", answeredModel: model},
-		{name: "plan role with opposing queued and served types", plan: true, servedType: "implementation", queuedType: "testing", answeredModel: model},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := dispatch.WorkflowTask{ID: "build", Role: string(role), Repository: pacedLaunchRepo}
@@ -1305,18 +1304,23 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 		Placement:  report.Placement{Repository: "acme/widgets"},
 	}
 	for _, tc := range []struct {
-		name, recorded, prior, answered string
-		reuse, planDefined              bool
+		name, recorded, answered string
+		retained                 []string
+		reuse, planDefined       bool
 	}{
 		{name: "matching recorded type", recorded: "testing", answered: model, reuse: true},
 		{name: "different recorded type", recorded: "implementation", answered: model},
 		{name: "missing historical type", answered: model},
-		{name: "proven historical testing type", prior: "testing", answered: model, reuse: true},
-		{name: "the repository type changed", prior: "implementation", answered: model},
-		{name: "the worker model changed", prior: "testing", answered: "test-provider/old-model"},
-		{name: "matching restored plan role", prior: "testing", answered: model, reuse: true, planDefined: true},
+		{name: "proven historical testing type", retained: []string{"testing"}, answered: model, reuse: true},
+		{name: "the repository type changed", retained: []string{"implementation"}, answered: model},
+		{name: "two historical types, one of them another", retained: []string{"testing", "implementation"}, answered: model},
+		{name: "the recorded type outranks the archive", recorded: "implementation", retained: []string{"testing"}, answered: model},
+		{name: "the worker model changed", retained: []string{"testing"}, answered: "test-provider/old-model"},
+		{name: "matching restored plan role", retained: []string{"testing"}, answered: model, reuse: true, planDefined: true},
 		{name: "restored plan role without historical type keeps its session", answered: model, reuse: true, planDefined: true},
-		{name: "different restored plan role", prior: "implementation", answered: model, planDefined: true},
+		{name: "different restored plan role", retained: []string{"implementation"}, answered: model, planDefined: true},
+		{name: "plan role whose session recorded another type keeps it as for every task", recorded: "implementation",
+			retained: []string{"implementation"}, answered: model, reuse: true, planDefined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selected := launch
@@ -1325,11 +1329,16 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 				selected.Definition.RolePrompt = new("Read the evidence.")
 			}
 			worker := supervise.Claim{Issue: custodyTestIssue, Role: role, SessionRun: supervise.SessionRun{WorkerModel: tc.answered, RoleType: tc.recorded}}
-			reason, roleType, err := taskSessionMismatch(t.Context(), builder, worker, role, selected, tc.answered, func() (string, error) {
-				return tc.prior, nil
-			})
+			reason, roleType, err := taskSessionMismatch(t.Context(), builder, worker, role, selected, tc.answered, tc.retained)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.planDefined {
+				again, _, err := taskSessionMismatch(t.Context(), builder, worker, role, selected, tc.answered, nil)
+				if err != nil || tc.recorded != "" && again != reason {
+					t.Fatalf("a session that recorded its type answers %q for the imported task and %q for the next one (%v), want one answer",
+						reason, again, err)
+				}
 			}
 			if tc.reuse {
 				wantType := "testing"
@@ -1359,20 +1368,20 @@ func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
 				"plan_version":3,"record":{"type":"review"}}]
 	}`
 	for _, tc := range []struct {
-		name, want  string
-		conflicting bool
-		change      func(*legacyTaskWorkflow, *supervise.Claim)
+		name   string
+		want   []string
+		change func(*legacyTaskWorkflow, *supervise.Claim)
 	}{
-		{name: "an older selected version proves the actual type", want: "testing"},
-		{name: "repeated served runs agree on the type", want: "testing", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+		{name: "an older selected version proves the actual type", want: []string{"testing"}},
+		{name: "repeated served runs agree on the type", want: []string{"testing"}, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
 			s.Runs = append(s.Runs, s.Runs[0])
 		}},
-		{name: "repeated served runs disagree on the type", conflicting: true, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+		{name: "repeated served runs disagree on the type", want: []string{"testing", "implementation"}, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
 			other := s.Runs[0]
 			other.Record.Type = "implementation"
 			s.Runs = append(s.Runs, other)
 		}},
-		{name: "another role at the same entry does not shadow the served role", want: "testing", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+		{name: "another role at the same entry does not shadow the served role", want: []string{"testing"}, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
 			other := s.Runs[0]
 			other.Role, other.Record.Type = "other-role", "implementation"
 			s.Runs = append(s.Runs, other)
@@ -1395,12 +1404,32 @@ func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
 		{name: "a contradictory session is recorded", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
 			s.Runs[0].Record.Session = "unrelated"
 		}},
+		{name: "a run of another session does not hide a later run of this one", want: []string{"testing"}, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			other := s.Runs[0]
+			other.Record.Session, other.Record.Type = "unrelated", "implementation"
+			s.Runs = append([]store.LegacyTaskRun{other}, s.Runs...)
+		}},
 		{name: "the worker generation predates the archive", change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
 			c.Generation--
 		}},
 		{name: "the old step predates the current conversation", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
 			c.Abandoned.At = time.Now()
 			s.Runs[0].StartedAt = new(c.Abandoned.At.Add(-time.Minute))
+		}},
+		{name: "a step that started in the current conversation proves its type", want: []string{"testing"}, change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			c.Abandoned.At = time.Now()
+			s.Runs[0].StartedAt = new(c.Abandoned.At.Add(time.Minute))
+		}},
+		{name: "a run before the current conversation does not cancel the proof of a run in it", want: []string{"testing"},
+			change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+				c.Abandoned.At = time.Now()
+				earlier := s.Runs[0]
+				earlier.StartedAt, earlier.Record.Type = new(c.Abandoned.At.Add(-time.Minute)), "implementation"
+				s.Runs[0].StartedAt = new(c.Abandoned.At.Add(time.Minute))
+				s.Runs = append([]store.LegacyTaskRun{earlier}, s.Runs...)
+			}},
+		{name: "a process that had just died still proves the type of its session", want: []string{"testing"}, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Claims[0].EndedGeneration = s.Claims[0].Generation
 		}},
 		{name: "another conversation cannot use archived proof", change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
 			c.Session = "unrelated"
@@ -1415,8 +1444,8 @@ func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
 			if tc.change != nil {
 				tc.change(&source, &worker)
 			}
-			if got, _, conflicting := retainedServedRoleType(source, worker); got != tc.want || conflicting != tc.conflicting {
-				t.Fatalf("archived role type = %q, conflict = %t; want %q, %t", got, conflicting, tc.want, tc.conflicting)
+			if got, _ := retainedServedRoleTypes(source, worker); !slices.Equal(got, tc.want) {
+				t.Fatalf("archived role types = %q, want %q", got, tc.want)
 			}
 		})
 	}
