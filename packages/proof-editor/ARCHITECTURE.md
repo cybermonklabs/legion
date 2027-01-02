@@ -54,6 +54,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A blank line that counts for such a list says nothing about the item around it, so an item shows its spacing between two other blocks or below itself.
   Where the library's own blank lines read back right, they stay, so that such a text keeps its bytes.
   Its join stands last in `join`, because the library asks the last join first.
+  `src/quoted-list-spacing.ts` and the server's `packages/envoy/internal/dispatch/pmdoc/list_marking.go` hold one rule and change together.
+  The server keeps its own number of empty lines where its text already reads back right in both, so that a stored document keeps its bytes.
+
+- An empty item cannot start a list right below words: its marker reads as part of them.
+  The writer puts a blank line above such an item or footnote, and a line with the quote's sign alone where the item opens a quote, which leaves the item around it tight (`src/empty-list-paragraph.ts`).
 
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.

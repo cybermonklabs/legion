@@ -19,6 +19,15 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
   return item.copy(item.content.cut(item.child(0).nodeSize));
 }
 
+function openingOnItsFirstBlock(item: ProseMirrorNode): ProseMirrorNode {
+  if (item.attrs.checked != null || !opensWithEmptyParagraph(item)) return item;
+  const first = item.children.findIndex(
+    (block) => block.type.name !== "paragraph" || block.content.size > 0
+  );
+  const dropped = item.maybeChild(first)?.type.name === "paragraph" ? first : first - 1;
+  return dropped > 0 ? item.copy(item.content.cut(dropped * item.child(0).nodeSize)) : item;
+}
+
 function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
   const second = item.maybeChild(1)?.type.name;
   return (
@@ -85,7 +94,7 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
       runner(state, node) {
         const item = isEmptiedTaskOverSublistOrHeading(node)
           ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
-          : node;
+          : openingOnItsFirstBlock(node);
         const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
         spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
       },
@@ -106,14 +115,18 @@ export function opensWithSecondBlock({ checked, children }: Item): boolean {
   );
 }
 
+export function opensWithABareMarker(block: Parameters<Join>[1] | undefined): boolean {
+  if (block?.type === "blockquote" || block?.type === "footnoteDefinition") {
+    return opensWithABareMarker(block.children.at(0));
+  }
+  const first = block?.type === "list" ? block.children.at(0) : undefined;
+  const [opening, next] = first?.children ?? [];
+  if (opening?.type !== "paragraph" || opening.children?.length) return false;
+  return typeof first?.checked !== "boolean" || next === undefined || next.type === "list";
+}
+
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
-  if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
-  if (!left.children?.length) return;
-  if (right.ordered && (right.start ?? 1) !== 1) return 1;
-  const first = right.children.at(0);
-  if (first === undefined) return;
-  const opening = first.children.at(0);
-  if (opening?.type !== "paragraph" || opening.children?.length) return;
-  const next = first.children.at(1);
-  if (next === undefined || next.type === "list" || opensWithSecondBlock(first)) return 1;
+  if (parent.type !== "listItem" || left.type !== "paragraph" || !left.children?.length) return;
+  if (right.type === "list" && right.ordered && (right.start ?? 1) !== 1) return 1;
+  if (right.type !== "blockquote" && opensWithABareMarker(right)) return 1;
 };

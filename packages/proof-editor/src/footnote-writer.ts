@@ -45,7 +45,7 @@ function standsRightUnder(above: Child, node: Child, parent: Parent, state: Stat
     !parent.spread &&
     above.type === "paragraph" &&
     Boolean(above.children?.length) &&
-    nonInterruptingSublistJoin(above, node, parent, state) !== 1
+    (node.type !== "list" || nonInterruptingSublistJoin(above, node, parent, state) !== 1)
   );
 }
 
@@ -58,7 +58,7 @@ export function withFootnoteListsOpened<Node extends Written>(
   if (!("children" in node)) return node;
   const opens =
     (onFootnoteLine && CONTAINERS.has(node.type)) ||
-    (interrupts && node.type === "footnoteDefinition");
+    (interrupts && (node.type === "footnoteDefinition" || node.type === "blockquote"));
   const children: readonly Child[] =
     opens && node.type === "listItem" && opensWithSecondBlock(node)
       ? node.children.slice(1)

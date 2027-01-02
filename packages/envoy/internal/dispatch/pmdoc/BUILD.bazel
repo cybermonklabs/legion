@@ -973,6 +973,7 @@ filegroup(
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
+        "testdata/lists-made-in-the-page.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/plan-with-pull-request.json",
         "testdata/span-escape.json",

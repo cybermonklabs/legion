@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -31,6 +32,52 @@ func TestRenderMatchesMilkdownForFixtures(t *testing.T) {
 			}
 			if plain(got) != plain(fx.RenderedByMilkdown) {
 				t.Fatalf("text content differs\n got: %q\nwant: %q\nplain got: %q\nplain want: %q", got, fx.RenderedByMilkdown, plain(got), plain(fx.RenderedByMilkdown))
+			}
+		})
+	}
+}
+
+func TestRenderKeepsTheListsThatOnlyThePageMakes(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/lists-made-in-the-page.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name   string          `json:"name"`
+		PMJSON json.RawMessage `json:"pm_json"`
+		Page   string          `json:"page"`
+		Server string          `json:"server"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("testdata/lists-made-in-the-page.json holds no document")
+	}
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := FromJSON(row.PMJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := mustRender(t, doc); got != row.Server {
+				t.Errorf("Render() = %q, want %q", got, row.Server)
+			}
+			stored := map[string]string{}
+			for _, text := range []string{row.Page, row.Server} {
+				read, err := ParseForWrite(text, nil)
+				if err != nil {
+					t.Fatalf("ParseForWrite(%q): %v", text, err)
+				}
+				if err := RefuseMisreadDocument(read); err != nil {
+					t.Errorf("a write of %q is refused: %v", text, err)
+				}
+				stored[text] = mustRender(t, read)
+			}
+			if stored[row.Page] != stored[row.Server] {
+				t.Errorf("the page's text is stored as %q and the server's as %q", stored[row.Page], stored[row.Server])
 			}
 		})
 	}
