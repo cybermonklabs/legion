@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -163,6 +164,7 @@ func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
 		{"its copy is gone, on an edge listener", func(s *holdermailtest.Service) { s.Copies = nil }, nil},
 		{"another session holds the role", func(s *holdermailtest.Service) { s.Session, s.Epoch = mailHeir, 8 }, nil},
 		{"the session holds the role with a later epoch", func(s *holdermailtest.Service) { s.Epoch = 8 }, nil},
+		{"a listener serves its role again, and the service says nothing", func(s *holdermailtest.Service) { s.Unsettled = true }, nil},
 		{"nobody can say now", func(s *holdermailtest.Service) { s.Unsettled = true }, func(s *holdermailtest.Service) { s.Unsettled = false }},
 		{"the service has lost who holds what", func(s *holdermailtest.Service) { s.Epoch = 0 }, func(s *holdermailtest.Service) { s.Epoch = 7 }},
 	} {
@@ -172,10 +174,21 @@ func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
 			if strings.HasSuffix(row.name, "edge listener") {
 				rig.onAnEdge(t)
 			}
+			sides := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupService, 7))
+			sides.lookAll(t)
+			back := strings.HasPrefix(row.name, "a listener serves")
+			if back {
+				rig.relays.cfg.sides = sides.roleSides
+				rig.mail = rig.reads(t, rig.relays)
+			}
 			item := rig.keeps(t, 1, "a", "")
 			rig.mail.reader.Push(rig.word(7))
 			rig.awaitPending(t, mailHolder, 1)
 			rig.service.Does(func() { row.change(rig.service) })
+			if back {
+				sides.says(bus.RoleGroupRest, onSide(roles.GroupListener, 9))
+				sides.lookAll(t)
+			}
 
 			standIn := rig.attach(t, answerDone)
 			rig.relays.setOwned(endlessTerm())

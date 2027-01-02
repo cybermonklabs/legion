@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const edgeRoleMailRead = 5 * time.Second
@@ -178,6 +179,12 @@ func (h roleMailHost) TellGap(ctx context.Context, sessionID string, held native
 		notice.Role = contracts.RoleClaimKey(held.Project, held.Role)
 	}
 	return path.publish(ctx, h.cfg, notice, msgID)
+}
+
+func (h roleMailHost) ServedHere(ctx context.Context, held native.HeldRole) bool {
+	role := contracts.RoleClaimKey(held.Project, held.Role)
+	side := h.cfg.sides.of(role)
+	return side.listener() && side.number > 0 && h.cfg.sides.stillServes(ctx, rolelease.ActGiveOut, role) == nil
 }
 
 func (h roleMailHost) Refusal(sessionID string, item contracts.Envelope) string {

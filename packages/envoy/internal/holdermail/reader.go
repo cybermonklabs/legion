@@ -56,12 +56,14 @@ type Message struct {
 // Store answers no error where the log holds the message already and the session still gets it from there, and
 // ErrTooLarge where the log never can hold it. It stores the message again where the session is past it.
 // TellGap tells the session once for each time. Refusal is the kind of a refusal of a
-// message that the session's client does not take, and empty for one that it takes.
+// message that the session's client does not take, and empty for one that it takes. ServedHere says, by a fresh read,
+// that a listener serves the role and the service does not.
 type Host interface {
 	Caller(session string) (native.VerifiedDelegatedCaller, bool)
 	Store(ctx context.Context, m Message) error
 	TellGap(ctx context.Context, session string, held native.HeldRole, at uint64) error
 	Refusal(session string, item contracts.Envelope) string
+	ServedHere(ctx context.Context, held native.HeldRole) bool
 }
 
 // Verdict says what becomes of a stored copy that the session would get now.
@@ -296,6 +298,10 @@ func (r *Reader) readLocked(b *mailbox) {
 func (r *Reader) read(b *mailbox) {
 	pause := firstPause
 	for r.nextRead(b) {
+		if r.host.ServedHere(r.ctx, b.held()) {
+			r.drop(b.session, b.held())
+			return
+		}
 		later, err := r.page(b)
 		if err == nil {
 			pause = firstPause
@@ -510,9 +516,15 @@ func (r *Reader) forget(b *mailbox) bool {
 // still stands. A copy that the client has acknowledged gets its receipt first, and is passed over. After
 // a call without an answer every copy waits for a moment without a call, so that a silent service holds
 // no other message of the session back. Each answer goes by the rights that the session has now.
+// Where a listener serves the role again, each message that was unread at the service has gone to the listeners, so the
+// copy is passed over, with a receipt that is still owed for it.
 // At is the number of the message in the log. A session that is passed over there can get the right to see the
 // copy back, and then the copy is stored again.
 func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole, copyID string, at uint64) Verdict {
+	if r.host.ServedHere(ctx, held) {
+		r.drop(session, held)
+		return PassOver
+	}
 	b, ours := r.boxOf(session, held)
 	switch {
 	case !ours:
@@ -538,6 +550,15 @@ func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole
 		return PassOver
 	}
 	return Wait
+}
+
+func (r *Reader) drop(session string, held native.HeldRole) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	of := roleOf{session, held.Project, held.Role}
+	if b := r.boxes[of]; b != nil && b.epoch == held.HolderEpoch {
+		delete(r.boxes, of)
+	}
 }
 
 func (r *Reader) boxOf(session string, held native.HeldRole) (b *mailbox, ours bool) {
