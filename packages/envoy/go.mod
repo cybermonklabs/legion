@@ -315,9 +315,9 @@ require (
 //   open document and a reader of its stored state hold each block in the same place
 //   (internal/dispatch/docs/block_rest_page_test.go).
 //
-// packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
-// builds with no workspace; moving the fork's version changes all four lines: Go refuses a
-// workspace whose modules disagree on a replace.
+// dispatch/internal/go.mod, packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold
+// this replace for their builds with no workspace; moving the fork's version changes all five lines:
+// Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.43
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the

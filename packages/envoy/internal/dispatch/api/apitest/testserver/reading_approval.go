@@ -14,10 +14,10 @@ func RequireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture api
 	approved := fixture.Approval.Version
 	got := apitest.ReadApproval(t, handler, fixture.ArtifactID)
 	if got.Approval == nil {
-		t.Fatalf("%s: GET /api/v1/artifacts/%s answers no approval state at all", what, fixture.ArtifactID)
+		t.Fatalf("%s: GET /api/v2/artifacts/%s answers no approval state at all", what, fixture.ArtifactID)
 	}
 	if got.Approval.State == "approved" && got.Approval.Version != nil && *got.Approval.Version == got.Approval.LatestVersion {
-		t.Fatalf("%s: GET /api/v1/artifacts/%s answers the latest version %d approved, want no approval of it: the write changed more than a reading",
+		t.Fatalf("%s: GET /api/v2/artifacts/%s answers the latest version %d approved, want no approval of it: the write changed more than a reading",
 			what, fixture.ArtifactID, got.Approval.LatestVersion)
 	}
 	if superseded := advice.SupersededApproval; superseded == nil || superseded.ApprovedVersion != approved || superseded.Version != approved+1 || superseded.ApprovedBy != "alice" {

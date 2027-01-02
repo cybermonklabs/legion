@@ -1,0 +1,52 @@
+{
+  "id": "20270102074644-dispatch-folders-5",
+  "kind": "file_rename",
+  "sources": [
+    "packages/envoy/internal/dispatch/agentstream",
+    "packages/envoy/internal/dispatch/boardrank",
+    "packages/envoy/internal/dispatch/cireconcile",
+    "packages/envoy/internal/dispatch/deliveryaudit",
+    "packages/envoy/internal/dispatch/goingplan",
+    "packages/envoy/internal/dispatch/issuetree",
+    "packages/envoy/internal/dispatch/specform",
+    "packages/envoy/internal/dispatch/treelocks",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/agentstream",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/boardrank",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/cireconcile",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/deliveryaudit",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/specform"
+  ],
+  "destinations": [
+    "dispatch/internal/agentstream",
+    "dispatch/internal/boardrank",
+    "dispatch/internal/cireconcile",
+    "dispatch/internal/deliveryaudit",
+    "dispatch/internal/goingplan",
+    "dispatch/internal/issuetree",
+    "dispatch/internal/specform",
+    "dispatch/internal/treelocks",
+    "bazel/casecap/fragments/dispatch/internal/agentstream",
+    "bazel/casecap/fragments/dispatch/internal/boardrank",
+    "bazel/casecap/fragments/dispatch/internal/cireconcile",
+    "bazel/casecap/fragments/dispatch/internal/deliveryaudit",
+    "bazel/casecap/fragments/dispatch/internal/specform"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    ".dispatch/architecture/dispatch-agents.md",
+    ".dispatch/architecture/dispatch-api.md",
+    ".dispatch/architecture/dispatch-checks.md",
+    ".dispatch/architecture/dispatch-deploys.md",
+    ".dispatch/architecture/dispatch-documents.md",
+    ".dispatch/architecture/dispatch-going.md",
+    ".dispatch/architecture/dispatch-graph.md",
+    ".dispatch/architecture/dispatch-issues.md",
+    "packages/envoy/cmd/dispatch/delivery_audit.go",
+    "packages/envoy/image_targets.bzl",
+    "scripts/dispatch/README.md"
+  ],
+  "reads": ["packages/envoy/internal/dispatch/**"],
+  "writes": ["**"],
+  "patches": ["diffs/edits.diff"],
+  "patches_base": "8390291c6bd92ce1479dca2d30c65ab1db887764"
+}

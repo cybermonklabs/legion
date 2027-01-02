@@ -46,6 +46,7 @@ export interface AgentStreamWorkEnd {
   readonly endedAt?: number;
   readonly took?: number;
   readonly startedAt?: number;
+  readonly inferred?: true;
 }
 
 export interface AgentStreamHostJob {
@@ -111,6 +112,7 @@ export interface AgentStreamToolFrames {
 }
 
 export const TOOL_STARTS_KEPT = 1_024;
+export const WAITING_RESULTS_KEPT = 512;
 
 export function resultChildren(
   tools: AgentStreamToolFrames | undefined,
@@ -214,7 +216,7 @@ export function describedCall(
 
 export function noteWorkEnd(work: AgentStreamWork, end: AgentStreamWorkEnd): void {
   const ends = work.ends.get(end.id) ?? [];
-  const facts = ["at", "endedAt", "startedAt", "took"] as const;
+  const facts = ["at", "endedAt", "inferred", "startedAt", "took"] as const;
   if (ends.some((known) => facts.every((fact) => known[fact] === end[fact]))) return;
   work.ends.delete(end.id);
   work.ends.set(end.id, [...ends, end]);
@@ -224,6 +226,7 @@ export function noteWorkEnd(work: AgentStreamWork, end: AgentStreamWorkEnd): voi
 interface WorkState {
   readonly status: AgentStreamToolResultStatus;
   readonly endedAt?: number;
+  readonly inferred?: true;
 }
 
 export function workEndedAt(
@@ -259,11 +262,16 @@ function workEnd(work: AgentStreamWork, id: string, call: AgentStreamWorkCall): 
   );
   const [own] = known
     .filter((end) => !(gone && end.at > listed.at) && !later.has(end.by) && startedRun(call, end))
-    .map((end) => ({ by: end.by, endedAt: workEndedAt(end, call.time), status: end.status }))
-    .sort((left, right) => left.by - right.by || left.endedAt - right.endedAt);
+    .map((end) => ({ ...end, endedAt: workEndedAt(end, call.time) }))
+    .sort(
+      (left, right) =>
+        Number(left.inferred === true) - Number(right.inferred === true) ||
+        left.by - right.by ||
+        left.endedAt - right.endedAt
+    );
   return own === undefined
     ? { status: gone ? "incomplete" : "in_progress" }
-    : { endedAt: own.endedAt, status: own.status };
+    : { endedAt: own.endedAt, status: own.status, ...(own.inferred && { inferred: own.inferred }) };
 }
 
 function workStatus(work: AgentStreamWork, call: AgentStreamWorkCall): AgentStreamToolResultFields {
@@ -283,7 +291,10 @@ export function workState(work: AgentStreamWork, call: AgentStreamWorkCall): str
 }
 
 export function waitedWork(work: AgentStreamWork, call: AgentStreamWorkCall): readonly string[] {
-  return call.work.filter((id) => workEnd(work, id, call).status === "in_progress");
+  return call.work.filter((id) => {
+    const { inferred, status } = workEnd(work, id, call);
+    return status === "in_progress" || inferred === true;
+  });
 }
 
 export function noteWork(
@@ -328,8 +339,9 @@ export function describedResult(
     outcome ??= read();
     return outcome;
   };
-  const described = resultOnce(tools, stored, once);
   const call = tools === undefined ? undefined : noteWork(tools, stored, once);
+  if (call !== undefined) tools?.results.delete(storedKey(stored));
+  const described = resultOnce(tools, stored, once);
   return call === undefined || tools?.work === undefined
     ? described
     : { ...described, ...workStatus(tools.work, call) };

@@ -1,4 +1,4 @@
-import type { Message } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
 import { api } from "../../api/client";
 import { deliveryOutcomeState, failedSendWords } from "../conversation/delivery";
 import type { Attempt } from "../writes/keyed-write";
@@ -27,8 +27,8 @@ export async function sendToAgent(
   writes: Writes,
   { block, issue, session, words }: SendToAgentWrite
 ): Promise<SendToAgentOutcome> {
-  const write: Attempt<Message> = (bounds) =>
-    api.createAgentMessage(
+  const write: Attempt<CommentWithTrees> = (bounds) =>
+    api.createDirectPost(
       session,
       { body: handoffBody(issue, block, words), delivery: "aside" },
       bounds
@@ -38,9 +38,9 @@ export async function sendToAgent(
   );
 }
 
-export function sendToAgentOutcome(message: Message | null): SendToAgentOutcome {
-  if (message === null) return { kind: "sent" };
-  const attempt = message.deliveries?.at(-1);
+export function sendToAgentOutcome(post: CommentWithTrees | null): SendToAgentOutcome {
+  if (post === null) return { kind: "sent" };
+  const attempt = post.deliveries?.at(-1);
   if (attempt === undefined) return { kind: "sent" };
   const state = deliveryOutcomeState(attempt.state);
   if (state === "failed") {
@@ -49,6 +49,6 @@ export function sendToAgentOutcome(message: Message | null): SendToAgentOutcome 
       refusal: failedSendWords(attempt.error ?? "Dispatch gave no reason.", attempt),
     };
   }
-  if (state === "pending") return { kind: "pending", messageId: message.id };
+  if (state === "pending") return { kind: "pending", messageId: post.id };
   return { kind: state };
 }
