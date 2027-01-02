@@ -182,12 +182,6 @@ func TestEachCallerOfOneProxyReadHasItsOwnWait(t *testing.T) {
 		bounds, free := connwait.Bounds{First: time.Second, Later: time.Second}, make(chan struct{})
 		fetch := func(ctx context.Context, _ string) (proxyResponse, error) {
 			shared := connwait.SharedOf(ctx)
-			if shared == nil {
-				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
-				defer wait.End(false)
-				<-wait.Done()
-				return proxyResponse{}, wait.Err()
-			}
 			shared.Begin(bounds)
 			<-free
 			shared.End(true)

@@ -537,7 +537,7 @@ func (s *Shared) add(waiter joiner) (remove func(), open bool) {
 }
 
 // NoteOutsideCall notes that the request of ctx calls another service (accesslog.NoteOutsideCall), for a
-// package that stands below accesslog.
+// package that may not import accesslog.
 func NoteOutsideCall(ctx context.Context) { accesslog.NoteOutsideCall(ctx) }
 
 type besideRequestsKey struct{}
