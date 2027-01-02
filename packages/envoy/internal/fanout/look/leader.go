@@ -3,6 +3,7 @@ package look
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -19,11 +20,17 @@ type Leadership = logread.Lead
 type StreamLeader struct {
 	js     jetstream.JetStream
 	stream string
+	limit  time.Duration
 }
 
 // NewStreamLeader reads the leader of an existing stream.
 func NewStreamLeader(js jetstream.JetStream, stream string) *StreamLeader {
-	return &StreamLeader{js: js, stream: stream}
+	return &StreamLeader{js: js, stream: stream, limit: js.Options().DefaultTimeout}
+}
+
+// Within is the same leader for reads that can take longer, or may take less, than the client's own limit.
+func (s *StreamLeader) Within(limit time.Duration) *StreamLeader {
+	return &StreamLeader{js: s.js, stream: s.stream, limit: limit}
 }
 
 // Leader names the stream's present lead.

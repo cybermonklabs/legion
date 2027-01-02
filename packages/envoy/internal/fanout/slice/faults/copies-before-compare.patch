@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -223,7 +223,7 @@
- 		return false
+@@ -225,7 +225,7 @@
  	}
+ 	b.compared = true
  	c.compareWaiting(s, b)
 -	return true
 +	return false
