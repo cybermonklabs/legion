@@ -535,7 +535,7 @@ func (c *Consumers) failureSweep() *failureSweep {
 // sweep drops: the GitHub consumer. It read only GitHub events, and no Legion issue owns one
 // (gitHubEvent).
 func retiredConsumerNames(project string) []string {
-	return []string{githubConsumerName(project)}
+	return nil
 }
 
 func (c *Consumers) sweepFailures(ctx context.Context) error {
