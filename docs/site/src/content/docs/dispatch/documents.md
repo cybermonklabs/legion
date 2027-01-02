@@ -334,6 +334,7 @@ of an open ask holds no `state`.
 If the block already matches the rewrite, Dispatch saves the pending edits it used.
 When the document settles, Dispatch adds a numbered version only if the content differs from the last version.
 If Dispatch cannot save a pending edit for the initial rewrite, the card shows **Rewrite failed**.
+If anybody changes the question, an option or the choice of the block after Dispatch read it, Dispatch keeps that change and the card shows **Rewrite failed**.
 If a later automatic refinement fails, the first rewrite stays in place.
 
 To edit an ask block's options, click into its question. The option list appears for that block,

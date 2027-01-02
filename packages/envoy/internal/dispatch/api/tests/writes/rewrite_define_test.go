@@ -1974,6 +1974,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a document too large":         {tooLarge, apicode.CapExceededTooLarge.V1Name(), tooLarge.Error()},
 		"a block gone":                 {anchorGone, "", anchorGone.Error()},
 		"a block that cannot hold it":  {unrepresentable, "", "the decision block cannot hold the rewrite: it drops the picture"},
+		"a block someone changed":      {fmt.Errorf("edit the block: %w", docs.ErrAskBlockChanged), "", "the question changed while it was rewritten"},
 		"a block the edit cannot read": {invalid, "", "the decision block cannot hold the rewrite: the block holds no question"},
 		"a newer build's document":     {newer, apicode.DocNewerContent.V1Name(), docs.ErrDocNewerContent.Error()},
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},

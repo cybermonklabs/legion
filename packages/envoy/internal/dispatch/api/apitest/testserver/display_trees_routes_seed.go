@@ -516,9 +516,13 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	if err != nil {
 		t.Fatalf("read the ask as a rewrite reads it: %v", err)
 	}
-	rewritten := subject.Text
+	record, err := reviewer.BuildRecord(t.Context(), w.Raw, w.Rig.Deps.Docs, subject)
+	if err != nil {
+		t.Fatalf("read the ask's record as a rewrite reads it: %v", err)
+	}
+	rewritten := record.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), apiasks.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
+	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), apiasks.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, record.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

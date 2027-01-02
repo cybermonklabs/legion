@@ -575,6 +575,7 @@ Press the badge, or `w`, to see the agent's own wording in place; the badge then
 
 Dispatch keeps the agent's wording whenever a rewrite would lose what the question needs: its options, their order, a link, a picture or more than two thirds of its words.
 It keeps it too when the agent changed, answered or closed the question meanwhile.
+For a question in a document, it also keeps what anybody typed in the question or its options while it worked.
 The badge then reads **Rewrite failed** and says why in its tooltip, and `r` tries again.
 On an Inbox card, a press on a badge that gives a reason opens a panel with that reason and the badge's action, such as **Try again (r)** or **Show the original wording (w)**.
 Rewrite and Define work only where the deployment gives them a model ([Running Dispatch](/legion/dispatch/running-dispatch/#rewrite-and-define)).

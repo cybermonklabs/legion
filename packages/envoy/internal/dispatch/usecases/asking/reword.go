@@ -3,6 +3,7 @@ package asking
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,6 +27,8 @@ type Edit struct {
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
 	Deletes       *int64
 	WordsRevision *string
+	// Read is what the block of the ask must still ask for the edit to change it, or nil.
+	Read *docs.AskBlockWords
 	// Rewrite is the rewording by a model that the edit writes.
 	Rewrite        *model.AskRewriteEdit
 	rewriteStarted time.Time
@@ -51,6 +54,8 @@ type Reworded struct {
 	Written
 	Previous model.AskEditPrevious
 	Original model.TextWording
+	// Left is what the block of the ask asks after a rewording by a model, or nil.
+	Left *docs.AskBlockWords
 }
 
 // Reword sets the words of an open ask, in its document's block too.
@@ -113,6 +118,7 @@ func ofAnotherSession(ask asks.Ask, who model.Actor) bool {
 
 func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (Reworded, *model.Event, error) {
 	wording := edit.of(ask)
+	var left *docs.AskBlockWords
 	if ask.BlockID != nil {
 		if ask.BlockArtifactID == nil {
 			return Reworded{}, nil, fmt.Errorf("ask %q has block id without block artifact", ask.ID)
@@ -125,6 +131,7 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 			Question: edit.Question, Options: edit.Options, Multiple: edit.Multiple, Urgency: edit.Urgency,
 			QuestionMarkdown: edit.QuestionMarkdown,
 			RewriteStarted:   edit.rewriteStarted,
+			Read:             edit.Read,
 		}, who, read)
 		if err != nil {
 			return Reworded{}, nil, err
@@ -138,11 +145,12 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 			record := *wording.Rewrite
 			record.BlockReceipt = &stored.Rewrite.Receipt
 			if record.Original == nil {
+				original := stored.Rewrite.Original
 				record.Original = &model.TextWording{
-					Body: stored.Rewrite.Original, Options: ask.Options, Multiple: ask.Multiple,
+					Body: original.Markdown, Options: withRowIDs(original.Options, ask.Options), Multiple: original.Multiple,
 				}
 			}
-			wording.Rewrite = &record
+			wording.Rewrite, left = &record, &stored.Rewrite.Left
 		}
 	}
 	original := model.TextWording{Body: ask.Question, Options: ask.Options, Multiple: ask.Multiple}
@@ -154,7 +162,17 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 		return Reworded{}, nil, err
 	}
 	appended, err := a.appendAskEvent(ledger, event)
-	return Reworded{Written: Written{Ask: written}, Previous: ask.Previous(), Original: original}, appended, err
+	return Reworded{Written: Written{Ask: written}, Previous: ask.Previous(), Original: original, Left: left}, appended, err
+}
+
+func withRowIDs(options, row []model.AskOption) []model.AskOption {
+	kept := slices.Clone(options)
+	for index := range min(len(kept), len(row)) {
+		if kept[index].Label == row[index].Label && kept[index].Description == row[index].Description {
+			kept[index] = row[index]
+		}
+	}
+	return kept
 }
 
 func (e Edit) of(ask asks.Ask) asks.Wording {

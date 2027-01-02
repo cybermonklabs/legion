@@ -28,9 +28,12 @@ type AskBlockText struct {
 }
 
 type SavedBlockRewrite struct {
-	Original string
-	Receipt  model.BlockRewriteReceipt
+	Original, Left AskBlockWords
+	Receipt        model.BlockRewriteReceipt
 }
+
+// ErrAskBlockChanged refuses an edit of a block that no longer asks what the edit read (AskBlockEdit.Read).
+var ErrAskBlockChanged = errors.New("the decision block no longer asks the words that the edit read")
 
 type AskBlockEdit struct {
 	Question         *string
@@ -39,6 +42,7 @@ type AskBlockEdit struct {
 	Urgency          *string
 	QuestionMarkdown bool
 	RewriteStarted   time.Time
+	Read             *AskBlockWords
 	rowText          bool
 }
 
@@ -81,6 +85,9 @@ func (s *Service) SetAskBlockText(
 			if err != nil {
 				return err
 			}
+			if stored.Rewrite.Left, err = askBlockWords(block, func() (string, error) { return renderTree(saved.Node()) }); err != nil {
+				return err
+			}
 			stored.Rewrite.Receipt = model.BlockRewriteReceipt{
 				BlockID: blockID, RunAt: edit.RewriteStarted.UTC(), Saved: markdown, Unchanged: !changed,
 				Snapshot: base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(snapshot)),
@@ -88,7 +95,7 @@ func (s *Service) SetAskBlockText(
 			return nil
 		}
 	}
-	err := s.applyLiveOperation(ctx, artifactID, actor, options, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, options, func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
@@ -97,6 +104,21 @@ func (s *Service) SetAskBlockText(
 		block, emptyQuestion, err := askBlockToEdit(tree, blockID)
 		if err != nil {
 			return err
+		}
+		var before AskBlockWords
+		if edit.Read != nil || options.readSaved != nil {
+			if before, err = askBlockWords(block, func() (string, error) {
+				rendered, err := previous()
+				if err != nil {
+					return "", err
+				}
+				return rendered.Markdown, nil
+			}); err != nil {
+				return err
+			}
+		}
+		if edit.Read != nil && !before.asks(*edit.Read) {
+			return ErrAskBlockChanged
 		}
 		if emptyQuestion {
 			if err := refuseEmptyQuestionEdit(block, edit); err != nil {
@@ -113,11 +135,10 @@ func (s *Service) SetAskBlockText(
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
 		}
 		if options.readSaved != nil {
-			original, err := questionMarkdownOf(block.node)
-			if err != nil {
+			if before.Markdown, err = questionMarkdownOf(block.node); err != nil {
 				return err
 			}
-			want.Rewrite = &SavedBlockRewrite{Original: original}
+			want.Rewrite = &SavedBlockRewrite{Original: before}
 		}
 		var attributes pmdoc.BlockValues
 		patch := pmdoc.AskOfValues(&attributes)
@@ -182,7 +203,7 @@ func (s *Service) SetAskBlockText(
 			updateErr = pmdoc.Update(transaction, fragment, next)
 		})
 		return updateErr
-	}))
+	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable
 		if errors.As(err, &unrepresentable) {
@@ -353,6 +374,26 @@ type AskBlockWords struct {
 	Question, Markdown string
 	Options            []model.AskOption
 	Multiple           bool
+}
+
+func (words AskBlockWords) asks(read AskBlockWords) bool {
+	return words.Markdown == read.Markdown && words.Multiple == read.Multiple &&
+		slices.EqualFunc(words.Options, read.Options, func(option, other model.AskOption) bool {
+			return option.Label == other.Label && option.Description == other.Description
+		})
+}
+
+func askBlockWords(block askBlock, render func() (string, error)) (AskBlockWords, error) {
+	markdown, err := render()
+	if err != nil && !errors.Is(err, ErrDocSchema) {
+		return AskBlockWords{}, err
+	}
+	if err == nil {
+		if words, err := AskBlockWording(markdown, block.id); err == nil {
+			return words, nil
+		}
+	}
+	return AskBlockWords{Question: block.question, Markdown: block.question, Options: block.options, Multiple: block.multiple}, nil
 }
 
 func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
