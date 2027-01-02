@@ -26,6 +26,9 @@ import (
 const (
 	sessionReads = 16
 	passReads    = 64
+	// processReads is how many sessions all slices of a process read at one time. A store has 120 places for such reads,
+	// and one that waits a second for a place fails the whole pass. The rest is for the questions around a pass.
+	processReads = 96
 )
 
 // State reads the places, the rows, the marks and the loss values; *state.State is one.
@@ -375,6 +378,12 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 			continue
 		}
 		gets.Go(func() error {
+			select {
+			case r.cfg.Handovers.reads <- struct{}{}:
+				defer func() { <-r.cfg.Handovers.reads }()
+			case <-at.Done():
+				return at.Err()
+			}
 			names, err := r.leads(at, pass, session, leading)
 			var failed []error
 			if err != nil {
