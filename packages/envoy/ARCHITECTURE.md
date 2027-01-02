@@ -3757,6 +3757,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
+  The hold also writes the session's entry back unchanged, and while it lasts the relay takes no unchanged entry for news: of all writes of the entry, only a registration and those that move its registration time or its claim time end its wait early.
+  A consumer that another listener makes late writes the same entry, so it does not wake a held relay, which would start no pull without the row.
 
 - A listener trusts a kept registration for 15 minutes, less a part of 5 minutes that follows from the session's id, and the first heartbeat after that takes the full path, which reads the consumer and sets a wrong filter right (`registrationTrustedFor`, `cmd/listener/registration_memory.go`).
   The listener judges the change that its watcher reports and not the entry that stands when the report comes, so an entry that went and is back already counts as gone (`listenerDeps.initRegistrationMemory`).
