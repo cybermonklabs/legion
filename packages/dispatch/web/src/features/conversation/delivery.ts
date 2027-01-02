@@ -9,7 +9,6 @@ import {
   failedSendText,
   HIDDEN_DELIVERY_CAUSE,
   POSSIBLY_DELIVERED_CAUSES,
-  POSSIBLY_DELIVERED_WORDS,
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentStateRow, CommentDelivery } from "../../api/types";
@@ -342,10 +341,7 @@ export function queuedAttemptParts(
 }
 
 function isPossiblyDeliveredCause(cause: string): boolean {
-  return (
-    cause.includes(POSSIBLY_DELIVERED_WORDS) ||
-    POSSIBLY_DELIVERED_CAUSES.some((known) => cause === known || cause.endsWith(` ${known}`))
-  );
+  return POSSIBLY_DELIVERED_CAUSES.some((known) => cause === known || cause.endsWith(` ${known}`));
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
