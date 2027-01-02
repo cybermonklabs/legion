@@ -777,8 +777,16 @@ func (r *relayRun) restartedBefore(heard uint64) bool {
 	return at != 0 && at < heard
 }
 
-func registeredAgain(was, now session.SessionEntry) bool {
-	return now.AdmissionToken != was.AdmissionToken || now.RepositoryGap == was.RepositoryGap
+// registeredAgain says whether an entry that was written since was tells of something that the relay waits for. A
+// listener that makes the session's consumer late writes the entry back unchanged to tell so, and that counts. It does
+// not while this listener holds the session for its lost interest row: every hold has the entry written back, so the
+// relay would end its own wait, and only a registration stores the row.
+func (m *sessionRelays) registeredAgain(sessionID string, was, now session.SessionEntry) bool {
+	if now.AdmissionToken != was.AdmissionToken {
+		return true
+	}
+	_, held := m.delivery.rowsHeld.held(sessionID)
+	return now.RepositoryGap == was.RepositoryGap && (!held || now.UpdatedAt != was.UpdatedAt)
 }
 
 func (r *relayRun) dropWake() {
@@ -1303,7 +1311,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		if epochChanged {
 			event |= relayRestart
 		}
-		if epochChanged || revision != run.entryRevision && registeredAgain(run.entry, entry) {
+		if epochChanged || revision != run.entryRevision && m.registeredAgain(sessionID, run.entry, entry) {
 			event |= relayResume
 			notice.woke = max(notice.woke, m.delivery.mark())
 		}
