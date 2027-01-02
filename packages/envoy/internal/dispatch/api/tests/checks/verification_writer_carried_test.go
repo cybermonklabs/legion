@@ -76,7 +76,7 @@ func newWriterCarryRig(t *testing.T) writerCarryRig {
 func (r writerCarryRig) storedK1(t *testing.T, head string) []verificationCounted {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := r.Database.Pool.Exec(ctx, `insert into verification_owed (issue_key) values ($1)`, apitest.CarryIssue); err != nil {
+	if _, err := r.Database.Pool.Exec(ctx, `select verification_owe($1)`, apitest.CarryIssue); err != nil {
 		t.Fatalf("owe the writer %s: %v", apitest.CarryIssue, err)
 	}
 	lease, err := r.Database.Pool.Acquire(ctx)
