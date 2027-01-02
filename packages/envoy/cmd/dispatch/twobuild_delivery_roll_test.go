@@ -1116,7 +1116,7 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 		timed("answer", servers[rand.IntN(2)], http.MethodPost, "/api/v2/comments/"+post+"/replies", string(body), header, http.StatusCreated, http.StatusNotFound, http.StatusConflict, http.StatusGone)
 	}
 	before := stormDeadlocks(t, builds)
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var work sync.WaitGroup
 	for range 8 {
@@ -1175,7 +1175,7 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 	listener.mu.Lock()
 	clear(listener.down)
 	listener.mu.Unlock()
-	settleBy := time.Now().Add(60 * time.Second)
+	settleBy := time.Now().Add(25 * time.Second)
 	owed := -1
 	for owed != 0 && time.Now().Before(settleBy) {
 		if _, err := builds.database.Pool.Exec(context.Background(), `update delivery_intents set next_attempt_at = null where state = 'pending' and next_attempt_at > now() + interval '1 second'`); err != nil {
@@ -1211,6 +1211,7 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 			missed = append(missed, post)
 		}
 	}
+	testerOddRows(t, builds, missed)
 	var unlike, unmarked int
 	if err := builds.database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
@@ -1244,4 +1245,35 @@ func stormDeadlocks(t *testing.T, builds *twoBuilds) int {
 		t.Fatalf("read the deadlock count: %v", err)
 	}
 	return ended
+}
+
+func testerOddRows(t *testing.T, builds *twoBuilds, missed []string) {
+	t.Helper()
+	rows, err := builds.database.Pool.Query(context.Background(), `
+		select kind || ' n=' || count(*) || ' ' || what from (
+			select case when i.state = 'pending' then 'OWED' when (d.state = 'pending') then 'UNLIKE' else 'MISSED' end as kind,
+				concat_ws('|', split_part(i.target, ':', 1), 'intent ' || i.state, 'attempt ' || d.state,
+					'deleted ' || (c.deleted_at is not null), 'withdrawn ' || (d.withdrawn_at is not null),
+					'tried ' || (i.first_tried_at is not null), 'tries ' || i.attempt_count,
+					'claim ' || case when i.claimed_at is null then 'none' when i.claimed_at > now() - interval '10 seconds' then 'fresh' else 'old' end,
+					'next ' || case when i.next_attempt_at is null then 'none' when i.next_attempt_at > now() then 'later' else 'due' end,
+					'missed ' || (i.post_id = any($1::uuid[])), 'intent error ' || coalesce(left(i.last_error, 90), '-'), 'attempt error ' || coalesce(left(d.error, 90), '-')) as what
+			from delivery_intents i
+			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			left join comments c on c.id = i.post_id
+			where i.state = 'pending' or d.state = 'pending' or i.post_id = any($1::uuid[])
+		) odd group by kind, what order by kind, count(*) desc`, missed)
+	if err != nil {
+		t.Errorf("read the odd rows: %v", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Errorf("read an odd row: %v", err)
+			return
+		}
+		t.Logf("ODD %s", line)
+	}
 }
