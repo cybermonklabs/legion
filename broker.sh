@@ -37,6 +37,7 @@ SH
 chmod +x "$T"/bin/*; export PATH="$T/bin:$PATH" LC_ALL=C.UTF-8
 /work/bin/rt-npm-cache bun install --frozen-lockfile > /work/out/install.log 2>&1
 (cd packages/contracts && bun run gen:go && bun run gen:api) > /work/out/gen.log 2>&1
+(cd packages/contracts && bun run build) > /work/out/contracts.log 2>&1
 (cd packages/dispatch && bun run build:web) > /work/out/web.log 2>&1
 (cd packages/dispatch && bunx playwright install ffmpeg) > /work/out/pw.log 2>&1 || true
 psql "$LEGION_TEST_PG_DSN" -v ON_ERROR_STOP=1 -q -c 'create database docs_walkthrough'
