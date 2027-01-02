@@ -54,15 +54,6 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 	{Route: "GET /api/v2/artifacts/{id}/comments", Reads: asOfPages(func(w *AsOfWorld) string {
 		return "/api/v2/artifacts/" + w.handbook + "/comments"
 	}, "?limit=1", "?limit=1&offset=1")},
-	{Route: "GET /api/v2/issues/{key}/messages", Reads: asOfPages(func(w *AsOfWorld) string {
-		return "/api/v2/issues/" + w.Parent + "/messages"
-	}, "?limit=2&offset=1")},
-	{Route: "GET /api/v2/messages/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		return asOfTargets("/api/v2/messages/"+w.delivered, "/api/v2/messages/"+w.editedMessage, "/api/v2/messages/"+w.deletedMessage)
-	}},
-	{Route: "GET /api/v2/messages/{id}/corrections", Reads: asOfPages(func(w *AsOfWorld) string {
-		return "/api/v2/messages/" + w.editedMessage + "/corrections"
-	})},
 })
 
 func asOfTargets(targets ...string) []apitest.AsOfRead {

@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/comments/{id}/history"), asOfCorrectionsAtACut("comment", "COMMENT_NOT_FOUND")),
+		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/comments/{id}/history"), asOfCommentCorrectionsAtACut()),
 		Description: "Every body an edit or a delete of this comment replaced, each with the actor that replaced it " +
 			"and the time, beside the comment's own deleted_at and deleted_by, null on " +
 			"a comment that stands. Read by whoever reads the comment, which is any authenticated caller. A comment " +
@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			postCorrectionsText + " 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  (&Server{Server: s}).listCommentCorrectionsV2,
 		Resource: "corrections", Kind: routing.KindLog, Position: correctionPosition,
-		Query:        postCorrectionsV2Query{},
+		Query:        commentCorrectionsV2Query{},
 		List:         routing.ListBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:          V2CommentIDs(),

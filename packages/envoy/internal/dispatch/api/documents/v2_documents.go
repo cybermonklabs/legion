@@ -329,25 +329,10 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
 	trees := texttrees.Wanted(r)
 	read := func() (any, error) {
-		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := conversationkit.Of(s.Server).CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees); err != nil {
-			return nil, err
-		}
-		reader := s.ReadDisplayTrees(r.Context(), trees)
-		reads := texttrees.ShapedComments(listed.Items, reader)
-		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query), nil
+		return conversationkit.Of(s.Server).ShapedCommentPageV2(r.Context(), who, owner, "", query, trees)
 	}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		past, err := read()
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		s.WritePastListAnswer(w, r, cut, past, trees)
+		conversationkit.Of(s.Server).AnswerPastCommentListV2(w, r, cut, trees, read)
 		return
 	}
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)

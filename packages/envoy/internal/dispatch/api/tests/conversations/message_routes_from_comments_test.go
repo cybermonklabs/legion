@@ -1385,29 +1385,37 @@ func postNamed(answer any, id string) map[string]any {
 	return nil
 }
 
-// TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced: GET /comments/{id} and
-// GET /messages/{id} on a direct post of S, at /api/v1 and at /api/v2, each read with ?session=
-// naming the session the listener confirms as S's successor, answer the post with replaced_session
-// S, so a controller that took S's conversation over reads whose post it is; T is refused 403
-// THREAD_FORBIDDEN with none of the post's text. Production change that fails it: the comment read
-// naming no replaced_session where the successor's confirmation admitted it.
+// TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced: GET /api/v1/comments/{id},
+// GET /api/v1/messages/{id} and GET /api/v2/comments/{id} on a direct post of S, each read with
+// ?session= naming the session the listener confirms as S's successor, answer the post with
+// replaced_session S, now and at a past time, so a controller that took S's conversation over reads
+// whose post it is; T is refused 403 THREAD_FORBIDDEN with none of the post's text. Production
+// change that fails it: the comment read naming no replaced_session where the successor's
+// confirmation admitted it.
 func TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}})
 	post := rig.directPostTo(t, releaseOnePost, apitest.DirectSession)
-	for _, route := range []string{"/api/v1/comments/", "/api/v1/messages/", "/api/v2/comments/", "/api/v2/messages/"} {
-		read := apitest.BearerRequest(t, rig.Handler, http.MethodGet, route+post.id+"?session="+apitest.SuccessorSession, nil)
-		if read.Code != http.StatusOK {
-			t.Fatalf("the successor's read at %s: status=%d body=%s, want 200", route, read.Code, read.Body.String())
+	cut := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	for _, route := range []string{"/api/v1/comments/", "/api/v1/messages/", "/api/v2/comments/"} {
+		for when, at := range map[string]func(target string) string{
+			"now":            func(target string) string { return target },
+			"at a past time": func(target string) string { return testserver.WithAsOf(t, target, cut) },
+		} {
+			read := apitest.BearerRequest(t, rig.Handler, http.MethodGet, at(route+post.id+"?session="+apitest.SuccessorSession), nil)
+			if read.Code != http.StatusOK {
+				t.Fatalf("the successor's read at %s %s: status=%d body=%s, want 200", route, when, read.Code, read.Body.String())
+			}
+			if replaced := apitest.DecodeBody[struct {
+				ReplacedSession string `json:"replaced_session"`
+			}](t, read).ReplacedSession; replaced != apitest.DirectSession {
+				t.Errorf("the successor's read at %s %s names replaced_session %q, want %s", route, when, replaced, apitest.DirectSession)
+			}
+			refused := apitest.BearerRequest(t, rig.Handler, http.MethodGet, at(route+post.id+"?session="+apitest.StrangerSession), nil)
+			apitest.RequireDirectRefusal(t, "T's read at "+route+" "+when, refused, http.StatusForbidden, "THREAD_FORBIDDEN", post.body)
 		}
-		if replaced := apitest.DecodeBody[struct {
-			ReplacedSession string `json:"replaced_session"`
-		}](t, read).ReplacedSession; replaced != apitest.DirectSession {
-			t.Errorf("the successor's read at %s names replaced_session %q, want %s", route, replaced, apitest.DirectSession)
-		}
-		refused := apitest.BearerRequest(t, rig.Handler, http.MethodGet, route+post.id+"?session="+apitest.StrangerSession, nil)
-		apitest.RequireDirectRefusal(t, "T's read at "+route, refused, http.StatusForbidden, "THREAD_FORBIDDEN", post.body)
 	}
 }
 

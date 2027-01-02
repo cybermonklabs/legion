@@ -201,7 +201,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, err := s.readMessageThread(r.Context(), who, id, "/message", texttrees.Wanted(r))
+	read, err := s.readMessageThread(r.Context(), who, id, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -215,7 +215,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok || !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
-	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), r.PathValue("id"), core.Errorf(apicode.NotFound, "message not found"), "/message", texttrees.Wanted(r))
+	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), r.PathValue("id"), core.Errorf(apicode.NotFound, "message not found"), texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -226,7 +226,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 
 // readMessageConversation answers the thread of message id. Its opening message is another one where id is a reply, and a caller who may
 // not read that one gets missing: the thread stands on it.
-func (s *Server) readMessageConversation(ctx context.Context, who model.Actor, id string, missing error, root string, trees bool) (messageRead, error) {
+func (s *Server) readMessageConversation(ctx context.Context, who model.Actor, id string, missing error, trees bool) (messageRead, error) {
 	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, id)
 	if err != nil {
 		return messageRead{}, err
@@ -239,10 +239,10 @@ func (s *Server) readMessageConversation(ctx context.Context, who model.Actor, i
 			}
 		}
 	}
-	return s.readMessageThread(ctx, who, id, root, trees)
+	return s.readMessageThread(ctx, who, id, trees)
 }
 
-func (s *Server) readMessageThread(ctx context.Context, who model.Actor, id, root string, trees bool) (messageRead, error) {
+func (s *Server) readMessageThread(ctx context.Context, who model.Actor, id string, trees bool) (messageRead, error) {
 	comments, err := s.readCommentThreadRows(ctx, who, id)
 	if err != nil {
 		return messageRead{}, err
@@ -252,7 +252,7 @@ func (s *Server) readMessageThread(ctx context.Context, who model.Actor, id, roo
 	}
 	rows := messageThreadRows{roots: comments[:1], replies: map[string][]model.Comment{comments[0].ID: comments[1:]}}
 	reads := s.shapeMessageThreads(ctx, rows, trees)
-	messagesAtTheCut(ctx, reads, func(int) string { return "" }, root, trees)
+	messagesAtTheCut(ctx, reads, func(int) string { return "" }, trees)
 	return reads[0], nil
 }
 
@@ -353,7 +353,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), "/message", trees)
+	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
 	routing.WriteJSON(w, http.StatusOK, result)
 }
 

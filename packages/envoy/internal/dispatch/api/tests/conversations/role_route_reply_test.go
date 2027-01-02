@@ -384,16 +384,17 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Replace(replaced, successor)
 		rig.Listener.Hold()
 
-		read := func(version string) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/messages/"+message.ID+"?session="+successor, nil)
+		read := func() *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
 			"the successor's reply to the mention":                  rig.ReplyComment(t, mention, successor, map[string]any{"body": "Done."}),
 			"the successor's reply to the direct message on api/v2": rig.ReplyMessageV2(t, message, successor, map[string]any{"body": "Rebuilt."}),
 			"the successor's reply to the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Done."}),
-			"the successor's read of the direct thread":             read("v1"),
-			"the successor's read of the direct thread on api/v2":   read("v2"),
+			"the successor's read of the direct thread":             read(),
+			"the successor's read of the direct thread on api/v2": apitest.BearerRequest(t, rig.Handler, http.MethodGet,
+				"/api/v2/messages/"+message.ID+"?session="+successor, nil),
 		} {
 			unreadSuccessorsNamingNoRecipient(t, what+" with the successor read pending", response, replaced)
 		}
@@ -402,14 +403,8 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		}
 
 		rig.Listener.Release()
-		for _, version := range []string{"v1", "v2"} {
-			response := read(version)
-			if response.Code != http.StatusOK {
-				t.Fatalf("the successor's %s read of the direct thread once the listener answers: status=%d body=%s, want 200", version, response.Code, response.Body.String())
-			}
-			if named := replacedSessionIn(t, response); named != replaced {
-				t.Fatalf("the successor's %s read names the replaced session %q, want %s", version, named, replaced)
-			}
+		if response := read(); response.Code != http.StatusOK {
+			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
 	})
 }
@@ -544,13 +539,6 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			}
 		})
 	}
-}
-
-func replacedSessionIn(t *testing.T, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	return apitest.DecodeBody[struct {
-		ReplacedSession string `json:"replaced_session"`
-	}](t, response).ReplacedSession
 }
 
 func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *testing.T) {

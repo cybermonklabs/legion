@@ -282,8 +282,6 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
-// refusesACut reports a read of an /api/v2 route that declares no as_of: it refuses a cut as it
-// refuses any query key it does not declare, before it reads a row.
 func (r roundTripRoute) refusesACut() bool {
 	return strings.HasPrefix(r.pattern, "/api/v2/") && r.pattern != apitest.V2CommentRoute
 }

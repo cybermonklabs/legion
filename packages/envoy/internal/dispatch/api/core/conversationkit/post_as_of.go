@@ -16,22 +16,19 @@ var (
 	undatedCommentAttempt = asof.UndatedCommentAttempt()
 )
 
-const requiredByThePostTypes = "packages/envoy-client and the web app read a post of the present as a Comment or a Message of packages/contracts, whose type requires this member."
+const requiredByTheCommentType = "packages/envoy-client and the web app read a comment of the present as a Comment of packages/contracts, whose type requires this member."
 
 // CommentFieldsV2 are the members that an /api/v2 answer leaves out of the comment at prefix at a past time.
 func CommentFieldsV2(prefix string) []asof.AbsentField {
-	return StillRequiredPostFields(prefix, asof.CommentFields(prefix), "body", "reply_block/text", "reply_block/removed",
-		"anchor/orphaned", "anchor/block_id", "deliveries/*/state", "deliveries/*/reply_id", "deliveries/*/envelope_id",
-		"deliveries/*/resolve_error", "deliveries/*/created_at", "deliveries/*/delivery", "deliveries/*/session_id")
-}
-
-// StillRequiredPostFields are fields, with the members below prefix still required in the API document.
-func StillRequiredPostFields(prefix string, fields []asof.AbsentField, members ...string) []asof.AbsentField {
-	pointers := make([]string, len(members))
-	for index, member := range members {
-		pointers[index] = prefix + "/" + member
+	required := []string{
+		"body", "reply_block/text", "reply_block/removed", "anchor/orphaned", "anchor/block_id",
+		"deliveries/*/state", "deliveries/*/reply_id", "deliveries/*/envelope_id", "deliveries/*/resolve_error",
+		"deliveries/*/created_at", "deliveries/*/delivery", "deliveries/*/session_id",
 	}
-	return asof.StillRequiring(requiredByThePostTypes, fields, pointers...)
+	for index, member := range required {
+		required[index] = prefix + "/" + member
+	}
+	return asof.StillRequiring(requiredByTheCommentType, asof.CommentFields(prefix), required...)
 }
 
 func LeaveOutUndatedAttempts[Attempt any](ctx context.Context, place string, attempts []Attempt, state func(Attempt) string, members []string) {

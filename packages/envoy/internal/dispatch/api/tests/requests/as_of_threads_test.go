@@ -164,12 +164,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 		{"the deleted message's own read", "/api/v1/messages/" + message, true, []string{message}},
 		{"the quoting message's own read", "/api/v1/messages/" + quote, true, []string{message}},
 		{"the issue's /api/v2 comments", "/api/v2/issues/" + world.Issue + "/comments", true, []string{reply, askReply}},
-		{"the thread root's /api/v2 read", "/api/v2/comments/" + root, true, []string{reply}},
-		{"the deleted reply's /api/v2 read", "/api/v2/comments/" + reply, true, []string{reply}},
 		{"the deleted ask reply's /api/v2 read", "/api/v2/comments/" + askReply, true, []string{askReply}},
-		{"the issue's /api/v2 messages", "/api/v2/issues/" + world.Issue + "/messages", true, []string{message}},
-		{"the deleted message's /api/v2 read", "/api/v2/messages/" + message, true, []string{message}},
-		{"the quoting message's /api/v2 read", "/api/v2/messages/" + quote, true, []string{message}},
 		{"the issue's asks with their threads", issue + "/asks?thread=1", true, []string{askReply}},
 		{"the ask's own read", "/api/v1/asks/" + ask, true, []string{askReply}},
 		{"the inbox", "/api/v1/inbox?assignee=me", true, []string{askReply}},
@@ -233,13 +228,11 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	for _, history := range []struct{ name, target string }{
 		{"the deleted reply's history", "/api/v1/comments/" + reply + "/history"},
 		{"the deleted message's history", "/api/v1/messages/" + message + "/history"},
-		{"the deleted reply's /api/v2 corrections", "/api/v2/comments/" + reply + "/corrections"},
-		{"the deleted message's /api/v2 corrections", "/api/v2/messages/" + message + "/corrections"},
 	} {
 		t.Run(history.name, func(t *testing.T) {
 			doc, _ := world.ReadAt(t, history.target, cut)
 			read, _ := doc.(map[string]any)
-			entries := correctionsIn(doc)
+			entries, _ := read["entries"].([]any)
 			if read["deleted_at"] == nil || len(entries) != 1 {
 				t.Fatalf("the history at the cut is %s, want the post's deleted_at and the one entry its edit before the cut wrote", apitest.AbbreviateValue(doc))
 			}
@@ -278,8 +271,6 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 		{"the issue's comments", issue + "/comments"},
 		{"the message under its issue", issue + "/messages/" + message},
 		{"the message's own read", "/api/v1/messages/" + message},
-		{"the issue's /api/v2 comments", "/api/v2/issues/" + world.Issue + "/comments"},
-		{"the message's /api/v2 read", "/api/v2/messages/" + message},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			if posts := apitest.PostsByID(world.ReadNow(t, read.target))[message]; len(posts) != 1 || posts[0].Object["body"] != "The draft as edited after the cut." {
@@ -379,11 +370,6 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 		{"a comment deleted after the cut", "/api/v1/comments/" + doomed + "/history", []any{"", ""}, []any{""}, true},
 		{"a comment an older build edited before the history began", "/api/v1/comments/" + legacy + "/history",
 			[]any{"The comment as an older build edited it."}, []any{}, false},
-		{"a comment edited before and after the cut, on /api/v2", "/api/v2/comments/" + comment + "/corrections",
-			[]any{"The comment as edited before the cut.", "The comment as first written."}, []any{"The comment as first written."}, false},
-		{"a message edited before and after the cut, on /api/v2", "/api/v2/messages/" + message + "/corrections",
-			[]any{"The message as edited before the cut.", "The message as first written."}, []any{"The message as first written."}, false},
-		{"a comment deleted after the cut, on /api/v2", "/api/v2/comments/" + doomed + "/corrections", []any{"", ""}, []any{""}, true},
 		{"a comment an older build edited before the history began, on /api/v2", "/api/v2/comments/" + legacy + "/corrections",
 			[]any{"The comment as an older build edited it."}, []any{}, false},
 	} {
@@ -915,15 +901,17 @@ const deliveredPosts = apitest.DeliveredPosts
 // rows that requireNoMoreOfALongerLog allows.
 func TestAnIssuesCommentsAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	requireNoMoreOfALongerLog(t, apitest.CommentListOf, 1000)
+	requireNoMoreOfALongerLog(t, func(issue string) []string {
+		return []string{apitest.CommentListOf(issue), "/api/v2/issues/" + issue + "/comments?limit=100"}
+	}, 1000)
 }
 
 // TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog: an agent's answers read at a cut keep to the
 // rows that requireNoMoreOfALongerLog allows.
 func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	requireNoMoreOfALongerLog(t, func(string) string {
-		return "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"
+	requireNoMoreOfALongerLog(t, func(string) []string {
+		return []string{"/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
 	}, 5000)
 }
 
@@ -936,7 +924,7 @@ func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 // window alone, the planner looks each up by its key whether or not the statement holds it to that.
 // A read of more than most rows fails too, for a statement whose first count already reads the
 // whole log.
-func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
+func requireNoMoreOfALongerLog(t *testing.T, targetsOn func(issue string) []string, most float64) {
 	t.Helper()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
@@ -1002,7 +990,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 	}
 	vacuum("")
 	lengthen()
-	apitest.RequireNoMoreWork(t, []string{targetOn(world.Issue)}, 0, read, lengthen)
+	apitest.RequireNoMoreWork(t, targetsOn(world.Issue), 0, read, lengthen)
 }
 
 const askedQuestions = apitest.AskedQuestions
@@ -1942,11 +1930,11 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		{"a session whose reply came after the cut", "/api/v1/messages/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
 		{"a conversation written after the cut", "/api/v1/messages/" + laterID + "?session=s1", http.StatusNotFound, "", http.StatusOK},
 		{"a read that names no session", "/api/v1/messages/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
-		{"the root's session, on /api/v2", "/api/v2/messages/" + root.ID + "?session=s1", http.StatusOK, "", http.StatusOK},
-		{"a session whose reply came after the cut, on /api/v2", "/api/v2/messages/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
-		{"a conversation written after the cut, on /api/v2", "/api/v2/messages/" + laterID + "?session=s1", http.StatusNotFound, "MESSAGE_NOT_FOUND", http.StatusOK},
-		{"a read that names no session, on /api/v2", "/api/v2/messages/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
-		{"the corrections of a session whose reply came after the cut", "/api/v2/messages/" + root.ID + "/corrections?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
+		{"the root's session, on /api/v2", "/api/v2/comments/" + root.ID + "?session=s1", http.StatusOK, "", http.StatusOK},
+		{"a session whose reply came after the cut, on /api/v2", "/api/v2/comments/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
+		{"a conversation written after the cut, on /api/v2", "/api/v2/comments/" + laterID + "?session=s1", http.StatusNotFound, "COMMENT_NOT_FOUND", http.StatusOK},
+		{"a read that names no session, on /api/v2", "/api/v2/comments/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
+		{"the corrections of a session whose reply came after the cut", "/api/v2/comments/" + root.ID + "/corrections?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			if now := read(t, row.target, false); now.Code != row.nowStatus {

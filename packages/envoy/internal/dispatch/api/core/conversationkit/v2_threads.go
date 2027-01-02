@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -86,15 +87,24 @@ func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 	if artifactFilter != "" {
 		listed, args = listed+" and anchor->>'artifact_id' = $4", append(args, artifactFilter)
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select `+inboxsql.CommentColumns+`, total
-		from (select count(*) as total from comments where `+listed+`) counted
+	statement := `
+		select ` + inboxsql.CommentColumns + `, total
+		from (select count(*) as total from comments where ` + listed + `) counted
 		left join (
-			select `+inboxsql.CommentThreadColumns+`
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c
-			where c.id = any(array(select id from comments where `+listed+` order by created_at, id limit $1 offset $2))
+			where c.id = any(array(select id from comments where ` + listed + ` order by created_at, id limit $1 offset $2))
 		) page on true
-		order by page.created_at, page.id`, args...)
+		order by page.created_at, page.id`
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement = `
+		with held as materialized (select ` + inboxsql.CommentThreadColumns + ` from comments c where ` + listed + `)
+		select ` + inboxsql.CommentColumns + `, total
+		from (select count(*) as total from held) counted
+		left join (select * from held order by created_at, id limit $1 offset $2) page on true
+		order by page.created_at, page.id`
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}

@@ -27,6 +27,7 @@ type postsAtACut struct {
 	issue, laterIssue, spec, handbook                      string
 	cut                                                    asof.Cut
 	thread, removedReply, settled, anchored                string
+	quietIssue                                             string
 	rejected, rejectedLater, laterComment                  string
 	reserved, reservedLater                                string
 	delivered, editedMessage, removedMessage, laterMessage string
@@ -47,6 +48,7 @@ func newPostsAtACut(t *testing.T) *postsAtACut {
 	issue := apitest.AsOfIssue(t, rig.Handler, map[string]any{"project": project, "title": "Posts read at a cut", "spec": "Intro.\n\nThe second paragraph.\n"})
 	w.issue, w.spec = issue.Key, issue.PrimaryArtifactID
 	w.handbook = apitest.AsOfUpload(t, rig.Handler, "/api/v1/projects/"+project, "handbook.md", "# Handbook\n").ID
+	w.quietIssue = apitest.AsOfIssue(t, rig.Handler, map[string]any{"project": project, "title": "An issue with no comment before the cut"}).Key
 	onTheHandbook := "/api/v1/artifacts/" + w.handbook + "/comments"
 	comments, messages := "/api/v1/issues/"+w.issue+"/comments", "/api/v1/issues/"+w.issue+"/messages"
 	comment := func(id string) string { return "/api/v1/comments/" + id }
@@ -91,6 +93,7 @@ func newPostsAtACut(t *testing.T) *postsAtACut {
 	write(http.MethodPost, comment(w.settled)+"/resolve", map[string]any{})
 	write(http.MethodPost, comment(w.rejectedLater)+"/reject", map[string]any{})
 	w.laterComment = write(http.MethodPost, comments, map[string]any{"body": "A comment after the cut."})
+	write(http.MethodPost, "/api/v1/issues/"+w.quietIssue+"/comments", map[string]any{"body": "Its first comment, after the cut."})
 	apitest.ReserveForItsAuthor(t, rig.Database, graphstore.KindComment, w.reservedLater)
 	write(http.MethodPatch, comment(onHandbook), map[string]any{"body": "On the handbook, as edited after the cut."})
 	write(http.MethodPost, onTheHandbook, map[string]any{"body": "On the handbook after the cut."})
@@ -126,8 +129,8 @@ func (w *postsAtACut) readings(t *testing.T) map[string]postReading {
 	return readings
 }
 
-// TestAnAPIV2PostReadAtACutAnswersWhatItsV1ReadDoes holds each /api/v2 read of comments and messages
-// to the /api/v1 read it succeeds, at one past time: the same posts with the same members, and the
+// TestAnAPIV2PostReadAtACutAnswersWhatItsV1ReadDoes holds each /api/v2 read of comments, which are
+// what messages are stored as too, to the /api/v1 read it succeeds, at one past time: the same posts with the same members, and the
 // same members named absent.
 func TestAnAPIV2PostReadAtACutAnswersWhatItsV1ReadDoes(t *testing.T) {
 	t.Parallel()
@@ -137,23 +140,17 @@ func TestAnAPIV2PostReadAtACutAnswersWhatItsV1ReadDoes(t *testing.T) {
 	pairs := []pair{
 		{"the issue's comments", issue1 + "/comments", issue2 + "/comments"},
 		{"the comments on its spec", issue1 + "/comments?artifact=" + w.spec, issue2 + "/comments?artifact=" + w.spec},
-		{"the issue's messages", issue1 + "/messages", issue2 + "/messages"},
+		{"the comments of an issue that had none", "/api/v1/issues/" + w.quietIssue + "/comments", "/api/v2/issues/" + w.quietIssue + "/comments"},
 		{"the comments on a project's document", "/api/v1/artifacts/" + w.handbook + "/comments", "/api/v2/artifacts/" + w.handbook + "/comments"},
 	}
 	for name, id := range map[string]string{
 		"a thread edited since": w.thread, "a reply withdrawn since": w.removedReply, "a comment resolved since": w.settled,
 		"a comment on the spec": w.anchored, "a suggestion rejected then": w.rejected, "a suggestion rejected since": w.rejectedLater,
 		"a comment kept for its author": w.reserved, "a comment kept for its author since": w.reservedLater,
+		"a message sent to a session": w.delivered, "a message edited since": w.editedMessage, "a message withdrawn since": w.removedMessage,
 	} {
 		pairs = append(pairs, pair{name, "/api/v1/comments/" + id, "/api/v2/comments/" + id},
 			pair{name + ", its corrections", "/api/v1/comments/" + id + "/history", "/api/v2/comments/" + id + "/corrections"})
-	}
-	for name, id := range map[string]string{
-		"a message sent to a session": w.delivered, "a message edited since": w.editedMessage, "a message withdrawn since": w.removedMessage,
-	} {
-		pairs = append(pairs, pair{name, "/api/v1/messages/" + id, "/api/v2/messages/" + id},
-			pair{name + ", read under its issue", issue1 + "/messages/" + id, "/api/v2/messages/" + id},
-			pair{name + ", its corrections", "/api/v1/messages/" + id + "/history", "/api/v2/messages/" + id + "/corrections"})
 	}
 	for how, reading := range w.readings(t) {
 		for _, pair := range pairs {
@@ -221,17 +218,13 @@ func v1PostsAsV2(t *testing.T, answer apitest.AsOfAnswer) any {
 
 func flatThread(row any) any {
 	thread, _ := row.(map[string]any)
-	for _, member := range []string{"comment", "message"} {
-		if post, nested := thread[member].(map[string]any); nested {
-			post["replies"] = thread["replies"]
-			return post
-		}
+	if post, nested := thread["comment"].(map[string]any); nested {
+		post["replies"] = thread["replies"]
+		return post
 	}
 	return row
 }
 
-// v2PostsOfV1 takes out of an /api/v2 answer only what /api/v2 adds, so an answer in the shape of
-// /api/v1 stays unequal.
 func v2PostsOfV1(t *testing.T, answer apitest.AsOfAnswer) any {
 	t.Helper()
 	doc := decodedAnswer(t, answer)
@@ -257,13 +250,13 @@ func v2PostsOfV1(t *testing.T, answer apitest.AsOfAnswer) any {
 
 var (
 	listedPost  = regexp.MustCompile(`^/(\d+|\*)/`)
-	wrappedPost = regexp.MustCompile(`^((?:/items/(?:\d+|\*))?)/(?:comment|message)/`)
+	wrappedPost = regexp.MustCompile(`^/comment/`)
 )
 
 func v1AbsentAsV2(answer apitest.AsOfAnswer) []string {
 	absent := absentPointers(answer)
 	for index, pointer := range absent {
-		absent[index] = wrappedPost.ReplaceAllString(listedPost.ReplaceAllString(pointer, "/items/$1/"), "$1/")
+		absent[index] = wrappedPost.ReplaceAllString(listedPost.ReplaceAllString(pointer, "/items/$1/"), "/")
 	}
 	slices.Sort(absent)
 	return absent
@@ -275,12 +268,13 @@ func absentPointers(answer apitest.AsOfAnswer) []string {
 	return absent
 }
 
-// TestAnAPIV2PostReadAtACutHoldsWhatOnlyItGives holds what an /api/v2 read of comments and messages
+// TestAnAPIV2PostReadAtACutHoldsWhatOnlyItGives holds what an /api/v2 read of comments
 // answers at a past time and no /api/v1 read does: the decision of a suggestion, a page's total, a
 // refusal for what was made later, and the refusal of the blocks, which keep no past state.
 func TestAnAPIV2PostReadAtACutHoldsWhatOnlyItGives(t *testing.T) {
 	t.Parallel()
 	w := newPostsAtACut(t)
+	withBlocks := "/api/v2/comments/" + w.thread + "?include=blocks"
 	for how, reading := range w.readings(t) {
 		if reading.caller.Login != apitest.BrokerTestPerson {
 			continue
@@ -298,44 +292,84 @@ func TestAnAPIV2PostReadAtACutHoldsWhatOnlyItGives(t *testing.T) {
 					t.Errorf("the suggestion %s answers the decision %+v at the cut (%v), want one %t", id, comment.Decision, err, decided)
 				}
 			}
-			for list, total := range map[string]int{
-				"issues/" + w.issue + "/comments": 14, "issues/" + w.issue + "/messages": 2, "artifacts/" + w.handbook + "/comments": 3,
+			for list, want := range map[string]struct{ items, total int }{
+				"issues/" + w.issue + "/comments?limit=1&offset=1":       {1, 14},
+				"issues/" + w.issue + "/comments?limit=1&offset=14":      {0, 14},
+				"issues/" + w.quietIssue + "/comments":                   {0, 0},
+				"artifacts/" + w.handbook + "/comments?limit=1&offset=1": {1, 3},
+				"artifacts/" + w.handbook + "/comments?limit=1&offset=3": {0, 3},
 			} {
 				var page struct {
 					Items []json.RawMessage `json:"items"`
 					Total int               `json:"total"`
 				}
-				answer := read(t, "/api/v2/"+list+"?limit=1&offset=1")
-				if err := json.Unmarshal(answer.Body, &page); err != nil || page.Total != total || len(page.Items) != 1 {
-					t.Errorf("a page of the %s at the cut holds %d of %d (%v), want 1 of the %d that were there then: %s",
-						list, len(page.Items), page.Total, err, total, apitest.AbbreviateAnswer(answer.Body))
+				answer := read(t, "/api/v2/"+list)
+				if err := json.Unmarshal(answer.Body, &page); err != nil || page.Items == nil || page.Total != want.total || len(page.Items) != want.items {
+					t.Errorf("GET /api/v2/%s at the cut holds %d of %d (%v), want %d of the %d that were there then: %s",
+						list, len(page.Items), page.Total, err, want.items, want.total, apitest.AbbreviateAnswer(answer.Body))
 				}
 			}
 			for target, code := range map[string]string{
 				"/api/v2/comments/" + w.laterComment:                  "COMMENT_NOT_FOUND",
 				"/api/v2/comments/" + w.laterComment + "/corrections": "COMMENT_NOT_FOUND",
-				"/api/v2/messages/" + w.laterMessage:                  "MESSAGE_NOT_FOUND",
-				"/api/v2/messages/" + w.laterMessage + "/corrections": "MESSAGE_NOT_FOUND",
+				"/api/v2/comments/" + w.laterMessage:                  "COMMENT_NOT_FOUND",
+				"/api/v2/comments/" + w.laterMessage + "/corrections": "COMMENT_NOT_FOUND",
 				"/api/v2/issues/" + w.laterIssue + "/comments":        "ISSUE_NOT_FOUND",
-				"/api/v2/issues/" + w.laterIssue + "/messages":        "ISSUE_NOT_FOUND",
 			} {
 				requireRefusedAtCut(t, "GET "+target+" "+how, read(t, target), http.StatusNotFound, code)
 			}
-			for _, target := range []string{"/api/v2/comments/" + w.thread + "?include=blocks", "/api/v2/messages/" + w.delivered + "?include=blocks"} {
-				answer := read(t, target)
-				requireRefusedAtCut(t, "GET "+target+" "+how, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
-				var refusal apitest.RefusalAnswer
-				_ = json.Unmarshal(answer.Body, &refusal)
-				if !strings.HasPrefix(refusal.Error, "include=blocks: ") {
-					t.Errorf("GET %s %s is refused with %q, want a refusal that names include=blocks", target, how, refusal.Error)
-				}
+			answer := read(t, withBlocks)
+			requireRefusedAtCut(t, "GET "+withBlocks+" "+how, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
+			var refusal apitest.RefusalAnswer
+			_ = json.Unmarshal(answer.Body, &refusal)
+			if !strings.HasPrefix(refusal.Error, "include=blocks: ") {
+				t.Errorf("GET %s %s is refused with %q, want a refusal that names include=blocks", withBlocks, how, refusal.Error)
 			}
 		})
 	}
-	for _, target := range []string{"/api/v2/comments/" + w.thread + "?include=blocks", "/api/v2/messages/" + w.delivered + "?include=blocks"} {
-		if now := apitest.DispatchRequest(t, w.rig.Handler, http.MethodGet, target, nil, "alice"); now.Code != http.StatusOK {
-			t.Errorf("GET %s now answers %d %s, want 200", target, now.Code, apitest.AbbreviateAnswer(now.Body.Bytes()))
+	if now := apitest.DispatchRequest(t, w.rig.Handler, http.MethodGet, withBlocks, nil, "alice"); now.Code != http.StatusOK {
+		t.Errorf("GET %s now answers %d %s, want 200", withBlocks, now.Code, apitest.AbbreviateAnswer(now.Body.Bytes()))
+	}
+}
+
+// TestAMessageOfTheReleaseBeforeReadsAsACommentAtACut: a message that an older build wrote is carried
+// into a comment that no comment event dates, and the reads of comments give it at each time from
+// its writing on.
+func TestAMessageOfTheReleaseBeforeReadsAsACommentAtACut(t *testing.T) {
+	t.Parallel()
+	const written, edited = "As the older build wrote it.", "As edited after the cut."
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASMV")
+	database := api.ServerDepsForTest(world.Served).Store
+	before := takeCut()
+	apitest.AwaitDatabasePast(t, database, before.Time())
+	var message string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text`,
+		world.Issue, written).Scan(&message); err != nil {
+		t.Fatalf("write a message as the release before does: %v", err)
+	}
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": edited}, "alice")
+	world.Settle(t)
+
+	own, list := "/api/v2/comments/"+message, "/api/v2/issues/"+world.Issue+"/comments"
+	for _, target := range []string{own, list} {
+		then, _ := world.ReadAt(t, target, cut)
+		for when, read := range map[string]struct {
+			doc  any
+			body string
+		}{"at the cut": {then, written}, "now": {world.ReadNow(t, target), edited}} {
+			if posts := apitest.PostsByID(read.doc)[message]; len(posts) != 1 || posts[0].Object["body"] != read.body {
+				t.Errorf("GET %s %s gives the message as %v, want it once, with the body %q", target, when, posts, read.body)
+			}
 		}
+	}
+	if earlier, _ := world.ReadAt(t, list, before); len(apitest.PostsByID(earlier)[message]) != 0 {
+		t.Errorf("GET %s before the message was written holds it: %s", list, apitest.AbbreviateValue(earlier))
+	}
+	if earlier := apitest.DispatchRequest(t, world.Handler, http.MethodGet, testserver.WithAsOf(t, own, before), nil, "alice"); earlier.Code != http.StatusNotFound {
+		t.Errorf("GET %s before the message was written answers %d %s, want 404", own, earlier.Code, apitest.AbbreviateAnswer(earlier.Body.Bytes()))
 	}
 }
 
@@ -423,7 +457,8 @@ func TestAPrivateProjectsPostsAreMissingAtEveryCutToAPersonItDoesNotList(t *test
 			ID string `json:"id"`
 		}](t, apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1"+owner+"/"+kind, map[string]any{"body": "A post of a private project."}, apitest.BrokerTestPerson)).ID
 	}
-	comment, message, remark := post(issue, "comments"), post(issue, "messages"), post(document, "comments")
+	comment, remark := post(issue, "comments"), post(document, "comments")
+	message := strings.Replace(post(issue, "messages"), "/messages/", "/comments/", 1)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, restricted, "restricted", apitest.PrivateTestProject)
@@ -441,7 +476,7 @@ func TestAPrivateProjectsPostsAreMissingAtEveryCutToAPersonItDoesNotList(t *test
 		for _, pair := range [][2]string{
 			{comment, comment}, {comment + "/history", comment + "/corrections"}, {message, message}, {message + "/history", message + "/corrections"},
 			{remark, remark}, {remark + "/history", remark + "/corrections"},
-			{issue + "/comments", issue + "/comments"}, {issue + "/messages", issue + "/messages"}, {document + "/comments", document + "/comments"},
+			{issue + "/comments", issue + "/comments"}, {document + "/comments", document + "/comments"},
 		} {
 			old, successor := testserver.WithAsOf(t, "/api/v1"+pair[0], cut), testserver.WithAsOf(t, "/api/v2"+pair[1], cut)
 			for person, want := range people {
