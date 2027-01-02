@@ -1,0 +1,14 @@
+revert(dispatch): the old places of a person's agreement come back into the code (INFRA-10514)
+
+ONLY FOR THE CASE THAT NONE OF THE THREE MIGRATIONS HAS RUN IN PRODUCTION. Read schema_migrations there first:
+  select version from schema_migrations where version in (20270102062300, 20270102062301, 20270102062302);
+If it gives a row, do not land this. The repair is then a new release, and the three files stay on main.
+
+This takes back cybermonklabs/legion#22929, for a fault in that pull request alone. It keeps ROLLBACK_FLOOR_COMMIT,
+PREVIOUS_RELEASE_COMMIT and the other lines of the rollback floor, because other pull requests rest on them.
+
+It takes the files of the three migrations away and names them as withdrawn in edited-migrations, which refuses a merged
+migration that is gone without that. Their version numbers stay taken, so a later deletion needs new ones.
+
+Omp-Session: 01a2d44d-2b4f-79fd-bb12-dc47f620970b
+Legion-Role: implementer
