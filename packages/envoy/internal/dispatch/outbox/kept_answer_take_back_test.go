@@ -87,7 +87,7 @@ func requireKeptAnswerTakeBack(t *testing.T, late bool) {
 
 	listener := listenertest.Start(t, listenertest.Options{Binary: onceProgram(t, "envoy-listener", "listener"), NATSURL: rig.url, MachineID: "kept-answer-listener", Token: token})
 	showWhenFailed(t, "the kept-answer listener", listener.Process)
-	listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
+	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	post := func(path string, body any) {
