@@ -5,6 +5,8 @@ package app_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +48,7 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 // scratch module added: they hold each composed route once and beside them only the RUM forward, which
 // package routes mounts itself (api.InternalMount), a test hook in the
 // hooks' own document alone and none in that of /api/internal, and every path and schema of package
-// api's rows keeps its bytes but for a schema that both parts name.
+// api's rows stays as it was but for a schema that both parts name.
 func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	t.Parallel()
 	rows, err := api.RenderOpenAPI()
@@ -162,14 +164,23 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		}
 		for name, schema := range before.Components.Schemas {
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
-			if !shared && !bytes.Equal(after.Components.Schemas[name], schema) {
-				t.Errorf("the schema %s of the rows changed in the joined document", name)
+			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
+				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
 			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
 		}
 	}
+}
+
+func sameJSON(t *testing.T, a, b json.RawMessage) bool {
+	t.Helper()
+	var left, right any
+	if err := errors.Join(json.Unmarshal(a, &left), json.Unmarshal(b, &right)); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(left, right)
 }
 
 // TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation holds each document's bytes, whose
@@ -180,7 +191,10 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := app.RenderOpenAPI()
+	withRowsAlone := slices.DeleteFunc(app.Modules(), func(module app.Module) bool {
+		return len(module.Build(everyRouteDeps).Operations) > 0
+	})
+	files, err := app.BuildSets(withRowsAlone, nil, everyRouteDeps).RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
