@@ -69,10 +69,10 @@ func (*listAccessChange) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBa
 
 func (*listAccessChange) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-func (h *listAccessChange) get(t *testing.T, handler http.Handler, path string, change func()) *httptest.ResponseRecorder {
+func (h *listAccessChange) get(t *testing.T, handler http.Handler, path, reader string, change func()) *httptest.ResponseRecorder {
 	t.Helper()
 	h.before.Store(&change)
-	r := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "bob")
+	r := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, reader)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, r.WithContext(context.WithValue(r.Context(), apitest.ReadOfTheTest{}, true)))
 	if h.before.Load() != nil {
@@ -95,7 +95,7 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 			apitest.AwaitDatabasePast(t, database, cut.Time())
 			testserver.CreateProjectIssue(t, handler, "OPEN", "Created after the historical cut", "")
 			target := testserver.WithAsOf(t, path, cut)
-			response := probe.get(t, handler, target, func() { testserver.MakeMessageProjectPrivate(t, deps) })
+			response := probe.get(t, handler, target, "bob", func() { testserver.MakeMessageProjectPrivate(t, deps) })
 			if path == "/api/v2/projects/VAULT/issues" {
 				requireListRefusal(t, target, response, http.StatusNotFound, apicode.ProjectNotFound)
 				return
@@ -121,7 +121,8 @@ func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 			apitest.CreateTestProject(t, handler, "OPEN")
 			apitest.CreateTestPriority(t, handler, map[string]any{"id": "delivery", "title": "Delivery"}, "alice")
 			issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "OPEN", "title": "A delivery issue", "advances": []string{"delivery"}})
-			testserver.SeedMember(t, database, deps, "bob", "full", "")
+			const reader = "bob@example.com"
+			testserver.SeedMember(t, database, deps, reader, "full", "OPEN")
 			target := "/api/v2/issues?advances=any"
 			if filter == "as_of" {
 				target = testserver.WithAsOf(t, target, apitest.DatabaseCut(t, database))
@@ -130,16 +131,18 @@ func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 					"/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
 				target += "&" + filter
 			}
-			first := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+			first := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader)
 			apitest.WantStatus(t, target, first, http.StatusOK)
 			if page := apitest.DecodeBody[issuePageAtCut](t, first); !slices.Equal(page.keys(), []string{issue.Key}) {
 				t.Fatalf("GET %s must match %s for a full member, got %s", target, issue.Key, first.Body.String())
 			}
-			response := probe.get(t, handler, target, func() { testserver.SeedMember(t, database, deps, "bob", "restricted", "OPEN") })
+			response := probe.get(t, handler, target, reader, func() { testserver.SeedMember(t, database, deps, reader, "restricted", "") })
 			apitest.WantStatus(t, target, response, http.StatusOK)
 			if page := apitest.DecodeBody[issuePageAtCut](t, response); len(page.Items) != 0 || page.Total != 0 {
 				t.Fatalf("GET %s disclosed a match for advances=any after the membership changed: %s", target, response.Body.String())
 			}
+			apitest.WantStatus(t, "read the issue after demotion", apitest.DispatchRequest(t, handler, http.MethodGet,
+				"/api/v2/issues/"+issue.Key, nil, reader), http.StatusOK)
 		})
 	}
 }
@@ -174,7 +177,7 @@ func TestIssueRouteStatusHidesAHolderRevokedBeforeTheSnapshot(t *testing.T) {
 			if !strings.Contains(visible.Body.String(), holder) || !strings.Contains(visible.Body.String(), seenHolder) {
 				t.Fatalf("GET %s must list both live holders before revocation, got %s", path, visible.Body.String())
 			}
-			response := probe.get(t, handler, path, func() { testserver.MakeMessageProjectPrivate(t, deps) })
+			response := probe.get(t, handler, path, "bob", func() { testserver.MakeMessageProjectPrivate(t, deps) })
 			apitest.WantStatus(t, path, response, http.StatusOK)
 			page := apitest.DecodeV2IssueListPage(t, response)
 			if len(page.Items) != 1 || page.Items[0].Key != keys[1] || page.Total == nil || *page.Total != 1 ||
@@ -201,7 +204,7 @@ func TestLaterRouteStatusPageRefusesARevokedProject(t *testing.T) {
 	first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
 	apitest.WantStatus(t, path, first, http.StatusOK)
 	next, _ := apitest.NextTargetOf(t, first)
-	response := probe.get(t, handler, next, func() { testserver.MakeMessageProjectPrivate(t, deps) })
+	response := probe.get(t, handler, next, "bob", func() { testserver.MakeMessageProjectPrivate(t, deps) })
 	requireListRefusal(t, next, response, http.StatusGone, apicode.PageTokenExpired)
 }
 
@@ -246,7 +249,7 @@ func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 			if got := decodeChangedAfterPage(t, before).Keys(); !slices.Equal(got, beforeKeys) {
 				t.Fatalf("GET %s lists %v before the grant, want %v", target, got, beforeKeys)
 			}
-			response := probe.get(t, handler, target, func() {
+			response := probe.get(t, handler, target, "bob", func() {
 				apitest.AccessWrite(t, deps.Store, "make VAULT public", func(tx pgx.Tx) error {
 					_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 					return err
@@ -271,9 +274,10 @@ func TestChangedIssueListUsesNewlyVisibleAdvancesBeforeItReturnsACursor(t *testi
 		issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "OPEN", "title": title, "advances": []string{"delivery"}})
 		keys = append(keys, issue.Key)
 	}
-	testserver.SeedMember(t, database, deps, "bob", "restricted", "OPEN")
+	const reader = "bob@example.com"
+	testserver.SeedMember(t, database, deps, reader, "restricted", "OPEN")
 	const path = "/api/v2/issues?changed_after=0&advances=any&limit=1"
-	first := probe.get(t, handler, path, func() { testserver.SeedMember(t, database, deps, "bob", "full", "") })
+	first := probe.get(t, handler, path, reader, func() { testserver.SeedMember(t, database, deps, reader, "full", "") })
 	apitest.WantStatus(t, path, first, http.StatusOK)
 	page := decodeChangedAfterPage(t, first)
 	if !slices.Equal(page.Keys(), keys[:1]) || page.Items[0].LastEventID == nil ||
@@ -281,7 +285,7 @@ func TestChangedIssueListUsesNewlyVisibleAdvancesBeforeItReturnsACursor(t *testi
 		t.Fatalf("GET %s must include %s and keep a cursor to %s, got %s", path, keys[0], keys[1], first.Body.String())
 	}
 	next, _ := apitest.NextTargetOf(t, first)
-	second := apitest.DispatchRequest(t, handler, http.MethodGet, next, nil, "bob")
+	second := apitest.DispatchRequest(t, handler, http.MethodGet, next, nil, reader)
 	apitest.WantStatus(t, next, second, http.StatusOK)
 	if page := decodeChangedAfterPage(t, second); !slices.Equal(page.Keys(), keys[1:]) {
 		t.Fatalf("GET %s must resume at %s, got %s", next, keys[1], second.Body.String())
@@ -295,6 +299,6 @@ func TestProjectIssueListChecksAccessWhenACheckInHasNoKeys(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "VAULT")
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	const path = "/api/v2/projects/VAULT/issues?check_in=idle-session"
-	response := probe.get(t, handler, path, func() { testserver.MakeMessageProjectPrivate(t, deps) })
+	response := probe.get(t, handler, path, "bob", func() { testserver.MakeMessageProjectPrivate(t, deps) })
 	requireListRefusal(t, path, response, http.StatusNotFound, apicode.ProjectNotFound)
 }
