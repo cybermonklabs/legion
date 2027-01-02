@@ -22,7 +22,7 @@ func TestLauncherTermDialer(t *testing.T) {
 		return
 	}
 	terms := make(chan os.Signal, 1)
-	signal.Notify(terms, syscall.SIGTERM)
+	signal.Notify(terms, syscall.SIGTERM, syscall.SIGINT)
 	if err := os.WriteFile(os.Getenv("LEGION_LAUNCHER_READY"), []byte("ready"), 0o600); err != nil {
 		os.Exit(2)
 	}
@@ -59,7 +59,9 @@ func TestASessionDatabaseServesItsChildThroughTheChildsShutdownGrace(t *testing.
 			start := shimwire.LauncherStart{
 				ID: "start-1", Generation: 1, Argv: append([]string{self}, reentry(t, "TestLauncherTermDialer")...),
 				Env: []string{launcherTermDialerEnv + "=1", "LEGION_LAUNCHER_READY=" + ready, "LEGION_LAUNCHER_RESULT=" + result,
-					"LEGION_LAUNCHER_SOCKET=" + filepath.Join(g.generationDir(1), ompsessions.SocketName)},
+					"LEGION_LAUNCHER_SOCKET=" + filepath.Join(g.generationDir(1), ompsessions.SocketName),
+					ompsessions.StorageVariable + "=" + ompsessions.SQLStorage},
+				Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: self},
 			}
 			if got := g.start(start); !got.OK {
 				t.Fatalf("start result = %#v", got)

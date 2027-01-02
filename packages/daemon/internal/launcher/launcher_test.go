@@ -1170,7 +1170,7 @@ func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
 	grace := waitBound(t)
 	giveUp := time.Now().Add(grace)
 	f := newFleet(t, grace, "tester", "reviewer")
-	const handler = `trap 'printf termed > /tmp/termed; while [ ! -e /tmp/go ]; do /bin/sleep 0.01; done; printf done > /tmp/finished; exit 0' TERM
+	const handler = `trap 'printf termed > /tmp/termed; while [ ! -e /tmp/go ]; do /bin/sleep 0.01; done; printf done > /tmp/finished; exit 0' INT TERM
 printf ready > /tmp/ready
 while :; do /bin/sleep 600 & wait; done
 `
@@ -1184,6 +1184,8 @@ while :; do /bin/sleep 600 & wait; done
 		f.role(role).readInOrder()
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", handler},
+			Env:   []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + filepath.Join(t.TempDir(), "dsn")},
+			Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: "/bin/sh"},
 		})
 		if !got.OK {
 			t.Fatalf("start of %s = %#v; the launcher's log: %s", role, got, f.stderr.String())
@@ -2048,8 +2050,9 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
 		start := shimwire.LauncherStart{
 			ID: "start-1", Generation: 1,
-			Argv: []string{"/bin/sh", "-c", `trap ': > "$TERMED"' TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while [ ! -e "$RELEASE" ]; do sleep 0.05; done; exit 0`},
-			Env:  []string{"READY=" + ready, "TERMED=" + termed, "RELEASE=" + release},
+			Argv:  []string{"/bin/sh", "-c", `trap ': > "$TERMED"' INT TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while [ ! -e "$RELEASE" ]; do sleep 0.05; done; exit 0`},
+			Env:   []string{"READY=" + ready, "TERMED=" + termed, "RELEASE=" + release, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage},
+			Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: "/bin/sh"},
 		}
 		if got := g.start(start); !got.OK {
 			t.Fatalf("start result = %#v", got)
@@ -2116,8 +2119,9 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 		ready := filepath.Join(t.TempDir(), "ready")
 		start := shimwire.LauncherStart{
 			ID: "start-1", Generation: 1,
-			Argv: []string{"/bin/sh", "-c", `trap '' TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while :; do sleep 0.05; done`},
-			Env:  []string{"READY=" + ready},
+			Argv:  []string{"/bin/sh", "-c", `trap '' INT TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while :; do sleep 0.05; done`},
+			Env:   []string{"READY=" + ready, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage},
+			Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: "/bin/sh"},
 		}
 		if got := g.start(start); !got.OK {
 			t.Fatalf("start result = %#v", got)

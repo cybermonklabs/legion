@@ -616,7 +616,9 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 		seen := map[int][]string{}
 		for parents := []int{parent}; len(parents) > 0; parents = parents[1:] {
 			children, err := procchildren.Of(parents[0])
-			if err != nil {
+			if err != nil && parents[0] != parent {
+				continue
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			for _, pid := range children {
