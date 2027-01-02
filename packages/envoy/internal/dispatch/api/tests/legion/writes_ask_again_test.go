@@ -213,12 +213,13 @@ func TestTheEndOfASubscriptionStoresItsPersonAfterAWaitAsTheNextOneDoes(t *testi
 			f, _, _ := newAgainRig(t, &eventfulPodReader{}, nil)
 			listener := listenTo(f)
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
-			target := ofSeen(f, "/api/v2/issues/{key}/subscribers/") + againLeaves
+			makeTheMembersOwn(t, f)
+			target := ofSeen(f, "/api/v2/issues/{key}/subscribers/") + againStays
 			remove := func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete, target, nil, apitest.SightOutsider)
 			}
 			if caller == "session" {
-				remove = removalByTheSession(t, f, target, againLeaves)
+				remove = removalByTheSession(t, f, target, againStays)
 			}
 			var stored []storedRemoval
 			for _, asked := range []string{"before the change", "during whose wait the kind of the person changes", "after the change"} {
