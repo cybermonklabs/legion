@@ -73,6 +73,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	keepInventory(t, inventory)
 	requireInventoryCarriesEveryKind(t, inventory)
 	sessions := readSessionInventory(t, ctx, databaseURL)
+	endTableCopiesAt(t, databaseURL)
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheOlderBuildsRoleNodes(t, ctx, censusConnect(t, ctx, databaseURL))
