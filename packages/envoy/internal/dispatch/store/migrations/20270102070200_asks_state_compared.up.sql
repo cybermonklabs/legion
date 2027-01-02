@@ -1,8 +1,8 @@
--- 20270101150300_asks_state_compared.up.sql - each question is in the state that the graph gives.
+-- 20270102070200_asks_state_compared.up.sql - each question is in the state that the graph gives.
 --
 -- pgmigrate:statement-timeout 3h
 --
--- From the commit of 20270101150200 on, the guard refuses each new difference, and that file got its locks only when no
+-- From the commit of 20270102070100 on, the guard refuses each new difference, and that file got its locks only when no
 -- write was open. So this comparison holds no lock against writes, and it is a file of its own because the locks of that
 -- one last until its end. It reads every question, which can outlast the limit of a statement.
 --

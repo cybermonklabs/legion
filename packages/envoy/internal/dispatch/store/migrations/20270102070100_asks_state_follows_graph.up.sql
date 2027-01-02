@@ -1,4 +1,4 @@
--- 20270101150200_asks_state_follows_graph.up.sql - the state of a question follows its facts.
+-- 20270102070100_asks_state_follows_graph.up.sql - the state of a question follows its facts.
 --
 -- asks.state repeats the newest fact answer_state of the question. The fill writes it when such a fact arrives, and the
 -- guard of 20270101000050 compares it at the end of the transaction. A server of the release before writes the state, the
@@ -17,7 +17,8 @@
 -- - Of two endings of which the one with the lower number comes last, the other one has done all this already.
 -- - The server names people in the thread before the facts of the answer arrive. user_threads_item_time leaves the time of
 --   their Reply empty, and the fill gives it to them. So user_threads_record leaves the version of such a row alone:
---   the row is new, and a version is what a person's dismissal names. It still leaves a row without a read_through as it is.
+--   the row is new, and a version is what a person's dismissal names. It still leaves a row without a read_through as it is,
+--   and it still leaves a muted row dismissed and marks it read through the reply.
 --
 -- ask_answer gives the answer of the view ask_answers by the question's id alone. The view needs the row, which a trigger
 -- before its insert does not have yet.
@@ -203,9 +204,12 @@ begin
     update user_threads
     set replied_at = greatest(replied_at, p_at),
         last_reply_id = case when replied_at is null or p_at >= replied_at then p_write else last_reply_id end,
-        dismissed_at = null,
-        read_through = case when replied_at is null and last_reply_id = p_write
-          then p_at - interval '1 microsecond' else read_through end,
+        dismissed_at = case when muted then dismissed_at end,
+        read_through = case
+          when muted then greatest(read_through, p_at)
+          when replied_at is null and last_reply_id = p_write then p_at - interval '1 microsecond'
+          else read_through
+        end,
         version = version + case when replied_at is null and last_reply_id = p_write then 0 else 1 end
     where thread_id = p_thread and login is distinct from v_writer and read_through is not null;
   end if;

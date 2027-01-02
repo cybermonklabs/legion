@@ -3,15 +3,19 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
 	asksStateAlone   = 20270101150100
-	asksStateFollows = 20270101150200
-	asksStateCompare = 20270101150300
+	asksStateFollows = 20270102070100
+	asksStateCompare = 20270102070200
+	shortAnswerAlone = 20270101150400
 	stateAsk         = "90000000-0000-4000-8000-000000000011"
 	stateRivalAsk    = "90000000-0000-4000-8000-000000000012"
 	stateReply       = "80000000-0000-4000-8000-000000000011"
@@ -662,4 +666,46 @@ func TestTheStateFollowsItsFactsAndIsComparedBesideWrites(t *testing.T) {
 	database := openMigratedTestStore(t, asksStateFollows)
 	seedStateQuestion(t, database)
 	requireComparedBesideWrites(t, database, asksStateCompare, "artifacts", `update asks set urgency = 'high' where id = '`+stateAsk+`'`)
+}
+
+// TestTheStateFollowsItsFactsAndAMutedThreadStaysMuted applies the files of the release to a database that has every
+// file before them, also those with a higher number. A reply after each of them leaves a muted row dismissed and read.
+func TestTheStateFollowsItsFactsAndAMutedThreadStaysMuted(t *testing.T) {
+	t.Parallel()
+	database, migrations := openEmptyTestStore(t), shippedMigrations(t)
+	files := []int{asksStateAlone, shortAnswerAlone, asksStateFollows, asksStateCompare}
+	if _, err := database.applyPending(t.Context(), migrations, func(version int) bool {
+		return version <= asksStateCompare && !slices.Contains(files, version)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedStateQuestion(t, database)
+	changeRow(t, database, `update user_threads set muted = true where login = $1`, stateDismisser)
+	requireMuted := func(after, at string) {
+		t.Helper()
+		var held string
+		if err := database.Pool.QueryRow(t.Context(), `select concat_ws(', ', case when muted then 'muted' end, case when dismissed_at is not null then 'dismissed' end,
+			case when unread then 'unread' end, case when replied_at = $2 then 'replied' end, case when read_through = $2 then 'read' end)
+			from user_threads where login = $1`, stateDismisser, at).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if want := "muted, dismissed, replied, read"; held != want {
+			t.Errorf("after %s the muted row is %q, want %q", after, held, want)
+		}
+	}
+	reply := func(after, at string) {
+		t.Helper()
+		changeRow(t, database, `select user_threads_record($1, 'ask', 'session', 's1', $2, gen_random_uuid(), true, 'STATE-1', null)`, stateAsk, at)
+		requireMuted(after, at)
+	}
+	reply("a reply before the files", "2026-12-01T09:40:00Z")
+	for index, version := range files {
+		file := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == version })
+		if err := database.applyMigration(t.Context(), migrations, migrations[file]); err != nil {
+			t.Fatal(err)
+		}
+		reply("a reply after "+migrations[file].Name, fmt.Sprintf("2026-12-01T09:5%d:00Z", index))
+	}
+	execFixture(t, t.Context(), database, "answer the question", factsAloneWriter.sql(askEndings[0], stateAsk, 1))
+	requireMuted("an answer", firstAnswer.at)
 }

@@ -75,7 +75,6 @@
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
 20270101150100_asks_state_stands_alone.up.sql
-20270101150200_asks_state_follows_graph.up.sql
 20270101150400_short_answer_rows_without_facts.up.sql
 20270101153000_graph_tuples_left_out_rows.up.sql
 20270101165000_comment_block_refs_owner.up.sql
@@ -92,3 +91,4 @@
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102070100_asks_state_follows_graph.up.sql
