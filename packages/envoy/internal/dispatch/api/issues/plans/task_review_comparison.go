@@ -21,6 +21,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if err := s.prepareTaskLaunchHead(write); err != nil {
 		return err
 	}
+	s.prepareTaskReviewBase(write)
 	if s.Deps.GitHub == nil {
 		return nil
 	}

@@ -86,6 +86,8 @@ const OtherMethod = "other"
 // file version and download sets whatever type its bytes are stored as. The response decides,
 // not its route: one pattern answers a document version's JSON and a file version's bytes.
 //
+// A request that NoteDryRun marked has "?dry_run=true" after its route, so it is a series of its own.
+//
 // Labels stay bounded: route is the mounted pattern the line names ("unmatched", "refused" and the
 // router's "/assets/" included), method is one the router mounts or OtherMethod, and code is the
 // class of the line's status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx,

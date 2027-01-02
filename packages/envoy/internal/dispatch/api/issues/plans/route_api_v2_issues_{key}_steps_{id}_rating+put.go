@@ -42,8 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: stepRatingInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
-		Refusals:    stepWriteRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		IDs:      &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
+		Refusals: stepWriteRefusals(),
 	}
 })
