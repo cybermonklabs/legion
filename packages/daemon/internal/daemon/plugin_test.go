@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -271,9 +270,9 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	}
 }
 
-func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
+func TestStaleActorPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 	t.Parallel()
-	const issue, pod = "LEGION-451", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
+	const issue, actor = "LEGION-451", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
 	for _, tc := range []struct {
 		name        string
 		role        claim.Role
@@ -301,22 +300,10 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 				Project: "LEGION", StateDir: t.TempDir(), CodexIssues: []string{},
 				WorkerBackends:      map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendOmp, claim.RoleImplementer: runtime.BackendOmp},
 				DispatchTokenBroker: true,
-				Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-					AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "agent-secrets"},
-					Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM,
-						MicroVM: &config.MicroVMConfig{ComputeClass: "example-microvm"}},
-					Pod: config.PodConfig{
-						Env: map[string]string{runtime.CodexURLVariable: "https://models.example/v1",
-							runtime.CodexModelVariable: "openai/gpt-example:xhigh"},
-						Volumes: []corev1.Volume{{Name: "gateway", VolumeSource: corev1.VolumeSource{
-							Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
-								ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "models.example", Path: filepath.Base(runtime.CodexPodTokenFile)},
-							}}},
-						}}},
-						VolumeMounts: []corev1.VolumeMount{{Name: "gateway", MountPath: filepath.Dir(runtime.CodexPodTokenFile)}},
-					},
-				}},
+				Runtime:             actorsRuntime(),
 			}
+			cfg.Runtime.Actors.Env = map[string]string{runtime.CodexURLVariable: "https://models.example/v1",
+				runtime.CodexModelVariable: "openai/gpt-example:xhigh"}
 			if tc.selected {
 				cfg.CodexIssues = []string{issue}
 			}
@@ -353,8 +340,9 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 				c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
 			}
 			locator := func(generation uint64) runtime.Locator {
-				return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: runtime.SandboxIncarnation(pod, generation),
-					Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-451", PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}
+				l := actorLocator(c.Token, issue, actor, tc.role)
+				l.Incarnation, l.Actor.RoleGeneration = runtime.ActorIncarnation(actor, generation), generation
+				return *l
 			}
 			c.Locator = new(locator(c.Generation))
 			seedWorkflowTreeIn(t, st, c.Project, runningRoot(issue, tc.standing), c)
@@ -593,7 +581,7 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	}
 }
 
-func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
+func TestADaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	no := false
@@ -821,14 +809,14 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 
 func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 	t.Parallel()
-	t.Run("kubernetes, the file names a pair", func(t *testing.T) {
-		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	t.Run("actors, the file names a pair", func(t *testing.T) {
+		cfg := actorsConfig(t)
 		cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		if err := os.WriteFile(cfg.EnvoyTokenFile, []byte("envoy-bearer\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
-		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+		cfg.Runtime.Actors.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
 
 		p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
 		if err != nil {
@@ -839,8 +827,8 @@ func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 			t.Fatalf("plugins = %+v, source %q, relaunchable %t; want %+v, \"legion.yaml\", true", p.plugins, p.pluginsSource, p.pluginRelaunchable, want)
 		}
 	})
-	t.Run("kubernetes, the file names none", func(t *testing.T) {
-		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	t.Run("actors, the file names none", func(t *testing.T) {
+		cfg := actorsConfig(t)
 		cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		if err := os.WriteFile(cfg.EnvoyTokenFile, []byte("envoy-bearer\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -863,21 +851,17 @@ func TestResolvedPlugins(t *testing.T) {
 	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
 	for _, tc := range []struct {
 		name       string
-		kubernetes *config.Kubernetes
 		actors     *config.Actors
 		wantPair   *runtime.PluginInstall
 		wantSource string
 	}{
-		{"tmux (no kubernetes block)", nil, nil, nil, ""},
-		{"kubernetes, no plugins", &config.Kubernetes{}, nil, nil, ""},
-		{"kubernetes, the file's pair", &config.Kubernetes{Plugins: k9}, nil, pair, "legion.yaml"},
-		{"kubernetes, the binary's pair", &config.Kubernetes{Plugins: k9, PluginsFromBinary: true}, nil, pair, "binary"},
-		{"actors, no plugins", nil, &config.Actors{}, nil, ""},
-		{"actors, the file's pair", nil, &config.Actors{Plugins: k9}, pair, "legion.yaml"},
-		{"actors, the binary's pair", nil, &config.Actors{Plugins: k9, PluginsFromBinary: true}, pair, "binary"},
+		{"tmux (no actors block)", nil, nil, ""},
+		{"actors, no plugins", &config.Actors{}, nil, ""},
+		{"actors, the file's pair", &config.Actors{Plugins: k9}, pair, "legion.yaml"},
+		{"actors, the binary's pair", &config.Actors{Plugins: k9, PluginsFromBinary: true}, pair, "binary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Config{Runtime: config.Runtime{Kubernetes: tc.kubernetes, Actors: tc.actors}}
+			cfg := config.Config{Runtime: config.Runtime{Actors: tc.actors}}
 			pair, source := ResolvedPlugins(cfg)
 			if (pair == nil) != (tc.wantPair == nil) || (pair != nil && *pair != *tc.wantPair) || source != tc.wantSource {
 				t.Fatalf("ResolvedPlugins = %+v, %q; want %+v, %q", pair, source, tc.wantPair, tc.wantSource)
@@ -886,8 +870,7 @@ func TestResolvedPlugins(t *testing.T) {
 	}
 }
 
-// TestAStalePluginRelaunchInstallsThePairUnderActors: under runtime actors, as under runtime
-// kubernetes, the relaunch of an Oh My Pi claim on an older plugin contract carries the daemon's
+// TestAStalePluginRelaunchInstallsThePairUnderActors: under runtime actors, the relaunch of an Oh My Pi claim on an older plugin contract carries the daemon's
 // pair, which the actor runtime installs into the role's generation (runtime/actors/actorstart
 // ompArgv, rolestart.StartArgv).
 //
@@ -907,7 +890,6 @@ func TestAStalePluginRelaunchInstallsThePairUnderActors(t *testing.T) {
 		want    bool
 	}{
 		{"actors, a stale claim", config.RuntimeActors, pair, stale, runtime.BackendOmp, true},
-		{"kubernetes, a stale claim", "kubernetes", pair, stale, runtime.BackendOmp, true},
 		{"control: actors, a claim on the daemon's contract", config.RuntimeActors, pair, current, runtime.BackendOmp, false},
 		{"control: tmux, a stale claim", "tmux", pair, stale, runtime.BackendOmp, false},
 		{"control: actors, a stale Claude Code claim", config.RuntimeActors, pair, stale, runtime.BackendClaude, false},
@@ -926,7 +908,7 @@ func TestAStalePluginRelaunchInstallsThePairUnderActors(t *testing.T) {
 func TestLogPlugins(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
-	logPlugins(jsonLogger(&buf), config.Config{}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
+	logPlugins(jsonLogger(&buf), &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
 	if got := buf.String(); !strings.Contains(got, `"msg":"daemon: stale-plugin relaunches install"`) || !strings.Contains(got, `"piLegion":"9.7.0"`) ||
 		!strings.Contains(got, `"piEnvoy":"9.6.1"`) || !strings.Contains(got, `"source":"legion.yaml"`) {
 		t.Fatalf("logPlugins with a pair wrote %q", got)
@@ -934,7 +916,7 @@ func TestLogPlugins(t *testing.T) {
 	buf.Reset()
 	const credential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	privateURL := "https://" + credential + "@cache.example/pi-legion.tgz?X-Amz-Signature=madeUpSignature0123"
-	logPlugins(jsonLogger(&buf), config.Config{}, &runtime.PluginInstall{PiLegion: privateURL, PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
+	logPlugins(jsonLogger(&buf), &runtime.PluginInstall{PiLegion: privateURL, PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
 	got := buf.String()
 	if want := `"piLegion":"` + api.PluginSourceOf(privateURL) + `"`; !strings.Contains(got, want) {
 		t.Fatalf("logPlugins with a private tarball URL wrote %q, want %s, its piLegion as the state shows it", got, want)
@@ -947,13 +929,8 @@ func TestLogPlugins(t *testing.T) {
 		}
 	}
 	buf.Reset()
-	logPlugins(jsonLogger(&buf), config.Config{}, nil, "")
-	if got := buf.String(); !strings.Contains(got, `"level":"WARN"`) || !strings.Contains(got, "this daemon knows no plugin versions to relaunch a stale process onto; set runtime.kubernetes.plugins") {
-		t.Fatalf("logPlugins with no pair wrote %q", got)
-	}
-	buf.Reset()
-	logPlugins(jsonLogger(&buf), config.Config{Runtime: config.Runtime{Name: config.RuntimeActors, Actors: &config.Actors{}}}, nil, "")
-	if got := buf.String(); !strings.Contains(got, "set runtime.actors.plugins") {
-		t.Fatalf("an actors daemon's logPlugins with no pair wrote %q, want it to name runtime.actors.plugins", got)
+	logPlugins(jsonLogger(&buf), nil, "")
+	if got := buf.String(); !strings.Contains(got, `"level":"WARN"`) || !strings.Contains(got, "this daemon knows no plugin versions to relaunch a stale process onto; set runtime.actors.plugins") {
+		t.Fatalf("logPlugins with no pair wrote %q, want a warning that names runtime.actors.plugins", got)
 	}
 }

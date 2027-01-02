@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -781,175 +779,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	if launched == 0 || len(state.Paused.Held) == 0 {
 		t.Fatalf("k3 read %d launches and %d held rows, want both above 0", launched, len(state.Paused.Held))
 	}
-}
-
-func TestPauseKeepsThePods(t *testing.T) {
-	t.Parallel()
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
-	r.o.orphanSweep = 200 * time.Millisecond
-	stopped, turning, closed := r.issue(1), r.issue(2), r.issue(3)
-	opened := r.clock.Now().UTC().Add(-time.Minute)
-	architect := r.token(turning, claim.RoleArchitect)
-	r.seed(r.root(stopped, phase.Implementing), inPodRound(r.running(stopped, claim.RoleImplementer, supervise.StateIdle), opened))
-	r.seed(r.root(turning, phase.Implementing), inPodRound(r.running(turning, claim.RoleImplementer, supervise.StateIdle), opened),
-		inPodRound(r.running(turning, claim.RoleArchitect, supervise.StateWorking), opened))
-	r.seed(r.root(closed, phase.Implementing), r.running(closed, claim.RoleImplementer, supervise.StateIdle))
-	trace := r.traced()
-	// The test is about a round that stands when the pause lands. A sweep can find stopped's round
-	// complete before the pause, and that replacement is no fault of the pause. So each replacement
-	// call waits here until the pause has landed. The held call then replaces nothing: its last word
-	// reads the pause, or its bound (orphanSweep) runs out while it waits. This test is no evidence
-	// that the last word reads the pause; TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
-	landed := make(chan struct{})
-	var land sync.Once
-	defer land.Do(func() { close(landed) })
-	r.rt.HoldReplacePod(func() { <-landed })
-	r.rt.HoldReplaceIssuePod(func() { <-landed })
-	r.boot()
-
-	original := make(map[claim.Token]supervise.Claim)
-	for _, issue := range []string{stopped, turning} {
-		token := r.token(issue, claim.RoleImplementer)
-		original[token] = r.claim(token)
-	}
-	r.pauseProject()
-	land.Do(func() { close(landed) })
-
-	r.board.show(closed, "backlog")
-	r.applyFact("dispatch", "close-3", intake.DispatchIssue{Key: closed, Seq: 2, Type: "task", Status: "backlog", Title: closed,
-		Rank: "U", HandedOver: true, ResolvedRepo: liveRepo})
-	testwait.Eventually(t, "the close of "+closed+" to delete its pod", func() bool {
-		deleted, _ := r.rt.podReads()
-		return slices.Contains(deleted, closed)
-	})
-
-	kept := func() string {
-		if deleted, read := r.rt.podReads(); !slices.Equal(deleted, []string{closed}) || len(read) != 0 {
-			return fmt.Sprintf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want only %s's deletion",
-				deleted, read, closed)
-		}
-		if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
-			return fmt.Sprintf("%d releases declined while the project is paused, want none", declined)
-		}
-		for _, issue := range []string{stopped, turning} {
-			if n := r.replacedPods(issue); n != 0 {
-				return fmt.Sprintf("%s's update round replaced its pod %d times while the project is paused, want none", issue, n)
-			}
-			c := r.claim(r.token(issue, claim.RoleImplementer))
-			if !c.InPodRound() || c.UpdateToldAt != nil {
-				return fmt.Sprintf("%s's worker is in round %q told at %v while the project is paused, want the round open and its bound not reached",
-					issue, c.UpdateRound, c.UpdateToldAt)
-			}
-			before := original[c.Token]
-			if c.Generation != before.Generation || c.Session != before.Session ||
-				!reflect.DeepEqual(c.Locator, before.Locator) || r.rt.suspendedOf(c.Token) != 0 {
-				return fmt.Sprintf("%s's worker did not keep its process under Pause: %+v", issue, c)
-			}
-			if told := r.count(`select count(*) from outbox where issue = $1 and (kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
-				or kind = 'notice' and payload->>'kind' = 'message-refused' and payload->>'reason' like 'The update round %')`, issue); told != 0 {
-				return fmt.Sprintf("%s's round was told past its bound %d times while the project is paused, want never", issue, told)
-			}
-		}
-		if c := r.claim(architect); c.State != supervise.StateWorking {
-			return fmt.Sprintf("%s is %s, want its turn still running in the pod of a paused project", architect, c.State)
-		}
-		return ""
-	}
-	r.advanceTicked(trace, pauseRigPodUpdateGrace+time.Minute, kept)
-	r.advanceTicked(trace, 10*time.Minute, kept)
-	r.awaitFullSweep()
-	var broken string
-	if testwait.Holds(2*r.o.orphanSweep, testwait.Poll, func() bool {
-		broken = kept()
-		return broken != ""
-	}) {
-		t.Fatal(broken)
-	}
-}
-
-func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing.T) {
-	t.Parallel()
-	r := newPauseDaemonRig(t, nil)
-	r.o.orphanSweep = 200 * time.Millisecond
-	issue := r.issue(1)
-	architect := r.token(issue, claim.RoleArchitect)
-	running := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now().Add(-time.Minute))
-	r.seed(r.root(issue, phase.Implementing), running)
-	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
-	trace := r.traced()
-	// The round is due from the boot on: its drift breaks the pod. So a sweep soon after the boot
-	// can replace the pod before the pause lands, and that replacement is no fault of the pause. Each
-	// replacement call waits here until the pause has landed, as in TestPauseKeepsThePods. The held
-	// call then replaces nothing: its last word reads the pause, or its bound (orphanSweep) runs out
-	// while it waits. Once the pause has landed the calls no longer wait, so each sweep while paused
-	// meets the checks below unheld. This test is no evidence that the last word reads the pause;
-	// TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
-	landed := make(chan struct{})
-	var land sync.Once
-	defer land.Do(func() { close(landed) })
-	r.rt.HoldReplacePod(func() { <-landed })
-	r.rt.HoldReplaceIssuePod(func() { <-landed })
-	r.boot()
-	paused := r.pauseProject()
-	land.Do(func() { close(landed) })
-	r.runLegacyPauseStop(paused.ID, architect)
-
-	kept := func() string {
-		if n := r.replacedPods(issue); n != 0 {
-			return fmt.Sprintf("the paused architect's pod was replaced %d times, want none", n)
-		}
-		if c := r.claim(architect); !c.InPodRound() || c.State != supervise.StateQueued {
-			return fmt.Sprintf("the paused architect is %s in round %q, want it stopped with its round open", c.State, c.UpdateRound)
-		}
-		return ""
-	}
-	r.advanceTicked(trace, pauseRigPodUpdateGrace+time.Minute, kept)
-	r.awaitFullSweep()
-	var broken string
-	if testwait.Holds(2*r.o.orphanSweep, testwait.Poll, func() bool {
-		broken = kept()
-		return broken != ""
-	}) {
-		t.Fatal(broken)
-	}
-
-	before := len(r.rt.launchesOf(architect))
-	r.resumeProject()
-	oneReplacement := func() string {
-		if got := len(r.rt.launchesOf(architect)); got != before {
-			return fmt.Sprintf("the resume or the round launched the architect %d times, want none", got-before)
-		}
-		if n := r.replacedPods(issue); n > 1 {
-			return fmt.Sprintf("the round replaced the architect's pod %d times after the resume, want once", n)
-		}
-		return ""
-	}
-	r.advanceTicked(trace, pauseRigPodUpdateGrace+time.Minute, oneReplacement)
-	testwait.Eventually(t, "the architect-only pod's open round to replace its pod and end after the resume", func() bool {
-		return r.replacedPods(issue) == 1 && r.claim(architect).UpdateRound == ""
-	})
-	if fault := oneReplacement(); fault != "" {
-		t.Fatal(fault)
-	}
-	calls := r.rt.Calls()
-	if read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue }); read >= 0 {
-		t.Fatalf("the round read the architect's disk at call %d, want its pod replaced with no read of the workspace", read)
-	}
-}
-
-func (r *pauseDaemonRig) replacedPods(issue string) int {
-	count := 0
-	for _, call := range r.rt.CallsOf("ReplacePod") {
-		if strings.Contains(string(call.Pod.Claim), "-"+strings.ToLower(issue)+"-") {
-			count++
-		}
-	}
-	for _, call := range r.rt.CallsOf("ReplaceIssuePod") {
-		if call.Issue == issue {
-			count++
-		}
-	}
-	return count
 }
 
 func (r *pauseDaemonRig) awaitLaunch(token claim.Token, want int) {

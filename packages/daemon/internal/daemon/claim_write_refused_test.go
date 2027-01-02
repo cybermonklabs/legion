@@ -328,7 +328,4 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateQueued || stored != supervise.StateQueued {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}
-	testwait.Eventually(t, "the suspension written to revoke the agent's capability", func() bool {
-		return reflect.DeepEqual(broker.revocations(), []string{enrollment.ID})
-	})
 }

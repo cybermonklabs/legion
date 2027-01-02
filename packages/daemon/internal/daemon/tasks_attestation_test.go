@@ -1552,7 +1552,7 @@ func newObservedAttestationRig(t *testing.T, configure func(*tasksRig), observe 
 func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	proof := newLiveProofOn(t, nats)
-	r := newTasksPodRig(t, &proof, false)
+	r := newTasksActorRig(t, &proof, false)
 	r.repo.Identify(attestationRepositoryID)
 
 	repository := "/repos/" + liveRepo
@@ -1833,7 +1833,7 @@ func TestUncheckedDefaultUpgradeKeepsRunningWorkAndRecoversAfterConfigChange(t *
 	t.Parallel()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
-	r := newTasksPodRig(t, &proof, false)
+	r := newTasksActorRig(t, &proof, false)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
 	dispatchDB, err := pgx.Connect(t.Context(), board.database)
 	if err != nil {

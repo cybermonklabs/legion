@@ -4,9 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -19,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const planRolePrompt = "Check only the error messages."
@@ -102,7 +98,7 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			way := nextAgentWay(agentPrograms(launches.agentRole, launches.backendFor), launches.runtime, worker.Token, resolved.typeServes)
+			way := nextAgentWay(agentPrograms(launches.agentRole, launches.backendFor), resolved.typeServes)
 			task.Way = &way
 			spec, err := launches.SpawnSpec(withTaskLaunch(t.Context(), task), worker)
 			if err != nil {
@@ -263,88 +259,6 @@ func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
 	texts := board.texts()
 	if len(texts) != 1 || !strings.Contains(texts[0], "### Report your result") || !strings.Contains(texts[0], `"verdict"`) {
 		t.Fatalf("the start saved the texts %q, want one that asks for a verdict\n%s", texts, p.logs.String())
-	}
-}
-
-func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
-	t.Parallel()
-	task := ofPlan("checker", stepplan.TypeReview)
-	task.Repository, task.PullRequest = pacedLaunchRepo, pacedLaunchPull
-	for _, tc := range []struct {
-		name   string
-		living bool
-		pod    []string
-		starts []string
-	}{
-		{name: "a launcher that runs the program", pod: []string{newWay}, starts: []string{newWay}},
-		{name: "a launcher that is too old", starts: []string{oldWay}},
-		{name: "a pod that is new by now, where an agent of the old way lives", living: true, pod: []string{newWay}, starts: []string{oldWay, newWay}},
-		{name: "a pod that is still old, where an agent of the old way lives", living: true, starts: []string{oldWay, oldWay}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
-				s.PullRequests = openPullAt(pacedLaunchHead)
-				grantOwnTeamPlan(s)
-			})
-			board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-			reviewers := func(role claim.Role) bool { return role == claim.RoleReviewer }
-			runs, pods := newTaskwayRuns(), &launcherPods{Runtime: p.rt, registry: taskway.NewRegistry()}
-			runs.serve(taskway.NewAgents(), pods.registry, p.sup.post, p.st, time.Now, quietLogger())
-			launches := planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleReviewer})
-			launches.runtime, launches.oldPods, launches.agentRun, launches.log = pods, &sync.Map{}, runs.ordered, quietLogger()
-			p.sup.deps.Runtime, p.sup.deps.Specs = pods, launches
-			p.sup.deps.AgentRun, p.sup.deps.TaskByCommand = runs.ordered, taskByCommand(agentPrograms(reviewers, onClaudeCode), pods, runs)
-			p.w.dispatch, p.w.agentRuns, p.w.agentProgramOf = board, runs, agentPrograms(reviewers, onClaudeCode)
-
-			pods.replacePod("pod-old")
-			worker, err := claim.AgentToken(p.project, custodyTestIssue, claim.Agent(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0])))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.living {
-				if _, err := p.st.OpenTreeLifecycle(t.Context(), p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
-					t.Fatal(err)
-				}
-				m, _, err := createPinnedForTest(t, p.sup, t.Context(), supervise.Claim{Token: worker, Project: p.project, Issue: custodyTestIssue,
-					Tree: custodyTestIssue, Role: "checker", State: supervise.StateQueued})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := m.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
-					t.Fatal(err)
-				}
-				p.sayReady(worker, m)
-			}
-			pods.replacePod("pod-now", tc.pod...)
-			p.deliverSettled()
-
-			var programs []string
-			var last runtime.SpawnSpec
-			for _, call := range p.rt.Calls() {
-				if call.Method == "Spawn" || call.Method == "Resume" {
-					programs, last = append(programs, call.Spec.AgentProgram), call.Spec
-				}
-			}
-			if !slices.Equal(programs, tc.starts) {
-				t.Fatalf("the agents of the role started with the programs %q, want %q\n%s", programs, tc.starts, p.logs.String())
-			}
-			backend, servesAs, texts := runtime.BackendOmp, claim.Role(""), 0
-			if last.AgentProgram == newWay {
-				backend, servesAs, texts = runtime.BackendClaude, claim.RoleReviewer, 1
-			}
-			if runtime.Of(last.Backend) != backend || last.ServesAs != servesAs || last.ResumeSessionID != "" && tc.living && texts == 1 {
-				t.Errorf("the task's agent runs on %s as %q and resumes %q, want %s, %q and no conversation of another program",
-					runtime.Of(last.Backend), last.ServesAs, last.ResumeSessionID, backend, servesAs)
-			}
-			if got := board.texts(); len(got) != texts {
-				t.Errorf("the start saved %d texts of its task, want %d", len(got), texts)
-			}
-			c, found, err := p.st.ReadClaim(t.Context(), worker)
-			if err != nil || !found || texts == 1 && c.Pending != nil || c.ServedRole() != servesAs {
-				t.Errorf("the started claim = %+v, found %t, %v, want it to serve as %q, with no typed delivery for an agent by command", c, found, err, servesAs)
-			}
-		})
 	}
 }
 

@@ -1146,7 +1146,7 @@ func (r *tasksRig) diagnose() string {
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
+	r := newTasksActorRig(t, &proof, conflicting)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
@@ -1157,13 +1157,9 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	return r
 }
 
-func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
+func newTasksActorRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
 	t.Helper()
-	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
-		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
-		RepositoryCache: config.DefaultRepositoryCache(),
-	}}
+	proof.cfg.Runtime = actorsRuntime()
 	root := t.TempDir()
 	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,

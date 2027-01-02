@@ -17,9 +17,6 @@ import (
 func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
-		k := cfg.Runtime.Kubernetes
-		cfg.Runtime.Kubernetes = &config.Kubernetes{Namespace: k.Namespace, Image: k.Image, StorageClass: k.StorageClass,
-			IssueVolume: k.IssueVolume, Kubeconfig: k.Kubeconfig, Resources: k.Resources, RepositoryCache: k.RepositoryCache}
 		cfg.WorkerWakesPerMinute = 0
 		cfg.AdmissionCap = 8
 	})

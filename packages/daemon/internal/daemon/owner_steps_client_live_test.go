@@ -433,7 +433,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identifi
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	r := newTasksPodRig(t, &proof, false)
+	r := newTasksActorRig(t, &proof, false)
 	if identified {
 		r.repo.Identify(attestationRepositoryID)
 	}

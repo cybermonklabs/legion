@@ -181,18 +181,18 @@ type rigTracer struct {
 	also  pgx.QueryTracer
 }
 
+func (t rigTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if t.also != nil {
+		t.also.TraceQueryEnd(ctx, conn, data)
+	}
+}
+
 func (t rigTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	t.trace.read(data)
 	if t.also != nil {
 		return t.also.TraceQueryStart(ctx, conn, data)
 	}
 	return ctx
-}
-
-func (t rigTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	if t.also != nil {
-		t.also.TraceQueryEnd(ctx, conn, data)
-	}
 }
 
 type pauseRuntime struct {
@@ -216,17 +216,6 @@ func newPauseRuntime(clock *waveClock) *pauseRuntime {
 	rt.InPod = true
 	rt.Now = clock.Now
 	return rt
-}
-
-func (r *pauseRuntime) gateStop(t *testing.T, token claim.Token) (entered <-chan struct{}, release func()) {
-	t.Helper()
-	gate := &stopGate{entered: make(chan struct{}), release: make(chan struct{})}
-	r.mu.Lock()
-	r.stopGates[token] = gate
-	r.mu.Unlock()
-	release = func() { gate.once.Do(func() { close(gate.release) }) }
-	t.Cleanup(release)
-	return gate.entered, release
 }
 
 func (r *pauseRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
@@ -465,11 +454,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url
-	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
-		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
-		RepositoryCache: config.DefaultRepositoryCache(),
-	}}
+	cfg.Runtime = actorsRuntime()
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	cfg.WorkerBootTimeout = time.Hour
@@ -495,7 +480,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
 	r.o = fakeRuntime(r.rt, r.built)
 	r.o.clock = clock
-	r.o.idleTick = pauseRigTick
 	r.o.orphanSweep = time.Hour
 	r.o.outboxSweep = pauseRigOutboxSweep
 	r.o.controllerFirstWake = time.Second
@@ -569,23 +553,12 @@ func (r *pauseDaemonRig) unfinished(issue string, role claim.Role) supervise.Cla
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
-func inPodRound(c supervise.Claim, opened time.Time) supervise.Claim {
-	c.UpdateRound = supervise.PodRound("pod-" + strings.ToLower(c.Issue))
-	c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt = "account default, now legion-worker", &opened, &opened
-	return c
-}
-
 func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.t.Helper()
 	seedWorkflowTreeIn(r.t, r.st, r.project, root, claims...)
 	r.board.show(root.Key, root.DispatchStatus)
 	for _, c := range claims {
 		writePrompt(r.t, r.cfg, c.Token)
-		if c.UpdateRound != "" {
-			drift := runtime.DriftReason{Kind: runtime.DriftAccount, Text: c.UpdateReasons}
-			r.rt.ScriptPodDrift(c.Token, drift)
-			r.rt.ScriptIssuePodDrift(root.Key, drift)
-		}
 	}
 	r.rt.holdPod(root.Key)
 	pod, _ := r.rt.IssuePod(root.Key)

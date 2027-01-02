@@ -2,13 +2,11 @@ package daemon
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -159,23 +156,3 @@ const (
 	defaultChangeSecondPod   = "b86d2f41-79c3-4e05-8a17-2f6b9d3c0e74"
 	defaultChangeSecondRound = "pod:" + defaultChangeSecondPod
 )
-
-type heldRoundPost struct {
-	token   claim.Token
-	reached chan struct{}
-	letGo   chan struct{}
-	held    sync.Once
-	free    sync.Once
-}
-
-func (h *heldRoundPost) before(token claim.Token, ev supervise.Event) {
-	if _, opens := ev.(supervise.PodUpdateOpen); !opens || token != h.token {
-		return
-	}
-	h.held.Do(func() { close(h.reached) })
-	<-h.letGo
-}
-
-func (h *heldRoundPost) let() {
-	h.free.Do(func() { close(h.letGo) })
-}

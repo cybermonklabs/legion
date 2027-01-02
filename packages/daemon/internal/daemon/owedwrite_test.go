@@ -300,7 +300,7 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 			Token: token, Project: owedProject, Tree: owedIssue, Issue: owedIssue, Role: role.role,
 			Generation: 1, State: role.state, PluginContract: api.DaemonAPIVersion(),
 			Session: "ses_" + string(role.role), SessionFile: "/sessions/" + string(role.role) + ".jsonl",
-			Locator: podUpdateLocator(token, owedIssue, owedPod),
+			Locator: actorLocator(token, owedIssue, owedPod, role.role),
 		})
 	}
 	seedWorkflowTree(t, dsn, owedProject, record.Issue{

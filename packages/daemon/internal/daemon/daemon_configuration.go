@@ -310,7 +310,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	if stop == 0 {
 		stop = stopBudget
 	}
-	pluginRelaunchable := cfg.Runtime.Name == "tmux"
+	plugins, pluginsSource := ResolvedPlugins(cfg)
+	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
 	if o.pluginRelaunchable != nil {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
@@ -324,7 +325,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:        o.releaseTiming,
 		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, checkLaunch: o.checkLaunch,
+		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:  &projectRelease{},
 		taskEnds: &taskEnds{}, ownJobPods: &ownJobPods{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,

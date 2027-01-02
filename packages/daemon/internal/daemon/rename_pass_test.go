@@ -416,7 +416,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 		t.Fatal(err)
 	}
 
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	var logged syncBuffer
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: stateDir, repositories: transferredRepositories(),
@@ -532,7 +532,6 @@ func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) 
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom, note: true}, renameSeed{key: "LEGION-2", repo: renameFrom})
 	installs := &installations{}
 	github := newNamedGitHub(t, map[string]string{renameTo: renameTo + "@main"}).url
-	rt := fake.NewRuntime()
 	var logged syncBuffer
 	w := renameRuntime(t, pool, installs, github, &logged)
 
@@ -748,7 +747,6 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameTo, branch: "legion/LEGION-1", check: true, note: true},
 		renameSeed{key: "LEGION-2", repo: "acme/widgets"})
-	rt := fake.NewRuntime()
 	process := func(logged *syncBuffer) *workflowRuntime {
 		w := renameRuntime(t, pool, github.apps, github.url, logged)
 		w.defaultBranches = newDefaultBranches(github.apps, w.repositories, github.url, defaultBranchTTL, time.Now)

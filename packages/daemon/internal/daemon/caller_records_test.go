@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,12 +23,11 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/callerrecord"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -110,55 +108,73 @@ func recordProblems(held []corev1.ConfigMap, want []callerEntry, since time.Time
 }
 
 type callerRig struct {
-	pool  *store.Pool
-	st    *store.Store
-	api   *markAPI
-	rt    *sandbox.Runtime
-	kube  *kubefake.Clientset
-	w     *workflowRuntime
-	since time.Time
+	pool    *store.Pool
+	st      *store.Store
+	callers *listedCallers
+	kube    *kubefake.Clientset
+	w       *workflowRuntime
+	since   time.Time
 }
 
-func newCallerRig(t *testing.T, sandboxes ...map[string]any) *callerRig {
+func newCallerRig(t *testing.T) *callerRig {
 	t.Helper()
 	since := time.Now().UTC().Truncate(time.Second)
-	rows := newGatewayRowRig(t)
-	log := rows.logger()
-	api := &markAPI{issueSandboxAPI: newIssueSandboxAPI(sandboxes...)}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if resource, _, _ := kubePath(req.URL.Path); req.Method == http.MethodDelete && resource == "sandboxes" {
-			kubeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden)
-			return
-		}
-		api.serve(w, req)
-	}))
-	t.Cleanup(server.Close)
-	api.url, api.issueSandboxAPI.url = server.URL, server.URL
-	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	rt, err := sandbox.New(ctx, sandboxRESTConfig(api.url), issueSandboxOptions(t, rows.st, log))
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(context.Background(), pool.Config().ConnString())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open the store: %v", err)
 	}
-	w := &workflowRuntime{pool: rows.pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
+	t.Cleanup(st.Close)
+	log := quietLogger()
+	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
 	w.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: log}
-	return &callerRig{pool: rows.pool, st: rows.st, api: api, rt: rt, kube: kubefake.NewSimpleClientset(deployedRecord()), w: w, since: since}
+	return &callerRig{pool: pool, st: st, callers: &listedCallers{}, kube: kubefake.NewSimpleClientset(deployedRecord()), w: w, since: since}
 }
 
-func (r *callerRig) startLane(t *testing.T, marks runtime.GatewayClassWriter) {
+// listedCallers is a runtime.CallerSource whose callers the test puts, as a runtime lists the
+// callers that run now and wakes the keeper when they change.
+type listedCallers struct {
+	mu      sync.Mutex
+	callers []runtime.Caller
+	wake    func()
+}
+
+func (l *listedCallers) Callers(context.Context) ([]runtime.Caller, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.callers), nil
+}
+
+func (l *listedCallers) WatchCallers(wake func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.wake = wake
+}
+
+func (l *listedCallers) put(c runtime.Caller) {
+	l.mu.Lock()
+	l.callers = append(l.callers, c)
+	wake := l.wake
+	l.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func (r *callerRig) startLane(t *testing.T) {
 	t.Helper()
 	writer, err := callerrecord.NewWriter(r.kube, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}
-	keeper, err := callerrecord.New(callerrecord.Options{Writer: writer, Source: r.rt, Issuer: callerIssuer, Classes: r.st, Log: r.w.log, Every: time.Hour})
+	keeper, err := callerrecord.New(callerrecord.Options{Writer: writer, Source: r.callers, Issuer: callerIssuer, Classes: r.st, Log: r.w.log, Every: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.w.startGatewayClassLane(t.Context(), marks, keeper); err != nil {
+	if err := r.w.startGatewayClassLane(t.Context(), keeper); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(r.w.stopGatewayClassMarks)
+	t.Cleanup(r.w.stopGatewayClassLane)
 	testwait.Eventually(t, "the keeper's first read of the record", func() bool { return r.reads() >= 1 })
 }
 
@@ -222,35 +238,6 @@ func (r *callerRig) await(t *testing.T, what string, want ...callerEntry) {
 	}
 }
 
-func issuePodSpec(issue string) map[string]any {
-	return map[string]any{
-		"initContainers": []any{map[string]any{"name": "workspace-init", "image": "ghcr.io/example/worker",
-			"command": []any{"legion-workspace-init", "--issue", issue}}},
-		"containers": []any{map[string]any{"name": "launcher", "image": "ghcr.io/example/worker"}},
-	}
-}
-
-func plainPodSpec() map[string]any {
-	return map[string]any{"containers": []any{map[string]any{"name": "launcher", "image": "ghcr.io/example/worker"}}}
-}
-
-func (r *callerRig) putPod(name, uid, sandboxUID, phase string, spec map[string]any) {
-	r.api.issueSandboxAPI.mu.Lock()
-	defer r.api.issueSandboxAPI.mu.Unlock()
-	r.api.putLocked("pods", name, map[string]any{
-		"apiVersion": "v1", "kind": "Pod",
-		"metadata": map[string]any{
-			"name": name, "namespace": sandboxNamespace, "uid": uid,
-			"labels": map[string]any{"legion.dev/project": "legion", "legion.dev/sandbox": name},
-			"ownerReferences": []any{map[string]any{
-				"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": name, "uid": sandboxUID, "controller": true,
-			}},
-		},
-		"spec":   spec,
-		"status": map[string]any{"phase": phase},
-	})
-}
-
 func (r *callerRig) standAt(t *testing.T, issue record.Issue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -260,13 +247,20 @@ func (r *callerRig) standAt(t *testing.T, issue record.Issue) {
 	}
 }
 
-func issueSandboxNamed(t *testing.T, key string) string {
-	t.Helper()
-	return sandbox.SandboxName(mustClaimToken(t, key, claim.RoleImplementer))
+// classRecord is the issue's record at priority, as the gateway-class rows read it.
+func classRecord(key string, priority record.Priority) record.Issue {
+	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: key, Title: "Class", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Priority: priority}
 }
 
-func controllerSandboxNamed() string {
-	return sandbox.SandboxName(claim.ControllerToken("legion"))
+// seedClassRecord writes the issue's record and takes out the gateway-class row its first write
+// queued, so the test's own change is the one the lane runs.
+func seedClassRecord(t *testing.T, pool *store.Pool, issue record.Issue) {
+	t.Helper()
+	putOutboxIssue(t, pool, record.NewStore(), issue)
+	if _, err := pool.Exec(context.Background(), `delete from outbox where kind = $1`, string(record.OutboxKindGatewayClass)); err != nil {
+		t.Fatalf("take out the row the record's first write queued: %v", err)
+	}
 }
 
 func TestTheRecordAssertionFailsOnAWrongProjectLabelAnExtraOrDuplicateEntryAndNoWrittenAt(t *testing.T) {
@@ -319,55 +313,35 @@ func TestTheRecordAssertionFailsOnAWrongProjectLabelAnExtraOrDuplicateEntryAndNo
 	}
 }
 
-func TestEachRunningPodIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIssue(t *testing.T) {
+func TestEachRunningCallerIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIssue(t *testing.T) {
 	t.Parallel()
-	for name, withMarks := range map[string]bool{"beside the Sandbox mark": true, "with no mark writer": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			p0, p2, child := p0Record("LEGION-208", record.P0), p0Record("LEGION-209", record.P2), p0Record("LEGION-210", record.P2)
-			child.Resolved = record.Resolved{Priority: record.P0, From: "LEGION-208", Known: true}
-			names := map[string]string{}
-			var sandboxes []map[string]any
-			for _, issue := range []record.Issue{p0, p2, child} {
-				names[issue.Key] = issueSandboxNamed(t, issue.Key)
-				sandboxes = append(sandboxes, markedSandbox(names[issue.Key], "uid-sandbox-"+issue.Key, issue.Key, "", ""))
-			}
-			controller := controllerSandboxNamed()
-			sandboxes = append(sandboxes, issueSandbox(controller, "uid-sandbox-controller", "", ""))
-			r := newCallerRig(t, sandboxes...)
-			for _, issue := range []record.Issue{p0, p2, child} {
-				seedMarkRecord(t, r.pool, issue)
-			}
-			if withMarks {
-				r.startLane(t, r.rt)
-			} else {
-				r.startLane(t, nil)
-			}
-			r.await(t, "the first pass to write an empty list while no pod runs")
-			for _, issue := range []record.Issue{p0, p2, child} {
-				r.putPod(names[issue.Key], "uid-pod-"+issue.Key, "uid-sandbox-"+issue.Key, "Running", issuePodSpec(issue.Key))
-			}
-			r.putPod(controller, "uid-pod-controller", "uid-sandbox-controller", "Running", plainPodSpec())
-			r.await(t, "an entry for each running pod: P0 high, P2 normal, a P2 child of a P0 parent high, the controller high with no issue",
-				callerEntry{"uid-pod-LEGION-208", "high", "LEGION-208"},
-				callerEntry{"uid-pod-LEGION-209", "normal", "LEGION-209"},
-				callerEntry{"uid-pod-LEGION-210", "high", "LEGION-210"},
-				callerEntry{"uid-pod-controller", "high", ""},
-			)
-
-			p2.Priority = record.P0
-			r.standAt(t, p2)
-			r.await(t, "LEGION-209's move to P0, through its gateway-class row, to make the same pod's entry high",
-				callerEntry{"uid-pod-LEGION-208", "high", "LEGION-208"},
-				callerEntry{"uid-pod-LEGION-209", "high", "LEGION-209"},
-				callerEntry{"uid-pod-LEGION-210", "high", "LEGION-210"},
-				callerEntry{"uid-pod-controller", "high", ""},
-			)
-			if label, counter := r.api.templateMark(names[p2.Key]); !withMarks && (label != "" || counter != "") {
-				t.Errorf("the Sandbox's template carries the mark %q (counter %q), want none: the lane has no mark writer", label, counter)
-			}
-		})
+	p0, p2, child := classRecord("LEGION-208", record.P0), classRecord("LEGION-209", record.P2), classRecord("LEGION-210", record.P2)
+	child.Resolved = record.Resolved{Priority: record.P0, From: "LEGION-208", Known: true}
+	r := newCallerRig(t)
+	for _, issue := range []record.Issue{p0, p2, child} {
+		seedClassRecord(t, r.pool, issue)
 	}
+	r.startLane(t)
+	r.await(t, "the first pass to write an empty list while no caller runs")
+	for _, issue := range []record.Issue{p0, p2, child} {
+		r.callers.put(runtime.Caller{UID: "uid-actor-" + issue.Key, Issue: issue.Key})
+	}
+	r.callers.put(runtime.Caller{UID: "uid-actor-controller", Controller: true})
+	r.await(t, "an entry for each running caller: P0 high, P2 normal, a P2 child of a P0 parent high, the controller high with no issue",
+		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
+		callerEntry{"uid-actor-LEGION-209", "normal", "LEGION-209"},
+		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
+		callerEntry{"uid-actor-controller", "high", ""},
+	)
+
+	p2.Priority = record.P0
+	r.standAt(t, p2)
+	r.await(t, "LEGION-209's move to P0, through its gateway-class row, to make the same caller's entry high",
+		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
+		callerEntry{"uid-actor-LEGION-209", "high", "LEGION-209"},
+		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
+		callerEntry{"uid-actor-controller", "high", ""},
+	)
 }
 
 type callerSourceRuntime struct{ *fake.Runtime }
@@ -387,7 +361,7 @@ func TestCallerRecordsOfMakesAKeeperOnlyForTheBlockAndACallerSourceAndWritesTheB
 	t.Parallel()
 	kube := kubefake.NewSimpleClientset(deployedRecord())
 	source := callerSourceRuntime{fake.NewRuntime()}
-	cfg := config.Config{Project: "LEGION", Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{}}}
+	cfg := config.Config{Project: "LEGION", Runtime: actorsRuntime()}
 	keeper, err := callerRecordsOf(cfg, source, noClasses{}, kube, quietLogger())
 	if err != nil || keeper != nil {
 		t.Fatalf("with no caller_records block: keeper %v, error %v; want no keeper", keeper, err)
@@ -496,7 +470,7 @@ func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesAToken
 	clientOf := func(kubeconfig string) (kubernetes.Interface, error) {
 		return callerRecordsClient(config.Config{
 			Project:       "LEGION",
-			Runtime:       config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{}},
+			Runtime:       actorsRuntime(),
 			CallerRecords: &config.CallerRecordsConfig{Issuer: callerIssuer, Kubeconfig: kubeconfig},
 		})
 	}

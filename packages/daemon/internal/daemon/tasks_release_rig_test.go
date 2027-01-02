@@ -79,7 +79,7 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	t.Helper()
 	st, dsn := storeOfTheReleaseBefore(t)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
-	tr := newTasksPodRig(t, &proof, false)
+	tr := newTasksActorRig(t, &proof, false)
 	proof.cfg.Project = "TR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 8
