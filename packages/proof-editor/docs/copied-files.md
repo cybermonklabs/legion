@@ -70,7 +70,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `canRetype` takes no unused schema argument, and its sole call in `blockMenuItems` passes none.
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
-    It gives the markdown writer `typedBlocksToMarkdown` from `./typed-block-fence`, legion's own, in place of mdast-util-directive's `directiveToMarkdown`: the same handlers, with a typed block's fence longer than each line of colons in the block that would close it.
+    It gives the markdown writer `typedBlocksToMarkdown` from `./typed-block-fence`, legion's own, in place of mdast-util-directive's `directiveToMarkdown`: the same handlers, with a typed block's fence longer than each line of colons in the block that would close it, counted in columns from where the block stands.
 
 23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `unsupportedDirectiveReason` takes the count of `containerDirective` nodes around the line, which the walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts for each paragraph.
 
@@ -268,11 +268,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
-74. The markdown writer that `src/lib.ts` and `src/lib-headless.ts` share (32) takes `hardBreakHandlers` from `./hard-break-before-html`, legion's own, as its `break` and `html` handlers and behind its `root` handler.
+74. The markdown writer that `src/lib.ts` and `src/lib-headless.ts` share (32) takes `hardBreakHandlers` from `./hard-break-before-html`, legion's own, as its `break`, `html` and `edgedText` handlers and behind its `root` handler.
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
-    The module's `root` handler first writes the space at the edge of bold, italic or strikethrough, and a letter on the other side of its delimiter, as character references (`./mark-edge-spaces`, legion's own), which its `characterReference` handler spells.
+    The module's `root` handler first calls `spellMarkEdges` from `./mark-edge-spaces`, legion's own: a space at the edge of bold, italic or strikethrough, and a letter that keeps its delimiter from closing or opening, become `edgedText` nodes, whose handler writes them as character references.
+    Where such a letter has no reference, as a control character has none, the spaces at the edges of the marks around it go outside them.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
