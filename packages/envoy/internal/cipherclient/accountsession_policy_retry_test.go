@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,16 +30,19 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 		ready, timeout time.Duration
 		retryAfter     string
 		wantError      string
+		budget         string
 	}{
-		{"create recovers", "/v1/requests", 503, "POLICY_STALE", 130 * time.Second, 0, "75", ""},
-		{"release recovers", "/v1/grants/grant/values", 503, "POLICY_STALE", 130 * time.Second, 0, "date", ""},
-		{"budget exhausted", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 0, "", "policy-stale retry budget"},
-		{"caller deadline", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 2 * time.Second, "", "context deadline exceeded"},
-		{"different 503", "/v1/requests", 503, "REQUEST_ENDED", 300 * time.Second, 0, "1", "REQUEST_ENDED"},
-		{"different status", "/v1/requests", 400, "POLICY_STALE", 300 * time.Second, 0, "1", "HTTP 400"},
+		{"create recovers", "/v1/requests", 503, "POLICY_STALE", 130 * time.Second, 0, "75", "", "3m"},
+		{"release recovers", "/v1/grants/grant/values", 503, "POLICY_STALE", 130 * time.Second, 0, "date", "", "3m"},
+		{"budget exhausted", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 0, "", "policy-stale retry budget", "3m"},
+		{"caller deadline", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 2 * time.Second, "", "context deadline exceeded", "3m"},
+		{"different 503", "/v1/requests", 503, "REQUEST_ENDED", 300 * time.Second, 0, "1", "REQUEST_ENDED", "3m"},
+		{"different status", "/v1/requests", 400, "POLICY_STALE", 300 * time.Second, 0, "1", "HTTP 400", "3m"},
+		{"create without a budget", "/v1/requests", 503, "POLICY_STALE", 130 * time.Second, 0, "75", "POLICY_STALE", "0"},
+		{"release without a budget", "/v1/grants/grant/values", 503, "POLICY_STALE", 130 * time.Second, 0, "", "POLICY_STALE", "0"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Setenv("CIPHER_POLICY_STALE_RETRY_BUDGET", "3m")
+			t.Setenv("CIPHER_POLICY_STALE_RETRY_BUDGET", row.budget)
 			synctest.Test(t, func(t *testing.T) {
 				const broker = "https://broker.example.test"
 				var attempts []time.Duration
@@ -96,6 +100,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 					defer cancel()
 				}
 				release, err := session.AirlockGrant(ctx, "PROFILE")
+				require.Equal(t, row.budget == "0", errors.Is(err, ErrPolicyStaleNotRetried), "only a refusal nothing asks again names itself so: %v", err)
 				switch {
 				case row.wantError == "":
 					require.NoError(t, err)
@@ -104,7 +109,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 				case row.timeout != 0:
 					require.ErrorIs(t, err, context.DeadlineExceeded)
 					require.LessOrEqual(t, time.Since(began), row.timeout)
-				case row.code == "POLICY_STALE" && row.status == http.StatusServiceUnavailable:
+				case row.budget != "0" && row.code == "POLICY_STALE" && row.status == http.StatusServiceUnavailable:
 					require.ErrorContains(t, err, row.wantError)
 					require.ErrorContains(t, err, row.code)
 					require.Greater(t, time.Since(began), 160*time.Second)

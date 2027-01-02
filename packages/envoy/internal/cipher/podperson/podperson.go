@@ -98,10 +98,18 @@ type Persons struct {
 	Audiences []string
 	Cluster   Cluster
 	Groups    record.Groups
-	Named     map[string]string
+	// Named is why the broker's settings name an account, "" for one they do not, which is then no
+	// person's pod. It is asked at each decision, since the live policy's settings can change. Nil
+	// names none.
+	Named func(account string) string
 	// SandboxAttestedAfter names only namespaces of Issuer where admission protects Pod
 	// controller references. Pods created at or before the cutover cannot attest a Sandbox.
 	SandboxAttestedAfter map[string]time.Time
+}
+
+// NamedBy is Persons.Named over one set of settings: why, by account.
+func NamedBy(why map[string]string) func(account string) string {
+	return func(account string) string { return why[account] }
 }
 
 func Namespace(subject string) string {
@@ -124,11 +132,15 @@ func (p *Persons) Rostered(issuer, subject string) bool {
 
 func (p *Persons) NotRostered(issuer, subject string) string {
 	namespace := Namespace(subject)
-	switch {
-	case p == nil || len(p.Rosters) == 0:
+	if p == nil || len(p.Rosters) == 0 {
 		return RosterSetting + " names no namespace, so no pod acts for a person"
-	case p.Named[subject] != "":
-		return p.Named[subject]
+	}
+	if p.Named != nil {
+		if why := p.Named(subject); why != "" {
+			return why
+		}
+	}
+	switch {
 	case issuer == "" || issuer != p.Issuer:
 		return fmt.Sprintf("its token is of the issuer %q, and a person's pods run on the cluster %q (BROKER_PERSON_POD_ISSUER)", issuer, p.Issuer)
 	case namespace == "":

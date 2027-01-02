@@ -3,18 +3,20 @@
 # must fail: TestARequestIsCheckedAgainBeforeItLeaves
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -20,7 +20,6 @@
+@@ -20,9 +20,8 @@
+ 	"time"
  
  	"github.com/sjawhar/envoy/clock"
  	"github.com/sjawhar/envoy/internal/cipher/hold"
 -	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+ 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
  	"github.com/sjawhar/envoy/internal/cipher/requests"
  	"github.com/sjawhar/envoy/internal/metrics"
  )
-@@ -624,7 +623,7 @@
+@@ -734,7 +733,7 @@
  		}
  	}
- 	if askHold {
+ 	if operator != "" && (askHold || now.Sub(call.admitted.hold) > requests.CheckLife) {
 -		if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), operator); status != 0 {
 +		if status, code, why := s.holdRefusal(reads, operator); status != 0 {
  			return &readRefusal{cut: cutCall{status, code, why}}

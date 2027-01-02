@@ -353,6 +353,7 @@ go_test(
         "answer_decoders_test.go",
         "answer_fields_line_test.go",
         "answer_id_test.go",
+        "aws_identity_test.go",
         "broker_values_line_test.go",
         "brokerbase_test.go",
         "brokercall_linux_test.go",
@@ -516,6 +517,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherfake/accountsession",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/buildversion",

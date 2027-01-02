@@ -15,13 +15,15 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 55,
 	Settings: []setting{
 		{Name: "DISPATCH_BROKER_URL", Required: "when a repository's merge bot is in stage, drain or land mode",
-			Description: "Base URL of the secrets broker the merge bot takes its GitHub profiles from: an https URL, or http on a loopback host, since Dispatch sends its identity token there. Dispatch mints the identity token of the Google service account that `DISPATCH_BROKER_SERVICE_ACCOUNT` names at IAM Credentials, trades it for a session the broker serves as `dispatch-writer`, and asks that session for each profile's grant (`internal/dispatch/brokertokens`). Set with `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` or not at all. While a repository is in stage, drain or land mode, the boot asks for each of the broker's profiles and reads each such repository through each, one repository at a time, logs `merge bot profile served` or `merge bot profile refused` for each repository and profile, and refuses to start when a profile a repository's mode needs is refused for that repository, or no broker is set. While the broker, its proxy, Google's identity service or GitHub does not answer for such a profile, the boot logs it, stays not ready and asks again. Stage needs `GITHUB_MERGE_BOT_STAGE` and its `_WORKFLOWS` profile, drain and land also `GITHUB_MERGE_BOT_LAND`, its `_WORKFLOWS` profile and `GITHUB_DISPATCH_CHECKS`; a repository that DISPATCH_MERGE_BOT_PROFILES names takes its own prefix in place of `GITHUB_MERGE_BOT`. A user name, a password, an `@` after its host, a query, a fragment or a path is refused, naming the setting alone: Dispatch builds every broker request on it."},
+			Description: "Base URL of the secrets broker the merge bot takes its GitHub profiles from. Use HTTPS or HTTP on loopback. Dispatch trades its AWS role token or the IAM Credentials token for `DISPATCH_BROKER_SERVICE_ACCOUNT` for the broker's `dispatch-writer` session. Set with `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE`. At boot Dispatch probes the profiles for each repository in stage, drain or land mode. A repository named in `DISPATCH_MERGE_BOT_PROFILES` uses its own prefix in place of `GITHUB_MERGE_BOT`. Stage mode requires the stage profile and its `_WORKFLOWS` variant. Drain and land also need the land profile, its `_WORKFLOWS` variant and `GITHUB_DISPATCH_CHECKS`. Dispatch waits and retries while a dependency is unavailable. The URL takes no path, credentials, `@` after the host, query or fragment."},
 		{Name: "DISPATCH_BROKER_PROXY_URL", Required: "when DISPATCH_BROKER_URL is set",
-			Description: "URL of the broker's airlock proxy, an absolute http(s) URL with no credential. Every GitHub call the merge bot makes with a grant goes through it with the grant's placeholder, which the proxy swaps for the token it holds; the conflict worker's staging fetches, pushes and ref deletes for the bot go through it too. The worker's fetch for the proof of an owner's acceptance does not: it carries a contents token of Dispatch's own App."},
+			Description: "URL of the broker's Airlock proxy. Use an absolute HTTP or HTTPS URL without credentials. The proxy swaps the placeholder in each grant for its GitHub token, including fetches, pushes and ref deletes made using the merge bot's grants. The worker uses Dispatch's own App token to fetch proof of an owner's acceptance."},
 		{Name: "DISPATCH_BROKER_CA_FILE", Required: "when DISPATCH_BROKER_URL is set",
-			Description: "File holding the PEM certificate of the airlock's authority, which the proxy's certificate for each GitHub host chains to, and the one root that every GitHub call and git command through the proxy trusts. Read at startup: a file that cannot be read or holds no certificate refuses startup, naming the setting and not the path."},
-		{Name: "DISPATCH_BROKER_SERVICE_ACCOUNT", Required: "when DISPATCH_BROKER_URL is set and the merge window writes with the GitHub App's key",
-			Description: "Google service account whose identity token Dispatch mints at IAM Credentials and trades for its session at the secrets broker, which lists that account as the one account of `dispatch-writer`: the deployment's own account, which Dispatch's Kubernetes ServiceAccount may mint a token for. Legion names no default. envoy-infra's `gcp:Dispatch` renders it from its `brokerServiceAccount` input. Read only beside `DISPATCH_BROKER_URL`. A merge window that writes with the GitHub App's key refuses to start while `DISPATCH_BROKER_URL` is set and this is unset or blank, naming this setting; the read-only merge window, `config check` and `migrate` open no writer session at the broker and accept it unset."},
+			Description: "Path to the PEM trust bundle. Include the authority for certificates presented inside GitHub tunnels and, for an HTTPS proxy, the authority for the proxy endpoint. Dispatch reads the bundle at startup. An unreadable file or a file with no certificate refuses startup."},
+		{Name: "DISPATCH_BROKER_SERVICE_ACCOUNT", Required: "when a Google deployment's merge window writes with the GitHub App's key",
+			Description: "Google service account whose identity token Dispatch trades for its session at the secrets broker. The deployment's Kubernetes ServiceAccount may mint it through IAM Credentials. The broker lists the account as `dispatch-writer`. `gcp:Dispatch` renders it from `brokerServiceAccount`. The read-only merge window, `config check` and `migrate` open no writer session and accept it unset. An AWS deployment sets `DISPATCH_BROKER_AWS_TOKEN_FILE`."},
+		{Name: brokertokens.AWSTokenFileSetting, Required: "when an AWS role uses the Airlock proxy",
+			Description: "File holding Dispatch's short-lived AWS Security Token Service identity token. Atomically replace it with a fresh RS256 token for `BROKER_AWS_OIDC_AUDIENCE`. The broker lists the task's full role ARN as `dispatch-writer` in `BROKER_AWS_MACHINE_ROLES`. Set with `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE`. An empty or whitespace-only path refuses startup. Dispatch reads the file on each exchange and waits for the first token if a profile required at startup cannot be checked yet."},
 		{Name: "DISPATCH_MERGE_WRITER", Required: "no",
 			Description: "Reserved for the operator-controlled identity of the GitHub App that the broker's writer profiles serve. This build does not use, parse or validate its value. A future build reads it at startup and refuses a deployment that enables writing without it. Format: `appID/slug,owner=installationID[,owner=installationID...]`. Set the value on an image containing this declaration before deploying the image that enforces it."},
 	},
@@ -30,6 +32,7 @@ var _ = declareSettingGroup(settingGroup{
 var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}
 
 func mergeBotBroker(env settingValues, problems *settingProblems) brokertokens.Config {
+	awsFile := strings.TrimSpace(env.get(brokertokens.AWSTokenFileSetting))
 	values := make([]string, len(brokerSettings))
 	var unset []string
 	for i, name := range brokerSettings {
@@ -41,6 +44,9 @@ func mergeBotBroker(env settingValues, problems *settingProblems) brokertokens.C
 	switch len(unset) {
 	case len(brokerSettings):
 		brokerIAMURL(env, false, problems)
+		if awsFile != "" {
+			problems.invalid(brokertokens.AWSTokenFileSetting, errors.New(brokertokens.AWSTokenFileSetting+" requires DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE"))
+		}
 		return brokertokens.Config{}
 	case 0:
 	default:
@@ -74,7 +80,7 @@ func mergeBotBroker(env settingValues, problems *settingProblems) brokertokens.C
 		return brokertokens.Config{}
 	}
 	return brokertokens.Config{BrokerURL: broker, ProxyURL: proxy, CAFile: values[2], IAMCredentialsURL: iam,
-		Account: strings.TrimSpace(env.get("DISPATCH_BROKER_SERVICE_ACCOUNT"))}
+		Account: strings.TrimSpace(env.get("DISPATCH_BROKER_SERVICE_ACCOUNT")), AWSTokenFile: awsFile}
 }
 
 func brokerURLSetting(raw string) (string, error) {

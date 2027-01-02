@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,32 +121,40 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + resultsBoundHost + "=" + e.dispatch.service.Addr() + " " + otherResultsHost + "=" + evil.Addr(),
 		"BROKER_AIRLOCK_TEST_DIAL_ALLOW=" + resultsBoundHost + ":443 " + otherResultsHost + ":443",
 	}
-	b := startEntryBroker(t, binary, append(append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_RESOLVE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW",
+	otherUpstream := otherResultsHost + "=https://" + otherResultsHost
+	elsewhereUpstream := "BROKER_PROXY_PRIVATE_UPSTREAM=" + resultsBoundHost + "=https://" + elsewhere.Addr()
+	b := append(append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_RESOLVE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW",
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS", "BROKER_PROXY_PRIVATE_UPSTREAM"), routing...),
 		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfilesBinding(`"`+otherResultsHost+`"`), 1)),
-		"BROKER_PROXY_PRIVATE_UPSTREAM="+otherResultsHost+"=https://"+otherResultsHost, giveUp))
-	c := startEntryBroker(t, binary, append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW", "BROKER_PROXY_PRIVATE_UPSTREAM"),
-		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 2)),
-		"BROKER_PROXY_PRIVATE_UPSTREAM="+resultsBoundHost+"=https://"+elsewhere.Addr(),
-		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+elsewhere.Addr(), giveUp))
-
+		"BROKER_PROXY_PRIVATE_UPSTREAM="+otherUpstream, giveUp)
+	c := append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW", "BROKER_PROXY_PRIVATE_UPSTREAM"),
+		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 2)), elsewhereUpstream,
+		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+elsewhere.Addr(), giveUp)
+	served := append(slices.Clone(e.env), giveUp)
+	a.stop(t)
 	for _, row := range []struct {
-		name    string
-		broker  *resultsBroker
+		name string
+		env  []string
+		// both names the destinations of this generation and of the one before it, which bind
+		// different hosts, for the broker that holds the two during the rollout.
+		both    string
 		host    string
 		standIn *proxyrulestest.Service
 	}{
-		{"B, the profile and the destination of " + otherResultsHost, b, otherResultsHost, evil},
-		{"C, A's profile and a destination of another loopback address and port", c, resultsBoundHost, elsewhere},
+		{"B, the profile and the destination of " + otherResultsHost, b, resultsUpstream + " " + otherUpstream, otherResultsHost, evil},
+		{"C, A's profile and a destination of another loopback address and port", c, elsewhereUpstream + " " + otherUpstream, resultsBoundHost, elsewhere},
 	} {
+		raiseGeneration(t, binary, served, row.env, row.both)
+		served = row.env
+		broker := startEntryBroker(t, binary, row.env)
 		t.Run(row.name, func(t *testing.T) {
-			answer, body := connectAt(t, row.broker, row.host, g.placeholder)
+			answer, body := connectAt(t, broker, row.host, g.placeholder)
 			if answer.StatusCode != http.StatusProxyAuthRequired || answer.Header.Get("Cipher-Proxy-Forwarded") != "false" ||
 				answer.Header.Get("Cipher-Proxy-Code") != "GRANT_NOT_LIVE" || !strings.Contains(body, entryRefusal) || strings.Contains(body, entryRefusalUntrue) {
 				t.Errorf("A's placeholder in a CONNECT to %s = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q (%q); want 407, false, GRANT_NOT_LIVE, saying %q and not %q",
 					row.host, answer.StatusCode, answer.Header.Get("Cipher-Proxy-Forwarded"), answer.Header.Get("Cipher-Proxy-Code"), body, entryRefusal, entryRefusalUntrue)
 			}
-			status, said := tryWrite(t, g, row.broker, row.host)
+			status, said := tryWrite(t, g, broker, row.host)
 			seen := row.standIn.Requests()
 			t.Logf("CONNECT %s: %d %s %q; the write: %d %q; the destination's stand-in received %d request(s)",
 				row.host, answer.StatusCode, answer.Header.Get("Cipher-Proxy-Code"), body, status, said, len(seen))
@@ -156,14 +165,16 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 				t.Errorf("the stand-in of the broker's destination received %d request(s), the first with Authorization %q; want none",
 					len(seen), seen[0].Header.Get("Authorization"))
 			}
-			if bound := tokensBoundTo(t, e.databaseURL, row.broker.thumbprint); bound != 0 {
-				t.Errorf("%d access-token session(s) carry the broker's key %s; want none, since it minted nothing for A's grant", bound, row.broker.thumbprint)
+			if bound := tokensBoundTo(t, e.databaseURL, broker.thumbprint); bound != 0 {
+				t.Errorf("%d access-token session(s) carry the broker's key %s; want none, since it minted nothing for A's grant", bound, broker.thumbprint)
 			}
 		})
+		broker.stop(t)
 	}
 
 	later := *e
 	later.env = append(withoutSettings(e.env, "BROKER_PROFILES_FILE"), "BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 3)))
+	raiseGeneration(t, binary, served, append(slices.Clone(later.env), giveUp))
 	d := later.start(t)
 	answer, body := g.write(t, g.client(t, d))
 	assertResultStored(t, "A's run's write through D", answer, body)

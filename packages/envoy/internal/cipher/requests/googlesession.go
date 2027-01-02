@@ -24,12 +24,12 @@ import (
 // own, so a person signed in on a service's VM proves that service here and in no other rule
 // (serviceOf, which reads a machine's own subject alone). A pod's slug is its service account's
 // name, which whoever makes the account chooses, so one that begins like a VM's proves nothing.
-func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string) {
+func (m *Machine) googleSessionRuntime(set *policy.Set, e enrollmentRow) (service, account string) {
 	switch e.Kind {
 	case "pod":
 		if subject := deref(e.Subject); oauthwire.AccountSubject.MatchString(subject) {
 			_, account, _ = strings.Cut(strings.TrimPrefix(subject, oauthwire.AccountSubjectPrefix), ":")
-			if service = m.serviceOf(e); service != "" && !strings.HasPrefix(account, secrets.GoogleSessionVMAccountPrefix) {
+			if service = m.serviceOf(set, e); service != "" && !strings.HasPrefix(account, secrets.GoogleSessionVMAccountPrefix) {
 				return service, account
 			}
 		}
@@ -42,8 +42,9 @@ func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string
 		if project == "" {
 			break
 		}
-		if listing, listed := m.Exchange.Listed(m.Subjects.ReadSubject(subject).Principal); listed && listing.Service == *e.Service {
-			return listing.Service, secrets.GoogleSessionVMAccountPrefix + project
+		proved := m.Subjects.ReadSubject(subject)
+		if listing, listed := m.Exchange.Listed(proved.Principal); listed && set.Attribution().MachineService(proved.Account.Address, listing.Service) == *e.Service {
+			return *e.Service, secrets.GoogleSessionVMAccountPrefix + project
 		}
 	}
 	return "", ""
@@ -72,18 +73,18 @@ func (m *Machine) checkGoogleSessionGrants(ctx context.Context, set *policy.Set,
 		if err != nil {
 			return err
 		}
-		value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
+		value, err := m.storeOf(set).Read(ctx, source, secretstore.ReadOptions{})
 		if err != nil {
 			return fmt.Errorf("check %s: %w", decision.Name, err)
 		}
-		if err := m.checkMint(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
+		if err := m.checkMint(ctx, set, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
 			// No minter was asked, so this is the request's failure and not this secret's. A
 			// failure a minter did answer goes to typeRefused, which writes its line unless the
 			// caller has gone away and the stored value is not what was refused.
 			if errors.Is(err, errCheckNotAttempted) {
 				return err
 			}
-			return fmt.Errorf("check %s: %w", decision.Name, m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err))
+			return fmt.Errorf("check %s: %w", decision.Name, m.typeRefused(ctx, set, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err))
 		}
 	}
 	return nil

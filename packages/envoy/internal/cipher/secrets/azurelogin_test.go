@@ -22,6 +22,12 @@ import (
 
 const azureLoginValue = `{"tenant_id":"tenant-id","client_id":"client-id"}`
 
+// projectedLogin is a request for AZURE_LOGIN, the secret BROKER_AZURE_LOGIN_SECRET names, whose
+// release takes the projected token, with value stored.
+func projectedLogin(value string) secrets.MintRequest {
+	return secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: value, AzureLoginSecret: "AZURE_LOGIN"}
+}
+
 func azureProjectedToken(payload string) string {
 	return secretstest.UnsignedJWT([]byte(payload))
 }
@@ -29,9 +35,8 @@ func azureProjectedToken(payload string) string {
 func TestAzureLoginMintReleasesTheCurrentProjectedToken(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	minter := secrets.AzureLogin{
-		TokenFile:  file,
-		SecretName: "AZURE_LOGIN",
-		Now:        func() time.Time { return time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC) },
+		TokenFile: file,
+		Now:       func() time.Time { return time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC) },
 	}
 	for _, row := range []struct{ claims, expiry string }{
 		{`{"exp":1793754000}`, "2026-11-04T01:00:00Z"},
@@ -41,7 +46,7 @@ func TestAzureLoginMintReleasesTheCurrentProjectedToken(t *testing.T) {
 		if err := os.WriteFile(file, []byte("\n "+token+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		minted, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: azureLoginValue})
+		minted, err := minter.Mint(t.Context(), projectedLogin(azureLoginValue))
 		if err != nil {
 			t.Fatalf("Mint: %v", err)
 		}
@@ -64,7 +69,7 @@ func TestAzureLoginMintRefusesMalformedStoredIdentities(t *testing.T) {
 		`{"client_id":"client-id"}`, `{"tenant_id":" ","client_id":"client-id"}`,
 		`{"tenant_id":"tenant-id","client_id":" "}`, `{"tenant_id":123,"client_id":"client-id"}`,
 	} {
-		got, err := (secrets.AzureLogin{SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: value})
+		got, err := secrets.AzureLogin{}.Mint(t.Context(), projectedLogin(value))
 		if got.Value != "" || secrets.MintErrorClass(err) != "stored-value" {
 			t.Fatalf("Mint of malformed identity returned class %s, value present %t; want stored-value and no value", secrets.MintErrorClass(err), got.Value != "")
 		}
@@ -76,7 +81,7 @@ func TestAzureLoginMintRefusesMalformedStoredIdentities(t *testing.T) {
 
 func TestAzureLoginMintRefusesUnreadableProjectedTokens(t *testing.T) {
 	for _, file := range []string{filepath.Join(t.TempDir(), "do-not-print-this-token"), t.TempDir()} {
-		got, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: azureLoginValue})
+		got, err := (secrets.AzureLogin{TokenFile: file}).Mint(t.Context(), projectedLogin(azureLoginValue))
 		if got.Value != "" || secrets.MintErrorClass(err) != "upstream" {
 			t.Fatalf("Mint of unreadable file returned class %s, value present %t; want upstream and no value", secrets.MintErrorClass(err), got.Value != "")
 		}
@@ -110,7 +115,7 @@ func TestAzureLoginMintRefusesInvalidOrExpiredProjectedTokensWithoutDisclosingTh
 			if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN", Now: func() time.Time { return now }}).Mint(t.Context(), secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true, Value: azureLoginValue})
+			got, err := (secrets.AzureLogin{TokenFile: file, Now: func() time.Time { return now }}).Mint(t.Context(), projectedLogin(azureLoginValue))
 			if got.Value != "" || secrets.MintErrorClass(err) != "upstream" {
 				t.Fatalf("Mint returned class %s, value present %t; want upstream and no value", secrets.MintErrorClass(err), got.Value != "")
 			}
@@ -139,8 +144,8 @@ func TestAzureLoginMintRequiresTheConfiguredHumanTierSecret(t *testing.T) {
 		{"an agent profile of the configured secret", "AZURE_LOGIN", "AZURE_LOGIN_PROXIED", "AZURE_LOGIN", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			minted, err := (secrets.AzureLogin{TokenFile: file, SecretName: row.configured}).Mint(t.Context(), secrets.MintRequest{
-				Name: row.requested, Source: row.source, HumanTier: row.human, Value: azureLoginValue,
+			minted, err := (secrets.AzureLogin{TokenFile: file}).Mint(t.Context(), secrets.MintRequest{
+				Name: row.requested, Source: row.source, HumanTier: row.human, Value: azureLoginValue, AzureLoginSecret: row.configured,
 			})
 			if row.allowed {
 				var got map[string]string
@@ -197,15 +202,15 @@ func kubernetesAPI(cluster *secretstest.Kubernetes) *secrets.KubernetesAPI {
 func tokenRequestMinter(file string, cluster *secretstest.Kubernetes) secrets.AzureLogin {
 	return secrets.AzureLogin{
 		TokenFile:  file,
-		SecretName: "AZURE_ADMIN",
 		Issuer:     azureClusterIssuer,
 		Kubernetes: kubernetesAPI(cluster),
 		Now:        func() time.Time { return kubernetesNow },
 	}
 }
 
+// azureRequest is a request under a policy whose BROKER_AZURE_LOGIN_SECRET is AZURE_ADMIN.
 func azureRequest(name, source string, human bool, clientID string) secrets.MintRequest {
-	return secrets.MintRequest{Name: name, Source: source, Type: "azure-login", HumanTier: human, Value: `{"tenant_id":"tenant-id","client_id":"` + clientID + `"}`}
+	return secrets.MintRequest{Name: name, Source: source, Type: "azure-login", HumanTier: human, Value: `{"tenant_id":"tenant-id","client_id":"` + clientID + `"}`, AzureLoginSecret: "AZURE_ADMIN"}
 }
 
 func azureRelease(t *testing.T, minted secrets.Minted) map[string]string {
@@ -387,7 +392,7 @@ func TestTheOldSecretKeepsTheProjectedTokenWhileItsSettingIsSet(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(cluster.Recorded())
-			minted, err := minter.Mint(t.Context(), secrets.MintRequest{Name: row.requested, Source: row.source, Type: "azure-login", HumanTier: true, Value: azureLoginValue})
+			minted, err := minter.Mint(t.Context(), azureRequest(row.requested, row.source, true, "client-id"))
 			if err != nil {
 				t.Fatalf("Mint: %v", err)
 			}
@@ -539,7 +544,7 @@ func TestNoAzureSecretMintsWhileTheIssuerIsUnset(t *testing.T) {
 	if calls := cluster.Recorded(); len(calls) != 0 {
 		t.Fatalf("the refused mints called the cluster %+v; want no call", calls)
 	}
-	minted, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "AZURE_ADMIN", Source: "AZURE_ADMIN", Type: "azure-login", HumanTier: true, Value: azureLoginValue})
+	minted, err := minter.Mint(t.Context(), azureRequest("AZURE_ADMIN", "AZURE_ADMIN", true, "client-id"))
 	if err != nil {
 		t.Fatalf("Mint of the configured secret: %v", err)
 	}

@@ -224,7 +224,7 @@ func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Reque
 // now() of the transaction that waits on it, the one the reuse's lookup reads (askAtExpiry).
 //
 // A github_app-narrowed request is never pending: Create refuses one that would wait for a person
-// (gitHubAppFieldRefused in createChecked) and gitHubAppProfile serves only a profile the policy
+// (gitHubAppFieldRefused in createDeciding) and gitHubAppProfile serves only a profile the policy
 // grants at once. So other_narrowing's grant is a narrowed one the policy gave at once, for a day,
 // and the plain ask beside it, whose 12-hour default the grant covers, is a new request the policy
 // grants at once with a grant of its own.
@@ -317,7 +317,7 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			name: "other_narrowing",
 			scene: func(t *testing.T) *coverScene {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
+				allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
 				s := &coverScene{m: m, enr: enr, key: key, approver: fixtureOperator, judged: fakeJudge(m)}
 				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil || req.State != "granted" || req.GrantID == nil {
@@ -476,7 +476,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			name: "github_narrowing",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
+				allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
 				s := automaticGrant(t, m, enr, key, day, []string{"https://github.com/ada"}, "APP_KEY")
 				return s, func(*testing.T) {
 					s.ask = func(t *testing.T) (Request, error) {

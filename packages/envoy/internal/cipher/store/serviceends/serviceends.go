@@ -27,7 +27,7 @@ const (
 	// KindPod is the kind of an end whose record is a pod's uid.
 	KindPod = "pod"
 	// KindAccount is the kind of an end whose record is the address of a Google account or the ARN of
-	// an AWS role. No route takes a role, so that one counts at the hub alone.
+	// an AWS role.
 	KindAccount = "service"
 
 	// GoogleTokenLife is how long an identity token of Google lives at most.

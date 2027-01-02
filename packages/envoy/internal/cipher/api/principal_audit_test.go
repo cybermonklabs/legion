@@ -211,11 +211,7 @@ func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing
 				loader := policytest.Loader(local, service)
 				loader.Configuration.ProjectChecks = true
 				loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, policytest.ProfilesFile()), service)
-				loader = policytest.Bind(loader, d.Machine.Store)
-				current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-				if err != nil {
-					t.Fatal(err)
-				}
+				current := policytest.Bound(t, loader, d.Machine.Store, nil)
 				d.Policy, d.Machine.Policy = current, current
 				lookup := d.Proof.Lookup
 				d.Proof.Lookup = func(ctx context.Context, id string) (proof.Enrollment, bool, error) {

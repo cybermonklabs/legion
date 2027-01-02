@@ -163,12 +163,14 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
 	local := memory.New(secretN.stored(), secretK.stored())
 	federation := &secrets.AnthropicFederation{
-		Accounts:      map[string]string{secretN.name: secretN.account, secretK.name: secretK.account},
 		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
 		TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
 	}
+	loader := policytest.Loader(local)
+	loader.Profiles = policytest.Profiles(t, file)
+	loader.Configuration.ServiceAccounts = map[string]string{secretN.name: secretN.account, secretK.name: secretK.account}
 	k.machine = &requests.Machine{
-		Store: k.st, Policy: policytest.BoundProfiled(t, local, k.st, file), Secrets: local,
+		Store: k.st, Policy: policytest.Bound(t, loader, k.st, nil), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:          (&enroll.Service{Store: k.st}).Replay,
 		Minters:         map[string]requests.TypeMinter{policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata}},

@@ -1,0 +1,17 @@
+# api-unusable-policy-uncounted: a route that does not declare POLICY_STALE leaves the cause out of the
+# completion line of a refusal made because the process cannot use the committed policy, so the line names
+# INTERNAL and the revision the process published, and a count of these refusals misses it.
+# must fail: TestAPolicyRouteWritesOneCompletionLine
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/api/handlers_requests.go
++++ b/packages/envoy/internal/cipher/api/handlers_requests.go
+@@ -154,7 +154,7 @@
+ 		answer.FromWriter(w).NoteCallerEnded()
+ 	} else {
+ 		logPolicyStale(op, err)
+-		answer.PolicyAnswerOf(w).NoteUndecided()
++		// MUTANT: the completion line names the answer's own code.
+ 	}
+ 	writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
+ 	return true

@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags cipher_no_aws_roles
 
 go_library(
     name = "boot",
@@ -29,6 +31,8 @@ go_test(
     name = "boot_test",
     size = "small",
     srcs = [
+        "aws_disabled_test.go",
+        "aws_enabled_test.go",
         "config_kinds_test.go",
         "config_variables_test.go",
         "fatal_reads_test.go",
@@ -47,6 +51,7 @@ go_test(
     ],
     embed = [":boot"],
     services = ["postgres"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
@@ -65,4 +70,20 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+)
+
+# keep
+go_test_part(
+    name = "boot_no_aws_test",
+    of = "boot_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBuildWithoutAWSIgnoresItsSettingsAndRefusesItsAccounts",
+            "TestConfigKindsAreRegistered",
+        ]),
+    ],
+    env = {"CIPHER_BOOT_EXPECT_NO_AWS": "1"},
+    gotags = ["cipher_no_aws_roles"],
+    services = [],
 )

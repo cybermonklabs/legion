@@ -1,0 +1,16 @@
+# proxy-handshake-not-decided-again: the handshake signs under the policy its CONNECT was decided
+# under, as before each handshake was a decision of its own.
+# must fail: TestAConnectAnsweredBeforeTheSwitchGetsNoCertificateForARemovedHost
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/connect.go
++++ b/packages/envoy/internal/cipher/proxy/connect.go
+@@ -187,7 +187,7 @@
+ 			// SNI still gets the certificate of the host it asked for, and a client whose SNI
+ 			// differs from its CONNECT is refused by the decision rather than served a
+ 			// certificate for the name it smuggled in.
+-			return s.certificate(hello.Context(), placeholder, host, port)
++			return s.ca.leaf(grant.Policy.Head.ProfileGeneration, host)
+ 		},
+ 	})
+ 	connection := net.Conn(decrypted)

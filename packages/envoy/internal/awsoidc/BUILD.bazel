@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "awsoidc",
+    srcs = ["verifier.go"],
+    importpath = "github.com/sjawhar/envoy/internal/awsoidc",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/oidc",
+        "@com_github_aws_aws_sdk_go_v2//aws/arn",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)

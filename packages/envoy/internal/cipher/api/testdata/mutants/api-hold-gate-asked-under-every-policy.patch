@@ -1,0 +1,20 @@
+# api-hold-gate-asked-under-every-policy: the hold gate is asked whatever the policy says of projects, so a process that holds a gate for
+# its other policy refuses a person under the one that checks none.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestTheHoldGateFollowsTheCommittedPolicysProjectChecks
+
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -307,10 +307,8 @@
+ // holdGate is the gate a request's person is asked of: none under a policy that checks no project
+ // (requests.Machine.ChecksProjects), though this process can hold one for its other policy.
+ func (s *server) holdGate(ctx context.Context) *hold.Gate {
+-	if m := s.deps.Machine; s.deps.Hold == nil || m == nil || m.ChecksProjects(ctx) {
+-		return s.deps.Hold
+-	}
+-	return nil
++	// MUTANT: no policy is asked.
++	return s.deps.Hold
+ }
+ 
+ // pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.

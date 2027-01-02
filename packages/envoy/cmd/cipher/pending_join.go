@@ -30,6 +30,7 @@ type askEnd int
 const (
 	askGoesOn askEnd = iota
 	askRefused
+	askPolicyStale
 	askStillWaiting
 )
 
@@ -84,6 +85,9 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 		id, pending := pendingRequestOf(err)
 		if !pending || slices.Contains(waitedOut, id) {
 			refuse(stderr, "agent-secrets", src(), err)
+			if refusedExit(err) == exitPolicyStale {
+				return RequestResult{}, askPolicyStale
+			}
 			return RequestResult{}, askRefused
 		}
 		waitedOut = append(waitedOut, id)

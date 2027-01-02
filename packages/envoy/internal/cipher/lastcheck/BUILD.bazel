@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lastcheck",
+    srcs = ["lastcheck.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/lastcheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "lastcheck_test",
+    size = "small",
+    srcs = ["lastcheck_test.go"],
+    deps = [":lastcheck"],
+)

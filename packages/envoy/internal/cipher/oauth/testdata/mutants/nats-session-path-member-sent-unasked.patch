@@ -14,5 +14,5 @@
 -	values, asked := form[oauthwire.FormMember]
 +	values, asked := []string{"true"}, true
  	person := cmp.Or(decided.Person, decided.HeldFor)
- 	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
  	switch {
+ 	case !asked:

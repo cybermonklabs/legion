@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/cipher/requests/machine_read.go
++++ b/packages/envoy/internal/cipher/requests/machine_read.go
+@@ -720,7 +720,6 @@
+ 	}
+ 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
+ 	if err := m.auditGrantUsed(ctx, grantID, checked, check, use, read); err != nil {
+-		m.giveBack(ctx, read)
+ 		return Release{}, err
+ 	}
+ 	if narrowing != nil {

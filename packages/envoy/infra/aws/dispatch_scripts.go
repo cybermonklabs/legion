@@ -100,3 +100,23 @@ while :; do
   wait $!
 done
 `
+
+const dispatchAirlockCABootstrap = `(
+umask 077
+case "${` + dispatchAirlockCAEnv + `:-}" in
+  *"-----BEGIN "*"PRIVATE KEY-----"*)
+    echo "the Dispatch Airlock trust bundle must contain only public certificates" >&2
+    exit 1
+    ;;
+  *"-----BEGIN CERTIFICATE-----"*) ;;
+  *)
+    echo "the Dispatch Airlock trust bundle contains no PEM certificate" >&2
+    exit 1
+    ;;
+esac
+mkdir -p "${DISPATCH_BROKER_CA_FILE%/*}"
+printf '%s' "$` + dispatchAirlockCAEnv + `" > "$DISPATCH_BROKER_CA_FILE"
+chmod 0600 "$DISPATCH_BROKER_CA_FILE"
+)
+unset ` + dispatchAirlockCAEnv + `
+`

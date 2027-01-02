@@ -125,6 +125,10 @@ func TestLegacyProxyGrantReleasesAfterAddingNamedKind(t *testing.T) {
 		t.Fatalf("AUTO_TOKEN's recorded digest = %q; want its nonempty served digest %q", recorded, digest)
 	}
 	legacyPlaceholder := release("before the policy roll", legacyGrant, "AUTO_TOKEN", "legacy.example.test", "auto-v1")
+	_, originalVersion, err := m.AirlockValues(t.Context(), legacyGrant)
+	if err != nil || originalVersion == "" {
+		t.Fatalf("AirlockValues before the roll returned version %q, %v; want the original policy version", originalVersion, err)
+	}
 
 	rollProfiles(t, m, policytest.KindsFileOf(kinds, named, legacy))
 	after := m.Policy.Get()
@@ -140,15 +144,15 @@ func TestLegacyProxyGrantReleasesAfterAddingNamedKind(t *testing.T) {
 		t.Errorf("the original AUTO_TOKEN grant released a different placeholder after the policy roll: %q, want %q", got, legacyPlaceholder)
 	}
 	legacyValues, version, err := m.AirlockValues(t.Context(), legacyGrant)
-	if err != nil || version != after.Version || legacyValues["AUTO_TOKEN"].Slots[SlotValue] != "auto-v1" {
-		t.Fatalf("AirlockValues of the original AUTO_TOKEN grant = %+v under %q, %v; want its stored value under the new policy %q", legacyValues, version, err, after.Version)
+	if err != nil || version == "" || version == originalVersion || legacyValues["AUTO_TOKEN"].Slots[SlotValue] != "auto-v1" {
+		t.Fatalf("AirlockValues of the original AUTO_TOKEN grant = %+v under %q, %v; want its stored value under a policy after %q", legacyValues, version, err, originalVersion)
 	}
 
 	_, namedGrant := grantOf(t, m, enr, key, "read the kube endpoint", "KUBE_READ_TOKEN")
 	placeholder := release("after the policy roll", namedGrant, "KUBE_READ_TOKEN", "kube.example.test", "kube-read-v1")
-	values, _, err := m.AirlockValues(t.Context(), namedGrant)
-	if err != nil || values["KUBE_READ_TOKEN"].Slots[SlotValue] != "kube-read-v1" {
-		t.Fatalf("AirlockValues of the KUBE_READ_TOKEN grant = %+v, %v; want its stored value", values, err)
+	values, namedVersion, err := m.AirlockValues(t.Context(), namedGrant)
+	if err != nil || namedVersion != version || values["KUBE_READ_TOKEN"].Slots[SlotValue] != "kube-read-v1" {
+		t.Fatalf("AirlockValues of the KUBE_READ_TOKEN grant = %+v under %q, %v; want its stored value under the same new policy %q", values, namedVersion, err, version)
 	}
 	rules := m.AirlockRules()
 	if binding := rules.Lookup("KUBE_READ_TOKEN"); binding == nil || binding.Kind != "kuberead" {

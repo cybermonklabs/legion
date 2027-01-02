@@ -20,6 +20,11 @@ const (
 
 var errPolicyRetryBudget = errors.New("policy-stale retry budget exhausted")
 
+// ErrPolicyStaleNotRetried is in the error of a call the broker refused POLICY_STALE where the budget is
+// 0, which is no retry at all: a probe that must see each such refusal sets it. A budget that ran out
+// does not carry it.
+var ErrPolicyStaleNotRetried = errors.New(policyRetryBudgetEnv + " is 0, so the call is not made again")
+
 func IsPolicyStale(status int, code string) bool {
 	return status == http.StatusServiceUnavailable && code == "POLICY_STALE"
 }
@@ -37,11 +42,15 @@ func NewPolicyRetry() PolicyRetry {
 
 func (r *PolicyRetry) Context(ctx context.Context) (context.Context, context.CancelFunc) {
 	budget, err := time.ParseDuration(os.Getenv(policyRetryBudgetEnv))
-	if err != nil || budget < policyRetryMin || budget > policyRetryMax {
+	spent := errPolicyRetryBudget
+	switch {
+	case err == nil && budget == 0:
+		spent = ErrPolicyStaleNotRetried
+	case err != nil || budget < policyRetryMin || budget > policyRetryMax:
 		budget = policyRetryDefault
 	}
 	r.deadline = r.started.Add(budget)
-	return context.WithDeadlineCause(ctx, r.deadline, errPolicyRetryBudget)
+	return context.WithDeadlineCause(ctx, r.deadline, spent)
 }
 
 func (r *PolicyRetry) Wait(ctx context.Context, after time.Duration, log *slog.Logger, operation string) error {

@@ -1,0 +1,17 @@
+# proxy-watch-interval-raised: the watch reads a grant every fourteen seconds, which leaves one second and
+# not two for the read after a revocation.
+# must fail: TestARevokedGrantsOpenWebSocketEndsWithinTenSeconds
+# must fail: TestAnEndedGrantsCallEndsAsAReadOfItAnswers
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -51,7 +51,7 @@
+ // became of it: an end that commits just after a reading has read the grant waits this long. Each
+ // reading costs the database the reads of one request, so a shorter interval costs every pod
+ // more of them for each grant it carries a call of. scripts/revocation-check.sh reads this line.
+-const watchInterval = 4 * time.Second
++const watchInterval = 14 * time.Second
+ 
+ // NewCarriedCalls registers broker_airlock_carried_calls on r, the gauge Options.CarriedCalls
+ // takes: how many calls the airlock's proxy carries on this pod now.

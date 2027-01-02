@@ -1242,6 +1242,8 @@ filegroup(
         "lib/await.sh",
         "lib/check-stack.sh",
         "lib/exec-env.sh",
+        "lib/pg-url.sh",
+        "lib/policy-activation.sh",
         "lib/rig-banner.sh",
         "newest-public-release.sh",
         "proxy-chain-check.sh",

@@ -1,0 +1,15 @@
+# oauth-session-token-lets-the-policy-move: a session's token is stored without the policy's head, so an activation can come between its decision and its row.
+# package: ./internal/cipher/oauth/
+# must fail: TestASessionTokenIsDecidedAgainWhereThePolicyMoved
+# must fail: TestAnActivationWaitsForASessionTokenInTheMaking
+--- a/packages/envoy/internal/cipher/oauth/session_token.go
++++ b/packages/envoy/internal/cipher/oauth/session_token.go
+@@ -99,7 +99,7 @@
+ 		return wire.SessionToken{}, err
+ 	}
+ 	claims.Path, claims.PathProblem, claims.Programs = string(told.Path), string(told.Problem), []string{string(sessionpath.Native)}
+-	tx, err := p.beginUnder(ctx, "", nil, func(ctx context.Context) error { return p.sessionRights(ctx, &claims) })
++	tx, err := p.store.BeginTX(ctx)
+ 	if errors.Is(err, oauth2.ErrTemporarilyUnavailable) {
+ 		err = fmt.Errorf("%w: %w", ErrSessionTokenLater, err)
+ 	}

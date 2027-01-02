@@ -1,0 +1,20 @@
+# proxy-access-token-outlives-its-policy: an access token exchanged for a federated token of the policy
+# before stays in its grant's entry across a switch, and the next call spends it.
+# must fail: TestAnAccessTokenExchangedUnderAPolicyIsNotSpentUnderTheNext
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -255,12 +255,6 @@
+ 	if g.gone {
+ 		return
+ 	}
+-	if g.version != version {
+-		for slot, token := range g.access {
+-			delete(g.access, slot)
+-			token.clear()
+-		}
+-	}
+ 	if g.drops != drops {
+ 		return
+ 	}

@@ -331,10 +331,9 @@ func TestSignedRereadVersionFollowsReleasePolicy(t *testing.T) {
 			directory.Set(group, testApprover)
 			ts, _ := newVersionConfirmationServer(t, row.owner, row.tier, st, func(loader *policy.Loader) {
 				loader.Groups = directory
-			}, func(d *api.Deps) {
-				d.Machine.SignInOff = row.signInOff
-				d.Machine.AzureLoginSecret = "VERSION_KEY"
-			})
+				loader.Configuration.SignInOff = row.signInOff
+				loader.Configuration.AzureLoginSecret = "VERSION_KEY"
+			}, nil)
 			id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
 			if row.withheld {
 				if _, err := ts.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'VERSION_KEY')`, id); err != nil {
@@ -377,7 +376,9 @@ func newVersionConfirmationServer(t *testing.T, owner, tier, secretType string, 
 			}
 		}, func(d *api.Deps) {
 			d.RereadOverallLimit = &rereadsFreely
-			depsOptions(d)
+			if depsOptions != nil {
+				depsOptions(d)
+			}
 		})
 	return ts, fake
 }

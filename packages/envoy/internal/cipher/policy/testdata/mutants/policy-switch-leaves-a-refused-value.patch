@@ -1,0 +1,17 @@
+# policy-switch-leaves-a-refused-value: a value that the candidate refused, and that its owner has corrected since, stays refused
+# after the switch until the next reload.
+# must fail: TestAValueCorrectedForTheCandidateAloneIsReadAtTheSwitch
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/candidate.go
++++ b/packages/envoy/internal/cipher/policy/candidate.go
+@@ -508,7 +508,8 @@
+ 	slog.Info(CandidateAdoptedMessage, "revision", live.Revision, "generation", live.ProfileGeneration,
+ 		"profile_file", live.ProfileFileDigest, "configuration", live.ConfigurationDigest, "snapshot", live.SnapshotDigest)
+ 	settled := c.settled(reads)
+-	if !settled {
++	// MUTANT: the load the switch asks for lists nothing where the head was validated lately.
++	if false && !settled {
+ 		c.unsettled.Store(true)
+ 	}
+ 	if !settled || c.agedBeforeSwitch(live, c.every) {

@@ -81,7 +81,7 @@ dev-oidc-issuer: issuer listening url=http://127.0.0.1:45983
 dev-broker: starting the proxy's front...
 dev-airlock-stands: front listening addr=127.0.0.1:46523
 dev-broker: starting broker...
-{"time":"2026-11-22T18:14:08.696464357Z","severity":"INFO","message":"broker stop budget","drain":"0s","shutdown":"60s","total":"60s"}
+{"time":"2026-11-22T18:14:08.696464357Z","severity":"INFO","message":"broker stop budget","drain":"0s","shutdown":"60s","unregister":"15s","total":"75s"}
 {"time":"2026-11-22T18:14:08.696508928Z","severity":"INFO","message":"database sign-in","method":"password"}
 {"time":"2026-11-22T18:14:08.696512855Z","severity":"INFO","message":"approval sign-in on","issuer":"http://127.0.0.1:45983","client_id":"dev-broker","domain":"example.com"}
 {"time":"2026-11-22T18:14:08.82726499Z","severity":"INFO","message":"secret store","store":"memory","credentials":"memory secrets file"}
