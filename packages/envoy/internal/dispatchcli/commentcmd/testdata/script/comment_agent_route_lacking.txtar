@@ -9,7 +9,7 @@ fake-route dispatch GET /api/v2/comments/ae11c0de-5b3c-4e3a-98d2-2c78443dd281 is
 fake-mark dispatch
 dispatch-exit 2 comment create --session 01a2d63d-0000-7000-8000-000000000001 --body 'The replica check finished.'
 ! stdout .
-stderr -- '--delivery'
+stderr '\-\-delivery'
 fake-idle dispatch
 
 # A server that lacks POST /api/v2/agents/{session_id}/comments: comment create --session --delivery exits 1 with SERVER_LACKS_OPERATION and sends nothing (ruling 111c).
