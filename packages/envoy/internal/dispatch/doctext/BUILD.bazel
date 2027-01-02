@@ -9,6 +9,7 @@ go_library(
         "parts.go",
         "same_document.go",
         "sent.go",
+        "shown.go",
         "stored.go",
         "unanswered.go",
     ],

@@ -302,7 +302,14 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 		if err != nil {
 			return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
 		}
-		if !held || (pinned != current && !checkkit.EqualCheckWords(pinned, current)) {
+		if !held {
+			return checkResolution{}, unknownResultPin(value, currentVersion)
+		}
+		equal, err := checkkit.EqualCheckWords(ctx, s.Deps.Text, pinned, current)
+		if err != nil {
+			return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
+		}
+		if !equal {
 			return checkResolution{}, unknownResultPin(value, currentVersion)
 		}
 	}
@@ -321,7 +328,11 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 		if err != nil {
 			return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
 		}
-		behind = !held || (stamped != current && !checkkit.EqualCheckWords(stamped, current))
+		equal, err := checkkit.EqualCheckWords(ctx, s.Deps.Text, stamped, current)
+		if err != nil {
+			return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
+		}
+		behind = !held || !equal
 	}
 	if behind {
 		document, _, _ := strings.Cut(value, "#")

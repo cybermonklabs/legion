@@ -185,7 +185,7 @@ func (s *Server) DiscoverIssueChecks(
 		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
 			return check.When == CheckWhenAfterMerge && len(check.Results) != 0
 		})
-		if err := SeedPreparedCheckWords(reader, projection, checks); err != nil {
+		if err := SeedPreparedCheckWords(ctx, reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
 		if gate != nil {

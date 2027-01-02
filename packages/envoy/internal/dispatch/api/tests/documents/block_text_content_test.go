@@ -10,8 +10,18 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+func blockTextContent(t *testing.T, text core.BlockText) string {
+	t.Helper()
+	contents, err := core.BlockTextContentsForTest(t.Context(), doctext.Go(), []core.BlockText{text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contents[0]
+}
 
 func TestBlockTextContentReadsEveryShape(t *testing.T) {
 	t.Parallel()
@@ -206,7 +216,7 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			"```\n  code\n```\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			content := core.BlockTextContentForTest(row.whole, row.kind == document, row.prefix)
+			content := blockTextContent(t, core.BlockText{Text: row.whole, Document: row.kind == document, Prefix: row.prefix})
 			if content != row.want {
 				t.Fatalf("blockTextContent(%q, document=%t, %q) = %q, want %q", row.whole, row.kind == document, row.prefix, content, row.want)
 			}

@@ -21,6 +21,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -365,8 +366,8 @@ const (
 
 var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 
-func readDocumentBlocks(markdown string) *displaymodel.DocumentBlocks {
-	tree, err := pmdoc.ParseRendering(markdown)
+func readDocumentBlocks(ctx context.Context, codec doctext.Codec, markdown string) *displaymodel.DocumentBlocks {
+	tree, _, err := doctext.ReadStored(ctx, codec, markdown, nil)
 	if err != nil {
 		slog.Warn("dispatch: ask block count failed", "error", docs.LoggedError(err))
 		return nil
@@ -389,11 +390,11 @@ func documentBlocksOf(tree *pmdoc.Node) *displaymodel.DocumentBlocks {
 	return blocks
 }
 
-func DocumentBlocksFor(readBack *pmdoc.Node, markdown string) *displaymodel.DocumentBlocks {
+func DocumentBlocksFor(ctx context.Context, codec doctext.Codec, readBack *pmdoc.Node, markdown string) *displaymodel.DocumentBlocks {
 	if readBack != nil {
 		return documentBlocksOf(readBack)
 	}
-	return readDocumentBlocks(markdown)
+	return readDocumentBlocks(ctx, codec, markdown)
 }
 
 func readOpenersAsText(blocks *displaymodel.DocumentBlocks, node *pmdoc.Node) {

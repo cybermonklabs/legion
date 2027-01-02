@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// A document's footnote parse read after a schema install that respells a nested callout answers
-// the nested blocks the installed schema's rendering places, not the ones kept from before it.
+// A document's footnote parse places a nested callout where the stored text holds it, also after a
+// schema install with which the server would write that callout otherwise.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *testing.T) {
+func TestAFootnoteParseAfterASchemaInstallPlacesTheBlocksOfTheStoredText(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	tree, err := pmdoc.ParseRendering("- An item.\n\n  :::callout{#c1}\n  Inside the callout.\n  :::\n")
 	if err != nil {
@@ -52,14 +52,13 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := graphkit.NestedBlocksForTest(markdown, installed)
-	if slices.Equal(want, before.Nested) {
-		t.Fatalf("the install leaves the nested blocks of %q as they were, %v, so the row proves nothing", markdown, want)
+	if respelled, err := pmdoc.Render(installed); err != nil || respelled == markdown {
+		t.Fatalf("the install leaves %q as the server writes it (%v), so the row proves nothing", markdown, err)
 	}
-	if got := graphkit.FootnoteParseOfForTest(t.Context(), markdown, "document", true).Nested; !slices.Equal(got, want) {
-		t.Errorf("after the install the parse places the nested blocks %v, want the installed schema's %v", got, want)
+	if got := graphkit.FootnoteParseOfForTest(t.Context(), markdown, "document", true).Nested; !slices.Equal(got, before.Nested) {
+		t.Errorf("after the install the parse places the nested blocks %v, want the places in the stored text, %v", got, before.Nested)
 	}
-	if prefix, found := placed("after", callout); found != (len(want) > 0) {
-		t.Errorf("after the install the context places the callout at %q (%t), want the installed schema's nesting %v", prefix, found, want)
+	if prefix, found := placed("after", callout); !found {
+		t.Errorf("after the install the context of %q places the callout at %q (%t), want it inside its list item", markdown, prefix, found)
 	}
 }

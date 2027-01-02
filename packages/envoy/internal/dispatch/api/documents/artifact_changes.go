@@ -228,11 +228,11 @@ func readCutVersion(ctx context.Context, codec doctext.Codec, artifactID string,
 		return cutVersion{}, err
 	}
 	cut := docs.WithoutAskBlocks(tree)
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(cut)
+	written, err := doctext.WriteShown(ctx, codec, doctext.Run{Blocks: cut.Children, Place: doctext.Whole})
 	if err != nil {
-		return cutVersion{}, err
+		return cutVersion{}, docs.NoAnswer(artifactID, err)
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text, hooks)}, nil
+	return cutVersion{text: written.Markdown, units: cutUnits(cut, written.Markdown, written.Offsets), blocks: cutTypedBlocks(cut, stored.Text, hooks)}, nil
 }
 
 func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUnit {

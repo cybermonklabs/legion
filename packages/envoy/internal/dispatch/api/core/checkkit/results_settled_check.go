@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -57,7 +56,7 @@ const ApprovedCheckHistorySQL = `
 	) held
 	where held.present`
 
-func storedCheckVersionTree(ctx context.Context, q versions.Querier, codec doctext.Codec, artifactID string, version int, onlyUnindexed bool) (*pmdoc.Node, bool, error) {
+func storedCheckVersion(ctx context.Context, q versions.Querier, codec doctext.Codec, artifactID string, version int, onlyUnindexed bool) (documentkit.DocumentText, bool, error) {
 	var markdown *string
 	stored := versions.Stored{Number: version}
 	unreadable := func(cause error) error {
@@ -73,37 +72,40 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, codec docte
 		where v.artifact_id = $1 and v.number = $2
 	`, artifactID, version, onlyUnindexed).Scan(&markdown, &stored.SchemaVersion, &indexed)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, unreadable(errors.New("Dispatch stores no such version"))
+		return documentkit.DocumentText{}, false, unreadable(errors.New("Dispatch stores no such version"))
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read Verification %s version %d: %w", artifactID, version, err)
+		return documentkit.DocumentText{}, false, fmt.Errorf("read Verification %s version %d: %w", artifactID, version, err)
 	}
 	if onlyUnindexed && indexed {
-		return nil, true, nil
+		return documentkit.DocumentText{}, true, nil
 	}
 	if markdown == nil {
-		return nil, indexed, unreadable(errors.New("it has no stored Markdown"))
+		return documentkit.DocumentText{}, indexed, unreadable(errors.New("it has no stored Markdown"))
 	}
 	stored.Text = *markdown
 	if !indexed {
 		stored.Text = lineending.ToLF(stored.Text)
 	}
-	tree, err := docs.ReadStoredVersion(ctx, codec, artifactID, stored)
+	document, err := documentkit.ReadVersionText(ctx, codec, artifactID, stored)
 	if failed := doctext.Unanswered(ctx, err); failed != nil {
-		return nil, indexed, failed
+		return documentkit.DocumentText{}, indexed, failed
 	}
 	if err != nil {
-		return nil, indexed, unreadable(err)
+		return documentkit.DocumentText{}, indexed, unreadable(err)
 	}
-	return tree, indexed, nil
+	return document, indexed, nil
 }
 
 func ApprovedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Codec, artifactID string, version int, blockID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	tree, indexed, err := storedCheckVersionTree(ctx, q, codec, artifactID, version, false)
+	document, indexed, err := storedCheckVersion(ctx, q, codec, artifactID, version, false)
 	if err != nil {
 		return nil, err
 	}
-	checks := documentkit.CheckBlocksOfTree(artifactID, tree, nil, trees)
+	checks, err := documentkit.CheckBlocksOfTree(ctx, codec, artifactID, document.Tree, document.Texts("check"), trees)
+	if err != nil {
+		return nil, err
+	}
 	if blockID != "" {
 		i := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == blockID })
 		if i < 0 {
@@ -115,7 +117,7 @@ func ApprovedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Code
 		return []displaymodel.CheckBlock{}, nil
 	}
 	if !indexed {
-		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
+		if err := stampChecks(document, checks, version); err != nil {
 			return nil, &refs.UnreadableVersionError{ArtifactID: artifactID, Version: version, Cause: fmt.Errorf("stamp its checks: %w", err)}
 		}
 	}
@@ -133,29 +135,21 @@ func ApprovedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Code
 	return checks, nil
 }
 
-func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckBlock, version int) error {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return err
-	}
-	return stampChecks(markdown, offsets, checks, version)
-}
-
-func stampChecks(markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock, version int) error {
+func stampChecks(document documentkit.DocumentText, checks []displaymodel.CheckBlock, version int) error {
 	byID := make(map[string]*displaymodel.CheckBlock, len(checks))
 	for i := range checks {
 		byID[checks[i].BlockID] = &checks[i]
 	}
-	for _, offset := range offsets {
+	for _, offset := range document.Blocks {
 		if check := byID[offset.ID]; offset.Type == "check" && check != nil {
-			check.Version, check.SHA256 = version, refs.BlockTextSum(markdown[offset.From:offset.To])
+			check.Version, check.SHA256 = version, refs.BlockTextSum(document.Markdown[offset.From:offset.To])
 			delete(byID, offset.ID)
 			if len(byID) == 0 {
 				return nil
 			}
 		}
 	}
-	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
+	return fmt.Errorf("no text for %d check blocks", len(byID))
 }
 
 type IssueStateVerification struct {
@@ -210,11 +204,14 @@ func (projection *IssueStateVerification) isIndexedVersion(ctx context.Context, 
 }
 
 func ProjectedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Codec, projection *IssueStateVerification, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	tree, err := documentkit.ParseTypedBlocks(projection.Artifact, "check", projection.Markdown)
+	document, err := documentkit.ReadDocumentText(ctx, codec, projection.Artifact, "check", projection.Markdown)
 	if err != nil {
 		return nil, err
 	}
-	checks := documentkit.CheckBlocksOfTree(projection.Artifact, tree, nil, trees)
+	checks, err := documentkit.CheckBlocksOfTree(ctx, codec, projection.Artifact, document.Tree, document.Texts("check"), trees)
+	if err != nil {
+		return nil, err
+	}
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
@@ -225,27 +222,23 @@ func ProjectedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Cod
 	if indexed && projection.Version == 0 {
 		return checks, completeLiveCheckIndex(ctx, q, projection.Artifact, checks)
 	}
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return nil, err
-	}
 	switch {
 	case projection.Version == 0:
-		return checks, keepIndexedWords(ctx, q, codec, projection.Artifact, markdown, offsets, checks)
+		return checks, keepIndexedWords(ctx, q, codec, projection.Artifact, document, checks)
 	case indexed:
-		return checks, stampIndexedVersion(ctx, q, projection.Artifact, markdown, offsets, checks)
+		return checks, stampIndexedVersion(ctx, q, projection.Artifact, document, checks)
 	default:
-		return checks, stampPreparedVersion(ctx, q, codec, projection, markdown, offsets, checks)
+		return checks, stampPreparedVersion(ctx, q, codec, projection, document, checks)
 	}
 }
 
 func stampIndexedVersion(
-	ctx context.Context, q core.Queryer, artifactID, markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock,
+	ctx context.Context, q core.Queryer, artifactID string, document documentkit.DocumentText, checks []displaymodel.CheckBlock,
 ) error {
 	if err := completeLiveCheckIndex(ctx, q, artifactID, checks); err != nil {
 		return err
 	}
-	texts := checkTexts(markdown, offsets)
+	texts := document.Texts("check")
 	for i := range checks {
 		if checks[i].Version != 0 {
 			checks[i].SHA256 = refs.BlockTextSum(texts[checks[i].BlockID])
@@ -256,9 +249,9 @@ func stampIndexedVersion(
 
 func stampPreparedVersion(
 	ctx context.Context, q core.Queryer, codec doctext.Codec, projection *IssueStateVerification,
-	markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock,
+	document documentkit.DocumentText, checks []displaymodel.CheckBlock,
 ) error {
-	if err := stampChecks(markdown, offsets, checks, projection.Version); err != nil {
+	if err := stampChecks(document, checks, projection.Version); err != nil {
 		return err
 	}
 	if err := completeLiveCheckIndex(ctx, q, projection.Artifact, checks); err != nil {
@@ -273,7 +266,7 @@ func stampPreparedVersion(
 	if len(written) == 0 {
 		return nil
 	}
-	kept, err := refs.KeptVersions(ctx, q, codec, projection.Artifact, markdown, offsets, written)
+	kept, err := refs.KeptVersions(ctx, q, codec, projection.Artifact, document.Markdown, document.Blocks, written)
 	if err != nil {
 		return docs.NoAnswer(projection.Artifact, err)
 	}
@@ -286,12 +279,12 @@ func stampPreparedVersion(
 }
 
 func keepIndexedWords(
-	ctx context.Context, q core.Queryer, codec doctext.Codec, artifactID, markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock,
+	ctx context.Context, q core.Queryer, codec doctext.Codec, artifactID string, document documentkit.DocumentText, checks []displaymodel.CheckBlock,
 ) error {
 	if err := completeLiveCheckIndex(ctx, q, artifactID, checks); err != nil {
 		return err
 	}
-	texts := checkTexts(markdown, offsets)
+	texts := document.Texts("check")
 	var differing []string
 	for _, check := range checks {
 		if check.Version != 0 && check.SHA256 != refs.BlockTextSum(texts[check.BlockID]) {
@@ -301,7 +294,7 @@ func keepIndexedWords(
 	if len(differing) == 0 {
 		return nil
 	}
-	kept, err := refs.KeptVersions(ctx, q, codec, artifactID, markdown, offsets, differing)
+	kept, err := refs.KeptVersions(ctx, q, codec, artifactID, document.Markdown, document.Blocks, differing)
 	if err != nil {
 		return docs.NoAnswer(artifactID, err)
 	}
@@ -315,26 +308,26 @@ func keepIndexedWords(
 		if err != nil {
 			return err
 		}
-		if !EqualCheckWords(indexed, texts[check.BlockID]) {
+		equal, err := EqualCheckWords(ctx, codec, indexed, texts[check.BlockID])
+		if err != nil {
+			return docs.NoAnswer(artifactID, err)
+		}
+		if !equal {
 			check.Version, check.SHA256 = 0, ""
 		}
 	}
 	return nil
 }
 
-func SeedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVerification, checks []displaymodel.CheckBlock) error {
+func SeedPreparedCheckWords(ctx context.Context, reader *ComparisonReader, projection *IssueStateVerification, checks []displaymodel.CheckBlock) error {
 	if projection == nil || projection.Version == 0 {
 		return nil
 	}
-	tree, err := documentkit.ParseTypedBlocks(projection.Artifact, "check", projection.Markdown)
+	document, err := documentkit.ReadDocumentText(ctx, reader.server.Deps.Text, projection.Artifact, "check", projection.Markdown)
 	if err != nil {
 		return err
 	}
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return err
-	}
-	texts := checkTexts(markdown, offsets)
+	texts := document.Texts("check")
 	if reader.words.checks == nil {
 		reader.words.checks = make(map[checkWordsKey]checkWordsHistory)
 	}
@@ -376,15 +369,18 @@ func CheckBlocksAt(ctx context.Context, q core.Queryer, documents docs.API, arti
 }
 
 func LiveCheckBlocks(ctx context.Context, q core.Queryer, documents docs.API, artifactID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	markdown, texts, err := documentkit.TypedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil)
+	markdown, err := documents.Text(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	tree, err := documentkit.ParseTypedBlocks(artifactID, "check", markdown)
+	document, err := documentkit.ReadDocumentText(ctx, documents.Codec(), artifactID, "check", markdown)
 	if err != nil {
 		return nil, err
 	}
-	checks := documentkit.CheckBlocksOfTree(artifactID, tree, texts, trees)
+	checks, err := documentkit.CheckBlocksOfTree(ctx, documents.Codec(), artifactID, document.Tree, document.Texts("check"), trees)
+	if err != nil {
+		return nil, err
+	}
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
@@ -407,12 +403,8 @@ func LiveCheckBlocks(ctx context.Context, q core.Queryer, documents docs.API, ar
 	}
 	// The rows can still be of the words before the newest version, and a result recorded for those
 	// words must not count for these.
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return nil, err
-	}
 	newest := &IssueStateVerification{Artifact: artifactID, Version: version}
-	if err := stampPreparedVersion(ctx, q, documents.Codec(), newest, rendered, offsets, checks); err != nil {
+	if err := stampPreparedVersion(ctx, q, documents.Codec(), newest, document, checks); err != nil {
 		return nil, err
 	}
 	// The index can hold unchanged words in another build's spelling, and a close reads that stamp.

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,8 +34,8 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("the upload answers %d %s, want 201", upload.Code, upload.Body)
 	}
-	if compared := graphkit.StoredMarkdownForTest(content); compared != stored {
-		t.Errorf("the search for duplicates compares %q, want the text the upload stores", compared)
+	if compared, err := graphkit.StoredMarkdownForTest(t.Context(), doctext.Go(), content); err != nil || compared != stored {
+		t.Errorf("the search for duplicates compares %q (%v), want the text the upload stores", compared, err)
 	}
 	id := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`

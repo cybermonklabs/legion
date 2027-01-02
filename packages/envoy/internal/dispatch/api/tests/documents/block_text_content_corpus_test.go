@@ -35,7 +35,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				counts.cut++
-				content, held := core.BlockTextContentForTest(whole, false, ""), heldByItsOneBlock(t, whole)
+				content, held := blockTextContent(t, core.BlockText{Text: whole}), heldByItsOneBlock(t, whole)
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {

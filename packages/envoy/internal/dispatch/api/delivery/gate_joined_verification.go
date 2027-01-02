@@ -68,7 +68,7 @@ func (s *Server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, 
 		if err != nil {
 			return false, err
 		}
-		proof.Checks = proof.ChecksFor(repo, checkkit.CheckapplyChecks(checks))
+		*proof = proof.Of(repo, checkkit.CheckapplyChecks(checks))
 		holds, err := joinedVerificationResultsHold(ctx, tx, s.Deps.Text, issue, *proof, results)
 		if err != nil || !holds {
 			return holds, err
@@ -103,7 +103,7 @@ func joinedVerificationResultsHold(ctx context.Context, tx pgx.Tx, codec doctext
 		if err != nil {
 			return false, err
 		}
-		if len(checks) != 1 || checks[0].SHA256 != result.Digest || !proof.Proves(result.Block, checks[0].RequiredWords) {
+		if len(checks) != 1 || checks[0].SHA256 != result.Digest || !proof.Proves(checkkit.CheckapplyChecks(checks)[0]) {
 			return false, nil
 		}
 	}
@@ -133,7 +133,7 @@ func joinedLiveVerificationHolds(ctx context.Context, tx pgx.Tx, codec doctext.C
 		if !v.AfterWrite && !proof.Matches(repo, held) {
 			return false, nil
 		}
-		latest.Checks = proof.ChecksFor(repo, held)
+		latest = proof.Of(repo, held)
 	}
 	// Later versions explain the live read without changing the proof at the write.
 	return latest.Matches(repo, checkkit.CheckapplyChecks(live.checks)), nil
