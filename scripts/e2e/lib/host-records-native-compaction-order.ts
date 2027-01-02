@@ -79,7 +79,8 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
   const plays = async (number: number): Promise<void> => {
     const round = `r${String(number).padStart(2, "0")}`;
     const from = (await steady("the end of the log", () => manager.streams.info(LOG))).state.last_seq + 1;
-    const before = (await compacts.ended()).length;
+    const earlier = (await compacts.ended()).length;
+    let before = earlier;
     let sent = 0;
     const sends = async (count: number, everyMs: number): Promise<void> => {
       for (const last = sent + count; sent < last; ) {
@@ -93,6 +94,8 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     let releasedAt = 0;
     let whileHeld: Json = {};
     try {
+      // The program may also compact before the long prompt's turn. That one has ended before a message of the round is sent.
+      before = (await compacts.ended()).length;
       await sends(DURING, DURING_EVERY_MS);
       await Bun.sleep(SETTLES_MS);
       whileHeld = { compactions: (await compacts.ended()).length - before, shown: (await shownIn(round)).length };
@@ -110,7 +113,7 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     const ended = (await compacts.ended()).slice(before);
     const handed = await compacts.handedOver(pattern(round));
     const inTheHold = handed.filter(({ at }) => at >= beganAt && at < releasedAt);
-    const found = { round, sent, inTheLog: wanted.length, compactions: ended.length, heldMs: releasedAt - beganAt, whileHeld, endedAfterMs: ended.map((at) => at - releasedAt), handedInTheHold: inTheHold.length, handedAs: handed.slice(0, DURING + 4).map(({ at, as }) => `${as} ${at - releasedAt}`), ...(await judgedRound(round)) };
+    const found = { round, sent, inTheLog: wanted.length, compactionsAhead: before - earlier, compactions: ended.length, heldMs: releasedAt - beganAt, whileHeld, endedAfterMs: ended.map((at) => at - releasedAt), handedInTheHold: inTheHold.length, handedAs: handed.slice(0, DURING + 4).map(({ at, as }) => `${as} ${at - releasedAt}`), ...(await judgedRound(round)) };
     rounds.push(found);
     record(join(session.dir, "compaction-order-rounds.jsonl"), { at: Date.now(), ...found, entries: wanted, rows: await shownIn(round) });
     console.log(`native-compaction-order-round ${JSON.stringify(found)}`);
@@ -129,6 +132,7 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     path,
     rounds: rounds.length,
     compactions: sum((each) => each.compactions),
+    compactionsAhead: sum((each) => each.compactionsAhead),
     compactionsInAll: inAll,
     requests: sum((each) => each.requests),
     unreadAtFirst: sum((each) => each.unreadAtFirst.length),
