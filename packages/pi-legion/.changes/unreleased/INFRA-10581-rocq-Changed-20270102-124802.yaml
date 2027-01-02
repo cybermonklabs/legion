@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion-fast-feedback` skill names the small case for a Rocq file: the check of its own module on a warm checker that keeps its build, such as `buck/check.sh <file>`, with its full `.vo` check once before the push.
+time: 2027-01-02T12:48:02Z
+custom:
+  Issue: INFRA-10581
