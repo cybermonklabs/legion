@@ -195,7 +195,7 @@ func sideBySideSteps(selection sidebyside.Selection, building sideBySideWorld, t
 		case step.Unserved != "":
 			why = step.Unserved
 		case step.Unowned && !building.server.Public:
-			why = "no project holds the step's session, so only a world whose projects are public serves it"
+			why = "the step's caller is served only where projects are public"
 		default:
 			steps[step.Route()] = append(steps[step.Route()], step)
 			continue

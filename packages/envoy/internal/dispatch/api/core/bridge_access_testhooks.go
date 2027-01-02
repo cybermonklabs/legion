@@ -2,7 +2,7 @@
 
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+import "github.com/sjawhar/envoy/internal/dispatch/specform"
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -93,7 +93,7 @@ var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
-type SpecFormListForTest = displaymodel.SpecFormList
+type SpecFormListForTest = specform.SpecFormList
 
 var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
 

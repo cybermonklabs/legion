@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchops/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -28,6 +28,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: displaymodel.SpecFormRead{}, Params: specFormQuery{},
+		Status: http.StatusOK, Response: specform.SpecFormRead{}, Params: specFormQuery{},
 	},
 })
