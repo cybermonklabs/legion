@@ -54,7 +54,7 @@ function awayDraft(body: string): AwayDraft {
   return {
     draft: { body, replacement: "" },
     owner: OWNER,
-    replyTo: { actor: BOB, excerpt: "Status?", id: "comment-1", parentKind: "comment" },
+    replyTo: { actor: BOB, excerpt: "Status?", id: "message-1", parentKind: "message" },
   };
 }
 

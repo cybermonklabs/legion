@@ -396,6 +396,62 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 	}
 }
 
+// TestTheMessageRoutesRefuseInvalidInputBeforePersisting: each message route of /api/v1 answers an
+// urgency, a delivery or a block that it cannot take with 400 and the message's own code, and stores
+// no post and no event.
+func TestTheMessageRoutesRefuseInvalidInputBeforePersisting(t *testing.T) {
+	t.Parallel()
+	live, sent := true, []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	defer listener.Close()
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message input", "before")
+	onIssue := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "One."}, "alice").ID
+	direct := testserver.CreatedID(t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "One.", "delivery": "btw"}, "alice"))
+	testserver.AwaitIntentsSettled(t, database, direct)
+	stored := func(t *testing.T) (count string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `
+			select concat_ws(' ', (select count(*) from comments), (select count(*) from events where type like 'comment.%'))
+		`).Scan(&count); err != nil {
+			t.Fatalf("count the posts and their events: %v", err)
+		}
+		return count
+	}
+
+	issueRoute, agentRoute := "/api/v1/issues/"+issue.Key+"/messages", "/api/v1/agents/s1/messages"
+	for _, row := range []struct {
+		name, route, code, message string
+		input                      map[string]any
+	}{
+		{"an issue message's unknown urgency", issueRoute, "MESSAGE_INPUT", "urgency must be one of low, med, high, blocking",
+			map[string]any{"target": "session:s1", "delivery": "btw", "urgency": "soon"}},
+		{"an issue message's delivery without target", issueRoute, "MESSAGE_INPUT", "delivery requires target",
+			map[string]any{"delivery": "btw"}},
+		{"an issue message's unknown delivery", issueRoute, "MESSAGE_INPUT", "delivery must be one of btw, aside, steer",
+			map[string]any{"target": "session:s1", "delivery": "interrupt"}},
+		{"an agent message's unknown delivery", agentRoute, "MESSAGE_INPUT", "delivery must be one of btw, aside, steer",
+			map[string]any{"delivery": "interrupt"}},
+		{"an issue message's block without in_reply_to", issueRoute, "INVALID_MESSAGE", "in_reply_to_block requires in_reply_to",
+			map[string]any{"in_reply_to_block": "b1"}},
+		{"an agent message's block without in_reply_to", agentRoute, "INVALID_MESSAGE", "in_reply_to_block requires in_reply_to",
+			map[string]any{"delivery": "btw", "in_reply_to_block": "b1"}},
+		{"a block that the issue message does not hold", issueRoute, "INVALID_MESSAGE", "in_reply_to_block b9 is not a block of message " + onIssue,
+			map[string]any{"in_reply_to": onIssue, "in_reply_to_block": "b9"}},
+		{"a block that the agent message does not hold", agentRoute, "INVALID_MESSAGE", "in_reply_to_block b9 is not a block of message " + direct,
+			map[string]any{"delivery": "btw", "in_reply_to": direct, "in_reply_to_block": "b9"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := stored(t)
+			row.input["body"] = "Refused."
+			apitest.RequireRefusal(t, row.name, apitest.DispatchRequest(t, handler, http.MethodPost, row.route, row.input, "alice"), row.code, row.message)
+			if after := stored(t); after != before {
+				t.Errorf("the refusal left %s posts and events, want the %s before it", after, before)
+			}
+		})
+	}
+}
+
 func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
 	t.Parallel()
 	const registeredSessions = `[

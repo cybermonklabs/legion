@@ -73,6 +73,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
     ask: "The question this reply answers was deleted and takes no reply, so press Write on the issue instead to send it on the issue.",
     comment:
       "The comment this reply answers was deleted and takes no reply, so press Write on the issue instead to send it on the issue.",
+    message:
+      "The message this reply answers was deleted and takes no reply, so press Write on the issue instead to send it on the issue.",
   },
   delivery: {
     deaf: {
@@ -113,6 +115,11 @@ export const COMPOSER_ANSWER_WORDS = freeze({
           "This message was written as a reply to a comment that was deleted and takes no reply, so discard it to write here.",
         gone: "This message was written as a reply to a comment that is no longer listed, so discard it to write here.",
       },
+      message: {
+        deleted:
+          "This message was written as a reply to a message that was deleted and takes no reply, so discard it to write here.",
+        gone: "This message was written as a reply to a message that is no longer listed, so discard it to write here.",
+      },
     },
     reply:
       "This message was written as a reply, so press Reply on that row again to send it, or discard it.",
@@ -130,7 +137,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
           " that your reply answered is no longer listed, so your reply is kept here to use in this field once it is empty:",
       },
     },
-    before: { ask: "The question by ", comment: "The comment by " },
+    before: { ask: "The question by ", comment: "The comment by ", message: "The message by " },
   },
   kept_reply: {
     ask: {
@@ -140,6 +147,10 @@ export const COMPOSER_ANSWER_WORDS = freeze({
     comment: {
       after: " is kept: press Reply on that comment to go on with it.",
       before: "Your reply to the comment by ",
+    },
+    message: {
+      after: " is kept: press Reply on that message to go on with it.",
+      before: "Your reply to the message by ",
     },
   },
   late: "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the message is delivered once.",

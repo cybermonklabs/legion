@@ -6,7 +6,7 @@ import type { Actor } from "../../api/types";
 import { partyMention } from "../refs/party-mention";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { CarriedBlock } from "./block-spans";
-import type { ComposerAnchor, ReplyTarget } from "./composer-model";
+import type { ComposerAnchor } from "./composer-model";
 import { type SentDraft, type SentEdit, type SentRequest, saveCommentEdit } from "./send-request";
 
 type KeptEdit = string | { readonly base?: string; readonly id: string };
@@ -16,17 +16,12 @@ interface KeptEditSave {
   readonly ifMatch: string;
 }
 
-export type KeptReplyTo = Omit<ReplyTarget, "parentKind"> & {
-  readonly parentKind: ReplyTarget["parentKind"] | "message";
-};
-
-type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "replyTo" | "trimsBody"> & {
+type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "messageRoute" | "trimsBody"> & {
   readonly asWritten?: true;
   readonly commentRoutes?: true;
   readonly draft: KeptDraft;
   readonly edit: KeptEdit | null;
   readonly editSave?: KeptEditSave;
-  readonly replyTo: KeptReplyTo | null;
 };
 
 export interface KeptComposerSend {
@@ -162,7 +157,7 @@ export const keptReplyTo = shape.record({
   root: shape.optional(shape.string),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
-}) satisfies Shape<KeptReplyTo>;
+});
 
 export const keptSeeds = shape.array(shape.record({ target: shape.string, text: shape.string }));
 
@@ -207,9 +202,16 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
     : { base, blocks: kept.blocks, id, ifMatch: kept.ifMatch, save: saveCommentEdit };
 }
 
-export function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
-  const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
-  if (edit === undefined) return { ...request, commentRoutes: true, edit: null };
+export function keptRequestOf({
+  edit,
+  messageRoute,
+  trimsBody,
+  ...sent
+}: SentRequest): KeptSentRequest {
+  const routed =
+    messageRoute === true || edit !== undefined ? sent : { ...sent, commentRoutes: true as const };
+  const request = trimsBody === true ? routed : { ...routed, asWritten: true as const };
+  if (edit === undefined) return { ...request, edit: null };
   const { base, blocks, id, ifMatch } = edit;
   const kept = { ...request, edit: { base, id } };
   if (ifMatch === undefined) return kept;
@@ -219,27 +221,24 @@ export function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSe
   };
 }
 
-export function restoredReplyTo(replyTo: KeptReplyTo | null): ReplyTarget | null {
-  if (replyTo === null) return null;
-  const { parentKind } = replyTo;
-  return { ...replyTo, parentKind: parentKind === "message" ? "comment" : parentKind };
-}
-
 export function restoredRequest({
   asWritten,
-  commentRoutes: _,
+  commentRoutes,
   draft,
   edit,
   editSave,
-  replyTo,
   ...request
 }: KeptSentRequest): SentRequest {
+  const messageRoute =
+    commentRoutes !== true &&
+    edit === null &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message");
   return {
     ...request,
     ...(asWritten === true ? {} : { trimsBody: true as const }),
+    ...(messageRoute ? { messageRoute: true as const } : {}),
     draft: restoredDraft(draft),
     edit: edit === null ? undefined : restoredEdit(edit, editSave),
-    replyTo: restoredReplyTo(replyTo),
   };
 }
 

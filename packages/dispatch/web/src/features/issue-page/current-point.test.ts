@@ -83,7 +83,7 @@ function commentingOn(row: string): PointAim {
   return { ...NOTHING_AIMED, statement: { artifact: "spec", quote: "The page draws a box.", row } };
 }
 
-function replyingTo(id: string, parentKind: "ask" | "comment"): PointAim {
+function replyingTo(id: string, parentKind: "ask" | "comment" | "message"): PointAim {
   return { ...NOTHING_AIMED, reply: { actor: BOB, excerpt: "Earlier words", id, parentKind } };
 }
 
@@ -125,6 +125,7 @@ test("the line's target is the point, a reply's found through its row's referenc
   expect(currentPath(root, NOTHING_AIMED)).toEqual([KEY, "c9"]);
   expect(currentPath(root, commentingOn(STATEMENT))).toEqual([KEY, STATEMENT]);
   expect(currentPath(root, replyingTo("t2", "comment"))).toEqual([KEY, "c1", "turn-c"]);
+  expect(currentPath(root, replyingTo("t2", "message"))).toEqual([KEY, "c1", "turn-c"]);
   expect(currentPath(root, replyingTo("t2", "ask"))).toEqual([KEY, "turn-a"]);
   expect(currentPath(root, replyingTo("a1", "ask"))).toEqual([KEY, "a1"]);
 });

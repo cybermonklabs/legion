@@ -1815,6 +1815,24 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox"],
   },
+  "a late message event on an issue refreshes the issue, its log and its project's list, and no read of a comment":
+    {
+      event: event("message.edited", {
+        id: "comment-1",
+        in_reply_to: "root-1",
+        target: "session:planner",
+        thread_logins: ["alice"],
+      }),
+      refreshes: ["detail", "log", "projectList"],
+      spares: [
+        "comments",
+        "comment",
+        "rootComment",
+        "commentBlock",
+        "conversationTree",
+        "agentConversation",
+      ],
+    },
 };
 
 test.each(Object.entries(rules))("%s", (_name, rule) => {

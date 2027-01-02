@@ -271,11 +271,13 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     };
   },
   rowInIndicator: rowOfCheckedEdit,
-  resume: ({ draft, request }, wire) => {
+  resume: ({ draft, request }, wire, carried) => {
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
-    return edit !== undefined || wire === null
-      ? sendAttempt(request)
+    return edit !== undefined ||
+      wire === null ||
+      (request.messageRoute === true && carried === null)
+      ? sendAttempt(request, carried)
       : (bounds) => api.send(wire, bounds);
   },
   started: (client, write, settled, late) => {
@@ -560,7 +562,11 @@ export class HeldSends {
         { ...held, unseen: this.#writes.picked({ id: held.id })[0]?.unseen },
         request
       );
-      if (sendKind(request) === "comment") {
+      if (
+        request.messageRoute === true
+          ? this.#writes.carried(request.sendKey) !== null
+          : sendKind(request) === "comment"
+      ) {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
     }
@@ -597,7 +603,7 @@ export class HeldSends {
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined
-            ? { method, write: sendAttempt(request) }
+            ? { method, write: sendAttempt(request, this.#writes.carried(request.sendKey)) }
             : { request: wire }),
       })
       .catch(() => {});

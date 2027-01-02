@@ -1050,8 +1050,8 @@ function renderKeptReply() {
   const answered: ReplyTarget = {
     actor: plannerAuthor,
     excerpt: "Status?",
-    id: "comment-1",
-    parentKind: "comment",
+    id: "message-1",
+    parentKind: "message",
   };
   const kept = "Reply to the status";
   unsentDraftsOf(queryClient).keepAway(composerNameOf(sendKey), {
@@ -1079,7 +1079,7 @@ function renderKeptReply() {
   return { answered, composer, kept, lines, offersUse, view };
 }
 
-test("a reply kept for a comment its host no longer lists waits for an empty field before Use it here", async () => {
+test("a reply kept for a message its host no longer lists waits for an empty field before Use it here", async () => {
   const user = userEvent.setup();
   const { composer, kept, lines, offersUse, view } = renderKeptReply();
 
@@ -1101,13 +1101,13 @@ test("a reply kept for a comment its host no longer lists waits for an empty fie
     }).toEqual({
       overEmptyField: {
         lines: [
-          `The comment by Planner that your reply answered is no longer listed. Your reply is kept here:${kept}`,
+          `The message by Planner that your reply answered is no longer listed. Your reply is kept here:${kept}`,
         ],
         use: true,
       },
       overOwnWords: {
         lines: [
-          `The comment by Planner that your reply answered is no longer listed. Your reply is kept here, to use in this field once it is empty:${kept}`,
+          `The message by Planner that your reply answered is no longer listed. Your reply is kept here, to use in this field once it is empty:${kept}`,
         ],
         text: "Words of my own",
         use: false,
@@ -1115,7 +1115,7 @@ test("a reply kept for a comment its host no longer lists waits for an empty fie
       taken: { lines: [], text: kept, use: false },
       whileListed: {
         lines: [
-          "Your reply to the comment by Planner is kept. Press Reply on that comment to go on with it.",
+          "Your reply to the message by Planner is kept. Press Reply on that message to go on with it.",
         ],
         use: false,
       },
@@ -1125,7 +1125,7 @@ test("a reply kept for a comment its host no longer lists waits for an empty fie
   }
 });
 
-test("a reply kept for a comment its host lists deleted is drawn itself, saying the comment was deleted", async () => {
+test("a reply kept for a message its host lists deleted is drawn itself, saying the message was deleted", async () => {
   const user = userEvent.setup();
   const { answered, composer, kept, lines, offersUse, view } = renderKeptReply();
 
@@ -1147,7 +1147,7 @@ test("a reply kept for a comment its host lists deleted is drawn itself, saying 
     }).toEqual({
       deleted: {
         lines: [
-          `The comment by Planner that your reply answered was deleted, so it takes no reply. Your reply is kept here:${kept}`,
+          `The message by Planner that your reply answered was deleted, so it takes no reply. Your reply is kept here:${kept}`,
         ],
         use: true,
       },
@@ -1155,7 +1155,7 @@ test("a reply kept for a comment its host lists deleted is drawn itself, saying 
       taken: { lines: [], text: kept },
       whileStanding: {
         lines: [
-          "Your reply to the comment by Planner is kept. Press Reply on that comment to go on with it.",
+          "Your reply to the message by Planner is kept. Press Reply on that message to go on with it.",
         ],
         use: false,
       },
@@ -1223,7 +1223,7 @@ function sendRefusal(): SendRefusal {
   };
 }
 
-test("a refusal held for a reply to a comment deleted since names no Reply to go back by", async () => {
+test("a refusal held for a reply to a message deleted since names no Reply to go back by", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
@@ -1235,10 +1235,10 @@ test("a refusal held for a reply to a comment deleted since names no Reply to go
   const status: ReplyTarget = {
     actor: plannerAuthor,
     excerpt: "Status?",
-    id: "comment-1",
-    parentKind: "comment",
+    id: "message-1",
+    parentKind: "message",
   };
-  const done: ReplyTarget = { ...status, excerpt: "Done?", id: "comment-2" };
+  const done: ReplyTarget = { ...status, excerpt: "Done?", id: "message-2" };
   const composer = (replyTo: ReplyTarget, first: ListedReply) => (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
@@ -1273,7 +1273,7 @@ test("a refusal held for a reply to a comment deleted since names no Reply to go
     const deleted = sendRefusal().title;
     expect({ deleted, standing }).toEqual({
       deleted:
-        "This message was written as a reply to a comment that was deleted, which takes no reply. Discard it to write here.",
+        "This message was written as a reply to a message that was deleted, which takes no reply. Discard it to write here.",
       standing:
         "This message was written as a reply. Reply to that message again to send it, or discard it.",
     });
@@ -2443,12 +2443,12 @@ async function stoppedReviewerDetail(options: ComposerOptions, label: string): P
   }
 }
 
-function plannersPost(thread?: ReplyTarget["thread"]): NonNullable<ComposerOptions["replyTo"]> {
+function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOptions["replyTo"]> {
   return {
     actor: plannerAuthor,
     excerpt: "Status?",
-    id: "comment-9",
-    parentKind: "comment",
+    id: "message-9",
+    parentKind: "message",
     ...(thread === undefined ? {} : { thread }),
   };
 }
@@ -2464,14 +2464,14 @@ for (const [write, options, label, words] of [
     "kept",
   ],
   [
-    "a reply to a comment in a thread aimed at a session",
-    { replyTo: plannersPost({ delivery: "btw", target: "session:A" }) },
+    "a reply to a message in a thread aimed at a session",
+    { replyTo: plannersMessage({ delivery: "btw", target: "session:A" }) },
     "Comment",
     "kept",
   ],
   [
-    "a reply to a comment in a thread aimed at nobody",
-    { replyTo: plannersPost() },
+    "a reply to a message in a thread aimed at nobody",
+    { replyTo: plannersMessage() },
     "Comment",
     "kept",
   ],
@@ -4310,8 +4310,8 @@ test("a host that re-addresses the composer in Send's task cannot re-address the
         replyTo: {
           actor: plannerAuthor,
           excerpt: "Can this ship?",
-          id: "comment-0",
-          parentKind: "comment",
+          id: "message-0",
+          parentKind: "message",
           thread: { delivery: "btw", target: "session:A" },
         },
       });
@@ -4877,8 +4877,8 @@ for (const kind of ["comment", "message"] as const) {
 const plannerQuestion: ReplyTarget = {
   actor: plannerAuthor,
   excerpt: "Question",
-  id: "comment-9",
-  parentKind: "comment",
+  id: "message-9",
+  parentKind: "message",
   thread: { delivery: "btw", target: "session:A" },
 };
 
@@ -4981,7 +4981,7 @@ test("a refused reply the reader cancels goes with them, and its Retry goes from
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(2));
     expect(createDirectPost.mock.calls.map(([, input]) => input)).toEqual([
-      { body: "Status please", delivery: "btw", reply_to: "comment-9" },
+      { body: "Status please", delivery: "btw", reply_to: "message-9" },
       { body: "Status please", delivery: "steer" },
     ]);
     const [first, retried] = sentKeys(createDirectPost);

@@ -495,7 +495,7 @@ export function ComposeDialog({
         method: sendMethod(request),
         presentation: "composer",
         unseen: unchangedMode === undefined ? undefined : resentUnseen(unchangedMode, request),
-        write: sendAttempt(request),
+        write: sendAttempt(request, writes.carried(request.sendKey)),
       })
       .then(
         (answer) => {
