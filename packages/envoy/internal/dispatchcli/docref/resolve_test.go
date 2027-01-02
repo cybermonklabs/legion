@@ -1,10 +1,12 @@
 package docref
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
@@ -42,13 +44,15 @@ func TestParseReference(t *testing.T) {
 			}
 		})
 	}
-	for _, ref := range []string{"DSP-1/ask/123", "DSP-1/artifact/notes@v0", "DSP-1/artifact/notes@v01", "DSP-1/artifact/a%2fb", "dispatch://agent/no%20session/artifact/notes"} {
-		x := &cmdtest.Exec{}
-		_, err := Resolve(t.Context(), x, ref, "")
-		var problem *clikit.CommandError
-		if !errors.As(err, &problem) || problem.Exit != clikit.BadUsage || len(x.Calls) != 0 {
-			t.Fatalf("%q gives %v, calls %+v, want usage before a request", ref, err, x.Calls)
-		}
+	for _, ref := range []string{"DSP-1/ask/123", "DSP-1/artifact/notes@v0", "DSP-1/artifact/notes@v01", "DSP-1/artifact/a%2fb", "dispatch://agent/no session/artifact/notes", "dispatch://agent/no%20session/artifact/notes", "https://dispatch.example/agents/no%C2%A0session/artifacts/notes"} {
+		t.Run(ref, func(t *testing.T) {
+			x := &cmdtest.Exec{}
+			_, err := Resolve(t.Context(), x, ref, "")
+			var problem *clikit.CommandError
+			if !errors.As(err, &problem) || problem.Exit != clikit.BadUsage || len(x.Calls) != 0 {
+				t.Fatalf("%q gives %v, calls %+v, want usage before a request", ref, err, x.Calls)
+			}
+		})
 	}
 }
 
@@ -70,15 +74,76 @@ func TestResolveProjectDocumentFromFallbackPage(t *testing.T) {
 }
 
 func TestResolveProjectDocumentAcceptsHTTPNotFoundForFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		status     int
+		sent       bool
+		fallsBack  bool
+	}{
+		{"artifact not found", "ARTIFACT_NOT_FOUND", http.StatusNotFound, true, true},
+		{"legacy response without a code", "HTTP_ERROR", http.StatusNotFound, true, true},
+		{"server lacks route", "SERVER_LACKS_OPERATION", http.StatusNotFound, false, false},
+		{"forbidden", "FORBIDDEN", http.StatusForbidden, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusal := &dispatchclient.Error{Problem: dispatchwire.Problem{
+				Status: tc.status, Code: tc.code, Detail: tc.name,
+			}, Sent: tc.sent}
+			x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+				"read-project-artifact": {{Err: refusal}},
+				"list-project-artifact": {{Body: []byte(`{"items":[{"id":"` + testID + `","project":"DSP","name":"Notes.txt","slug":"notes-txt"}],"total":1}`)}},
+			}}
+			got, err := Resolve(t.Context(), x, "DSP/artifact/Notes.txt", "")
+			if !tc.fallsBack {
+				if !errors.Is(err, refusal) || len(x.Calls) != 1 {
+					t.Fatalf("resolved %+v, %v, calls %+v, want the original refusal", got, err, x.Calls)
+				}
+				return
+			}
+			if err != nil || got.ID != testID || len(x.Calls) != 2 || x.Calls[1].In.Query.Get("issue") != "none" || x.Calls[1].In.Query.Get("reference") != "Notes.txt" {
+				t.Fatalf("resolved %+v, %v, calls %+v, want a v2 lookup after the v1 refusal", got, err, x.Calls)
+			}
+		})
+	}
+}
+
+func TestResolveDeletedArtifactIncludesDeletionAttribution(t *testing.T) {
+	const deletedAt = "2026-10-01T08:00:00Z"
+	const record = `{"id":"` + testID + `","project":"DSP","name":"Notes.txt","slug":"notes-txt","deleted_at":"` + deletedAt + `","deleted_by":{"kind":"session","id":"worker","origin":{"session_title":"Release builder"}}}`
+	ref, err := Parse("DSP/artifact/notes-txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
-		"read-project-artifact": {{Err: &dispatchclient.Error{Problem: dispatchwire.Problem{
-			Status: http.StatusNotFound, Code: "ARTIFACT_NOT_FOUND", Detail: "No project artifact.",
-		}, Sent: true}}},
-		"list-project-artifact": {{Body: []byte(`{"items":[{"id":"` + testID + `","project":"DSP","name":"Notes.txt","slug":"notes-txt"}],"total":1}`)}},
+		"read-project-artifact": {{Err: clikit.Failure(clikit.Problem{Status: http.StatusGone, Code: "ARTIFACT_DELETED"})}},
+		"list-project-artifact": {
+			{Body: []byte(`{"items":[],"total":0}`)},
+			{Body: []byte(`{"items":[` + record + `],"total":1}`)},
+		},
 	}}
-	got, err := Resolve(t.Context(), x, "DSP/artifact/Notes.txt", "")
-	if err != nil || got.ID != testID || len(x.Calls) != 2 || x.Calls[1].In.Query.Get("issue") != "none" || x.Calls[1].In.Query.Get("reference") != "Notes.txt" {
-		t.Fatalf("resolved %+v, %v, calls %+v, want a v2 lookup after the v1 refusal", got, err, x.Calls)
+	got, err := ResolveRef(t.Context(), x, ref, "", Steps{}, Options{Deleted: true})
+	if err != nil || got.ID != testID || !got.Deleted || len(x.Calls) != 3 || x.Calls[2].In.Query.Get("include_deleted") != "true" {
+		t.Fatalf("resolved %+v, %v, calls %+v, want the row from the deleted listing", got, err, x.Calls)
+	}
+	data, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attribution struct {
+		DeletedAt *time.Time
+		DeletedBy *struct {
+			Kind, ID string
+			Origin   struct {
+				SessionTitle string `json:"session_title"`
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &attribution); err != nil {
+		t.Fatal(err)
+	}
+	if attribution.DeletedAt == nil || attribution.DeletedAt.Format(time.RFC3339) != deletedAt ||
+		attribution.DeletedBy == nil || attribution.DeletedBy.Kind != "session" || attribution.DeletedBy.ID != "worker" || attribution.DeletedBy.Origin.SessionTitle != "Release builder" {
+		t.Fatalf("resolved %s, want the recorded deletion time and actor", data)
 	}
 }
 

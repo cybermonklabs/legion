@@ -8,8 +8,9 @@ const environmentHelp = `Dispatch server
   DISPATCH_PUBLIC_URL supplies the public origin for broker proofs.
 
 Settings file
-  For a named host, check ENVOY_CONFIG_FILE first. Otherwise check the host's
-  profile directory, then ENVOY_CONFIG_FILE, then the user's legion/envoy.json.
+  Check ENVOY_CONFIG_FILE first when DISPATCH_HOST names a host or no host is
+  found. For a detected host, check its profile directory first. If neither
+  setting chooses a file, check the user's legion/envoy.json.
   Oh My Pi uses PI_CODING_AGENT_DIR if OMP_PROFILE names a non-default profile.
   Claude Code uses CLAUDE_CONFIG_DIR. Codex has no profile override.
   The user's file is under XDG_CONFIG_HOME, or HOME/.config when unset.

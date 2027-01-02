@@ -9,9 +9,15 @@ func dispatchSendToAgent() Declaration {
 		},
 		Steps: []Step{
 			{
+				Name:      "read-comment",
+				Role:      Support,
+				Route:     Route{Method: "GET", Path: "/api/v2/comments/{id}", Document: Public, QueryKeys: []string{"session"}},
+				Condition: "for comment reply ID --delivery D, once, to refuse a post that is not to an agent or to read its direct session",
+			},
+			{
 				Name:      "create-agent-comment",
 				Role:      Main,
-				Route:     Route{Method: "POST", Path: "/api/v2/agents/{session_id}/comments", Document: Public, BodyMembers: []string{"body", "delivery", "reply_to"}},
+				Route:     Route{Method: "POST", Path: "/api/v2/agents/{session_id}/comments", Document: Public, BodyMembers: []string{"body", "delivery", "reply_to", "reply_to_block", "mentions"}},
 				Writes:    true,
 				Condition: "for comment create --session ID --delivery D and comment reply ID --delivery D; INFRA-9373 release 1 adds this route, and until each production replica serves it the route check refuses the call before it sends (ruling 111c)",
 			},

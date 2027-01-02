@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -27,7 +28,7 @@ func TestDispatchFileCredentialSnapshotKeepsTokenAndKey(t *testing.T) {
 		proofs = append(proofs, proof)
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	})
-	transport, err := NewTokenFilesTransport(files, base)
+	transport, err := NewTokenFilesSnapshotTransport(files, base, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,7 +46,7 @@ func (r *Recorder) recordContext(ctx context.Context, host string, event Event, 
 			wg.Go(func() {
 				ctx, cancel := withTimeout(ctx, seen.bound+curlMargin)
 				defer cancel()
-				seen.curl = probeCurl(ctx, r.Start, r.curl(), host, seen.bound)
+				seen.curl = r.probeCurl(ctx, host, seen.bound)
 			})
 		}
 		wg.Wait()

@@ -30,7 +30,7 @@ func addAPI(r dispatchcli.Registrar) {
 		},
 		Run: runAPI,
 	})
-	r.Migrate(clikit.MigrationRow{Old: "dispatch api", Class: clikit.MigrationUnchanged, New: []string{"dispatch api"}})
+	r.Migrate(clikit.MigrationRow{Old: "dispatch api", Class: clikit.MigrationUnchanged})
 }
 
 func newAPICommand() *cobra.Command {
