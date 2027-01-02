@@ -3,15 +3,18 @@
 package workflow_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestLastTaskCancellation(t *testing.T) {
@@ -132,12 +136,20 @@ func TestLastTaskCancellation(t *testing.T) {
 				fixture := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}
 				fixture.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Prepared the change", Body: "{}", Commit: head, Verdict: "pass"})
 			}
+			const checkID = "verify-change"
+			closeRig := testserver.CloseRig{RouteTour: rig.RouteTour, Project: project, Issue: rig.Issue.Key, Daemon: rig.Daemon}
+			closeRig.ApproveVerification(t, apitest.CheckStatesBlock(checkID, apitest.CiCheckOrdinary, "The command exits successfully."))
 			before := read()
+			checkBefore := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), checkID)
 			requireUnchanged := func() {
 				t.Helper()
 				if after := read(); after.Revision != before.Revision || !reflect.DeepEqual(after.Plan, before.Plan) ||
-					!reflect.DeepEqual(after.Tasks, before.Tasks) || !reflect.DeepEqual(after.Attempts, before.Attempts) {
+					!reflect.DeepEqual(after.Tasks, before.Tasks) || !reflect.DeepEqual(after.Attempts, before.Attempts) ||
+					!reflect.DeepEqual(after.Checks, before.Checks) || !reflect.DeepEqual(after.PullRequests, before.PullRequests) {
 					t.Fatalf("refused change altered the selected workflow: plan %+v, slots %+v, attempts %+v", after.Plan, after.Tasks, after.Attempts)
+				}
+				if check := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), checkID); !reflect.DeepEqual(check, checkBefore) {
+					t.Fatalf("refused change altered the agreed check: before %+v, after %+v", checkBefore, check)
 				}
 			}
 			amendment := apitest.WithFields(versionOne, map[string]any{
@@ -150,6 +162,10 @@ func TestLastTaskCancellation(t *testing.T) {
 			}
 			requireUnchanged()
 			amendment["cancellations"] = []report.PlanTaskCancellation{{Task: "work", Reason: reason}}
+			if !tc.bindPull {
+				apitest.RequireRefused(t, put(amendment), http.StatusBadRequest, apicode.PlanInput.Name(), "needs its verified remote archive")
+				requireUnchanged()
+			}
 			archive := workflowstore.TaskArchive{Task: slot.Key, Repository: repo, Tag: unrelatedTag, Commit: head}
 			wrong := put(apitest.WithFields(amendment, map[string]any{"archives": []workflowstore.TaskArchive{archive}}))
 			apitest.RequireRefused(t, wrong, http.StatusBadRequest, apicode.PlanInput.Name())
@@ -168,11 +184,6 @@ func TestLastTaskCancellation(t *testing.T) {
 				return
 			}
 
-			const checkID = "verify-change"
-			closeRig := testserver.CloseRig{RouteTour: rig.RouteTour, Project: project, Issue: rig.Issue.Key, Daemon: rig.Daemon}
-			closeRig.ApproveVerification(t, apitest.CheckStatesBlock(checkID, apitest.CiCheckOrdinary, "The command exits successfully."))
-			before = read()
-			checkBefore := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), checkID)
 			planEvents := func() int {
 				t.Helper()
 				testserver.AwaitBackgroundWrites(t, rig.Served)
@@ -222,6 +233,97 @@ func TestLastTaskCancellation(t *testing.T) {
 				if !after.Open || !reflect.DeepEqual(check, checkBefore) || planEvents() != eventsBefore+1 {
 					t.Fatalf("%s did not leave the issue open, preserve the approved check and write one plan event: open %t, check %+v", pass, after.Open, check)
 				}
+			}
+			standing := read()
+			stale := apitest.WantStatus(t, "relay the old document version", put(apitest.WithFields(versionOne, map[string]any{
+				"plan_attempt": custody.Attempt, "architect_session": holder,
+			})), http.StatusOK)
+			current := apitest.DecodeBody[struct{ Version int }](t, stale)
+			if current.Version != 2 {
+				t.Fatalf("relay of version 1 returned %+v, want the standing version 2", current)
+			}
+			testserver.WantCloseRefused(t, closeRig.Close(t, rig.Daemon, uuid.NewString(), closeRig.Revision(t)), apicode.CloseCheckPending, checkID)
+			if after := read(); !after.Open || !reflect.DeepEqual(after.Plan, standing.Plan) ||
+				!reflect.DeepEqual(after.Tasks, standing.Tasks) || !reflect.DeepEqual(after.Attempts, standing.Attempts) ||
+				!reflect.DeepEqual(apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), checkID), checkBefore) ||
+				planEvents() != eventsBefore+1 {
+				t.Fatalf("stale relay or refused close changed the open issue's cancelled workflow: %+v", after)
+			}
+		})
+	}
+}
+
+func TestLastTaskCancellationRechecksItsArchitectAtTheWrite(t *testing.T) {
+	t.Parallel()
+	for _, replaceArchitect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace_architect=%t", replaceArchitect), func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			const holder = "session-architect"
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+				":::plan_task{#work}\nImplement the change.\n:::\n", "The work is no longer needed.\n")
+			path := "/plans/" + uuid.NewString()
+			original := map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
+				"tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
+			apitest.WantStatus(t, "select the one-task plan", rig.Call(t, http.MethodPut, path, rig.Daemon, original), http.StatusOK)
+			testserver.ActivateTaskTeam(t, rig)
+			read := func() legionkit.IssueWorkflowSnapshotForTest {
+				t.Helper()
+				return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and holder",
+					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+			}
+			before := read()
+			if before.PlanCustody == nil || before.PlanCustody.Attempt == "" {
+				t.Fatalf("the plan needs current architect custody: %+v", before.PlanCustody)
+			}
+			input := apitest.WithFields(original, map[string]any{
+				"version": 2, "tasks": []any{}, "plan_attempt": before.PlanCustody.Attempt, "architect_session": holder,
+				"cancellations": []report.PlanTaskCancellation{{Task: "work", Reason: "The work is no longer needed."}},
+			})
+			request := rig.RequestFor(t, http.MethodPut, path, rig.Daemon, input)
+			reached, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			hold := sync.OnceFunc(func() {
+				close(reached)
+				select {
+				case <-resume:
+				case <-request.Context().Done():
+				}
+			})
+			ctx := context.WithValue(request.Context(), apitest.StatementCounterHookKey{}, func(query pgx.TraceQueryStartData) {
+				if query.SQL == "begin" {
+					hold()
+				}
+			})
+			answered := apitest.StartResultRequest(rig.Handler, request.WithContext(ctx))
+			testwait.Receive(t, "the authorized cancellation to reach its write transaction", reached)
+			if replaceArchitect {
+				apitest.WantStatus(t, "replace the architect but keep the plan attempt",
+					rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
+						"holders": []map[string]string{{"role": "architect", "session": "session-new-architect"}},
+					}), http.StatusOK)
+			}
+			held := read()
+			if held.PlanCustody == nil || held.PlanCustody.Attempt != before.PlanCustody.Attempt ||
+				!reflect.DeepEqual(before.Plan, held.Plan) || !reflect.DeepEqual(before.Tasks, held.Tasks) {
+				t.Fatalf("waiting changed the plan or its attempt: before %+v, during %+v", before.Plan, held.Plan)
+			}
+			release()
+			answer := testwait.Receive(t, "the cancellation response after releasing its write", answered)
+			after := read()
+			if replaceArchitect {
+				apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RunReportForbidden.Name(), "only the plan holder's current architect can write the plan")
+				if !reflect.DeepEqual(held.Plan, after.Plan) || !reflect.DeepEqual(held.Tasks, after.Tasks) ||
+					!reflect.DeepEqual(held.Attempts, after.Attempts) {
+					t.Fatalf("the old architect cancelled selected work: plan %+v, slots %+v", after.Plan, after.Tasks)
+				}
+				return
+			}
+			apitest.WantStatus(t, "cancel as the architect who still holds the plan", answer, http.StatusOK)
+			if after.Plan == nil || after.Plan.Version == nil || *after.Plan.Version != 2 || len(after.Plan.Tasks) != 0 ||
+				!apitest.TaskSlotIn(t, *after.TaskWorkflow, "work").Cancelled {
+				t.Fatalf("the held write did not cancel the last task: %+v", after.Plan)
 			}
 		})
 	}

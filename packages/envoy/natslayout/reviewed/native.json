@@ -93,7 +93,8 @@
     "consumer-drill",
     "capture-read",
     "session-move",
-    "session-watch"
+    "session-watch",
+    "wake-advisories"
   ],
   "services": [
     {

@@ -349,7 +349,7 @@ type sessionRelays struct {
 	beforeReply          func()
 	beforeProbe          func(sessionID string)
 	afterProbeLost       func(sessionID string, why relayCancelReason)
-	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation)
+	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation)
 	wantedRead           func(sessionID string) (bool, relayCancelReason, uint64)
 	stalls               relayStallWatch
 	beforeExpiryNotice   func(sessionID string)
@@ -658,6 +658,7 @@ type relayRun struct {
 	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
 	attemptedAt       atomic.Uint64
+	startedAt         uint64
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
@@ -1912,7 +1913,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		kept = kept && m.clk().Now().Sub(asked) <= sideAnswerHolds
 		var publish func()
 		if err == nil && kept {
-			run.restarted(run.listedAt, start, filter)
+			m.restarted(run, run.listedAt, start, filter)
 			known := true
 			if called {
 				reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
@@ -2053,12 +2054,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	var refused bool
 	if err == nil && settleLost == nil && !holds {
 		if side == sessionpath.NotKnown {
-			run.goesOn(at, start, filter)
+			m.goesOn(run, at, start, filter)
 			if mayWait {
 				run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
 			}
 		} else {
-			run.restarted(at, start, filter)
+			m.restarted(run, at, start, filter)
 		}
 		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
 		start, err = m.cfg.client.OnItsStream(reading, start)
@@ -2226,14 +2227,15 @@ func relayRestartCallBudget() time.Duration {
 
 const relayFactReadMost = time.Second
 
-func (r *relayRun) restarted(at uint64, start bus.SessionConsumerStart, filter []string) {
-	r.requestLeft, r.unfollowed, r.gained = time.Time{}, false, false
-	r.goesOn(at, start, filter)
+func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) {
+	run.requestLeft, run.unfollowed, run.gained = time.Time{}, false, false
+	m.goesOn(run, at, start, filter)
 }
 
-func (r *relayRun) goesOn(at uint64, start bus.SessionConsumerStart, filter []string) {
-	r.restartedAt.Store(at)
-	r.consumerName, r.consumerCreated, r.filter = start.Name, start.CreatedAt, filter
+func (m *sessionRelays) goesOn(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) {
+	run.restartedAt.Store(at)
+	run.startedAt = m.delivery.mark()
+	run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 }
 
 func (m *sessionRelays) stopLost(run *relayRun) {
@@ -2589,14 +2591,14 @@ const (
 	probeUnknown
 )
 
-func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
+func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 	if run.consumerCreated.IsZero() {
 		return nil, nil, probeMismatch
 	}
 	if m.probeIncarnationRead != nil {
 		return m.probeIncarnationRead(ctx, run, frame)
 	}
-	unread := func(read string, err error) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
+	unread := func(read string, err error) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 		m.logger.Warn("session relay could not read whether the delivery of the frame it paused on still stands",
 			slog.String("session_id", run.sessionID), slog.String("read", read), slog.String("error", err.Error()))
 		return nil, nil, probeUnknown
@@ -2633,7 +2635,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	case stored.Subject != frame.subject || !stored.StoredAt.Equal(frame.storedAt):
 		return nil, nil, probeMismatch
 	}
-	return info, stored, probeMatches
+	return info, &exact, probeMatches
 }
 
 func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
@@ -2854,7 +2856,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	locked := bus.WithLockHeld(callCtx)
 	subject := strings.Split(frame.subject, ".")
 	matches := func(pattern string) bool { return routing.MatchTokens(pattern, subject) }
-	info, stored, incarnation := m.probeIncarnationMatches(locked, run, frame)
+	info, exact, incarnation := m.probeIncarnationMatches(locked, run, frame)
 	switch incarnation {
 	case probeMismatch:
 		return rewind(relayRewindMismatch)
@@ -2873,8 +2875,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
-	header, _ := nats.DecodeHeadersMsg(stored.Header)
-	msg := bus.SessionMessage{Subject: stored.Subject, Header: header, Data: stored.Data,
+	stored := &exact.Value
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: exact.Header, Data: stored.Data,
 		StreamSeq: stored.Seq, ConsumerSeq: frame.delivery.Number, StoredAt: stored.StoredAt, Delivered: frame.delivered, SessionAcker: frame.acker}
 	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
 	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -3647,13 +3649,15 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if owed := bus.KeepOf(msg.Subject, msg.Header).Receipt; strings.HasPrefix(owed.ID, receiptKeyPrefix) {
+	keep := bus.KeepOf(msg.Subject, msg.Header)
+	if owed := keep.Receipt; strings.HasPrefix(owed.ID, receiptKeyPrefix) {
 		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
 			frame.receipt = &relayRoleReceipt{owed: owed, item: roleReceiptItem(item), storedAt: msg.StoredAt, delivered: msg.Delivered}
 		}
 	}
-	if checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data); refusal == "" {
-		if copied, ours := roleCopyOf(msg, checked); ours {
+	if keep.RoleCopy != "" {
+		if checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data); refusal == "" {
+			copied, _ := roleCopyOf(msg, checked)
 			frame.receipt = &relayRoleReceipt{copied: copied}
 		}
 	}

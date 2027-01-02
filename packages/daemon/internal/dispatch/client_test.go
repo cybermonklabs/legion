@@ -33,6 +33,57 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
+	const path = "/api/v2/issues/LEGION-208/tasks/default%2Fwork/take"
+	input := TaskTake{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
+		RequestID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	returned := input
+	returned.Retry = &report.TaskRetry{Attempt: "da744dc4-98bb-43b1-88a5-ae2606370011",
+		Receipt: "c912b226-20db-4b03-80ec-b3d43de485bb"}
+	for _, tc := range []struct {
+		name, uri string
+		body      TaskTake
+	}{
+		{"ordinary take", path, input},
+		{"return on a rolled-back receiver", path + "?return=true", returned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan struct{}, 3)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- struct{}{}
+				if r.Method != http.MethodPost || r.URL.RequestURI() != tc.uri {
+					t.Errorf("%s %s, want POST %s", r.Method, r.URL.RequestURI(), tc.uri)
+				}
+				var body TaskTake
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, tc.body) {
+					t.Errorf("sent %+v (%v), want %+v", body, err, tc.body)
+				}
+				if tc.body.Retry != nil {
+					writeJSONStatus(t, w, http.StatusBadRequest, json.RawMessage(`{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"return\"","key":"return","declared":[]}`))
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"task":"default/work","attempt":"da744dc4-98bb-43b1-88a5-ae2606370011","team_run":"d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7"}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			grant, err := client.TakeTask(t.Context(), "LEGION-208", "default/work", tc.body)
+			if tc.body.Retry == nil {
+				if err != nil || grant.Attempt == "" {
+					t.Fatalf("ordinary Take returned %+v (%v)", grant, err)
+				}
+			} else {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Status != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || grant.Attempt != "" {
+					t.Fatalf("older Dispatch returned %+v (%v), want the query refusal and no grant", grant, err)
+				}
+			}
+			if sent := len(requests); sent != 1 {
+				t.Fatalf("sent %d requests, want exactly one with no unmarked retry", sent)
+			}
+		})
+	}
+}
+
 func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
 	const durableCatalogue = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
@@ -675,6 +726,25 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 				t.Fatalf("NoRouteAtV2 of the answer %s (%v) = %v, want %v", tc.file, err, got, tc.noRoute)
 			}
 		})
+	}
+}
+
+func TestTheProjectReadKeepsTheCodeAndTheTextOfAProblem(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",`+
+			`"title":"Not Found","status":404,"detail":"project not found","code":"PROJECT_NOT_FOUND","error":"project not found"}`)
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+	err := client.CheckProjectRead(t.Context(), "ACME")
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound ||
+		refusal.Code != ProjectNotFound || refusal.Message != "project not found" {
+		t.Fatalf("the read of a project answered as a problem = %v, want 404 %s: project not found", err, ProjectNotFound)
 	}
 }
 

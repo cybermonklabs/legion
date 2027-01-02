@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +54,7 @@ func signSidesSession(t *testing.T, broker *ciphertokentest.StubBroker, key, ses
 		t.Fatal(err)
 	}
 	answer.Authority = authority
-	token := "sides-token-of-" + session
+	token := "sides-token-of-" + session + "-on-" + strings.Join(projects, "-")
 	broker.Says(token, answer)
 	return token
 }
@@ -507,6 +509,73 @@ func (r *sidesRig) daemonSends(t *testing.T, role string, fields map[string]any)
 		body[field] = value
 	}
 	return r.call(t, http.MethodPost, sidesDaemonToken, publishRoute, jsonOf(t, body))
+}
+
+func TestASendThatNamesNoSessionToASilentHolderShowsTheHolderAndItsTimeOnlyWhereNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		private, stops bool
+		status         int
+		named, timed   bool
+	}{
+		"nothing is private":                  {status: http.StatusNotFound, named: true, timed: true},
+		"the holder stopped under PRIV":       {private: true, stops: true, status: http.StatusNotFound, named: true},
+		"the holder is registered under PRIV": {private: true, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			later := rig.serviceOnAClock(t)
+			rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+			if row.private {
+				rig.makePrivate(t, "PRIV")
+				rig.harness.sessionClock.Advance(20*time.Second + 7*time.Millisecond)
+				hidden := rig.register(t, sidesHolder, "epoch-1", "PRIV")
+				if row.stops {
+					requireStatus(t, rig.call(t, http.MethodDelete, hidden, "/v1/sessions/"+sidesHolder, ""), http.StatusOK, "the stop of the holder")
+					testwait.Eventually(t, "the listener to remember the stopped registration", func() bool {
+						record, found := rig.deps.known.Get(sidesHolder)
+						return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"}) && rig.deps.sessions.LastSeenEntry(t.Context(), sidesHolder).UpdatedAt != 0
+					})
+					putSnapshotRecord(t, rig.privateRig, publicSnapshot(sidesHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+				}
+			}
+			later(6 * time.Minute)
+			lease := rig.lease(t, sidesRole)
+			seen := rig.deps.sessions.LastSeenEntry(t.Context(), sidesHolder).UpdatedAt
+			if lease.Holder != nil && lease.Holder.LastSeen != nil {
+				seen = *lease.Holder.LastSeen
+			}
+			if lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.Holder.HolderState == native.HolderLive || seen == 0 {
+				t.Fatalf("the service answers the lease %+v (holder %+v), want %s silent, with a last time there or at the listener", lease, lease.Holder, sidesHolder)
+			}
+			for caller, ask := range rig.services(t) {
+				for _, keep := range []bool{false, true} {
+					what := fmt.Sprintf("a send by %s with keep %t", caller, keep)
+					answer := ask(http.MethodPost, publishRoute, jsonOf(t, map[string]any{
+						"topic": contracts.RoleTopicPrefix + sidesRole, "message": "from nobody", "dedupe_key": strings.ReplaceAll(what, " ", "-"), "keep": keep,
+					}))
+					requireStatus(t, answer, row.status, what)
+					var refusal listenerwire.RoleRefusal
+					if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(answer.Body.String(), sidesHolder) != row.named {
+						t.Errorf("%s is answered %s, want the holder named: %t", what, answer.Body, row.named)
+					}
+					if row.named && strings.Contains(refusal.Error, noSourceSessionNotKept) != keep {
+						t.Errorf("%s is answered %s, want it to say that nothing was kept only where the send asks for it", what, answer.Body)
+					}
+					if row.timed && (refusal.LastSeen == nil || *refusal.LastSeen != seen) {
+						t.Errorf("%s is answered %s, want the last time %d", what, answer.Body, seen)
+					}
+					if !row.timed && (refusal.LastSeen != nil || strings.Contains(answer.Body.String(), strconv.FormatInt(seen, 10)) || row.named && !strings.Contains(refusal.Error, "(last seen unavailable)")) {
+						t.Errorf("%s is answered %s, want no time of the holder, and a named holder's called unavailable", what, answer.Body)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestADaemonsSendThatIsNotKeptIsPassedOnAsTheDaemonsOwn(t *testing.T) {

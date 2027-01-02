@@ -68,6 +68,8 @@ type mailHub struct {
 	rows    map[string]native.FanoutRow
 	clocks  []*clocktest.Fake
 	box     *mailboxes
+
+	fanoutDraws bool
 }
 
 func startMailHub(t *testing.T, sessions ...string) *mailHub {
@@ -95,6 +97,17 @@ func mailHubOn(t *testing.T, started *hub) *mailHub {
 
 func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	t.Helper()
+	h := newMailHub(t, log, mail)
+	mailStores(t, log, mail)
+	for store, stream := range lossStores {
+		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
+	}
+	h.compared()
+	return h
+}
+
+func newMailHub(t *testing.T, log, mail *hub) *mailHub {
+	t.Helper()
 	h := &mailHub{
 		hub: mail, log: log, t: t,
 		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
@@ -103,11 +116,6 @@ func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	for _, url := range h.store.URLs() {
 		h.members = append(h.members, testnats.Connect(t, url))
 	}
-	mailStores(t, log, mail)
-	for store, stream := range lossStores {
-		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
-	}
-	h.compared()
 	return h
 }
 
@@ -747,7 +755,11 @@ func (h *mailHub) plants(session string, list listentry.List) {
 	ack, err := h.log.stored.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
 	require.NoError(h.t, err)
 	copied.Before = before
-	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: ack.Sequence, Write: entry.Write, FirstWrite: entry.Write, Count: entry.Count, List: body}
+	firstSeq, firstWrite := ack.Sequence, entry.Write
+	if list.FirstSeq != nil {
+		firstSeq, firstWrite = *list.FirstSeq, list.FirstWrite
+	}
+	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: firstSeq, Write: entry.Write, FirstWrite: firstWrite, Count: entry.Count, List: body}
 	value, err := stores.EncodeListCopy(copied)
 	require.NoError(h.t, err)
 	h.put(h.t, recordsKey+"list."+session, value)
@@ -812,34 +824,49 @@ func (h *mailHub) names(stream, identity string, recovered bool) {
 
 func (h *mailHub) renames(stream, identity string, recovered bool) (store string, loss native.FanoutLoss) {
 	h.t.Helper()
-	ctx := testnats.Context(h.t)
-	info, err := h.js.Stream(ctx, stream)
+	info, err := h.js.Stream(testnats.Context(h.t), stream)
 	require.NoError(h.t, err)
-	config, through := info.CachedInfo().Config, info.CachedInfo().State.LastSeq
-	before := h.ids[stream]
-	config.Metadata = maps.Clone(config.Metadata)
-	config.Metadata[bus.StreamIDMetadataKey] = identity
+	last := info.CachedInfo().State
 	if recovered {
-		config.Metadata["envoy_recovery.before"], config.Metadata["envoy_recovery.through"] = before, strconv.FormatUint(through, 10)
+		h.recovers(stream, identity, last.LastSeq, last.LastTime)
+	} else {
+		h.identifies(stream, map[string]string{bus.StreamIDMetadataKey: identity})
 	}
-	_, err = h.js.UpdateStream(ctx, config)
-	require.NoError(h.t, err)
-	h.ids[stream] = identity
 	for store, of := range lossStores {
 		if of != stream {
 			continue
 		}
 		loss = native.FanoutLoss{Value: newRequestID(), At: uint64(time.Now().Add(-time.Minute).UnixMilli()), StreamID: identity}
 		if recovered {
-			loss.Before, loss.Through = h.losses[store].Value, through
+			loss.Before, loss.Through = h.losses[store].Value, last.LastSeq
 		}
 		return store, loss
 	}
 	return "", loss
 }
 
+func (h *mailHub) recovers(stream, identity string, through uint64, at time.Time) {
+	h.t.Helper()
+	h.identifies(stream, map[string]string{
+		bus.StreamIDMetadataKey: identity, "envoy_recovery.before": h.ids[stream],
+		"envoy_recovery.through": strconv.FormatUint(through, 10), "envoy_recovery.at": at.Format(time.RFC3339Nano),
+	})
+}
+
+func (h *mailHub) identifies(stream string, values map[string]string) {
+	h.t.Helper()
+	h.changes(stream, func(config *jetstream.StreamConfig) {
+		config.Metadata = maps.Clone(config.Metadata)
+		maps.Copy(config.Metadata, values)
+	})
+	h.ids[stream] = values[bus.StreamIDMetadataKey]
+}
+
 func (h *mailHub) draws(store string, loss native.FanoutLoss) {
 	h.t.Helper()
+	if h.fanoutDraws {
+		return
+	}
 	h.losses[store] = loss
 	h.putFanout(h.t, lossKey(h.t, store), loss.Encode)
 }

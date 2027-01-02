@@ -185,6 +185,11 @@ type cutTx struct {
 	cut Cut
 }
 
+// At gives back tx at the cut: it binds to cut each statement that is sent through it, as a transaction that
+// is opened under a cut does. A statement sent on tx itself stays at the present, so one snapshot can hold
+// both. tx must be read-only.
+func At(tx pgx.Tx, cut Cut) pgx.Tx { return &cutTx{Tx: tx, cut: cut} }
+
 func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {

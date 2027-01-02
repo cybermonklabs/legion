@@ -222,16 +222,17 @@ func TestANewGapIsToldOnceAndReadFromTheStart(t *testing.T) {
 		before := stored(7, "a", "b", "c", "d", "e")
 		require.Equal(t, before, h.heard())
 
-		service.Does(func() { service.Copies, service.GapAt = nil, 1000 })
+		service.Does(func() { service.Copies, service.GapAt = service.Copies[:1], 1000 })
 		for i, id := range []string{"x", "y", "z"} {
-			keep(service, uint64(i+1), id, bodyOf(id, ""))
+			keep(service, uint64(i+11), id, bodyOf(id, ""))
 		}
 		for range 2 {
 			r.Push(push(7))
 			synctest.Wait()
 		}
 		gap := holder + " ACME/reviewer gap 1000"
-		require.Equal(t, append(append(before, gap), stored(7, "x", "y", "z")...), h.heard())
+		require.Equal(t, append(append(before, gap), stored(7, "a", "x", "y", "z")...), h.heard(),
+			"a copy that the holder's own subject may have lost with the gap is stored there again, and no gap is told twice")
 	})
 }
 
@@ -248,23 +249,44 @@ func TestACopyIsGivenOutWhileItsHolderHoldsTheRoleAndItStands(t *testing.T) {
 		fresh := startReader(t, service, h)
 		for name, r := range map[string]*Reader{"the reader that stored it": started, "a listener that was started anew": fresh} {
 			for _, id := range []string{"c", "a"} {
-				require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, id), "%s: %s", name, id)
+				require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, id, 1), "%s: %s", name, id)
 			}
-			require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "gone"), name)
+			require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "gone", 1), name)
 			before := reviewer
 			before.HolderEpoch = 5
-			require.Equal(t, PassOver, r.Judge(t.Context(), holder, before, "a"), "%s: a copy of an earlier epoch", name)
-			require.Equal(t, PassOver, r.Judge(t.Context(), other, reviewer, "a"), "%s: a session that lost the role", name)
-			require.Equal(t, Wait, r.Judge(t.Context(), "ses_elsewhere", reviewer, "a"), "%s: a session that this listener does not know", name)
+			require.Equal(t, PassOver, r.Judge(t.Context(), holder, before, "a", 1), "%s: a copy of an earlier epoch", name)
+			require.Equal(t, PassOver, r.Judge(t.Context(), other, reviewer, "a", 1), "%s: a session that lost the role", name)
+			require.Equal(t, Wait, r.Judge(t.Context(), "ses_elsewhere", reviewer, "a", 1), "%s: a session that this listener does not know", name)
 		}
 		service.Does(func() { service.Copies = []native.RoleMailCopy{{Copy: "c", Seq: 1, Body: bodyOf("c", "")}} })
-		require.Equal(t, Give, started.Judge(t.Context(), holder, reviewer, "c"), "a copy that stands at a lower number than before")
-		require.Equal(t, PassOver, started.Judge(t.Context(), holder, reviewer, "a"), "a copy that has ended since")
+		require.Equal(t, Give, started.Judge(t.Context(), holder, reviewer, "c", 1), "a copy that stands at a lower number than before")
+		require.Equal(t, PassOver, started.Judge(t.Context(), holder, reviewer, "a", 1), "a copy that has ended since")
 		for name, change := range map[string]func(){
 			"the leases were lost": func() { service.Epoch = 0 }, "nobody can say": func() { service.Epoch, service.Unsettled = 7, true },
 		} {
 			service.Does(change)
-			require.Equal(t, Wait, started.Judge(t.Context(), holder, reviewer, "a"), name)
+			require.Equal(t, Wait, started.Judge(t.Context(), holder, reviewer, "a", 1), name)
+		}
+	})
+}
+
+func TestACopyWaitsWhileTheRecordOfItsSessionCannotBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		for _, row := range []struct {
+			readable bool
+			want     Verdict
+		}{{true, Give}, {false, Wait}, {true, Give}} {
+			h.mu.Lock()
+			if delete(h.sessions, holder); row.readable {
+				h.sessions[holder] = nil
+			}
+			h.mu.Unlock()
+			require.Equal(t, row.want, r.Judge(t.Context(), holder, reviewer, "a", 1), "the record can be read: %t", row.readable)
 		}
 	})
 }
@@ -279,13 +301,13 @@ func TestACopyWhosePlaceIsKnownIsAskedForAlone(t *testing.T) {
 		r.Push(push(7))
 		synctest.Wait()
 		for _, id := range []string{"d", "a"} {
-			require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, id), id)
+			require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, id, 1), id)
 		}
 		require.Equal(t, []int{4, 1, 1}, service.Looked(), "the copies that the read and each of the two questions took")
 		service.Does(func() { service.Copies = service.Copies[1:] })
-		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"))
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		require.Equal(t, []int{4, 1, 1, 1, 3}, service.Looked(), "a copy that is not at its place is looked for in whole pages")
-		require.Equal(t, Give, startReader(t, service, h).Judge(t.Context(), holder, reviewer, "d"))
+		require.Equal(t, Give, startReader(t, service, h).Judge(t.Context(), holder, reviewer, "d", 1))
 		require.Equal(t, []int{4, 1, 1, 1, 3, 3}, service.Looked(), "a listener that knows no place takes whole pages")
 	})
 }
@@ -298,12 +320,12 @@ func TestASilentServiceHoldsNoOtherMessageBack(t *testing.T) {
 		r := startReader(t, service, h)
 		began := time.Now()
 		for range 20 {
-			require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a"))
+			require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		}
 		require.LessOrEqual(t, time.Since(began), judgeWait, "each message waits for an answer of its own")
 		service.Does(func() { service.Silent = false })
 		time.Sleep(quietFor)
-		require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, "a"))
+		require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, "a", 1))
 	})
 }
 
@@ -315,17 +337,17 @@ func TestAReceiptIsRepeatedAndTheMessageIsNot(t *testing.T) {
 		r.Push(push(7))
 		synctest.Wait()
 		service.Does(func() { service.Unsettled = true })
-		require.False(t, r.Done(t.Context(), holder, reviewer, "a"))
-		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a"))
+		require.False(t, r.Done(t.Context(), holder, reviewer, "a", 0))
+		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		service.Does(func() { service.Unsettled = false })
-		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"), "a message that the client has acknowledged is given out again")
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a", 1), "a message that the client has acknowledged is given out again")
 		require.Equal(t, []string{"a"}, service.Receipts())
 
 		keep(service, 2, "b", bodyOf("b", ""))
-		require.True(t, startReader(t, service, h).Done(t.Context(), holder, reviewer, "b"), "a listener that was started anew finds the copy's number")
+		require.True(t, startReader(t, service, h).Done(t.Context(), holder, reviewer, "b", 0), "a listener that was started anew finds the copy's number")
 		require.Equal(t, []string{"a", "b"}, service.Receipts())
 		service.Does(func() { service.Session = other })
-		require.True(t, r.Done(t.Context(), holder, reviewer, "c"), "the role has another holder, so nobody waits for this receipt")
+		require.True(t, r.Done(t.Context(), holder, reviewer, "c", 0), "the role has another holder, so nobody waits for this receipt")
 	})
 }
 
@@ -338,13 +360,13 @@ func TestAReceiptWithoutAnAnswerGoesOutAtTheNextWord(t *testing.T) {
 		r.Push(push(7))
 		synctest.Wait()
 		service.Does(func() { service.Unsettled = true })
-		require.False(t, r.Done(t.Context(), holder, reviewer, "a"))
+		require.False(t, r.Done(t.Context(), holder, reviewer, "a", 0))
 		service.Does(func() { service.Unsettled = false })
 		require.Empty(t, service.Receipts())
 		r.Push(push(7))
 		synctest.Wait()
 		require.Equal(t, []string{"a"}, service.Receipts())
-		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"))
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		r.Push(push(7))
 		synctest.Wait()
 		require.Equal(t, []string{"a"}, service.Receipts(), "a receipt that the service has goes out again")
@@ -381,7 +403,7 @@ func owing(t *testing.T, service *holdermailtest.Service, ids ...string) *Reader
 	synctest.Wait()
 	service.Does(func() { service.Unsettled = true })
 	for _, id := range ids {
-		require.False(t, r.Done(t.Context(), holder, reviewer, id))
+		require.False(t, r.Done(t.Context(), holder, reviewer, id, 0))
 	}
 	service.Does(func() { service.Unsettled = false })
 	require.Empty(t, service.Receipts())
@@ -424,6 +446,41 @@ func TestARepeatedReceiptNamesThePlaceAtWhichItsCopyStandsNow(t *testing.T) {
 		synctest.Wait()
 		require.Empty(t, service.Copies, "a receipt for the old place ends nothing")
 		require.Equal(t, []string{"a", "b"}, service.Receipts())
+	})
+}
+
+func TestARepeatOfAReceiptByTheListenerLooksTheCopyUpAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newService()
+		r := owing(t, service, "a")
+		service.Does(func() { service.Copies[0].Seq = 8 })
+		require.True(t, r.Done(t.Context(), holder, reviewer, "a", 0))
+		require.Empty(t, service.Copies, "a receipt for the old place ends nothing")
+	})
+}
+
+func TestAnEndThatStopsHalfwayIsRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "read", bodyOf("read", ""))
+		keep(service, 2, "torn", `{"event_id":`)
+		keep(service, 3, "a", bodyOf("a", ""))
+		service.Does(func() { service.Halfway = true })
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		require.False(t, r.Done(t.Context(), holder, reviewer, "read", 0))
+		require.Equal(t, stored(7, "read", "a"), h.heard(), "a refusal that is not done holds a later message back")
+		service.Does(func() { service.Halfway = false })
+		time.Sleep(mostPause)
+		synctest.Wait()
+		require.Equal(t, []string{"torn " + native.RefuseKindUnreadable}, service.Refusals())
+		require.Equal(t, []string{"read"}, service.Receipts())
+		require.Len(t, service.Copies, 1, "the end of a copy that no page shows any more is not done")
+		asked := len(service.Asked())
+		time.Sleep(mostPause)
+		synctest.Wait()
+		require.Len(t, service.Asked(), asked, "the listener reads on, although it owes nothing")
 	})
 }
 

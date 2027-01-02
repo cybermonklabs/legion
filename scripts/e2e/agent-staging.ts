@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
-import { readFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = `agent-staging.ts: faults in the network of a staging deployment of Legion, and readings of its agents
@@ -16,7 +19,11 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE end-pod|lose-pod
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart
+  agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE starts|reports|daemon
+  agent-staging.ts read ISSUE records CLAIM
+  agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts --self-test
 
 scripts/e2e/docs/agent-staging.md says what each word does and what it prints.`;
@@ -28,6 +35,9 @@ const longestFault = 3 * 60 * 60 * 1000;
 const mostPublished = 20_000;
 const nobody = "NOBODY-1";
 const stateDir = "/legion/scratch/state";
+const configDir = "/etc/legion-config";
+const configKey = "legion.yaml";
+const turnWait = 60_000;
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
 type Door = (typeof doors)[number];
@@ -417,8 +427,15 @@ function required(name: string): string {
   return value;
 }
 
-async function run(argv: string[], env?: Record<string, string | undefined>): Promise<string> {
-  const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env });
+class NothingEnded extends Error {}
+
+async function run(
+  argv: string[],
+  env?: Record<string, string | undefined>,
+  input?: string
+): Promise<string> {
+  const stdin = input === undefined ? "ignore" : Buffer.from(input);
+  const child = Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe", env });
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -429,10 +446,14 @@ async function run(argv: string[], env?: Record<string, string | undefined>): Pr
   return out;
 }
 
-function kubectl(...args: string[]): Promise<string> {
+function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
-  return run(["kubectl", ...cluster, "--namespace", required("AGENT_STAGING_NAMESPACE"), ...args]);
+  const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
+  return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
+}
+function kubectl(...args: string[]): Promise<string> {
+  return kubectlWith(undefined, ...args);
 }
 
 type PodItem = {
@@ -456,6 +477,7 @@ type Pod = {
   phase: string;
   ready: boolean;
   restarts: number;
+  starts: number;
   ip: string;
   issue: string;
   live: boolean;
@@ -469,6 +491,7 @@ function podFrom(item: PodItem): Pod {
     phase: item.status?.phase ?? "",
     ready: launcher?.ready ?? false,
     restarts: launcher?.restartCount ?? 0,
+    starts: (item.status?.containerStatuses ?? []).reduce((sum, one) => sum + one.restartCount, 0),
     ip: item.status?.podIP ?? "",
     issue: item.metadata.labels?.["legion.dev/issue"] ?? "",
     live:
@@ -494,7 +517,8 @@ async function needPod(issue: string): Promise<Pod> {
 }
 
 function inPod(pod: Pod, ...argv: string[]): Promise<string> {
-  return kubectl("exec", pod.name, "--container", "roles", "--", ...argv);
+  const container = pod.issue === "" ? "controller" : "roles";
+  return kubectl("exec", pod.name, "--container", container, "--", ...argv);
 }
 
 async function ask(question: Omit<Asked, "before">): Promise<unknown> {
@@ -576,10 +600,10 @@ function savedIn(files: [string, string][]) {
     .filter(([path]) => !path.endsWith(".answer.json"))
     .map(([path, text]) => [path.replace(/\.json$/, ""), JSON.parse(text)] as const)
     .sort(([, one], [, other]) => Date.parse(one.saved_at) - Date.parse(other.saved_at))
-    .map(([path, { kind, key, attempt, launch, body }]) => {
+    .map(([path, { kind, key, attempt, launch, saved_at, body }]) => {
       const said = typeof body === "string" ? JSON.parse(body) : body;
       const answer = answers.get(path) ?? null;
-      return { kind, one: { key, attempt, launch, answer }, said };
+      return { kind, one: { key, attempt, launch, saved_at, answer }, said };
     });
   const of = (kind: string) => all.filter((each) => each.kind === kind);
   return {
@@ -690,6 +714,270 @@ function programsIn(processes: Process[]) {
   });
 }
 
+const adapter = "/claude-agent-acp/dist/index.js";
+type Program = {
+  agent: string;
+  role: string;
+  generation: number | null;
+  way: "v1" | "v2";
+  claude: boolean;
+  pids: number[];
+};
+function startedIn(processes: Process[]): Program[] {
+  const below = (top: Process): Process[] =>
+    processes
+      .filter(({ parent }) => parent === top.pid)
+      .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
+  return processes.flatMap((top) => {
+    const relayed = top.word.endsWith(adapter);
+    if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
+    const found = below(top);
+    if (!relayed && found.length === 0) return [];
+    const { agent, role, generation } = top;
+    return {
+      agent,
+      role,
+      generation,
+      way: relayed ? "v2" : "v1",
+      claude: relayed || found.some(({ name }) => name === "claude"),
+      pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
+    };
+  });
+}
+
+async function programsOf(pod: Pod): Promise<Program[]> {
+  const processes = processesIn(await inPod(pod, "bun", "-e", listing));
+  const hidden = processes.find((each) => each.hidden);
+  if (hidden) throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
+  return startedIn(processes);
+}
+
+type Claim = {
+  token: string;
+  role: string;
+  generation: number;
+  state: string;
+  inTurn: boolean;
+  session: string;
+  sessionFile?: string;
+  locator?: { sandbox?: { podUid: string } };
+};
+const findConfig = `f=''; for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
+    case $a in *legion*start*) f=$(printf '%s\\n' "$a" | sed -n -e 's/^--config=//p' -e '/^--config$/{n;p;}')
+      [ -z "$f" ] || break;; esac; done; [ -n "$f" ] || exit 1`;
+async function claimsOf(...only: string[]): Promise<Claim[]> {
+  const script = `${findConfig}; t=$(sed -n 's/^operator_token_file: *//p' "$f"); [ -n "$t" ] || exit 1
+    exec legion claims list --json --config "$f" --operator-token-file "$t" "$@"`;
+  const said = await kubectl("exec", daemonName(), "--", "sh", "-c", script, "sh", ...only);
+  return JSON.parse(said).claims;
+}
+
+function slotOf(claim: Claim, issue: string): string | undefined {
+  if (claim.role === "controller") return claim.role;
+  return claim.token.split(`-${issue.toLowerCase()}-`)[1];
+}
+
+async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }> {
+  const [own, all, pod, controllers] = await Promise.all([
+    claimsOf("--issue", issue),
+    claimsOf(),
+    podOf(issue),
+    podsWith("legion.dev/role=controller"),
+  ]);
+  const claims = [...own, ...all.filter(({ role }) => role === "controller")];
+  const holds = ({ uid }: Pod) => claims.some((each) => each.locator?.sandbox?.podUid === uid);
+  return {
+    claims,
+    pods: [...(pod ? [pod] : []), ...controllers.filter((each) => each.live && holds(each))],
+  };
+}
+
+function startsIn(pod: string, issue: string, claims: Claim[], programs: Program[]) {
+  const starts = programs.map((program) => {
+    const claim = claims.find((each) => slotOf(each, issue) === program.agent);
+    if (!claim || claim.generation !== program.generation)
+      throw new Error(`the daemon does not have start ${program.generation} of ${program.agent}`);
+    const { token, role, generation, inTurn } = claim;
+    const start = { agent: token, role, generation, way: program.way, turn: inTurn };
+    return { start, claim, program };
+  });
+  for (const { token, state, locator } of claims)
+    if (
+      state === "running" &&
+      locator?.sandbox?.podUid === pod &&
+      !starts.some(({ claim }) => claim.token === token)
+    )
+      throw new Error(`the daemon says that ${token} runs, and its pod has no program of it`);
+  return starts;
+}
+
+type Wanted = { glob: string; file: string };
+async function readTalks(wanted: Wanted[]) {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  const talk = (text: string) => {
+    const ids = new Set<string>();
+    for (const line of text.split("\n"))
+      try {
+        const one = JSON.parse(line);
+        const id = one.uuid ?? (one.type === "session" ? undefined : one.id);
+        if (typeof id === "string") ids.add(id);
+      } catch {}
+    const [first] = ids;
+    return first === undefined ? null : { first, entries: ids.size };
+  };
+  const database = () => {
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+      try {
+        const settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        const named = settings.find((each) => each.startsWith("OMP_SESSION_SQL_DSN_FILE="));
+        if (named) return readFileSync(named.slice(named.indexOf("=") + 1), "utf8").trim();
+      } catch {}
+    throw new Error("no process names the database of the conversations");
+  };
+  const stored = async (file: string) => {
+    const sql = new Bun.SQL(database(), { max: 1 });
+    try {
+      const [row] = await sql`select f.content || coalesce((
+          select string_agg(p.content, '' order by p.start_offset)
+          from public.omp_session_files_parts p where p.path = f.path), '') as text
+        from public.omp_session_files f where f.path = ${file}`;
+      return row ? talk(row.text) : null;
+    } catch (error) {
+      const { code } = error as { code?: unknown };
+      throw new Error(`the database of the conversations gives no answer: ${code}`);
+    } finally {
+      await sql.close();
+    }
+  };
+  const found = [];
+  for (const { glob, file } of wanted) {
+    const [path] = glob === "" ? [] : new Bun.Glob(glob).scanSync({ cwd: "/", absolute: true });
+    if (path) found.push(talk(readFileSync(path, "utf8")));
+    else found.push(file === "" ? null : await stored(file));
+  }
+  console.log(JSON.stringify(found));
+}
+
+async function startsOf(issue: string) {
+  const { claims, pods } = await agentsOf(issue);
+  const startsAt = async (pod: Pod) => {
+    const starts = startsIn(pod.uid, issue, claims, await programsOf(pod));
+    const wanted = starts.map(({ claim: { session, sessionFile = "" }, program }): Wanted => {
+      if (session === "") return { glob: "", file: "" };
+      if (!program.claude) return { glob: "", file: sessionFile };
+      const home = `${stateDir.slice(1)}/${program.agent}/claude/projects`;
+      return { glob: `${home}/*/${session}.jsonl`, file: "" };
+    });
+    const read = `await (${readTalks})(${JSON.stringify(wanted)})`;
+    const talks: ({ first: string; entries: number } | null)[] = JSON.parse(
+      await inPod(pod, "bun", "-e", read)
+    );
+    return starts.map(({ start, claim }, at) => ({
+      ...start,
+      conversation: talks[at] && { id: claim.session, ...talks[at] },
+    }));
+  };
+  return (await Promise.all(pods.map(startsAt))).flat();
+}
+
+function freeze(pids: string, seconds = 30): string {
+  return `{ sleep ${seconds}; kill -CONT ${pids}; } >/dev/null 2>&1 & kill -STOP ${pids}`;
+}
+
+async function restart(issue: string, token: string, generation: number) {
+  const until = Date.now() + turnWait;
+  const { claims, pods } = await agentsOf(issue);
+  const claim = claims.find((each) => each.token === token);
+  if (!claim) throw new Error(`${issue} has no agent ${token}`);
+  const pod = pods.find(({ uid }) => uid === claim.locator?.sandbox?.podUid);
+  const program = (pod ? await programsOf(pod) : []).find(
+    (each) => each.agent === slotOf(claim, issue) && each.generation === generation
+  );
+  if (!pod || !program) throw new NothingEnded(`start ${generation} of ${token} does not run`);
+  const pids = program.pids.join(" ");
+  const only = claim.role === "controller" ? [] : ["--issue", issue];
+  const inTurn = async () => {
+    const now = (await claimsOf(...only)).find((each) => each.token === token);
+    if (now?.generation !== generation) throw new NothingEnded(`${token} has another start by now`);
+    return now.inTurn;
+  };
+  while (Date.now() < until) {
+    if (await inTurn()) {
+      await Bun.sleep(200);
+      continue;
+    }
+    let ends = false;
+    try {
+      await inPod(pod, "sh", "-c", freeze(pids));
+      ends = !(await inTurn());
+    } finally {
+      await inPod(pod, "sh", "-c", ends ? `kill -KILL ${pids}` : `kill -CONT ${pids} || true`);
+    }
+    if (ends) return;
+  }
+  throw new NothingEnded(`${token} is still in its turn`);
+}
+
+type SavedReport = { attempt: string; launch: number; answer: string | null };
+function readOlderReports(root: string) {
+  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
+  const files = new Bun.Glob("*/dispatch/sessions/*/legion-task-reports.sqlite");
+  const found = [];
+  for (const file of files.scanSync({ cwd: root, absolute: true })) {
+    const store = new Database(file, { readonly: true });
+    store.run("PRAGMA busy_timeout = 5000");
+    const rows = store.query(`select identity, 'refused' as answer from refused_reports
+      union all select identity, 'settled' from settled_reports
+      union all select identity, null from pending_reports`);
+    found.push(...rows.all());
+    store.close();
+  }
+  console.log(JSON.stringify(found));
+}
+function olderReports(text: string): SavedReport[] {
+  const rows = JSON.parse(text) as { identity: string; answer: string | null }[];
+  return rows.map(({ identity, answer }) => {
+    const [, , run, launch] = JSON.parse(identity);
+    return { attempt: run.toLowerCase(), launch, answer };
+  });
+}
+async function reportsOf(issue: string): Promise<SavedReport[] | null> {
+  const pod = await podOf(issue);
+  if (!pod) return null;
+  const [files, older] = await Promise.all([
+    filesOf(pod, "find . -path '*/saved/*.json' -type f"),
+    inPod(pod, "bun", "-e", `(${readOlderReports})(${JSON.stringify(stateDir)})`),
+  ]);
+  const { reports } = savedIn(files);
+  return [
+    ...reports.map(({ attempt, launch, answer }) => ({ attempt, launch, answer })),
+    ...olderReports(older),
+  ];
+}
+
+function recordsIn(files: [string, string][]) {
+  const textOf = (what: string, named: RegExp) => {
+    const found = files.filter(([path]) => named.test(path));
+    if (found.length === 0) throw new Error(`the disk has no ${what}`);
+    return found.map(([, text]) => `${text.trimEnd()}\n`).join("");
+  };
+  return {
+    older:
+      textOf("saved conversation", /\/claude\/projects\/.*\.jsonl$/) +
+      textOf("record file of the older plugin", /\/envoy-host-records-[^/]*\.ndjson$/),
+    launcher: textOf("journal of the launcher", /\/agent\/journal\/state\.json$/),
+  };
+}
+async function recordsOf(issue: string, token: string) {
+  const claim = (await claimsOf("--issue", issue)).find((each) => each.token === token);
+  const slot = claim && slotOf(claim, issue);
+  if (!slot) throw new Error(`${issue} has no agent ${token}`);
+  const where = `'./${slot}/claude' './${slot}/agent/journal'`;
+  const named = ["-path '*/projects/*.jsonl'", "-name 'envoy-host-records-*.ndjson'"];
+  const find = `find ${where} -type f \\( ${named.join(" -o ")} -o -name state.json \\)`;
+  return recordsIn(await filesOf(await needPod(issue), find));
+}
+
 type Part = {
   type?: string;
   id?: string;
@@ -754,7 +1042,16 @@ function conversationIn(files: [string, string][]): Line[] {
 
 type Deployment = {
   metadata: { generation?: number };
-  spec: { replicas?: number; selector: { matchLabels: Record<string, string> } };
+  spec: {
+    replicas?: number;
+    selector: { matchLabels: Record<string, string> };
+    template?: {
+      spec?: {
+        containers: { volumeMounts?: { name: string; mountPath: string }[] }[];
+        volumes?: { name: string; configMap?: { name: string } }[];
+      };
+    };
+  };
   status?: {
     observedGeneration?: number;
     replicas?: number;
@@ -771,21 +1068,31 @@ function serves({ metadata, spec, status }: Deployment): boolean {
   );
 }
 
+function daemonName(): string {
+  return `deployment/${required("AGENT_STAGING_DAEMON")}`;
+}
+async function deploymentOfDaemon(): Promise<Deployment> {
+  return JSON.parse(await kubectl("get", daemonName(), "--output", "json"));
+}
+function selectorOf({ spec }: Deployment): string {
+  return Object.entries(spec.selector.matchLabels)
+    .map(([label, value]) => `${label}=${value}`)
+    .join(",");
+}
+
 async function turnDaemon(word: string) {
-  const name = `deployment/${required("AGENT_STAGING_DAEMON")}`;
-  const read = async () => JSON.parse(await kubectl("get", name, "--output", "json")) as Deployment;
-  const patch = (change: unknown) => kubectl("patch", name, "--patch", JSON.stringify(change));
+  const patch = (change: unknown) =>
+    kubectl("patch", daemonName(), "--patch", JSON.stringify(change));
   const annotations = { "agent-staging/restarted": new Date().toISOString() };
   if (word === "stop") await patch({ spec: { replicas: 0 } });
   else if (word === "start") await patch({ spec: { replicas: 1 } });
-  else if (word === "restart") await patch({ spec: { template: { metadata: { annotations } } } });
+  else if (word === "restart")
+    await patch({ spec: { replicas: 1, template: { metadata: { annotations } } } });
   else throw new Error(`the daemon has no order ${word}`);
-  const selector = Object.entries((await read()).spec.selector.matchLabels)
-    .map(([label, value]) => `${label}=${value}`)
-    .join(",");
+  const selector = selectorOf(await deploymentOfDaemon());
   const until = Date.now() + 10 * 60 * 1000;
   const done = async () =>
-    word === "stop" ? (await podsWith(selector)).length === 0 : serves(await read());
+    word === "stop" ? (await podsWith(selector)).length === 0 : serves(await deploymentOfDaemon());
   while (!(await done())) {
     if (Date.now() > until) throw new Error(`the daemon did not ${word} within 10 minutes`);
     await Bun.sleep(1000);
@@ -801,26 +1108,128 @@ function withoutSecrets(settings: unknown): unknown {
 }
 
 async function settingOfDaemon(): Promise<unknown> {
-  const script = `for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
-    case $a in *legion*start*) f=$(printf '%s\\n' "$a" | sed -n -e 's/^--config=//p' -e '/^--config$/{n;p;}')
-      [ -z "$f" ] || { cat "$f"; exit; };; esac; done; exit 1`;
-  const name = `deployment/${required("AGENT_STAGING_DAEMON")}`;
-  return withoutSecrets(Bun.YAML.parse(await kubectl("exec", name, "--", "sh", "-c", script)));
+  const script = `${findConfig}; cat "$f"`;
+  const text = await kubectl("exec", daemonName(), "--", "sh", "-c", script);
+  return withoutSecrets(Bun.YAML.parse(text));
 }
 
+function linesIn(log: string[]): Record<string, unknown>[] {
+  return log.flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
 async function logOf(issue: string): Promise<unknown[]> {
   const pod = await podOf(issue);
-  const name = `deployment/${required("AGENT_STAGING_DAEMON")}`;
-  return (await kubectl("logs", name, "--since=3h"))
-    .split("\n")
-    .filter((line) => names(issue, line) || (pod && line.includes(pod.uid)))
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line)];
-      } catch {
-        return [];
-      }
-    });
+  const log = (await kubectl("logs", daemonName(), "--since=3h")).split("\n");
+  return linesIn(log.filter((line) => names(issue, line) || (pod && line.includes(pod.uid))));
+}
+
+const rolesLine = "taskway: the launcher runs the program of these roles";
+function rolesRead(log: Record<string, unknown>[]): unknown {
+  const from = log.findIndex(
+    ({ msg, stage }) => msg === "legion workflow boot stage" && stage === "config"
+  );
+  const to = log.findIndex(({ msg }, at) => at > from && msg === "legion daemon started");
+  if (from < 0 || to < 0) return null;
+  const named = log.slice(from, to).find(({ msg }) => `${msg}`.startsWith(rolesLine));
+  return named?.roles ?? [];
+}
+async function daemonNow() {
+  const pods = await podsWith(selectorOf(await deploymentOfDaemon()));
+  const [pod, ...others] = pods.filter(({ live }) => live);
+  if (!pod || others.length > 0) throw new Error("the project has no single daemon now");
+  const log = (await kubectl("logs", pod.name, "--limit-bytes=4000000")).split("\n");
+  return { start: `${pod.uid}/${pod.starts}`, roles: rolesRead(linesIn(log)) };
+}
+
+type ConfigMap = {
+  metadata: {
+    name: string;
+    managedFields?: {
+      manager: string;
+      operation: string;
+      fieldsV1?: Record<string, Record<string, unknown>>;
+    }[];
+  };
+  data: Record<string, string>;
+};
+async function configOfDaemon(): Promise<ConfigMap> {
+  const pod = (await deploymentOfDaemon()).spec.template?.spec;
+  const mount = pod?.containers
+    .flatMap(({ volumeMounts }) => volumeMounts ?? [])
+    .find(({ mountPath }) => mountPath === configDir);
+  const name = pod?.volumes?.find((volume) => volume.name === mount?.name)?.configMap?.name;
+  if (!name) throw new Error(`the daemon mounts no ConfigMap at ${configDir}`);
+  const shown = ["--output", "json", "--show-managed-fields"];
+  return JSON.parse(await kubectl("get", "configmap", name, ...shown));
+}
+
+type Config = { acp_roles?: string[] | null; worker_backends?: Record<string, string> };
+function rolesIn(text: string): string[] {
+  return (Bun.YAML.parse(text) as Config).acp_roles ?? [];
+}
+
+function immovable(text: string, roles: string[]): string[] {
+  const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
+  return roles.filter((role) => programs[role] !== "claude");
+}
+
+const ownLine = " # agent-staging";
+function withRoles(text: string, roles: string[]): string {
+  const other = immovable(text, roles);
+  if (other.length > 0)
+    throw new Error(`the project runs no Claude Code as ${other.join(", ")}, so it cannot move`);
+  const line = `acp_roles: [${roles.join(", ")}]`;
+  const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
+  const added = there === undefined || there.endsWith(`${ownLine}\n`);
+  const own = roles.length > 0 ? `${line}${ownLine}\n` : "";
+  const next =
+    there === undefined ? text + own : text.replace(there, () => (added ? own : `${line}\n`));
+  if (JSON.stringify(rolesIn(next)) !== JSON.stringify(roles))
+    throw new Error(`acp_roles cannot be written into ${configKey}`);
+  return next;
+}
+
+function changed(map: ConfigMap, roles: string[]): { manager: string; map: ConfigMap } {
+  const { managedFields = [], ...metadata } = map.metadata;
+  const [manager, ...others] = managedFields
+    .filter((each) => each.operation === "Apply" && each.fieldsV1?.["f:data"]?.[`f:${configKey}`])
+    .map((each) => each.manager);
+  if (!manager || others.length > 0)
+    throw new Error(`${metadata.name} has no single owner that applies ${configKey}`);
+  const data = { ...map.data, [configKey]: withRoles(map.data[configKey], roles) };
+  return { manager, map: { ...map, metadata, data } };
+}
+
+async function loseTasks(issue: string, database: string) {
+  const sql = new Bun.SQL(database, { max: 1 });
+  try {
+    const [row] = await sql`select public.agent_report_lose_task(${issue}) as lost`;
+    if (!(Number(row?.lost) > 0)) throw new Error(`${issue} has no open launch that can be lost`);
+  } finally {
+    await sql.close();
+  }
+}
+
+async function setRoles(roles: string[], lose?: string) {
+  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
+  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
+  const { manager, map } = changed(await configOfDaemon(), roles);
+  const how = ["--server-side", "--force-conflicts", "--field-manager", manager];
+  await kubectlWith(JSON.stringify(map), "apply", ...how, "--filename", "-");
+  if ((await configOfDaemon()).data[configKey] !== map.data[configKey])
+    throw new Error(`${map.metadata.name} does not have what was written`);
+  if (!lose || !database) return turnDaemon("restart");
+  try {
+    await turnDaemon("stop");
+    await loseTasks(lose, database);
+  } finally {
+    await turnDaemon("start");
+  }
 }
 
 async function readOf(issue: string, what: string, role: string): Promise<unknown> {
@@ -866,6 +1275,14 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return logOf(issue);
     case "setting":
       return settingOfDaemon();
+    case "starts":
+      return startsOf(issue);
+    case "reports":
+      return reportsOf(issue);
+    case "daemon":
+      return daemonNow();
+    case "records":
+      return recordsOf(issue, role);
     default:
       throw new Error(`there is no reading ${what}`);
   }
@@ -939,19 +1356,43 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
 }
 
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
+function ofThisRun(issue: string) {
+  if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
+  const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
+  if (made.issue !== issue || made.target?.mode !== "staging")
+    throw new Error(`${issue} is not the issue of this run on staging`);
+}
+
 async function call(argv: string[]): Promise<unknown> {
   const option = { type: "string" } as const;
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { from: option, match: option, body: option, times: option, instead: option },
+    options: {
+      from: option,
+      match: option,
+      body: option,
+      times: option,
+      instead: option,
+      lose: option,
+    },
   });
   const [verb, issue, ...words] = positionals;
   if (!issue) throw new Error(usage);
-  if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
-  const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
-  if (made.issue !== issue || made.target?.mode !== "staging")
-    throw new Error(`${issue} is not the issue of this run on staging`);
+  if (verb === "project") {
+    const [order, ...roles] = words;
+    const orders = [undefined, "set", "immovable"];
+    if (issue !== "roles" || !orders.includes(order)) throw new Error(usage);
+    if (values.lose !== undefined) {
+      if (order !== "set") throw new Error(usage);
+      ofThisRun(values.lose);
+    }
+    await ask({ verb: "about", issue: nobody });
+    if (order === "set") return setRoles(roles, values.lose);
+    const text = (await configOfDaemon()).data[configKey];
+    return order === "immovable" ? immovable(text, roles) : rolesIn(text);
+  }
+  ofThisRun(issue);
   switch (verb) {
     case "on":
       await ask({ verb, issue, order: orderOf(issue, words, values as Record<string, string>) });
@@ -967,6 +1408,10 @@ async function call(argv: string[]): Promise<unknown> {
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
       if (what === "daemon") return turnDaemon(who);
+      if (what === "restart") {
+        if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
+        return restart(issue, who, Number(role));
+      }
       if (what !== "end-pod" && what !== "lose-pod") throw new Error(`nothing is called ${what}`);
       const at = what === "lose-pod" ? ["--grace-period=0", "--force"] : [];
       await kubectl("delete", "pod", (await needPod(issue)).name, "--wait=false", ...at);
@@ -1231,11 +1676,12 @@ async function selfTest() {
     ...settings,
     CLAUDE_CONFIG_DIR: `${stateDir}/task-1f/claude`,
   };
-  const sleeping = [claude, home("architect"), {}].map((env) =>
-    Bun.spawn(["sleep", "900"], { env })
-  );
-  for (const { pid } of sleeping)
-    while (readFileSync(`/proc/${pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
+  const asleep = async (env: Record<string, string>) => {
+    const process = Bun.spawn(["sleep", "900"], { env });
+    while (readFileSync(`/proc/${process.pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
+    return process;
+  };
+  const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
   const listed = processesIn(await run(["bun", "-e", listing]));
   for (const process of sleeping) process.kill();
   same(
@@ -1250,6 +1696,21 @@ async function selfTest() {
       ["sleep", "900", "", "", null, false],
     ]
   );
+  const [stays, leaves] = await Promise.all([asleep({}), asleep({})]);
+  leaves.kill();
+  await leaves.exited;
+  const stopped = async (want: boolean) => {
+    const is = () => / T /.test(readFileSync(`/proc/${stays.pid}/stat`, "utf8"));
+    for (let tries = 0; is() !== want && tries < 100; tries++) await Bun.sleep(100);
+    return is();
+  };
+  const stop = Bun.spawn(["sh", "-c", freeze(`${leaves.pid} ${stays.pid}`, 5)], {
+    stderr: "ignore",
+  });
+  same("a stop that misses a process fails", (await stop.exited) !== 0, true);
+  same("and stops the other", await stopped(true), true);
+  same("which goes on by itself", await stopped(false), false);
+  stays.kill("SIGKILL");
   const tree = (
     pid: number,
     parent: number,
@@ -1331,10 +1792,33 @@ async function selfTest() {
     ]),
     {
       reports: [
-        { key: "l", attempt: "a", launch: 2, facts: ["one\ntwo", "", "c1", 3], answer: null },
-        { key: "k", attempt: "a", launch: 1, facts: ["one\ntwo", "", "c1", 3], answer: "{}" },
+        {
+          key: "l",
+          attempt: "a",
+          launch: 2,
+          saved_at: "2027-01-01T00:00:01.4Z",
+          facts: ["one\ntwo", "", "c1", 3],
+          answer: null,
+        },
+        {
+          key: "k",
+          attempt: "a",
+          launch: 1,
+          saved_at: "2027-01-01T00:00:01.5Z",
+          facts: ["one\ntwo", "", "c1", 3],
+          answer: "{}",
+        },
       ],
-      waits: [{ key: "w", attempt: "a", launch: 2, answer: null, wait: { until: "x" } }],
+      waits: [
+        {
+          key: "w",
+          attempt: "a",
+          launch: 2,
+          saved_at: "2027-01-01T00:00:01.6Z",
+          answer: null,
+          wait: { until: "x" },
+        },
+      ],
     }
   );
 
@@ -1398,6 +1882,165 @@ async function selfTest() {
     [deployment(1, 1, 4), deployment(2, 1, 4), deployment(1, 0, 4), deployment(1, 1, 3)],
     [true, false, false, false]
   );
+
+  const refused = (what: string, act: () => unknown) => {
+    let got = "taken";
+    try {
+      act();
+    } catch {
+      got = "refused";
+    }
+    same(what, got, "refused");
+  };
+  const shim = { word: "worker-shim" };
+  const relay = { word: `/opt/x${adapter}` };
+  const other = { agent: "architect", role: "architect", claude: false };
+  const older = [tree(5, 1, "legion", shim), tree(6, 5, "sh"), tree(7, 6, "claude")];
+  const newer = [tree(8, 1, "legion"), tree(9, 8, "node", relay), tree(10, 9, "claude")];
+  same(
+    "how each agent was started",
+    startedIn([
+      ...older,
+      tree(11, 7, "claude"),
+      ...newer,
+      tree(12, 1, "legion", { ...shim, ...other }),
+      tree(13, 12, "omp", other),
+      tree(14, 1, "legion", { ...shim, agent: "tester" }),
+    ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
+    [
+      ["task-1f", "v1", true, [7]],
+      ["task-1f", "v2", true, [9, 10]],
+      ["architect", "v1", false, [13]],
+    ]
+  );
+
+  const claim = (token: string, role: string, more: Partial<Claim> = {}): Claim => ({
+    token,
+    role,
+    generation: 3,
+    state: "running",
+    inTurn: true,
+    session: "s",
+    locator: { sandbox: { podUid: "u" } },
+    ...more,
+  });
+  const claims = [
+    claim("legion-t-t-1-task-1f", "implementer"),
+    claim("legion-t-controller", "controller", { locator: { sandbox: { podUid: "v" } } }),
+  ];
+  same(
+    "the starts in a pod",
+    startsIn("u", "T-1", claims, startedIn(older)).map(({ start }) => start),
+    [
+      {
+        agent: "legion-t-t-1-task-1f",
+        role: "implementer",
+        generation: 3,
+        way: "v1",
+        turn: true,
+      },
+    ]
+  );
+  refused("a claim that runs without its program", () => startsIn("u", "T-1", claims, []));
+  refused("a program that the daemon does not have", () =>
+    startsIn("u", "T-1", [], startedIn(older))
+  );
+  refused("a program of another start", () =>
+    startsIn("u", "T-1", [{ ...claims[0], generation: 4 }], startedIn(older))
+  );
+  const queued = { ...claims[0], state: "queued" };
+  same("a claim without a program yet", startsIn("u", "T-1", [queued], []), []);
+
+  const scratch = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  const talkFile = join(scratch, "s.jsonl");
+  const entries = [
+    '{"type":"session","id":"s"}',
+    '{"uuid":"1"}',
+    '{"uuid":"1"}',
+    '{"id":"2"}',
+    "{",
+  ];
+  writeFileSync(talkFile, entries.join("\n"));
+  const wanted = [`${scratch.slice(1)}/*.jsonl`, ""].map((glob) => ({ glob, file: "" }));
+  same(
+    "the first entry and the number of entries",
+    JSON.parse(await run(["bun", "-e", `await (${readTalks})(${JSON.stringify(wanted)})`])),
+    [{ first: "1", entries: 2 }, null]
+  );
+
+  const storeDir = join(scratch, "task-1f/dispatch/sessions/s");
+  mkdirSync(storeDir, { recursive: true });
+  const store = new Database(join(storeDir, "legion-task-reports.sqlite"));
+  for (const [n, table] of ["pending_reports", "settled_reports", "refused_reports"].entries()) {
+    store.run(`create table ${table} (identity text)`);
+    store.run(`insert into ${table} values (?)`, [JSON.stringify(["s", "i", "RUN", n + 1, "b"])]);
+  }
+  store.close();
+  const stored = await run(["bun", "-e", `(${readOlderReports})(${JSON.stringify(scratch)})`]);
+  rmSync(scratch, { recursive: true });
+  same(
+    "the reports of the older way",
+    olderReports(stored).toSorted((one, next) => one.launch - next.launch),
+    [
+      { attempt: "run", launch: 1, answer: null },
+      { attempt: "run", launch: 2, answer: "settled" },
+      { attempt: "run", launch: 3, answer: "refused" },
+    ]
+  );
+
+  const disk: [string, string][] = [
+    ["./task-1f/claude/projects/p/1.jsonl", '{"a":1}\n'],
+    ["./task-1f/claude/envoy-host-records-s.ndjson", '{"b":2}'],
+    ["./task-1f/agent/journal/state.json", '{"v":1}'],
+  ];
+  same("the records of an agent", recordsIn(disk), {
+    older: '{"a":1}\n{"b":2}\n',
+    launcher: '{"v":1}\n',
+  });
+  for (const [path] of disk)
+    refused(`the records without ${path}`, () => recordsIn(disk.filter(([one]) => one !== path)));
+
+  const boot = { msg: "legion workflow boot stage", stage: "config" };
+  const booted = { msg: "legion daemon started" };
+  const moved = { msg: `${rolesLine}, which read`, roles: ["implementer"] };
+  same(
+    "the roles that the daemon read",
+    [[boot, moved, booted], [boot, booted], [boot, moved], [moved, booted], []].map(rolesRead),
+    [["implementer"], [], null, null, null]
+  );
+
+  const programs = "worker_backends:\n  implementer: claude\n  architect: omp\n";
+  const given = `a: 1\nacp_roles: [implementer]\n${programs}`;
+  const taken = withRoles(given, []);
+  same("a line that is changed", taken, `a: 1\nacp_roles: []\n${programs}`);
+  same("and put back", withRoles(taken, ["implementer"]), given);
+  const own = withRoles(programs, ["implementer"]);
+  same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
+  same("and taken out", withRoles(own, []), programs);
+  same("no line and no roles", withRoles(programs, []), programs);
+  refused("a role that does not run Claude Code", () => withRoles(given, ["architect"]));
+  const asked = ["architect", "implementer", "tester"];
+  same("the roles that cannot move", immovable(given, asked), ["architect", "tester"]);
+  const commented = given.replace("]", "] # by hand");
+  same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
+  refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
+
+  const field = (manager: string, operation: string, key = configKey) => ({
+    manager,
+    operation,
+    fieldsV1: { "f:data": { [`f:${key}`]: {} } },
+  });
+  const map = (...managedFields: ReturnType<typeof field>[]): ConfigMap => ({
+    metadata: { name: "c", managedFields },
+    data: { [configKey]: given, other: "x" },
+  });
+  const owners = [field("x", "Update"), field("y", "Apply", "other"), field("z", "Apply")];
+  same("the write of the owner", changed(map(...owners), []), {
+    manager: "z",
+    map: { metadata: { name: "c" }, data: { [configKey]: taken, other: "x" } },
+  });
+  refused("a setting without an owner", () => changed(map(owners[0]), []));
+  refused("a setting with two", () => changed(map(...owners, field("w", "Apply")), []));
   if (faults > 0) process.exit(1);
   console.log("ok self-test");
   process.exit(0);
@@ -1413,5 +2056,5 @@ try {
   }
 } catch (error) {
   console.error(`agent-staging: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(2);
+  process.exit(error instanceof NothingEnded ? 3 : 2);
 }

@@ -177,6 +177,9 @@ type roleSides struct {
 	kept    map[*time.Time]struct{}
 
 	stores roleStores
+
+	emptied  sync.Map
+	cameBack func()
 }
 
 var roleKeys = []string{bus.RoleGroupSmall, bus.RoleGroupRest}
@@ -265,7 +268,11 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 	if before.why != why || before.group.Number != next.group.Number || before.group.Side != next.group.Side || before.answer != next.answer {
 		s.tellWaiting()
 	}
+	cameBack := s.cameBack
 	s.mu.Unlock()
+	if cameBack != nil && next.answer && next.group.Side == roles.GroupListener && next.group.Number != before.group.Number {
+		cameBack()
+	}
 	switch {
 	case why != "" && (before.why != why || before.saidToGoOn != next.saidToGoOn):
 		attrs := []slog.Attr{slog.String("group", key), slog.String("cause", string(why)), slog.Uint64("highest_number_read", next.remembered)}
@@ -285,6 +292,15 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 			slog.String("group", key), slog.String("side", string(next.group.Side)), slog.Uint64("number", next.group.Number),
 			slog.Bool("role_service", !next.none))
 	}
+}
+
+func (s *roleSides) onWayBack(cameBack func()) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cameBack = cameBack
 }
 
 func (k roleKey) follows(before roleKey) bool {
@@ -495,12 +511,6 @@ func (s *roleSides) serves(role string) error {
 		return s.away(role, side.away)
 	}
 	return nil
-}
-
-func readsRoleKeys(environment func(string) (string, bool)) bool {
-	tokenFile, _ := environment(bus.ServiceTokenFileEnvVar)
-	googleAudience, _ := environment(bus.ServiceGoogleAudienceEnvVar)
-	return tokenFile != "" || googleAudience != ""
 }
 
 func newRoleSides(client *bus.Client, machineID string, projects []string, met *metrics.Registry, logger *logging.Logger, ends func(error)) (*roleSides, error) {

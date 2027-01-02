@@ -9,7 +9,7 @@ patch_file=$here/$control.patch
 case $control in
 ack-before-commit) kind=quint part=0 witness='trace_0\.itf\.json' want='answered before the model acknowledged' ;;
 fence-without-epoch) kind=quint part=0 witness='trace_0\.itf\.json' want='want ErrFenced' ;;
-start-without-fenced-write) kind=quint part=4 witness='trace_101\.itf\.json' want='returned before its tool_started held' ;;
+start-without-fenced-write) kind=quint part=10 witness='witness_settleLostRun\.itf\.json' want='returned before its tool_started held' ;;
 act-before-saving) kind=saved part=0 witness=kill-during-tool want='SavedBeforeActed:' ;;
 rerun-in-doubt) kind=saved part=0 witness=lost-record want='NoSecondStart:' ;;
 result-after-cancel) kind=saved part=3 witness=cancel-running want='CancelEndsTurn:' ;;

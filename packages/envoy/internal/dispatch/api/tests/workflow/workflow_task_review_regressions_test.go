@@ -222,7 +222,7 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 	}
 
 	base0 := f.Take(t, "base", f.Team)
-	produce(base0, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	baseReport := produce(base0, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	baseReview := f.Take(t, "base-review", f.Team)
 	baseReviewer := f.Worker(t, "session-base-reviewer")
 	baseReviewBinding := f.ConfirmAt(t, baseReview, baseReviewer, apitest.TaskWorkflowHead)
@@ -233,10 +233,11 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 	oldBinding := f.ConfirmAt(t, old, oldWorker, h0)
 
 	baseFailure := review(baseReview, baseReviewBinding, baseReviewer, "fail", apitest.TaskWorkflowHead)
+	f.TaskWorkflowRig.TakeReturned(t, "base", "", baseReport, []string{baseFailure.ID})
 	base1 := returned("base", base0, baseFailure.ID)
 	produce(base1, h0, fixedBase)
 	a1 := f.Take(t, "work", f.Team)
-	produce(a1, fixedBase, h1)
+	produced := produce(a1, fixedBase, h1)
 	if a1 == a0 || apitest.TaskAttemptIn(t, f.Workflow(t), a1).Previous != a0 {
 		t.Fatalf("the changed input did not give the work a new attempt after %s: %s", a0, a1)
 	}
@@ -248,6 +249,7 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		t.Fatalf("the A0 check %s must still be running: %+v", old, a)
 	}
 
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{finding.ID})
 	a2 := returned("work", a1, finding.ID)
 	var members, inputs, failed, reports []string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select members::text[], inputs::text[], failed::text[], reports::text[]

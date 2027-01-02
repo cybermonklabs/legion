@@ -60,7 +60,7 @@ import {
   seedBulkReplyThreads,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueFootReferences } from "./issue-details";
 import { nodeRow } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -1288,8 +1288,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   };
   await page.route(url, refuse);
   await page.goto(`/issues/${issue.key}`);
-  await openIssueDetails(page);
-  await button(page, /^Referenced by/).press("Enter");
+  await button(issueFootReferences(page), /^Referenced by/).press("Enter");
   await expect(
     page.getByText("Referenced by unavailable."),
     "Referenced by Retry: initial read failed"

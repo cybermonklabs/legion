@@ -133,11 +133,18 @@ go_library(
 go_test(
     name = "issuekit_test",
     size = "small",  # keep
-    srcs = ["dependency_locks_test.go"],
+    srcs = [
+        "dependency_locks_test.go",
+        "own_repo_label_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/own-repo-label.json",  # keep
+    ],
     embed = [":issuekit"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/treelocks",
         "//packages/envoy/internal/metrics",
     ],

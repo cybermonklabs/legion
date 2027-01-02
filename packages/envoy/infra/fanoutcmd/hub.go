@@ -1,6 +1,7 @@
 package fanoutcmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,16 +33,19 @@ const (
 var (
 	errTakesNoLead = errors.New("it does not take the lead")
 	errLeadMoved   = errors.New("the lead moved during the read")
+	errElsewhere   = errors.New("the connection is not to it")
 )
 
 // side is one set of the hub's servers, its record, and the operator's login there. It calls only what the
 // operator may: that holds no information of the mailboxes or of fan-out's bucket, so no call may ask for
-// it first. mover is the login that moves a lead, which can be the operator's.
+// it first. mover is the login that moves a lead, which can be the operator's. needs is how many servers the
+// check has to ask, which is 1 for a server that stands alone.
 type side struct {
 	conn    *nats.Conn
 	mover   *nats.Conn
 	js      nats.JetStreamContext
 	servers []string
+	needs   int
 	sets    []topology.ServerSet
 	record  record
 }
@@ -203,6 +207,11 @@ type term struct {
 	proven         time.Time
 }
 
+// isFinal says whether no further try follows err.
+func isFinal(err error) bool {
+	return errors.Is(err, errTakesNoLead) || errors.Is(err, errElsewhere) || errors.Is(err, nats.ErrPermissionViolation)
+}
+
 // lead gives server the lead of stream.
 func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 	pause, asks := askPause, 0
@@ -212,7 +221,7 @@ func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 		if leads {
 			return &term{s: s, stream: stream, server: server, proven: asked}, nil
 		}
-		if errors.Is(err, nats.ErrPermissionViolation) {
+		if isFinal(err) {
 			return nil, err
 		}
 		var refused *nats.APIError
@@ -230,8 +239,16 @@ func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 }
 
 // leads asks the leader of stream to hand the lead to server, and says whether server had it already. Only
-// the leader answers, and it refuses a hand-over to itself by these words, without a turn.
+// the leader answers, and it refuses a hand-over to itself by these words, without a turn. A server that stands
+// alone refuses every hand-over and is the only one that answers on its connections, so there the name of the
+// connection's server says it.
 func (s *side) leads(ctx context.Context, stream, server string) (bool, error) {
+	if s.needs == 1 {
+		if connected := s.conn.ConnectedServerName(); connected != server {
+			return false, fmt.Errorf("%w, but to %s", errElsewhere, cmp.Or(connected, "none"))
+		}
+		return true, nil
+	}
 	request := map[string]any{"placement": map[string]string{"preferred": server}}
 	err := ask(ctx, s.mover, "STREAM.LEADER.STEPDOWN."+stream, request, &struct{}{})
 	var refused *nats.APIError
@@ -259,7 +276,7 @@ func (t *term) prove(ctx context.Context) error {
 func (s *side) show(ctx context.Context, stream, server string, sign native.FanoutSign) (signkey.Shown, error) {
 	for {
 		shown, err := s.showInTerm(ctx, stream, server, sign)
-		if err == nil || errors.Is(err, errTakesNoLead) || errors.Is(err, nats.ErrPermissionViolation) {
+		if err == nil || isFinal(err) {
 			return shown, err
 		}
 		if paused := clock.Real().Sleep(ctx, askPause); paused != nil {

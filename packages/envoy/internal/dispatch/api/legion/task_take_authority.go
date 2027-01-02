@@ -121,7 +121,7 @@ func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
 	}
 	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
 		TeamRun: input.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
-	}, workflowstore.TaskAuthority{}, func() error {
+	}, workflowstore.TaskAuthority{}, false, nil, func() error {
 		return legionkit.RequireTaskSourceApproval(ctx, tx, team, *definition)
 	})
 	if err != nil {

@@ -45,10 +45,14 @@ func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *te
 		p: p, listeners: []*programs{p, second}, agents: []*agent{here, there}, roles: []string{here.role, there.role, free}, inFlight: traffic.open.Load,
 	}
 
-	traffic.goesOn(t, here, there)
-	mover.moves(t, roles.GroupService)
-	traffic.goesOn(t, here, there)
-	mover.moves(t, roles.GroupListener)
+	for _, side := range []roles.GroupSide{roles.GroupService, roles.GroupListener} {
+		traffic.goesOn(t, here, there)
+		there.leaves(t)
+		mover.awaitNothingUnconfirmed(t)
+		traffic.goesOn(t, here)
+		mover.moves(t, side)
+		there.listens(t)
+	}
 	traffic.goesOn(t, here, there)
 	traffic.ends()
 

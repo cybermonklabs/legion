@@ -164,30 +164,35 @@ func TestTheLargestNoteFitsIntoItsStore(t *testing.T) {
 	}
 }
 
-func TestThePlaceOfBothStoresIsJoined(t *testing.T) {
+func TestTwoNotesUnderOneNumberCountOnlyIfTheySayTheSameOfAMove(t *testing.T) {
 	t.Parallel()
 	const service = GroupService
 	one, two := copyID(1), copyID(2)
-	counts := func(of GroupAnswer) JoinedGroup { return JoinedGroup{Group: of.Group} }
-	contradicts := JoinedGroup{Stop: StopContradicted}
+	goal := func(to GroupSide, read ...uint64) func(*Group) {
+		return func(g *Group) { g.StartedAt, g.Goal, g.Read = noon, to, read }
+	}
+	placedAt := func(at time.Time) func(*Group) {
+		return func(g *Group) { g.Place = rolelease.Place{Number: 100, At: at} }
+	}
+	contradicted := JoinedGroup{Stop: StopContradicted}
 	for _, tc := range []struct {
 		name          string
 		first, second GroupAnswer
 		want          JoinedGroup
 	}{
-		{"both alike", on(service, 5, placed(100, one)), on(service, 5, placed(100, one)), JoinedGroup{Group: on(service, 5, placed(100, one)).Group, Whole: true}},
-		{"one number, and the first has the higher place", on(service, 5, placed(100, two)), on(service, 5, placed(90, one)), contradicts},
-		{"one number, and the first has the lower place", on(service, 5, placed(90)), on(service, 5, placed(100, one)), contradicts},
-		{"one number, and the copy has no place", on(service, 5, placed(100)), on(service, 5), contradicts},
-		{"the higher number has the higher place", on(service, 6, placed(100)), on(service, 5, placed(90, one)), counts(on(service, 6, placed(100)))},
-		{"the higher number has no place", on(service, 5, placed(90)), on(service, 6), counts(on(service, 6))},
-		{"one number, and a move is not finished", on(service, 5, started(noon), placed(100)), on(service, 5, started(noon), placed(90)), contradicts},
-		{"one number, and two goals", on(service, 5, started(noon), func(g *Group) { g.Goal = GroupListener }), on(service, 5, started(noon)), contradicts},
-		{"one number, and one says how far it has read", on(service, 5, started(noon), func(g *Group) { g.Goal, g.Read = service, []uint64{7} }), on(service, 5, started(noon), func(g *Group) { g.Goal = service }), contradicts},
+		{"both alike", on(service, 5, goal(service, 7), placed(100, one)), on(service, 5, goal(service, 7), placed(100, one)), JoinedGroup{Group: on(service, 5, goal(service, 7), placed(100, one)).Group, Whole: true}},
+		{"another number of the place", on(service, 5, placed(100)), on(service, 5, placed(90)), contradicted},
+		{"another time of the place", on(service, 5, placedAt(noon)), on(service, 5, placedAt(later)), contradicted},
+		{"another void copy", on(service, 5, placed(100, one)), on(service, 5, placed(100, two)), contradicted},
+		{"the copy has no place", on(service, 5, placed(100)), on(service, 5), contradicted},
+		{"two goals", on(service, 5, goal(service)), on(service, 5, goal(GroupListener)), contradicted},
+		{"one says how far it has read", on(service, 5, goal(service, 7)), on(service, 5, goal(service)), contradicted},
+		{"the higher number has the lower place", on(service, 5, placed(100, one)), on(service, 6, placed(90)), JoinedGroup{Group: on(service, 6, placed(90)).Group}},
+		{"the higher number has no place", on(service, 6), on(service, 5, placed(90)), JoinedGroup{Group: on(service, 6).Group}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := JoinGroup(tc.first, tc.second)
-			if !got.Group.Equal(tc.want.Group) || got.Whole != tc.want.Whole || got.Stop != tc.want.Stop {
+			if !got.Group.Equal(tc.want.Group) || !got.Group.Place.Equal(tc.want.Group.Place) || got.Whole != tc.want.Whole || got.Stop != tc.want.Stop {
 				t.Errorf("JoinGroup = %+v, want %+v", got, tc.want)
 			}
 		})

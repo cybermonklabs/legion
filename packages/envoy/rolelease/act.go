@@ -17,8 +17,8 @@ const (
 	StandingClaimAgain
 )
 
-// MayAct says whether a session may read the role's mail, confirm, refuse or release under epoch. The
-// lease has to name both. A role without a lease is answered with StandingClaimAgain, so that no agent
+// MayAct says whether a session may confirm a message of the role under epoch. MayDecide builds on it for the
+// other calls of a holder. The lease has to name both the session and the epoch. A role without a lease is answered with StandingClaimAgain, so that no agent
 // takes a lost lease for a lost role. It never looks at the presence. A call that came through a listener whose
 // ceiling leaves the role's project out gets StandingUnknown: that listener learns nothing, and the session
 // keeps its role.

@@ -52,7 +52,7 @@ func ReadTopicState(ctx context.Context, api JetStreamAPI, stream, topic string)
 // where the leader finds none, which proves nothing: it steps over a message that it cannot read. A message with a
 // broken header comes together with ErrBrokenHeader.
 func FirstValueSince(ctx context.Context, api JetStreamAPI, stream string, since time.Time) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, struct {
+	stored, _, err := storedValue(ctx, api, stream, struct {
 		StartTime time.Time `json:"start_time"`
 	}{since})
 	if errors.Is(err, jetstream.ErrMsgNotFound) {

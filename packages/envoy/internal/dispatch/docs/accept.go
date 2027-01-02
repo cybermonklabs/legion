@@ -290,27 +290,6 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-func (m matchBlocks) ownBlocks(after *pmdoc.Node, named ...string) *pmdoc.Node {
-	own := *after
-	own.Children = slices.Clone(after.Children)
-	for index, block := range after.Children {
-		if m.first <= index && index <= m.lastAfter(after) || holdsBlockNamed(block, named) {
-			own.Children[index] = block.Clone()
-		}
-	}
-	return &own
-}
-
-func holdsBlockNamed(block *pmdoc.Node, ids []string) bool {
-	holds := false
-	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-		id := node.ID()
-		holds = holds || id != "" && slices.Contains(ids, id)
-		return !holds
-	})
-	return holds
-}
-
 type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
 
 type readBackKey struct{ block, beside *pmdoc.Node }

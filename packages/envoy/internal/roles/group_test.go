@@ -139,7 +139,7 @@ func TestARecordOfALaterReleaseIsToldApart(t *testing.T) {
 		newer      bool
 	}{
 		{"the next version", `{"v":3}`, true},
-		{"the second version without a field of its own", `{"v":2,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`, false},
+		{"the second version without a field of its own", `{"v":2,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":5}`, false},
 		{"a later version with fields that nobody knows", `{"v":7,"side":{"of":"dispatch"},"note":"x"}`, true},
 		{"this version with an unknown field", `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"note":"x"}`, false},
 		{"an earlier version", `{"v":0}`, false},

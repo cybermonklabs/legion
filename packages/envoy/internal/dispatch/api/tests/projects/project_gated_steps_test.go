@@ -73,7 +73,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body, "agent-token")
-		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_PROJECT", refused.why, response.Code, response.Body.String())
 		}

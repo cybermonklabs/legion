@@ -39,7 +39,7 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 				map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"outside"},
 					"pull_request": apitest.SettlementPull})
 			producer := f.Worker(t, "session-implementer")
-			inputs := map[string]string{}
+			inputs := map[string]report.Receipt{}
 			for _, task := range []string{"left", "right", "outside"} {
 				input := f.Take(t, task, f.Team)
 				pull := apitest.SettlementPull
@@ -51,9 +51,8 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 					"team_run": f.Team, "session": producer.Token, "binding_id": binding, "agent_key": producer.Token,
 					"repository": apitest.SettlementRepo, "pull_request": pull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, input),
 				}), http.StatusOK)
-				f.ReportFor(t, input, binding, producer, report.Facts{Summary: "Produced the " + task + " work", Commit: apitest.TaskWorkflowHead, Body: "{}",
+				inputs[task] = f.ReportFor(t, input, binding, producer, report.Facts{Summary: "Produced the " + task + " work", Commit: apitest.TaskWorkflowHead, Body: "{}",
 					PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
-				inputs[task] = input
 			}
 			test := f.Take(t, "test", f.Team)
 			tester := f.Worker(t, "session-tester")
@@ -73,16 +72,24 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 
 			receipt := f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Both inputs fail; " + named + " is named", FailedTasks: []string{named}, Body: "{}"})
 			f.RequireStoredDecision(t, receipt.ID, "fail")
+			before := f.Workflow(t)
+			if len(before.FailureRounds) != 1 || !slices.Equal(before.FailureRounds[0].Failed, []string{inputs[named].Run}) {
+				t.Fatalf("the report must open one round failing only %s: %+v", named, before.FailureRounds)
+			}
+			if len(before.Attempts) != 4 || apitest.TaskSlotIn(t, before, named).Attempt != inputs[named].Run {
+				t.Fatalf("the report returned %s before the holder requested it: %+v", named, before)
+			}
+			next := f.TaskWorkflowRig.TakeReturned(t, named, "", inputs[named], []string{receipt.ID})
 			after := f.Workflow(t)
 			kept := map[string]string{"left": "right", "right": "left"}[named]
-			next := apitest.TaskSlotIn(t, after, named).Attempt
 			returned := apitest.TaskAttemptIn(t, after, next)
-			if next == inputs[named] || returned.Previous != inputs[named] || !slices.Equal(returned.Findings, []string{receipt.ID}) {
-				t.Fatalf("naming %s did not return its attempt %s with the report as findings: %+v", named, inputs[named], returned)
+			if apitest.TaskSlotIn(t, after, named).Attempt != next || returned.Previous != inputs[named].Run ||
+				!slices.Equal(returned.Findings, []string{receipt.ID}) || len(after.Attempts) != 5 {
+				t.Fatalf("naming %s did not return its attempt %s with the report as findings: %+v", named, inputs[named].Run, returned)
 			}
 			for _, task := range []string{kept, "outside"} {
-				if slot := apitest.TaskSlotIn(t, after, task); slot.Attempt != inputs[task] || !apitest.TaskAttemptIn(t, after, inputs[task]).Current {
-					t.Fatalf("naming %s moved the %s input %s: %+v", named, task, inputs[task], slot)
+				if slot := apitest.TaskSlotIn(t, after, task); slot.Attempt != inputs[task].Run || !apitest.TaskAttemptIn(t, after, inputs[task].Run).Current {
+					t.Fatalf("naming %s moved the %s input %s: %+v", named, task, inputs[task].Run, slot)
 				}
 			}
 			if got := testerAttemptView(t, f, test).ChecksNotPassed; !slices.Equal(got, []string{"a-proof", "b-proof"}) {
@@ -92,8 +99,8 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 			var failed []string
 			if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) over (), failed::text[]
 				from workflow_task_failure_rounds where issue_key = $1`, f.Issue.Key).Scan(&rounds, &failed); err != nil ||
-				rounds != 1 || !slices.Equal(failed, []string{inputs[named]}) {
-				t.Fatalf("the issue holds %d failure rounds, the first failing %v; want one round failing exactly %s (%v)", rounds, failed, inputs[named], err)
+				rounds != 1 || !slices.Equal(failed, []string{inputs[named].Run}) {
+				t.Fatalf("the issue holds %d failure rounds, the first failing %v; want one round failing exactly %s (%v)", rounds, failed, inputs[named].Run, err)
 			}
 			if notices := taskNoticeDeliveries(t, f); len(notices) != 0 {
 				t.Fatalf("the named failure owed notices %+v, want none: no input has a running dependent", notices)
@@ -142,8 +149,17 @@ func TestTaskTesterContraryVerdictWaitsForDelayedChecks(t *testing.T) {
 			if ready := apitest.TaskSlotIn(t, after, "next").Ready; ready != (tc.want == "pass") {
 				t.Fatalf("the dependent is ready=%t after the checks decided %s: %+v", ready, tc.want, after.Tasks)
 			}
-			if returned := apitest.TaskSlotIn(t, after, "test").Attempt != attempt; returned != (tc.want == "fail") {
-				t.Fatalf("the tester's task returned=%t after the checks decided %s: %+v", returned, tc.want, after.Tasks)
+			if apitest.TaskSlotIn(t, after, "test").Attempt != attempt {
+				t.Fatalf("the checks decided %s and replaced the tester before a Return: %+v", tc.want, after.Tasks)
+			}
+			if tc.want == "fail" {
+				next := f.TaskWorkflowRig.TakeReturned(t, "test", "", receipt, []string{receipt.ID})
+				after = f.Workflow(t)
+				replacement := apitest.TaskAttemptIn(t, after, next)
+				if apitest.TaskSlotIn(t, after, "test").Attempt != next || replacement.Previous != attempt ||
+					apitest.TaskSlotIn(t, after, "next").Ready || len(after.Attempts) != 2 {
+					t.Fatalf("the signed Return did not replace the standalone tester once while its dependent waited: %+v", after)
+				}
 			}
 			read := apitest.WantStatus(t, "read the receipt", f.Call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+receipt.ID, worker, nil), http.StatusOK)
 			if got, _ := apitest.DecodeBody[map[string]any](t, read)["notice"].(string); got != testerVerdictNotice {
@@ -262,7 +278,7 @@ func TestTaskTesterTestDeclaredResultsKeepTheirSeparateFix(t *testing.T) {
 					map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
 				producer := f.Worker(t, "session-implementer")
 				work := f.Take(t, "work", f.Team)
-				f.ReportFor(t, work, f.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer, report.Facts{
+				original := f.ReportFor(t, work, f.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer, report.Facts{
 					Summary: "Produced the work", Commit: apitest.TaskWorkflowHead, Body: "{}",
 					PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
 				test := f.Take(t, "test", f.Team)
@@ -275,40 +291,52 @@ func TestTaskTesterTestDeclaredResultsKeepTheirSeparateFix(t *testing.T) {
 				}
 				f.PublishAt(t, apitest.TaskWorkflowHead, nil, manual, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 					Check: "test-declared-proof", State: declared.state, Reason: declared.reason, CiCase: declared.ci, Version: 1}))
-				// test_fail alone starts the producer's CI fix, so the tester's pass on the replaced input
-				// is stale, not failed: the test runs again on the fix.
 				want, notPassed := "pass", []string(nil)
-				switch {
-				case genuine:
+				if genuine {
 					want, notPassed = "fail", []string{"manual-proof"}
-				case declared.fix:
-					want = "stale"
 				}
 				f.RequireStoredDecision(t, receipt.ID, want)
 				if got := testerAttemptView(t, f, test).ChecksNotPassed; !slices.Equal(got, notPassed) {
 					t.Fatalf("the report names checks %v, want %v", got, notPassed)
 				}
-				after := f.Workflow(t)
-				var fixes []string
-				for _, failure := range after.CIFailures {
+				held := f.Workflow(t)
+				if apitest.TaskSlotIn(t, held, "work").Attempt != work || apitest.TaskSlotIn(t, held, "test").Attempt != test || len(held.Attempts) != 2 {
+					t.Fatalf("check publication replaced work before the holder requested a Return: %+v", held)
+				}
+				var fixes, findings []string
+				if genuine {
+					findings = []string{receipt.ID}
+				}
+				for _, failure := range held.CIFailures {
 					if failure.Source == work {
+						if failure.Fix != "" {
+							t.Fatalf("check publication assigned a CI fix before Return: %+v", failure)
+						}
 						fixes = append(fixes, failure.Check)
 					}
 				}
 				if declared.fix != slices.Equal(fixes, []string{"test-declared-proof"}) || !declared.fix && len(fixes) != 0 {
 					t.Fatalf("the work's CI failures name %v; a %s result starts a fix: %t", fixes, declared.name, declared.fix)
 				}
+				next := work
+				wantAttempts := len(held.Attempts)
+				if genuine || declared.fix {
+					next = f.TaskWorkflowRig.TakeReturned(t, "work", "", original, findings, fixes...)
+					wantAttempts++
+				}
+				after := f.Workflow(t)
+				f.RequireStoredDecision(t, receipt.ID, want)
 				if !genuine && apitest.TaskAttemptIn(t, after, test).PassStands == declared.fix {
 					t.Fatalf("after a %s result alone the tester's pass stands=%t: %+v", declared.name, !declared.fix, after)
 				}
-				next := apitest.TaskSlotIn(t, after, "work").Attempt
 				returned := apitest.TaskAttemptIn(t, after, next)
-				if (next != work) != (genuine || declared.fix) || next != work && returned.Previous != work ||
-					apitest.TaskSlotIn(t, after, "test").Attempt != test {
+				if apitest.TaskSlotIn(t, after, "work").Attempt != next || next != work && returned.Previous != work ||
+					apitest.TaskSlotIn(t, after, "test").Attempt != test || len(after.Attempts) != wantAttempts {
 					t.Fatalf("a %s result (beside a genuine failure: %t) moved the unmerged work %s wrongly, or the tester: %+v", declared.name, genuine, work, after)
 				}
-				if !genuine && declared.fix && returned.FixCheck != "test-declared-proof" {
-					t.Fatalf("the work's fix %s names fix check %q, want test-declared-proof", next, returned.FixCheck)
+				if declared.fix && (returned.FixCheck != "test-declared-proof" || len(after.CIFailures) != 1 ||
+					after.CIFailures[0].Source != work || after.CIFailures[0].Fix != next) {
+					t.Fatalf("the work's fix %s did not retain the exact CI failure: attempt=%+v failures=%+v", next, returned, after.CIFailures)
 				}
 			})
 		}

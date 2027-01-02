@@ -326,6 +326,13 @@ func (p *Pair) isUp(set int) bool {
 	return p.up[set]
 }
 
+// Up tells whether the stream's connection to the set at index set (0 the first, 1 the second) reaches its
+// servers, as the stream judges it before it asks that set. It takes no lock of nats.go, so it does not wait
+// while nats.go dials the set again. Before the stream has first looked at the set, it answers false.
+func (p *Pair) Up(set int) bool {
+	return p.isUp(set)
+}
+
 func notAnswered(failed [2]error) error {
 	for _, err := range failed {
 		if errors.Is(err, context.DeadlineExceeded) {

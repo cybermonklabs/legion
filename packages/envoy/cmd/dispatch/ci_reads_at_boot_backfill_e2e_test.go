@@ -460,7 +460,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {
 		t.Helper()
 		from, seen := lastSeq(), len(github.counter.Requests())
-		output, code := backfill(args...)
+		output, code := backfill(append(args, "--no-event-store")...)
 		t.Logf("envoy-dispatch ci-backfill %s exited %d:\n%s", strings.Join(args, " "), code, output)
 		if code != 0 {
 			t.Fatalf("envoy-dispatch ci-backfill %s exited %d", strings.Join(args, " "), code)

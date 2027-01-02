@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type roleTry struct {
@@ -48,7 +48,7 @@ func (f *roleForward) failedTry(err error) *roleTry {
 	case errors.Is(err, errHandoverProbeFailed), errors.Is(err, errHandoverCut) && cut:
 		return lost
 	case f.keptFor == "" && busHandedOff(err) && (cut || errors.Is(err, bus.ErrNotAcknowledged) ||
-		errors.Is(err, roles.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
+		errors.Is(err, roleresolution.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
 		return lost
 	}
 	return &roleTry{reason: err.Error()}

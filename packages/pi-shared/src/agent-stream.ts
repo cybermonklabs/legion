@@ -48,6 +48,7 @@ import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolChild,
 } from "@legion/contracts/agent-stream-tools";
+import { cutText } from "@legion/contracts/text-cut";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -109,6 +110,7 @@ import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
+export { type SizedImage, sizedImage } from "./agent-stream-images";
 
 export interface AgentStreamEvent {
   readonly role: "event";
@@ -381,7 +383,7 @@ export function agentStreamKey(raw: unknown): string | null {
 }
 
 function retainedText(text: string, max: number): string {
-  return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
+  return text.length <= max ? text : Buffer.from(cutText(text, max), "utf16le").toString("utf16le");
 }
 
 function detachedEvent(host: HostMessage): HostMessage {

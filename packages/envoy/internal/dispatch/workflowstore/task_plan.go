@@ -294,6 +294,23 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 	return validateTaskMergeWaits(issue, tasks)
 }
 
+// ValidateTaskPlanModels refuses two named models for the same explicit agent key.
+func ValidateTaskPlanModels(tasks []PlanTask) error {
+	byAgent := make(map[string]*PlanTask)
+	for i := range tasks {
+		task := &tasks[i]
+		if task.Agent == "" || task.Model == "" {
+			continue
+		}
+		if other := byAgent[task.Agent]; other != nil && other.Model != task.Model {
+			return refusal(ErrPlanInput, "task %s assigns agent %q model %q, but task %s assigns it model %q",
+				task.ID, task.Agent, task.Model, other.ID, other.Model)
+		}
+		byAgent[task.Agent] = task
+	}
+	return nil
+}
+
 const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
 
 // DuplicateTaskPullBindingReason identifies both tasks and the change that resolves their binding.
@@ -588,6 +605,15 @@ func taskWaitName(wait taskWait) string {
 // SyncTaskPlan updates task slots for a selected plan while the caller holds the issue lock.
 // It preserves attempts, reports and archives, and refuses to reopen custody that has not ended.
 // reasons gives the cancel reason of each removed task by its id.
+//
+// Each slot this sync cancels is stamped with the write that cancelled it: the selected plan and
+// its version, zero for a plan with no document (report.TaskCancellation). A plan node changes its
+// tasks only at a higher version (PutPlan), and the plan an issue selects only moves to a newer node
+// (MadePlan.compare), so no two removals of one slot share the pair, and a replay of the write,
+// which changes no slot, names the same pair. A removal without a reason is stamped as one with.
+// The stamp is set only here, where the slot is cancelled, so a slot already cancelled keeps the one
+// it has whatever later plan versions say. A restore clears it: the trigger of migration
+// 20261229185330 clears it on every write that leaves a slot not cancelled.
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
@@ -648,6 +674,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		delete(old, key)
 	}
+	// A restore sets cancelled false, and the trigger clears the slot's cancellation stamp with it.
+	// The trigger, not this statement, clears it, so the release before, whose restore names no
+	// stamp column, clears it too.
 	if err := upsertTaskPlanSlots(ctx, tx, issue, keys, slugs, defects, merges); err != nil {
 		return err
 	}
@@ -660,11 +689,15 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if err != nil {
 			return err
 		}
+		version := 0
+		if selected.Document != nil {
+			version = selected.Document.Version
+		}
 		_, err = tx.Exec(ctx, `
 			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
-				cancel_reason = $3::jsonb->>task_id
+				cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
 			where issue_key = $1 and not cancelled and task_key = any($2::text[])
-		`, issue, removed, given)
+		`, issue, removed, given, selected.ID, version)
 		if err != nil {
 			return err
 		}

@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { nextFrames } from "./frames";
 import { hasReadingPane } from "./reading-pane";
 import { settledState } from "./settled";
 
@@ -182,6 +183,31 @@ export async function openCardMore(card: Locator): Promise<Locator> {
   await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
   await expect(menu, "the card head's More menu").toBeVisible();
   return menu;
+}
+
+export async function openFootConversation(scope: Locator): Promise<void> {
+  const line = scope.locator("[data-foot-line]");
+  await expect(line, "the conversation's line in the foot").toBeVisible();
+  await expect
+    .poll(
+      () =>
+        line.evaluate(
+          (button) =>
+            button
+              .closest("[data-held-foot-slot]")
+              ?.parentElement?.querySelector(
+                ':scope > [data-inbox-pane-scroller] [aria-busy="true"]'
+              ) == null
+        ),
+      { message: "the item is drawn, so its conversation is open or folded by the rule" }
+    )
+    .toBe(true);
+  await nextFrames(line.page());
+  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+  await expect(line, "the conversation in the foot is open").toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
 }
 
 export async function assignInMore(card: Locator, issueKey: string): Promise<Locator> {
