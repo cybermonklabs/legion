@@ -53,7 +53,7 @@ func (w *walkedWorld) get(_ context.Context, target string) (int, json.RawMessag
 	if read.Of != "" {
 		segments := strings.Split(read.Of, "/")
 		of := strings.Trim(segments[len(segments)-1], "{}")
-		if !strings.HasSuffix(read.Pattern, "}") && !slices.Contains(members, of) {
+		if !strings.HasSuffix(read.Pattern, "}") {
 			id = walkedSegment(read, of, segments[len(segments)-2])
 		}
 		members = append(members, of)

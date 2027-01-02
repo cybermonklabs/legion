@@ -148,3 +148,47 @@ test("a run's events after the last one read carry only the frames that landed s
   expect(rest).toStartWith("id: 3\n");
   expect(all.endsWith(rest)).toBe(true);
 });
+
+test("a File line files at once: its run ends with the issue it made, and words that name a duplicate end failed with the reason and no issue", async () => {
+  const running = fake();
+  const { line } = await write(running, "POST", "/api/v2/going-lines", {
+    context: CONTEXT,
+    words: "file the sextant rota",
+  });
+  const filing = { context: CONTEXT, kind: "new_issue", level: "fast", line: "file" };
+  const filed = await write(running, "POST", "/api/v2/going-runs", {
+    ...filing,
+    words: "file the sextant rota",
+  });
+  await until(running, filed.id, "done");
+  const made = await read(running, `/api/v2/going-runs/${filed.id}`);
+  const refused = await write(running, "POST", "/api/v2/going-runs", {
+    ...filing,
+    words: "file a duplicate of CORE-12",
+  });
+  await until(running, refused.id, "failed");
+  const unmade = await read(running, `/api/v2/going-runs/${refused.id}`);
+
+  expect(line).toBe("file");
+  expect(made.line).toBe("file");
+  expect(made.plan.rows).toEqual([
+    expect.objectContaining({
+      after: { title: "the sextant rota" },
+      class: "create_plain",
+      created: made.issues[0],
+      item: "CORE",
+      state: "done",
+    }),
+  ]);
+  expect(made.issues).toEqual([expect.stringMatching(/^CORE-[1-9][0-9]*$/u)]);
+  expect(unmade.issues).toEqual([]);
+  expect(unmade.plan.rows).toEqual([
+    expect.objectContaining({
+      class: "create_plain",
+      reason: "possible duplicate of CORE-12",
+      state: "failed",
+    }),
+  ]);
+  expect(running.unanswered).toEqual([]);
+  expect(running.offContract).toEqual([]);
+});

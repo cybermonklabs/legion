@@ -92,8 +92,8 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 }
 
 type goingTry struct {
-	final bool
-	named *agentwire.Error
+	final, spent bool
+	named        *agentwire.Error
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -305,7 +305,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if !goingplan.SameSinceShown(row, before, *plan, landings) {
+	if !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	a.S.Hooks.RunAfterGoingObserve(ctx, row.Item)
@@ -325,7 +325,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return nil
 		}
 		fresh, err := reader.Observe(ctx, row.Change())
-		if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+		if err != nil || goingplan.SameSinceShown(reader.Lookups.Catalogue, row, fresh, *plan, landings) {
 			return nil
 		}
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
@@ -648,6 +648,8 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 			landing.Answer = agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
 				Body: apirefusal.AgentBody(apicode.AgentCallUnknown, goingRowUnknownWords)}
 			state = "unknown"
+		} else {
+			landing.Answer, state = a.unmadeCallOutcome(ctx, tx, req, landing.Answer)
 		}
 	}
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil && !(failing && refusal.HasCode(apicode.AgentSignInUnavailable)) {
@@ -708,11 +710,22 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+	caller, refusal := a.authorizeCallOn(ctx, tx, req, true)
+	if refusal != nil {
 		return refusal
 	}
 	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	plan.Rows[index].State, plan.Rows[index].Observation, plan.Rows[index].ChangedSinceApproval = "waiting", before, true
+	if review := plan.Rows[index].Review; review != nil && review.Outcome == goingplan.ReviewPassed {
+		reason, err := Of(a.S).autoReviewHolds(ctx, tx, plan.Rows[index], model.CanonicalLogin(caller.Actor.ID))
+		if err != nil {
+			return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
+		}
+		if reason != "" {
+			waits := reviewWaits(reason)
+			plan.Rows[index].Review = &waits
+		}
+	}
 	plan.Version, err = goingplan.Version(plan)
 	if err == nil {
 		err = goingplan.UpdateReview(ctx, tx, plan)

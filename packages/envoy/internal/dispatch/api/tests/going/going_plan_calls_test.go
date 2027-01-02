@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -209,6 +211,123 @@ func TestAnOutsideActWhoseAnswerWasLostAfterItsCommitIsDone(t *testing.T) {
 	if sent, kept := len(stream.Interrupts(apitest.InterruptTestSession)), w.ReadPlan(t, path).Rows[0]; sent != 1 || kept.State != "done" || kept.Reason != apiMoveGoing.GoingAnswerLostWordsForTest {
 		t.Fatalf("the interrupt whose answer was lost after its commit sent the agent %d stops and reads its row %s (%q), want one stop and the row done %q",
 			sent, kept.State, kept.Reason, apiMoveGoing.GoingAnswerLostWordsForTest)
+	}
+}
+
+// A keyed call row whose last try did not make it is kept failed only once its request keys show
+// that no send of it committed. A send that committed and lost its answer leaves the row done, in
+// the words of an answer lost: the last send, or an earlier one whose later tries met a sign-in
+// that Dispatch could not confirm.
+func TestAKeyedCallRowWhoseSendCommittedAndLostItsAnswerIsDoneAfterItsLastTry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		commits int32
+	}{
+		{"the_third_send_commits", agentwire.RowTries},
+		{"the_first_send_commits_and_the_sign_in_is_unavailable_after_it", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const words = "The ferry sails at noon."
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			path, _ := w.Propose(t, "Comment on the issue", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": words}))
+			apitest.RequireCommandStatus(t, "approve the comment", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			routes, sends, losing := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+			losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				switch send := sends.Add(1); {
+				case send == tc.commits:
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+					core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+				case send < tc.commits:
+					core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+				default:
+					core.WriteErrorForTest(out, r, apicode.SigninUnavailable, "Dispatch could not confirm the sign-in")
+				}
+			})
+			testserver.GoingWritesOf(w.Server).Put(losing)
+			w.PlannerCarriesOut(t, lastTryAtOnce)
+			made := testserver.CommandCallRun{W: w, Issue: issue}.Comments(t, words)
+			if row := w.ReadPlan(t, path).Rows[0]; made != 1 || sends.Load() != agentwire.RowTries || row.State != "done" || row.Reason != apiMoveGoing.GoingAnswerLostWordsForTest {
+				t.Fatalf("after %d sends, of which send %d committed and lost its answer, %d comments are made and the row is %s %q; want one comment and the row done %q",
+					sends.Load(), tc.commits, made, row.State, row.Reason, apiMoveGoing.GoingAnswerLostWordsForTest)
+			}
+		})
+	}
+}
+
+// A send under a call row's key whose first answer is not kept is answered ANSWER_NOT_KEPT at that
+// answer's status. A first answer of 2xx made the change, so the row is done, in the words of an
+// answer lost; a first answer of any other status refused it, so the row fails in the server's words.
+func TestACallRowWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testing.T) {
+	t.Parallel()
+	const refused = "Dispatch answered 422 to this request, but that answer is not kept: the request wrote nothing, so it may be sent again under a new key"
+	for _, tc := range []struct {
+		name, state, told string
+		status            int
+	}{
+		{"a_first_answer_of_201", "done", apiMoveGoing.GoingAnswerLostWordsForTest, http.StatusCreated},
+		{"a_first_answer_of_422", "failed", refused, http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := startCommandCall(t, "The ferry is full again.")
+			routes, notKept := testserver.GoingWritesOf(c.W.Server).Handler(), http.NewServeMux()
+			notKept.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				if tc.status < http.StatusMultipleChoices {
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				}
+				apirefusal.WriteAt(out, r, core.RequestRefusalForm(r), apicode.AnswerNotKept, tc.status, refused)
+			})
+			testserver.GoingWritesOf(c.W.Server).Put(notKept)
+			row := c.Run.Rows[0]
+			answer, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+				Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			t.Logf("the call whose first answer was not kept answered %d %s, error %v", answer.Status, answer.Body, err)
+			if got := c.W.ReadPlan(t, c.Path).Rows[0]; got.State != tc.state || got.Reason != tc.told {
+				t.Fatalf("a call answered ANSWER_NOT_KEPT at %d reads its row %s %q, want %s %q", tc.status, got.State, got.Reason, tc.state, tc.told)
+			}
+		})
+	}
+}
+
+// The Undo of a call row whose reversal is answered ANSWER_NOT_KEPT is what the status of the first
+// answer under the reversal's key says: at 2xx the reversal put the change back, and at any other
+// status it did not, so the row's field stays as the run made it.
+func TestAnUndoWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testing.T) {
+	t.Parallel()
+	const words, refused = "The ferry keeps its winter timetable.", "Dispatch answered 422 to this request, but that answer is not kept"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		reversed bool
+	}{
+		{"a_first_answer_of_200", http.StatusOK, true},
+		{"a_first_answer_of_422", http.StatusUnprocessableEntity, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := startCommandCall(t, words)
+			if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusCreated {
+				t.Fatalf("the approved comment answered %d %s", answer.Status, answer.Body)
+			}
+			routes, notKept := testserver.GoingWritesOf(c.W.Server).Handler(), http.NewServeMux()
+			notKept.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				if tc.reversed {
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				}
+				ctx, forget := apitest.UnrecordedRoutePolicyViolations(r.Context())
+				defer forget()
+				apirefusal.WriteAt(out, r.WithContext(ctx), core.RequestRefusalForm(r), apicode.AnswerNotKept, tc.status, refused)
+			})
+			testserver.GoingWritesOf(c.W.Server).Put(notKept)
+			field, left := c.Undo(t).Fields[0], c.Comments(t, words)
+			if field.OK != tc.reversed || (left == 0) != tc.reversed {
+				t.Fatalf("the Undo answered ANSWER_NOT_KEPT at %d reads the field reversed %t (%q) and leaves %d comments; want reversed %t",
+					tc.status, field.OK, field.Message, left, tc.reversed)
+			}
+		})
 	}
 }
 

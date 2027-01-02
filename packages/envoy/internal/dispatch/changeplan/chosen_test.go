@@ -278,10 +278,10 @@ func TestWordsThatChooseNoWriteOrOnlyIssueChangesArePlannedAsBefore(t *testing.T
 		yes   map[string]bool
 		words string
 	}{
-		"no write":                {noWrite, map[string]bool{"op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
+		"no write":                {none, map[string]bool{"op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
 		"an issue change":         {changeIssue, map[string]bool{"op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
 		"an issue change in vain": {changeIssue, nil, "make DEMO-1 better"},
-		"no write and no change":  {noWrite, nil, "the login issue"},
+		"no write and no change":  {none, nil, "the login issue"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -419,9 +419,9 @@ func TestAStateTheRouteChoseIsKeptWhenTheIssueChangeStandsInForItsWrite(t *testi
 		"the route chose the state":        {map[string]map[string]float64{"change:2": {issueTodo: 1}}, []string{`PATCH DEMO-1 {"status":"todo"}`, `PATCH DEMO-1 {"labels_add":["legion"]}`}},
 		"every later change answered none": {nil, []string{`PATCH DEMO-1 {"labels_add":["legion"]}`}},
 		"the state came after a change that answered none": {map[string]map[string]float64{
-			"change:2": {noRoute: 0.50, changeIssue: 0.27, issueTodo: 0.21},
-			"change:3": {issueTodo: 0.67, changeIssue: 0.20, noRoute: 0.13},
-			"change:4": {noRoute: 0.48, issueTodo: 0.32, changeIssue: 0.18},
+			"change:2": {none: 0.50, changeIssue: 0.27, issueTodo: 0.21},
+			"change:3": {issueTodo: 0.67, changeIssue: 0.20, none: 0.13},
+			"change:4": {none: 0.48, issueTodo: 0.32, changeIssue: 0.18},
 		}, []string{`PATCH DEMO-1 {"status":"todo"}`, `PATCH DEMO-1 {"labels_add":["legion"]}`}},
 	} {
 		t.Run(name, func(t *testing.T) {

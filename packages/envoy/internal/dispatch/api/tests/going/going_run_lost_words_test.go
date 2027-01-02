@@ -441,7 +441,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				work.propose(t, &agentwire.PlanProposal{Summary: "Tell the ferry", Changes: []agentwire.PlanChange{tc.call(t, w, ferry)}})
 				endPlanned(t, planner, run, agentwire.StateWaiting)
-				if before := tc.holds(t, w, ferry); strings.Contains(before, apitest.HarbourCode) {
+				if before := tc.holds(t, w, ferry); strings.Contains(before, secret) {
 					t.Fatalf("control: the target holds the secret before any write: %s", before)
 				}
 				plan := w.ReadPlan(t, path)
@@ -494,7 +494,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				_, refusal = apiMoveGoing.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken, Step: step + row.Row, Call: 1,
 					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-				if written := strings.Contains(tc.holds(t, w, ferry), apitest.HarbourCode); written == loses {
+				if written := strings.Contains(tc.holds(t, w, ferry), secret); written == loses {
 					t.Errorf("the target holds the secret: %t (the call answered %v), want %t", written, refusal, !loses)
 				}
 				if loses {

@@ -247,7 +247,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 			if err == nil && !filing && carry.carries(proposal) {
 				var calls map[int]goingplan.CarriedCall
 				if calls, err = Of(a.S).goingCarriedCalls(ctx, tx, core.RequestKeyLogin(caller.Actor, caller.Human), carry); err == nil {
-					err = goingplan.MarkCarried(&built, carry.plan, carry.from, carry.landings, calls)
+					err = goingplan.MarkCarried(backend.Lookups.Catalogue, &built, carry.plan, carry.from, carry.landings, calls)
 				}
 			}
 			return built, err

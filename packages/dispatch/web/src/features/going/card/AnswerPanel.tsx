@@ -194,11 +194,12 @@ export function ShortAnswerPanel({
 
 function footWords(answer: GoingAnswer): string | undefined {
   if (answer.end === undefined) return undefined;
-  const { items } = answer.end;
-  const read = items === 0 ? "no items" : items === 1 ? "1 item" : `${items} items`;
+  const { given } = answer.end;
+  const read =
+    given === undefined || given === 0 ? "" : ` · read ${given === 1 ? "1 item" : `${given} items`}`;
   const took =
     answer.tookMs === undefined ? "" : ` · in ${Math.max(1, Math.round(answer.tookMs / 1000))} s`;
-  return `Short answer · read ${read}${took}`;
+  return `Short answer${read}${took}`;
 }
 
 const GENERAL_KNOWLEDGE = [
@@ -304,7 +305,7 @@ function AnswerBody({
           {answer.none ? note("none", "no answer found", "status") : null}
           {answer.cut === undefined ? null : note("cut", `answer cut to ${answer.cut} words`)}
           {answer.replaced ? note("replaced", "Dispatch replaced the first answer.") : null}
-          {restsOnNothing ? note("no-source", "This answer rests on no source.") : null}
+          {restsOnNothing ? note("no-source", "This answer names no source.") : null}
           {answer.state === "stopped"
             ? note(
                 "stopped",

@@ -267,22 +267,29 @@ func unnamedRefusal(read goingSources, path string) *apirefusal.AgentRefusal {
 	return nil
 }
 
-func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest) goingTry {
+func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest) (goingTry, *apirefusal.AgentRefusal) {
 	if request.Row == nil {
-		return goingTry{}
+		return goingTry{}, nil
 	}
 	var tries int
-	if err := a.markGoingCall(ctx, request, request.Row.Plan, request.Row.Row, func(ctx context.Context, tx pgx.Tx, run string, plan, row int) (err error) {
-		tries, err = goingplan.CountTry(ctx, tx, run, plan, row)
+	err := a.markGoingCall(ctx, request, request.Row.Plan, request.Row.Row, func(ctx context.Context, tx pgx.Tx, run string, plan, row int) (err error) {
+		tries, err = goingplan.CountTry(ctx, tx, run, plan, row, request.Tool, request.Arguments)
 		return err
-	}); err != nil || tries < agentwire.RowTries {
-		return goingTry{}
+	})
+	spent := errors.Is(err, goingplan.ErrNoTryLeft)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return goingTry{}, nil
+	case err != nil && !spent:
+		return goingTry{}, GoingAgentRefusal(apicode.AgentCallFailed, "Dispatch could not count this try of the change, so it did not send it")
+	case tries < agentwire.RowTries:
+		return goingTry{}, nil
 	}
-	try := goingTry{final: true}
+	try := goingTry{final: true, spent: spent}
 	if request.Named != nil && request.Named.Reason != "" {
 		try.named = request.Named
 	}
-	return try
+	return try, nil
 }
 
 func passingRefusal(refusal *apirefusal.AgentRefusal) bool {

@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
+import { usePanelFocusReturn } from "../../../components/panel-focus-return";
 import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
@@ -182,6 +183,7 @@ function RunOnPage({
   const login = useQuery(whoAmIQuery()).data?.login;
   const kept = useSyncExternalStore(subscribeKeptRuns, keptRuns);
   const atSide = useSyncExternalStore(subscribePanel, panelRun);
+  const chipPlace = usePanelFocusReturn<HTMLParagraphElement>();
   const ranked = useRanked(
     login === undefined ? NO_KEPT : kept.filter((run) => run.login === login),
     atSide
@@ -273,6 +275,7 @@ function RunOnPage({
         askOpenRun(id, "bar");
         onOpen();
       }}
+      place={chipPlace}
       title={titleOf(run, mine?.typed ?? "", first)}
       word={word}
     />

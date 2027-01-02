@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -144,7 +145,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	switch {
-	case answer.Status >= 200 && answer.Status < 300, code == apicode.KeyCommitted, code == apicode.AnswerNotKept:
+	case answer.Status >= 200 && answer.Status < 300, code == apicode.KeyCommitted:
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, undoneGoingField(field))
 		}
@@ -516,6 +517,10 @@ func (a *AgentListener) carryOutCall(
 		return none, apirefusal.AgentError(agentCode, message, code.Name())
 	}
 	switch {
+	case code == apicode.KeyCommitted || code == apicode.AnswerNotKept && answer.Status >= 200 && answer.Status < 300:
+		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
+		landing.Answer = agentwire.CallAnswer{Status: http.StatusOK, ContentType: "application/json", Body: body}
+		return a.keepCallLanding(ctx, request, landing, "done")
 	case answer.Status >= 200 && answer.Status < 300 && goingplan.CallChangedNothing(lookups, row, answer.Body):
 		landing.Answer = goingUnchangedAnswer(answer.Status)
 		return a.keepCallLanding(ctx, request, landing, "done")
@@ -527,10 +532,6 @@ func (a *AgentListener) carryOutCall(
 			return a.keepCallLanding(ctx, request, landing, "done")
 		}
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
-		return a.keepCallLanding(ctx, request, landing, "done")
-	case code == apicode.KeyCommitted || code == apicode.AnswerNotKept:
-		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
-		landing.Answer = agentwire.CallAnswer{Status: http.StatusOK, ContentType: "application/json", Body: body}
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyInFlight && try.final:
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
@@ -563,7 +564,11 @@ func (a *AgentListener) carryOutCall(
 		code = apicode.AgentCallFailed
 	}
 	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
-	return a.keepCallLanding(ctx, request, landing, "failed")
+	state := "failed"
+	if call.Keyed && code != apicode.AnswerNotKept && (answer.Status < http.StatusBadRequest || answer.Status >= http.StatusInternalServerError) {
+		landing.Answer, state = a.unmadeCallOutcome(ctx, a.S.Deps.Store.Pool, request, landing.Answer)
+	}
+	return a.keepCallLanding(ctx, request, landing, state)
 }
 
 type goingWordsGuard struct {
@@ -610,6 +615,43 @@ func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire
 	landing.Answer = agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
 		Body: apirefusal.AgentBody(apicode.AgentCallUnknown, words)}
 	return a.keepCallLanding(ctx, request, landing, "unknown")
+}
+
+func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, request agentwire.CallRequest, failed agentwire.CallAnswer) (agentwire.CallAnswer, string) {
+	unknown := agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json", Body: apirefusal.AgentBody(apicode.AgentCallUnknown, goingRowUnknownWords)}
+	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
+	if err != nil {
+		return unknown, "unknown"
+	}
+	login := model.CanonicalLogin(lease.Login)
+	plan, err := goingplan.PlanOf(ctx, q, request.Run, login)
+	if err != nil || plan == nil || plan.Number != request.Row.Plan || request.Row.Row < 0 || request.Row.Row >= len(plan.Rows) {
+		return unknown, "unknown"
+	}
+	row := plan.Rows[request.Row.Row]
+	if !goingplan.IsCall(row.Tool) || row.Kept() {
+		return failed, "failed"
+	}
+	landings, err := goingplan.Landings(ctx, q, request.Run)
+	if err != nil {
+		return unknown, "unknown"
+	}
+	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan.Number, landings))
+	if err != nil {
+		return failed, "failed"
+	}
+	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
+		return failed, "failed"
+	}
+	committed, running, err := requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(request.Run, plan.Number, sent))
+	switch {
+	case err == nil && committed:
+		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
+		return agentwire.CallAnswer{Status: http.StatusOK, ContentType: "application/json", Body: body}, "done"
+	case err != nil || running:
+		return unknown, "unknown"
+	}
+	return failed, "failed"
 }
 
 func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

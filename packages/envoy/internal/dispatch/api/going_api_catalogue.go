@@ -181,6 +181,7 @@ func goingAPIOperations(
 		Choices:       route.Going.Choices,
 		People:        route.Going.People,
 		Label:         route.Going.Label,
+		Content:       route.Going.Content,
 		Of:            goingAPIServed(route.Going.Of),
 		After:         route.Going.After,
 		Noun:          route.Going.Noun,
