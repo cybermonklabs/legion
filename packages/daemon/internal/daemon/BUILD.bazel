@@ -631,6 +631,12 @@ exports_files(
     visibility = ["//tests/models:__pkg__"],
 )
 
+# keep
+exports_files(
+    ["specs.go"],
+    visibility = ["//packages/daemon/internal/prompts:__pkg__"],
+)
+
 filegroup(
     name = "reads_pi_legion",
     srcs = [

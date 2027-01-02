@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +48,56 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 	}
 }
 
+var manualCheckRules = []struct{ name, required string }{
+	{"check scope", "Use the plan's checking assignment for the submitted work."},
+	{"one term for manual checks", "Manual checks are non-CI `before_merge` checks."},
+	{"tester precedence", "If both a tester and a reviewer cover the work, only the tester decides."},
+	{"reviewer fallback", "If no tester covers the work, only its assigned reviewer decides, even when a tester covers other work."},
+	{"joined, custom, and replacement assignments", "Use the same checking assignment rule for joined work, custom checking roles and replacement workers."},
+	{"independence across joined inputs", "The checker must have written none of the implementation being checked, including the work of each producer in a join."},
+	{"retained plan continues", "If neither role covers the work on a retained plan, the originally assigned checker runs the check with its negative control and records a fresh result."},
+	{"independent architect fallback", "When the original assignment names the independent architect, that architect decides the check."},
+	{"no extra review task", "The retained plan needs no new review task."},
+	{"architect working alone", "In the architect-only experiment, the architect runs the check."},
+	{"ordinary commit definition", "An ordinary commit is any commit except a two-parent merge of the pull request's destination branch into its working branch."},
+	{"ordinary run and control", "On each ordinary commit that Dispatch selects, run every applicable manual check with its negative control, even when its inputs are unchanged."},
+	{"newly applicable checks", "Include newly applicable checks."},
+	{"producer or joiner selection", "If an agent produced or joined the work, use the exact commit in its accepted completion report."},
+	{"imported or opening pull request selection", "For an opening or imported pull request with neither, use the recorded pull request binding and the plan's authorized checking assignment."},
+	{"link and push do not select", "A link or push alone does not select a commit."},
+	{"push alone starts no check", "A push alone starts no manual check."},
+	{"restart keeps assignment", "After a restart, use the same assignment order for missing results after a destination-only merge."},
+	{"restart preserves applicable saved result", "Skip a saved decision only if it still counts for this work and check definition."},
+	{"restart reruns a changed check", "Run a changed check with its negative control even at the same commit."},
+	{"merger's own merge", "If the merger made the merge, the merger decides."},
+	{"other actor's merge", "Otherwise use the assignment for this work under “Manual checks”."},
+	{"retained plan's destination merge", "When neither role covers the work on a retained plan, the independent architect named in the original instructions decides."},
+	{"conflict worker range", "For each earlier result, classify its range from that result's source commit to the current head."},
+	{"conflict worker route", "Use `dispatch proxy` and its socket to GET `/api/v2/repositories/<owner>/<repo>/forward-merge?base=<destination branch>&from=<source commit>&to=<current head>`. URL-encode the destination branch."},
+	{"conflict worker confirmation", "Carry a pass only if the reply has `read: true` and either `base_merges_only: true` or `forward_merge_only: true`."},
+	{"unconfirmed range", "A pending, unreadable or refused answer cannot carry the result."},
+	{"eligibility across the whole range", "The current head must contain the source commit, and every commit outside the source and destination histories must be a two-parent merge of the destination branch into the working branch."},
+	{"ordinary commit or rewritten history", "An ordinary commit in the range or a history that omits the source commit requires fresh evidence."},
+	{"select the work again first", "If the producer's reported commit no longer qualifies, select the work again before running checks at the new head."},
+	{"changed or uncertain inputs", "If an input changed or is uncertain, run the check with its negative control."},
+	{"carry source and reason", `--carried-from <commit of that pass> --reason "<one line>"`},
+	{"carry requires an eligible earlier pass", "The source must be a different current or former head of the same open or merged pull request and have a standing pass for the same check definition."},
+	{"implementer cannot decide a base merge", "No other role records a result for the check at that head, and an implementer records none for its own base merge."},
+	{"one result after a base merge", "At a head that is a base merge, each applicable manual check needs its own result, and one role decides it."},
+	{"notice after a base merge", "A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role."},
+}
+
+func missingManualCheckRules(text string) []string {
+	text = strings.Join(strings.Fields(text), " ")
+	var missing []string
+	for _, rule := range manualCheckRules {
+		if !strings.Contains(text, rule.required) {
+			missing = append(missing, rule.name)
+		}
+	}
+	return missing
+}
+
 // TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge checks the manual result rules in R27 (dispatch://INFRA-3570/spec#b-w-checks).
 func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	t.Parallel()
@@ -54,51 +105,7 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts := []struct{ want, pattern string }{
-		{"choose the decider for the submitted work", `(?i)assign[^.\n]*manual[^.\n]*check[^.\n]*for (?:the|their) submitted work`},
-		{"only the tester decides when both roles cover the work", `(?i)\bboth\b[^.\n]*tester[^.\n]*reviewer[^.\n]*cover[^.\n]*work[^.\n]*only[^.\n]*tester[^.\n]*decides`},
-		{"the assigned reviewer decides when no tester covers this work, even with a tester elsewhere", `(?i)no tester covers[^.\n]*work[^.\n]*assigned reviewer[^.\n]*decides[^.\n]*tester[^.\n]*other work`},
-		{"the same assignment applies to joined work", `(?i)(?:same|this)[^.\n]*assignment[^.\n]*\bjoin(?:ed|ing)?\b`},
-		{"use the checking assignment for custom roles", `(?i)(?:same|this)[^.\n]*assignment[^.\n]*custom[^.\n]*roles?`},
-		{"use the same assignment for replacement workers", `(?i)(?:same|this)[^.\n]*assignment[^.\n]*replacement[^.\n]*(?:worker|checker)`},
-		{"run every applicable manual check and its negative control on each ordinary commit Dispatch selects, even if inputs are unchanged", `(?i)ordinary commit[^.\n]*Dispatch selects[^.\n]*(?:each|every) applicable manual check[^.\n]*negative control[^.\n]*(?:unchanged|inputs change)`},
-		{"reuse requires confirmation of two-parent merges of the destination into the work branch", `(?i)(?:carry|reuse)[^.\n]*only[^.\n]*confirm[^.\n]*two-parent merge[^.\n]*destination[^.\n]*into[^.\n]*work(?:ing)? branch`},
-		{"classify the source-to-head range separately for each earlier result", `(?i)(?:each|every) earlier (?:pass|result)[^.\n]*(?:source|from)[^.\n]*(?:current|new) head`},
-		{"run the check and its control on changed or uncertain inputs", `(?i)inputs?[^.\n]*chang[^.\n]*uncertain[^.\n]*run[^.\n]*check[^.\n]*negative control`},
-	}
-	baseMerge := []string{
-		"A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role.",
-		"At a head that is a base merge, each applicable non-CI `before_merge` check needs its own result, and one role decides it.",
-		"If the merger made the merge, the merger decides.",
-		`--carried-from <commit of that pass> --reason "<one line>"`,
-		"No other role records a result for the check at that head, and an implementer records none for its own base merge.",
-	}
-	check := func(t *testing.T, text string) {
-		t.Helper()
-		for _, fact := range facts {
-			if !regexp.MustCompile(fact.pattern).MatchString(text) {
-				t.Errorf("R27 requires the prompt to say: %s", fact.want)
-			}
-		}
-		for _, sentence := range baseMerge {
-			if !strings.Contains(text, sentence) {
-				t.Errorf("missing base-merge instruction %q", sentence)
-			}
-		}
-	}
-	mergerInstructions := []string{
-		"If evidence is missing, tell the architect which task or check is missing and wait for it.",
-		"After a base merge that you made, you decide each applicable non-CI `before_merge` check",
-	}
-	roleFacts := map[claim.Role]struct{ want, pattern string }{
-		claim.RoleImplementer: {"leave manual check results to the assigned checker", `(?i)(?:assigned checker|role assigned)[^.\n]*decides?[^.\n]*(?:records?|result)`},
-		claim.RoleTester:      {"run assigned checks with their controls at the first ordinary selected commit too", `(?i)(?:first|each|every)[^.\n]*ordinary[^.\n]*selected[^.\n]*manual check[^.\n]*negative control`},
-		claim.RoleReviewer:    {"run the manual check and its control when assigned as fallback", `(?i)assigned[^.\n]*fallback[^.\n]*run[^.\n]*check[^.\n]*negative control`},
-		claim.RoleArchitect:   {"assign manual checks for the submitted work", `(?i)assign[^.\n]*manual[^.\n]*check[^.\n]*submitted work`},
-	}
-	noOrdinaryCarry := regexp.MustCompile(`(?i)ordinary commit[^.\n]*(?:record a reused result|--carried-from)`)
-	preserved := []string{"Dispatch preserves a pass across a forward merge", "forward merge of `main` can preserve a standing pass"}
-	read := func(t *testing.T, paths []string, err error) string {
+	check := func(t *testing.T, paths []string, err error) {
 		t.Helper()
 		if err != nil || len(paths) == 0 {
 			t.Fatalf("compose = %q, %v; want prompt text", paths, err)
@@ -112,48 +119,107 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 			text.Write(body)
 			text.WriteByte('\n')
 		}
-		return text.String()
+		for _, rule := range missingManualCheckRules(text.String()) {
+			t.Errorf("missing R27 rule: %s", rule)
+		}
+		for _, words := range []string{"Dispatch preserves a pass across a forward merge", "forward merge of `main` can preserve a standing pass"} {
+			if strings.Contains(text.String(), words) {
+				t.Errorf("the prompt says %q, which treats a merge as preserving a manual result", words)
+			}
+		}
 	}
 	for _, row := range composeRows {
 		t.Run(row.name, func(t *testing.T) {
 			composed, err := composer.Compose(row.role, row.isRoot)
-			text := read(t, composed.RolePromptPaths, err)
-			check(t, text)
+			check(t, composed.RolePromptPaths, err)
 			t.Run("repository replacement", func(t *testing.T) {
 				replaced, err := composer.ComposeReplaced(row.role)
-				check(t, read(t, replaced.RolePromptPaths, err))
+				check(t, replaced.RolePromptPaths, err)
 			})
-			if fact, ok := roleFacts[row.role]; ok {
-				body := rolePart(t, string(row.role)+".md")
-				if !regexp.MustCompile(fact.pattern).MatchString(body) {
-					t.Errorf("R27 requires the %s prompt to say: %s", row.role, fact.want)
-				}
-				if row.role == claim.RoleImplementer && noOrdinaryCarry.MatchString(body) {
-					t.Error("the implementer prompt permits carrying a result onto an ordinary commit")
-				}
-			}
-			if row.role == claim.RoleMerger {
-				for _, sentence := range mergerInstructions {
-					if !strings.Contains(text, sentence) {
-						t.Errorf("the merger's text lacks %q", sentence)
-					}
-				}
-			}
-			for _, words := range preserved {
-				if strings.Contains(text, words) {
-					t.Errorf("the %s's text says %q; want no role told that a merge of main keeps a check's pass", row.name, words)
-				}
-			}
 		})
 	}
-	t.Run("custom checker", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "checker.md")
-		if err := os.WriteFile(path, []byte("Check the work assigned in your task.\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		custom, err := composer.ComposeStep(plan.TypeReview, path)
-		check(t, read(t, custom.RolePromptPaths, err))
+	t.Run("producer role checking another task", func(t *testing.T) {
+		check(t, composer.ComposeChecker().RolePromptPaths, nil)
 	})
+	path := filepath.Join(t.TempDir(), "checker.md")
+	if err := os.WriteFile(path, []byte("Check the work assigned in your task.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []plan.Type{plan.TypeReview, plan.TypeTesting} {
+		t.Run("custom "+string(typ), func(t *testing.T) {
+			custom, err := composer.ComposeStep(typ, path)
+			check(t, custom.RolePromptPaths, err)
+		})
+	}
+}
+
+func TestManualCheckInstructionsRejectReversedRules(t *testing.T) {
+	t.Parallel()
+	pod := strings.Join(strings.Fields(rolePart(t, "pod.md")), " ")
+	for _, tc := range []struct{ rule, from, to string }{
+		{"tester precedence", "only the tester decides", "the tester and reviewer decide"},
+		{"reviewer fallback", "even when a tester covers other work", "unless a tester covers other work"},
+		{"joined, custom, and replacement assignments", "the same checking assignment rule", "a different checking assignment rule"},
+		{"ordinary run and control", "with its negative control", "without its negative control"},
+		{"ordinary run and control", "even when its inputs are unchanged", "unless its inputs are unchanged"},
+		{"conflict worker range", "For each earlier result", "For the latest earlier result only"},
+		{"conflict worker confirmation", "only if the reply has", "even if the reply lacks"},
+		{"eligibility across the whole range", "a two-parent merge", "a merge with any number of parents"},
+		{"changed or uncertain inputs", "run the check", "reuse an earlier pass"},
+		{"select the work again first", "before running checks", "after running checks"},
+		{"restart preserves applicable saved result", "only if it still counts", "even if it no longer counts"},
+	} {
+		t.Run(tc.rule+"/"+tc.from, func(t *testing.T) {
+			for _, rule := range manualCheckRules {
+				if rule.name != tc.rule {
+					continue
+				}
+				if !strings.Contains(rule.required, tc.from) || strings.Count(pod, rule.required) != 1 {
+					t.Fatalf("cannot reverse %q in the shared prompt", tc.from)
+				}
+				reversed := strings.Replace(rule.required, tc.from, tc.to, 1)
+				mutant := strings.Replace(pod, rule.required, reversed, 1)
+				if missing := missingManualCheckRules(mutant); !slices.Contains(missing, tc.rule) {
+					t.Errorf("accepted the reversed rule %q", reversed)
+				}
+				return
+			}
+			t.Fatalf("unknown rule %q", tc.rule)
+		})
+	}
+}
+
+func TestManualCheckDutiesInRoleSpecificPrompts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ role, want, forbid string }{
+		{"architect", "If you are the independent architect assigned under a retained plan, decide the manual check. Keep the existing assignment without adding a review task.", ""},
+		{"implementer", "Record no manual result for your submitted work.", "After an ordinary commit, record a reused result"},
+		{"reviewer", "Treat an empty pull request carrier commit as ordinary and follow “Manual checks” for the selected commit.", "An empty pull request carrier commit does not require rerunning non-CI checks"},
+		{"tester", "At each ordinary commit selected by Dispatch, run every applicable manual check that your task assigns to this work with its negative control.", ""},
+		{"merger", "Use the conflict worker procedure in “Base merge” for each attested or accepted head.", "/forward-merge?"},
+		{"merger", "If evidence is missing, tell the architect which task or check is missing and wait for it.", ""},
+	} {
+		text := strings.Join(strings.Fields(rolePart(t, row.role+".md")), " ")
+		if !strings.Contains(text, row.want) {
+			t.Errorf("%s prompt must say %q", row.role, row.want)
+		}
+		if row.forbid != "" && strings.Contains(text, row.forbid) {
+			t.Errorf("%s prompt still says %q", row.role, row.forbid)
+		}
+	}
+}
+
+func TestAttestingLaunchOnlyRequestsAssignedManualChecks(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("../daemon/specs.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you.") ||
+		strings.Contains(text, "Run the applicable manual checks at the assigned revision.") {
+		t.Error("an attesting launch must ask for manual checks only where the shared manual-check instructions assign them to the worker")
+	}
 }
 
 // v-fix: during a CI fix only the fix agent pushes to the implementation's branch. Each checker role
