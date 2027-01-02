@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -194,6 +197,34 @@ func (rig nativeFollowersRig) ask(t *testing.T, place unsubscribePlace, method, 
 	return testwait.Receive(t, "the answer", answered)
 }
 
+// commented is what the answer to a comment of alice's says of who follows. Whom a write reaches is resolved
+// for this one alone, since a press that asked fan-out once more would spoil the count that ask waits for. A
+// silent slice is given up at the write's own second, which no clock of the rig moves.
+func (rig nativeFollowersRig) commented(t *testing.T, place unsubscribePlace) (known bool, subscribed []string) {
+	t.Helper()
+	deps := api.ServerDepsForTest(rig.served)
+	before := deps.ResolveWriteDestinations
+	defer func() { deps.ResolveWriteDestinations = before }()
+	deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.database}, ids)
+	}
+	path := strings.TrimSuffix(place.removePath, "/subscribers") + "/comments"
+	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"body": "A word to who follows."}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("a comment on the %s: status=%d body=%s", place.name, response.Code, response.Body.String())
+	}
+	answer := apitest.DecodeBody[struct {
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}](t, response).Recipients
+	for _, item := range answer.Items {
+		if item.State == "subscribed" {
+			subscribed = append(subscribed, item.ID)
+		}
+	}
+	slices.Sort(subscribed)
+	return answer.Known, subscribed
+}
+
 func TestTheSubscriberListShowsNativeFollowers(t *testing.T) {
 	t.Parallel()
 	refusedAs := func(t *testing.T, what string, response *httptest.ResponseRecorder, want apicode.Code) {
@@ -254,6 +285,16 @@ func TestTheSubscriberListShowsNativeFollowers(t *testing.T) {
 				}
 				if list.Incomplete != row.unresolved {
 					t.Errorf("the list of the %s says incomplete %t, want %t", place.name, list.Incomplete, row.unresolved)
+				}
+			}
+
+			for _, place := range rig.removals {
+				want, whole := []string{bothFollower, listedFollower}, !row.unresolved && !row.silent
+				if !row.off {
+					want = append(want, nativeFollower, widerFollower)
+				}
+				if known, subscribed := rig.commented(t, place); known != whole || !slices.Equal(subscribed, want) {
+					t.Errorf("a comment on the %s names the followers %q with known %t, want %q with known %t", place.name, subscribed, known, want, whole)
 				}
 			}
 

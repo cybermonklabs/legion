@@ -488,6 +488,7 @@ type unsubscribeRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     core.Deps
+	served   *api.ServerForTest
 	listener *apitest.FakeListener
 	contract *testserver.TourContract
 	places   []unsubscribePlace
@@ -498,7 +499,7 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 	t.Helper()
 	var rig unsubscribeRig
 	options.EnvoyURL, rig.listener = testserver.NewFakeListener(t, nil, nil)
-	rig.handler, rig.database, rig.deps = testserver.NewTestServer(t, options)
+	rig.handler, rig.database, rig.deps, rig.served = testserver.NewRegisteredTestServer(t, options)
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
 	rig.places = unsubscribePlaces(t, key, testserver.CreateProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
