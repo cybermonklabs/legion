@@ -67,19 +67,19 @@ func TestTheFullBackfillListsOnlyStoredRepositoryKeys(t *testing.T) {
 		values ($1, 71, $2)`, parent, former); err != nil {
 		t.Fatal(err)
 	}
-	_, listed, err := listBackfillHeads(t.Context(), db.Pool, backfillEveryHead, now)
+	owed, listed, err := listBackfillHeads(t.Context(), db.Pool, backfillEveryHead, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []listedHead{
 		{parent, byHeadRepo, true}, {parent, byReadVia, true}, {"acme/own", own, true}, {parent, former, false}, {parent, merged, false},
 	}
-	got := make([]listedHead, 0, len(listed))
-	for _, h := range listed {
-		got = append(got, listedHead{h.repo, h.sha, h.open})
-	}
-	if !sameHeads(got, want) {
+	// No backfill covered these heads, so the full run owes each head it lists.
+	if got := headPairs(listed); !sameHeads(got, want) {
 		t.Errorf("the full run listed the repository and head pairs %v, want %v", got, want)
+	}
+	if got := headPairs(owed); !sameHeads(got, want) {
+		t.Errorf("the full run owed the repository and head pairs %v, want %v", got, want)
 	}
 }
 
@@ -88,6 +88,14 @@ func TestTheFullBackfillListsOnlyStoredRepositoryKeys(t *testing.T) {
 type listedHead struct {
 	repo, sha string
 	open      bool
+}
+
+func headPairs(heads []backfillHead) []listedHead {
+	pairs := make([]listedHead, 0, len(heads))
+	for _, h := range heads {
+		pairs = append(pairs, listedHead{h.repo, h.sha, h.open})
+	}
+	return pairs
 }
 
 func sameHeads(got, want []listedHead) bool {
