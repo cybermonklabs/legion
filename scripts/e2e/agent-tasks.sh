@@ -341,6 +341,8 @@ self_test() {
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
       other | taken | v1) said=$("judge_$judge" "$work/run") ;;
+      lost-sent | lost-daemon) said=$(judge_sent "$judge" "$work/run") ;;
+      lost-both) said=$(judge_both "$work/run" mark-1) ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -605,7 +607,7 @@ case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
-  start-other | start-taken | busy-v1) ;;
+  start-other | start-taken | lost-sent | lost-daemon | lost-both | busy-v1) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
@@ -685,7 +687,7 @@ begin_run "agent-tasks-$program-$case"
 case $case in
   live-child*) run_child ;;
   idle*) run_idle ;;
-  start-* | busy-v1) run_start ;;
+  start-* | lost-* | busy-v1) run_start ;;
 esac
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
