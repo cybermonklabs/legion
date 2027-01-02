@@ -132,7 +132,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			}
 			routes.ServeHTTP(httptest.NewRecorder(), r)
 			restart()
-			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBody{Code: apicode.InternalError.Name(), Error: "internal server error"})
 		})
 		testserver.GoingWritesOf(w.Server).Put(stopping)
 		agent, first := testserver.AgentOf(w.Server, process)

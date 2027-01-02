@@ -42,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: slices.DeleteFunc(core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.TargetMissingRefusal, core.DocumentPastSizeBoundRefusal, core.ValueInvalidRefusal, documentkit.DocumentPreconditionRefusal,
-			core.EarlierPageRefusedRefusal,
+			apicode.Refusal{Condition: apicode.EarlierPageWrite, Code: apicode.EarlierPageRefused},
 		), func(refusal apicode.Refusal) bool { return refusal == core.DocumentPointerBrokenRefusal }),
 	}
 })

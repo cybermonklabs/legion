@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var goingReadSourcesByHand = map[string]core.GoingReadRows{
@@ -18,7 +19,7 @@ var goingReadSourcesByHand = map[string]core.GoingReadRows{
 
 var goingPathItems = map[core.ProjectPath]string{
 	core.ProjectPathNone:     "",
-	core.ProjectPathIssue:    "",
+	routing.ProjectPathIssue: "",
 	core.ProjectPathProject:  "",
 	core.ProjectPathSession:  "",
 	core.ProjectPathArtifact: sourceDocument,

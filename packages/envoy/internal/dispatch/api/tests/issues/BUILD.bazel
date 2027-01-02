@@ -121,7 +121,6 @@ go_test(
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

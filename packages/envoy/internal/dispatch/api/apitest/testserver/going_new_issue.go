@@ -119,7 +119,7 @@ func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {
 	routes, intercept := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {
 		if fails(req) {
-			core.WriteJSON(out, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "Dispatch is busy"})
+			core.WriteJSON(out, http.StatusServiceUnavailable, core.ErrorBody{Code: apicode.InternalError.Name(), Error: "Dispatch is busy"})
 			return
 		}
 		routes.ServeHTTP(out, req)
@@ -134,7 +134,7 @@ func (w CommandWitness) LoseAnswers(lost func(*http.Request) bool) {
 	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {
 		if lost(req) {
 			routes.ServeHTTP(httptest.NewRecorder(), req)
-			core.WriteJSON(out, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "Dispatch stopped"})
+			core.WriteJSON(out, http.StatusServiceUnavailable, core.ErrorBody{Code: apicode.InternalError.Name(), Error: "Dispatch stopped"})
 			return
 		}
 		routes.ServeHTTP(out, req)

@@ -1,4 +1,4 @@
-package issues
+package results
 
 var goingResultWords = map[string]string{
 	"check": "check", "commit": "commit", "excluded": "excluded", "failed": "failed", "negative_control": "negative control",
