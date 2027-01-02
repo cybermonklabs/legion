@@ -75,6 +75,52 @@ func TestAHiddenDecisionIsRefusedAsOneThatIsNotThere(t *testing.T) {
 	}
 }
 
+func TestATokenThatNamesAProjectDecidesWhereTheOldRouteLetsIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	d := newDecided(t, rig.Handler, rig.Database, "")
+	asPerson := func(what, path string, body map[string]any) *httptest.ResponseRecorder {
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, body, apitest.BrokerTestPerson)
+		apitest.RequireTaken(t, what, response, http.StatusCreated)
+		return response
+	}
+	asPerson("create another project", "/api/v2/projects", map[string]any{"key": "OTHER", "name": "OTHER"})
+	refused, taken := 0, 0
+	for _, project := range []string{"OTHER", "BRK"} {
+		personal := "Bearer " + apitest.DecodeBody[apitest.AgentTokenResponse](t, asPerson("mint a token", "/api/v1/me/agent-tokens",
+			map[string]any{"name": "names " + project, "scopes": []string{"person"}, "projects": []string{project}})).Token
+		brokers, answer := "a broker's token that names "+project, apitest.LiveNamedToken(rig.Caller.Jkt)
+		answer.Projects = []string{project}
+		rig.Broker.Says(brokers, answer)
+		for name, request := range map[string]func(method, path string, body map[string]any) *http.Request{
+			"a personal token": func(method, path string, body map[string]any) *http.Request {
+				return apitest.BrokerRequest(t, method, path, body, personal, "")
+			},
+			"a broker's token": func(method, path string, body map[string]any) *http.Request {
+				return rig.Caller.Presenting(t, method, path, brokers, body)
+			},
+		} {
+			old := testserver.OpenAskAs(t, rig.Handler, d.issue, "session-asking", "Which option?")
+			now := testserver.OpenAskAs(t, rig.Handler, d.issue, "session-asking", "Which other option?")
+			before := rig.Serve(request(http.MethodPut, "/api/v2/asks/"+old+"/state", map[string]any{"state": "answered", "text": "Yes.", "expected_edited_at": nil}))
+			after := rig.Serve(request(http.MethodPost, answersRoute, map[string]any{"outcome": "answered", "ask": now, "text": "Yes.", "expected_edited_at": nil}))
+			want, _ := apitest.UnreadableRowRefusal(before)
+			if got, _ := apitest.UnreadableRowRefusal(after); got != want || before.Code >= http.StatusBadRequest && before.Code != after.Code {
+				t.Errorf("%s that names %s: %d %s, and on the old route %d %s", name, project, after.Code, after.Body, before.Code, before.Body)
+			}
+			t.Logf("%s that names %s is answered %d %s", name, project, after.Code, want)
+			if after.Code >= http.StatusBadRequest {
+				refused++
+			} else {
+				taken++
+			}
+		}
+	}
+	if refused == 0 || taken == 0 {
+		t.Errorf("%d decisions were refused and %d taken, want some of each", refused, taken)
+	}
+}
+
 func TestAKeptDecisionIsReadOnlyWhileItsCallerSeesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
