@@ -225,6 +225,7 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 	for _, path := range polls {
 		wantPollRefused(t, handler, apitest.WithQuery(path, "include=steps"))
 		wantPollRefused(t, handler, apitest.WithQuery(path, "include=plan_facts"))
+		wantPollRefused(t, handler, apitest.WithQuery(path, "planned_or_rated=true"))
 	}
 
 	for _, path := range slices.Concat(reads, polls) {
