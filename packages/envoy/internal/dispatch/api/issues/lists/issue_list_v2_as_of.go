@@ -74,16 +74,18 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(filters.ChangedAfter != nil, "changed_after", "it follows the changes up to the present"),
 		refuse(filters.Continuation, "continuation", "a continued list reads each issue as it stands now; read a list at a past time by the next of each page"),
 		refuse(filters.PageToken != nil && core.V2Page(r) == nil, "page_token", "it names a page of a continued list, which reads each issue as it stands now; read a list at a past time by the next of each page"),
+	}
+	for _, include := range issueListIncludesRefusedAtACut {
+		refusals = append(refusals, refuse(slices.Contains(filters.Include, include.name), "include="+include.name, include.reason))
+	}
+	refusals = append(refusals,
 		refuse(filters.CheckIn != nil, "check_in", "a check-in keeps only its newest state, so a list at a past time cannot filter by it"),
 		refuse(strings.TrimSpace(filters.Q) != "", "q", notFiltered),
 		refuse(filters.OpenAsks, "open_asks", notFiltered),
 		refuse(filters.Roots, "roots", notFiltered),
 		refuse(filters.Claim == "unclaimed", "claim=unclaimed", notFiltered),
 		refuse(filters.Ancestor != nil, "ancestor", notFiltered),
-	}
-	for _, include := range issueListIncludesRefusedAtACut {
-		refusals = append(refusals, refuse(slices.Contains(filters.Include, include.name), "include="+include.name, include.reason))
-	}
+	)
 	return core.RefuseAtCut(w, r, refusals...)
 }
 
