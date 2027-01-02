@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -52,7 +53,7 @@ type agentConversationRead struct {
 	Unread  bool                       `json:"unread,omitempty"`
 }
 
-func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -62,12 +63,12 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, input)
+	s.postIssueMessage(w, r, actor, human, input, recovery)
 }
 
-func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput) {
+func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.postIssueMessage(w, r, actor, human, input)
+		s.postIssueMessage(w, r, actor, human, input, recovery)
 	}) {
 		return
 	}
@@ -90,7 +91,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	var people []string
 	input.MentionPeople = &people
-	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
+	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -118,7 +119,7 @@ func (input CreateAgentMessageInput) MessageTo(sessionID string) core.CreateMess
 	}
 }
 
-func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -128,16 +129,16 @@ func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.sendAgentMessage(w, r, actor, input)
+	s.sendAgentMessage(w, r, actor, input, recovery)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
 	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
-func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput) {
+func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.sendAgentMessage(w, r, actor, input)
+		s.sendAgentMessage(w, r, actor, input, recovery)
 	}) {
 		return
 	}
@@ -149,27 +150,27 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
 	if err == nil && messageInput.InReplyTo != nil {
-		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
+		err = s.requireReadReplyParent(ctx, *messageInput.InReplyTo)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messageInput.ReturnPending = !seen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
+	messageInput.ReturnPending = !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		messageInput.SendRequestKey = &claim.Logical
 	}
-	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
+	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	if !seen {
+	if !known {
 		core.WithholdWriteRecipients(r.Context())
 	}
 	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
@@ -626,11 +627,15 @@ func agentConversationRoots(readable, viewer string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), "")
-	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), "$4")
+	agentConversationRootsCTE   = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.EveryRowReader, "m", "$3::text", "$4"), "")
+	openConversationRootsCTE    = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.OpenReader, "m", "$3::text", "$4"), "$4")
+	limitedConversationRootsCTE = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.LimitedReader, "m", "$3::text", "$4"), "$4")
 
-	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
-	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)
+	agentConversationsFor = [...]agentConversationStatements{
+		sightkit.EveryRowReader: agentConversationStatementsOf(agentConversationRootsCTE),
+		sightkit.OpenReader:     agentConversationStatementsOf(openConversationRootsCTE),
+		sightkit.LimitedReader:  agentConversationStatementsOf(limitedConversationRootsCTE),
+	}
 )
 
 type agentConversationStatements struct{ window, page, count string }
@@ -695,10 +700,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	access.KeepReader(ctx, viewer)
-	statements := everyAgentConversation
-	if !access.SeesEveryRow(viewer) {
-		statements = seenAgentConversations
-	}
+	statements := agentConversationsFor[sightkit.ConversationReaderOf(viewer)]
 	statement := statements.window
 	args := append(core.UnreadDirectRepliesArgs(actor.ID, &session), access.VisibilityArgument(viewer))
 	var total int
@@ -952,6 +954,6 @@ var messageReplyChainsQuery = `
 		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `,
 		       ` + core.ReplyVisibility + `
 		from listed
-		where seed or not ` + access.ViewerFlag(core.ReplyVisibility, "private") + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
+		where seed or ` + access.EveryRowSeen(core.ReplyVisibility) + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
 		order by created_at, id
 	`

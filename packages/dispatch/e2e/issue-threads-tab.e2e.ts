@@ -4,11 +4,12 @@
  *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
  *  message, and the comment a reply writes. */
 
-import type { Locator, Page, Route, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
+import { expectAgentNamed } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -40,6 +41,7 @@ import { threadCard } from "./editor";
 import {
   control,
   controlRow,
+  expectDisplayChosen,
   listTrigger,
   openDisplayMenu,
   openFilterPanel,
@@ -51,7 +53,7 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames, settledScrollTop } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { firstWordPlace, openCardMore } from "./inbox-pane";
+import { firstWordPlace, openCardMore, openFootConversation } from "./inbox-pane";
 import {
   asSession,
   OTHER_SESSION,
@@ -197,6 +199,7 @@ async function fit(page: Page): Promise<Fit> {
       "#issue-threads-panel [data-testid='inbox-pane']"
     );
     const scroller = shown?.querySelector<HTMLElement>("[data-testid='inbox-pane-scroller']");
+    const replies = shown?.querySelector<HTMLElement>("[data-held-foot] [data-foot-replies]");
     const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
     const heading = document.querySelector("h1")?.getBoundingClientRect();
     const box = tab?.getBoundingClientRect();
@@ -208,10 +211,9 @@ async function fit(page: Page): Promise<Fit> {
         (main !== null &&
           main.scrollHeight > main.clientHeight + 1 &&
           getComputedStyle(main).overflowY !== "visible"),
-      paneScrolls:
-        scroller !== null &&
-        scroller !== undefined &&
-        scroller.scrollHeight > scroller.clientHeight + 1,
+      paneScrolls: [scroller, replies].some(
+        (part) => part !== null && part !== undefined && part.scrollHeight > part.clientHeight + 1
+      ),
       scrollY: window.scrollY,
       sideways: root.scrollWidth > root.clientWidth + 1,
       tabBottom: box?.bottom ?? Number.POSITIVE_INFINITY,
@@ -345,6 +347,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
       await page.goto(threadsAt(seeded.key, seeded.long));
       await expect(pane(page).getByText(LAST_TURN, { exact: true })).toBeVisible();
       if (phone) await expectFillsWindow(page, width);
+      await openFootConversation(pane(page));
       await pane(page)
         .getByRole("button", { name: /^Show \d+ earlier replies$/ })
         .click();
@@ -391,17 +394,26 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
         expect(placed.scrollY, `the page's own scroll at ${width} px`).toBe(0);
       }
 
-      const scroller = pane(page).getByTestId("inbox-pane-scroller");
-      await scroller.evaluate((element) => {
-        element.scrollTop = 0;
-      });
-      await scroller.hover();
-      await page.mouse.wheel(0, 300);
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-      expect(
-        (await fit(page)).scrollY,
-        `the page stands while the pane scrolls at ${width} px`
-      ).toBe(placed.scrollY);
+      for (const scroller of [
+        pane(page).getByTestId("inbox-pane-scroller"),
+        pane(page).locator("[data-held-foot] [data-foot-replies]"),
+      ]) {
+        if (!(await scroller.evaluate((part) => part.scrollHeight > part.clientHeight + 1))) {
+          continue;
+        }
+        await scroller.evaluate((element) => {
+          element.scrollTop = 0;
+        });
+        await scroller.hover();
+        await page.mouse.wheel(0, 300);
+        await expect
+          .poll(() => scroller.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(0);
+        expect(
+          (await fit(page)).scrollY,
+          `the page stands while the pane scrolls at ${width} px`
+        ).toBe(placed.scrollY);
+      }
     }
 
     await page.mouse.wheel(0, -2000);
@@ -903,6 +915,15 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const traffic = await watchLoad(page);
+    const markEchoed = page
+      .waitForRequest(
+        (request) =>
+          request.method() === "PUT" &&
+          /^\/api\/v1\/me\/issues\/[^/]+\/state$/u.test(new URL(request.url()).pathname)
+      )
+      .then(() =>
+        page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/me/state")
+      );
     const sizes: Promise<number>[] = [];
     page.on("response", (response) => {
       if (!(response.headers()["content-type"] ?? "").includes("application/json")) return;
@@ -968,6 +989,8 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
       .toEqual([]);
     expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
     expect.soft(bytes, "bytes of JSON").toBeLessThanOrEqual(2_000_000);
+    await markEchoed;
+    await expectQueriesSettled(page, traffic, async () => undefined);
     const loaded = traffic.total();
     await page.clock.runFor(AFTER_LOAD_MS);
     await expectQueriesSettled(page, traffic, async () => undefined);
@@ -2129,6 +2152,7 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
 
 interface ViewSeed {
   readonly agents: string;
+  readonly agentsComment: string;
   readonly asks: readonly string[];
   readonly blocking: string;
   readonly bobs: string;
@@ -2223,6 +2247,7 @@ async function seedViews(): Promise<ViewSeed> {
   await resolveAsk(low.id, { kind: "retracted", reason: "Superseded." }, asSession());
   return {
     agents: agents.id,
+    agentsComment: agentsComment.id,
     asks: [blocking.id, low.id],
     blocking: blocking.id,
     bobs: bobs.id,
@@ -2327,7 +2352,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
     await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
     await sections.getByRole("button", { exact: true, name: "Agents" }).click();
-    await expectRows(page, seeded, [seeded.agents], "Agents");
+    await expectRows(page, seeded, [seeded.agents, seeded.agentsComment], "Agents");
     await expect.poll(() => viewParam(page, "section")).toBe("agents");
     await sections.getByRole("button", { exact: true, name: "All" }).click();
     await expectRows(page, seeded, every, "All again");
@@ -2394,6 +2419,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await shutDisplayMenu(page, head);
 
     await viewRow(page, seeded, seeded.mine).locator("time").first().click();
+    await openFootConversation(pane(page));
     await expect(pane(page).getByText("And the checkpoint stores it.")).toBeVisible();
     expect(await turnOrder(page)).toEqual([
       "Its own clock, one per mirror.",
@@ -2401,10 +2427,13 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     ]);
     menu = await openDisplayMenu(page, "View", head);
     await pickDisplay(menu, "Thread order", "newest");
+    await expectDisplayChosen(menu, "Thread order", "newest");
     await shutDisplayMenu(page, head);
-    await expect
-      .poll(() => turnOrder(page), "the turns after Newest first")
-      .toEqual(["And the checkpoint stores it.", "Its own clock, one per mirror."]);
+    await nextFrames(page);
+    expect(await turnOrder(page), "the foot turns its replies around after Newest first").toEqual([
+      "And the checkpoint stores it.",
+      "Its own clock, one per mirror.",
+    ]);
 
     await search.fill("clock");
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
@@ -2906,6 +2935,153 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   } finally {
     await alice.close();
   }
+});
+
+async function seedAgentThreads(count: number): Promise<{
+  readonly key: string;
+  readonly messages: readonly string[];
+  readonly named: string;
+  readonly newest: readonly string[];
+  readonly person: string;
+}> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const person = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  await sql("insert into people (email) values ('dana@example.test')");
+  const named = await createComment(
+    issue.key,
+    { body: "[@Dana](dispatch://person/dana@example.test), the replay reads the last checkpoint." },
+    asSession()
+  );
+  const created: string[] = [];
+  const messages: string[] = [];
+  for (let index = 1; index <= count; index += 1) {
+    if (index % 2 === 0) {
+      const comment = await createComment(
+        issue.key,
+        { body: `Mirror ${index} caught up after the restart.` },
+        asSession()
+      );
+      created.push(comment.id);
+    } else {
+      const message = await createMessage(
+        issue.key,
+        {
+          body: `Which window does replay ${index} read?`,
+          delivery: "aside",
+          target: `session:${THREAD_SESSION.session_id}`,
+        },
+        asSession(OTHER_SESSION)
+      );
+      created.push(message.id);
+      messages.push(message.id);
+    }
+  }
+  const daemon = {
+    actor: { id: "legion-daemon:CORE", kind: "session" as const },
+    as: "agent" as const,
+  };
+  for (let index = 1; index <= 21; index += 1) {
+    await createComment(issue.key, { body: `The nightly sweep's notice ${index}.` }, daemon);
+  }
+  return {
+    key: issue.key,
+    messages: [...messages].reverse(),
+    named: named.id,
+    newest: [...created].reverse(),
+    person: person.id,
+  };
+}
+
+async function expectAgentsListBothKinds(
+  browser: Browser,
+  size: { readonly height: number; readonly width: number }
+): Promise<void> {
+  const seeded = await seedAgentThreads(43);
+  const keys = seeded.newest.map(replyRowId);
+  const at = `at ${size.width} px`;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(size);
+    await page.goto(`${threadsAt(seeded.key)}&section=agents`);
+    await expect
+      .poll(() => rowKeys(page), `the first 20 rows under Agents ${at}`)
+      .toEqual(keys.slice(0, 20));
+    const [newestMessage, newestComment] = seeded.newest;
+    for (const id of [newestMessage, newestComment]) {
+      if (id === undefined) throw new Error("the seed holds fewer than two threads");
+      await expect(
+        row(page, id).getByRole("img", { exact: true, name: "Unread" }),
+        `the unread mark of ${id} ${at}`
+      ).toBeVisible();
+    }
+    await list(page)
+      .getByRole("button", { name: /^Show more/u })
+      .click();
+    await expect
+      .poll(() => rowKeys(page), `the next 20 rows under Agents ${at}`)
+      .toEqual(keys.slice(0, 40));
+    await list(page)
+      .getByRole("button", { name: /^Show more/u })
+      .click();
+    await expect.poll(() => rowKeys(page), `every row under Agents ${at}`).toEqual(keys);
+    await expect(list(page).locator("[data-issue-threads-more]")).toHaveCount(0);
+
+    const agentComments = (url: URL) =>
+      url.pathname === `/api/v1/issues/${seeded.key}/comments` &&
+      url.searchParams.get("person") === "none";
+    await page.route(agentComments, (route) =>
+      route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })
+    );
+    await page.reload();
+    const panel = page.locator("#issue-threads-panel");
+    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+    const drawnMessages = seeded.messages.slice(0, 20).map(replyRowId);
+    await expect
+      .poll(
+        () => rowKeys(page),
+        `the agents' messages stay when their comments cannot be read ${at}`
+      )
+      .toEqual(drawnMessages);
+    await page.unroute(agentComments);
+    await panel.getByRole("button", { exact: true, name: "Retry" }).click();
+    const oldestDrawn = keys.indexOf(drawnMessages[drawnMessages.length - 1] ?? "");
+    await expect
+      .poll(
+        () => rowKeys(page),
+        `the comments come back among the messages drawn before Retry ${at}`
+      )
+      .toEqual(keys.slice(0, oldestDrawn + 1));
+    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
+
+    await page.goto(threadsAt(seeded.key));
+    await expect
+      .poll(
+        () => rowKeys(page),
+        `All holds the person's comment and the agent's comment that names a person, and no other agent's thread ${at}`
+      )
+      .toEqual([replyRowId(seeded.named), replyRowId(seeded.person)]);
+  } finally {
+    await alice.close();
+  }
+}
+
+// SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
+test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a failed read, and All holds none of them, at 1440 px", async ({
+  browser,
+}) => {
+  await expectAgentsListBothKinds(browser, { height: 900, width: 1440 });
+});
+
+// SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
+test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a failed read, and All holds none of them, at 390 px", async ({
+  browser,
+}) => {
+  await expectAgentsListBothKinds(browser, { height: 844, width: 390 });
 });
 
 // SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.
@@ -3675,7 +3851,6 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
           await page.goto(threadsAt(issue.key, ask.id));
           const head = pane(page).locator("[data-ask-card-head]");
           await expect(pane(page).getByText(SNOOZED_QUESTION, { exact: true })).toBeVisible();
-          // The card draws its head before its body, so its parts are read once its answer box is drawn.
           await expect(
             head
               .locator("xpath=ancestor::article[1]")
@@ -3695,6 +3870,12 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
               .toBe(3);
             await expectLoadSettled(traffic);
           }
+          await expectAgentNamed(
+            head.locator("xpath=ancestor::article[1]"),
+            THREAD_SESSION.session_id,
+            THREAD_SESSION.title,
+            `${at}: the writer's name`
+          );
           await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
           drawn[read] = await threadParts(page);
           await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);
@@ -4236,3 +4417,35 @@ test("a thread opened in the Threads tab draws its first line while its read is 
     await alice.close();
   }
 });
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one issue's threads seeded, then its comment thread opened in Threads.
+  test(`replies at the foot of Threads at ${width} px: a comment thread's replies stand at the pane's foot directly above its box, with the line between, and none in the item`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(threadsAt(seeded.key, seeded.comment));
+    const foot = pane(page).locator("[data-held-foot]").last();
+    const box = foot.getByRole("textbox").first();
+    await expect(box, "the box in the foot").toBeVisible();
+    await openFootConversation(pane(page));
+    const reply = /^Its own clock, one per mirror\./;
+    await expect(foot.getByText(reply), "the reply in the foot").toBeVisible();
+    await expect(
+      pane(page).getByTestId("inbox-pane-scroller").getByText(reply),
+      "no reply in the item"
+    ).toHaveCount(0);
+    const edges = async (part: Locator, what: string) => {
+      await expect(part, what).toBeVisible();
+      const drawn = await part.boundingBox();
+      if (drawn === null) throw new Error(`${what} is not drawn`);
+      return { bottom: drawn.y + drawn.height, top: drawn.y };
+    };
+    const replies = await edges(foot.locator("[data-foot-replies]"), "the replies");
+    const line = await edges(foot.locator("[data-foot-line]"), "the line");
+    const field = await edges(box, "the box");
+    expect(replies.bottom, "the replies over the line").toBeLessThanOrEqual(line.top + 1);
+    expect(line.bottom, "the line over the box").toBeLessThanOrEqual(field.top + 1);
+  });
+}

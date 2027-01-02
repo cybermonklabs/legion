@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -66,10 +65,8 @@ type checkStatesSettler struct {
 	schedule          core.CheckStatesSchedule
 	hooks             core.CheckStatesHooks
 	refused           refusedIssues
-	// forwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS, which each round applies to
-	// its reads of the issue's task workflow (core.Deps.WorkflowContext), as the routes do.
-	forwardMergeManualResults bool
-	offCI                     map[string]checksVersion
+	workflowContext   func(context.Context) context.Context
+	offCI             map[string]checksVersion
 }
 
 type refusedIssues struct {
@@ -114,7 +111,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, offCI: map[string]checksVersion{},
-		forwardMergeManualResults: deps.ForwardMergeManualResults,
+		workflowContext: deps.WorkflowContext,
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -259,7 +256,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string, giveWay time.Duration) (more bool, err error) {
-	ctx = workflowstore.WithForwardMergeManualResults(githubrate.WithCaller(ctx, CheckStatesGitHubCaller), c.forwardMergeManualResults)
+	ctx = c.workflowContext(githubrate.WithCaller(ctx, CheckStatesGitHubCaller))
 	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
 		first := giveWay
 		giveWay = -1
@@ -298,7 +295,6 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		return false, fmt.Errorf("read the issue and Verification repair stamp of %s: %w", issue, err)
 	}
 	var settled checkStatesSettled
-	var heads int
 	if !exists {
 		if _, err := duty.ExecFenced(ctx, c.pool, deleteCheckStateMarks, marks); err != nil {
 			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
@@ -329,7 +325,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
 			// A held return is decided again after the retry delay: the base move it waits for
-			// owes no issue without a non-attesting input.
+			// owes no issue without a stored task input.
 			computed.retry = computed.retry || held || err != nil
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
@@ -346,7 +342,6 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
 			return false, err
 		}
-		heads = len(computed.heads)
 		settled, err = c.publish(ctx, issue, giveWay, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
@@ -359,7 +354,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			c.offCI[issue] = *computed.offCI
 		}
 	}
-	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", heads,
+	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", settled.heads,
 		"parts", settled.parts, "longest_transaction", settled.longest)
 	return c.dueMarkLeft(ctx, issue)
 }
@@ -424,6 +419,7 @@ type headStates struct {
 	checks              []string
 	states              []checkStateAt
 	pullChecks          []workflowstore.PullCheckScope
+	revisionChecks      []workflowstore.RevisionCheckScope
 	verificationVersion int
 }
 
@@ -444,6 +440,7 @@ type checkStatesComputed struct {
 	pullScopeOwed     []string
 	legacySerialMoved bool
 	heads             []headStates
+	standalone        *standaloneCheckInputs
 	retry             bool
 	recheckJoined     bool
 	ciReadErr         error
@@ -451,6 +448,12 @@ type checkStatesComputed struct {
 	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
 	offCI             *checksVersion
+}
+
+type standaloneCheckInputs struct {
+	ownRepo             string
+	checks              []displaymodel.CheckBlock
+	verificationVersion int
 }
 
 type checkStateWholeReads struct {
@@ -513,6 +516,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
+	computed.standalone = &standaloneCheckInputs{ownRepo: ownRepo, checks: checks, verificationVersion: read.version}
 	type subjectCI struct {
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkkit.CheckStateCI
@@ -641,6 +645,66 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		computed.heads = append(computed.heads, head)
 	}
 	return computed, nil
+}
+
+func (c *checkStatesComputed) addStandaloneTestingHeads(workflow *workflowstore.TaskWorkflow) {
+	inputs := c.standalone
+	if inputs == nil {
+		return
+	}
+	byBasis := make(map[checkSetKey]int, len(c.heads))
+	for i, head := range c.heads {
+		byBasis[checkSetKey{head.repo, head.head}] = i
+	}
+	for _, placement := range workflow.StandaloneTestingPlacements() {
+		key := checkSetKey{strings.ToLower(placement.Repository), placement.Revision}
+		i, held := byBasis[key]
+		if !held {
+			i = len(c.heads)
+			byBasis[key] = i
+			c.heads = append(c.heads, headStates{repo: key.repo, head: key.head, verificationVersion: inputs.verificationVersion})
+		}
+		head := &c.heads[i]
+		if head.revisionChecks != nil {
+			continue
+		}
+		head.revisionChecks = []workflowstore.RevisionCheckScope{}
+		basis := model.CheckBasis{Kind: model.CheckBasisNamed, Repo: key.repo, Commit: key.head}
+		for _, check := range inputs.checks {
+			repo, valid := checkapply.RepoScope(check.CIRepo)
+			if !valid || repo != "" && repo != key.repo || len(check.Branches) != 0 || docs.CarriesCICheck(docs.CheckAttributesOfBlock(check)) {
+				continue
+			}
+			state := ordinaryStateAtRevision(check, basis, inputs.ownRepo)
+			head.revisionChecks = append(head.revisionChecks, workflowstore.RevisionCheckScope{
+				Check: check.BlockID, State: state.state, Reason: state.reason, Results: state.results,
+			})
+			if !slices.Contains(head.checks, check.BlockID) {
+				head.checks = append(head.checks, check.BlockID)
+				head.states = append(head.states, state)
+			}
+		}
+	}
+}
+
+func ordinaryStateAtRevision(check displaymodel.CheckBlock, basis model.CheckBasis, ownRepo string) checkStateAt {
+	held := check.Results
+	check.Results = nil
+	for _, result := range held {
+		repo := ownRepo
+		if result.CommitRepo != nil {
+			repo = *result.CommitRepo
+		}
+		if result.CommitSHA == basis.Commit && strings.EqualFold(repo, basis.Repo) {
+			result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+			check.Results = append(check.Results, result)
+		}
+	}
+	state := checkkit.SubjectState(check, basis, basis.Repo, false, checkkit.PassAndFailCommits(check), nil)
+	return checkStateAt{
+		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
+		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(state.Results),
+	}
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, read checkkit.CheckStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
@@ -913,9 +977,13 @@ func (p publishedCheckState) published(state checkStateAt) bool {
 	return p.sameState(state) && sameStringSet(p.results, state.results)
 }
 
-func (p publishedCheckSet) samePullChecks(head headStates) bool {
+func (p publishedCheckSet) sameScope(head headStates) bool {
 	return p.pullChecks != nil && p.eventSeq == p.pullChecks.EventSeq &&
 		p.pullChecks.VerificationVersion == head.verificationVersion &&
+		(p.pullChecks.RevisionChecks == nil) == (head.revisionChecks == nil) &&
+		slices.EqualFunc(p.pullChecks.RevisionChecks, head.revisionChecks, func(a, b workflowstore.RevisionCheckScope) bool {
+			return a.Check == b.Check && a.State == b.State && a.Reason == b.Reason && slices.Equal(a.Results, b.Results)
+		}) &&
 		slices.EqualFunc(p.pullChecks.Pulls, head.pullChecks, func(a, b workflowstore.PullCheckScope) bool {
 			return a.Repository == b.Repository && a.Number == b.Number &&
 				a.Branch == b.Branch && slices.Equal(a.Checks, b.Checks)
@@ -950,21 +1018,32 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 
 var errSettleOver = errors.New("the settle of an issue's check states is over")
 
-func (c *checkStatesSettler) turnOfEachPart(ctx context.Context, issue string, giveWay time.Duration, opening func(context.Context, pgx.Tx, int) error) iter.Seq2[pgx.Tx, error] {
-	return func(yield func(pgx.Tx, error) bool) {
+type settlePart struct {
+	ctx    context.Context
+	tx     pgx.Tx
+	stored *bool
+}
+
+func (c *checkStatesSettler) turnOfEachPart(ctx context.Context, issue string, giveWay time.Duration, opening func(context.Context, pgx.Tx, int) error) iter.Seq2[settlePart, error] {
+	return func(yield func(settlePart, error) bool) {
 		for {
+			var over, stored bool
 			err := c.pool.InBackground(ctx, store.BackgroundStep{
-				Name: "check-states", Subject: issue, GiveWay: giveWay, Hold: -1,
+				Name: "check-states", Subject: issue, GiveWay: giveWay,
 				Opening: opening,
-				Work: func(_ context.Context, tx pgx.Tx) error {
-					if !yield(docs.FenceTransactionSchema(ctx, tx), nil) {
+				Work: func(ctx context.Context, tx pgx.Tx) error {
+					over = !yield(settlePart{ctx, docs.FenceTransactionSchema(ctx, tx), &stored}, nil)
+					if over && !stored {
 						return errSettleOver
 					}
 					return nil
 				},
 			})
+			if over {
+				return
+			}
 			if err != nil {
-				yield(nil, err)
+				yield(settlePart{}, err)
 				return
 			}
 			giveWay = -1
@@ -972,8 +1051,11 @@ func (c *checkStatesSettler) turnOfEachPart(ctx context.Context, issue string, g
 	}
 }
 
+const quietRowsPerEvent = 10
+
 type checkStatesSettled struct {
 	events, parts int
+	heads         int
 	longest       time.Duration
 }
 
@@ -981,12 +1063,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	var settled checkStatesSettled
 	owner := core.IssueOwner(issue)
 	var tx pgx.Tx
+	var stored *bool
 	var began time.Time
 	var serial int64
 	var taskWorkflow, mayHide bool
 	var tasks *workflowstore.TaskWorkflow
 	var noticeBasis workflowstore.TaskNoticeBasis
 	var part []model.Event
+	var quiet int
 	limit := c.schedule.Part
 	taskHeads := map[checkSetKey]bool{}
 	opening := func(ctx context.Context, tx pgx.Tx, _ int) error {
@@ -1018,10 +1102,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	}
 	nextPart, stop := iter.Pull2(c.turnOfEachPart(ctx, issue, giveWay, opening))
 	defer stop()
-	begin := func() (err error) {
-		if tx, err, _ = nextPart(); err != nil {
-			return fmt.Errorf("stop the settle of %s after %d events: %w", issue, settled.events, err)
+	begin := func() error {
+		next, err, _ := nextPart()
+		if err != nil {
+			return fmt.Errorf("stop the settle of %s after %d parts with %d events: %w", issue, settled.parts, settled.events, err)
 		}
+		ctx, tx, stored = next.ctx, next.tx, next.stored
 		if !taskWorkflow {
 			return nil
 		}
@@ -1035,24 +1121,23 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit the settle of %s: %w", issue, err)
 		}
+		*stored = true
 		settled.parts++
 		settled.events += len(part)
 		settled.longest = max(settled.longest, time.Since(began))
-		for _, event := range part {
-			c.events.Publish(event)
-		}
-		part = part[:0]
+		c.events.Publish(part...)
+		part, quiet = part[:0], 0
 		return nil
 	}
 	endPart := func() error {
 		if _, err := tx.Exec(ctx, `
-			insert into check_state_serials (issue_key, serial, verification_serial) values ($1, $2, 0)
+			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, least(0, $2::bigint - 1))
 			on conflict (issue_key) do update set serial = excluded.serial,
-				verification_serial = coalesce(check_state_serials.verification_serial, 0)`, issue, serial); err != nil {
+				verification_serial = least(coalesce(held.verification_serial, 0), excluded.serial - 1)`, issue, serial); err != nil {
 			return fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 		if taskWorkflow && tasks.Plan.TaskForm() {
-			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return err
 			}
@@ -1098,6 +1183,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	if err != nil {
 		return settled, err
 	}
+	if taskWorkflow {
+		computed.addStandaloneTestingHeads(tasks)
+	}
+	settled.heads = len(computed.heads)
 	artifact := computed.artifact
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	for _, head := range computed.heads {
@@ -1153,7 +1242,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		}
 	}
 	for index, head := range computed.heads {
-		if taskWorkflow && limit > 0 && len(part) > 0 && len(part)+mostEventsOf(head, published) > limit {
+		ends := quiet >= quietRowsPerEvent*limit
+		if taskWorkflow {
+			ends = len(part) > 0 && len(part)+mostEventsOf(head, published) > limit
+		}
+		if limit > 0 && ends {
 			if scopeCleared {
 				if err := unstampCheckStateSets(ctx, tx, issue, computed.heads[index:]); err != nil {
 					return settled, err
@@ -1190,6 +1283,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 						issue, key.repo, key.head, key.check, state.ciResult, state.ciLogURL, state.ciJobName); err != nil {
 						return settled, err
 					}
+					quiet++
 					if taskWorkflow && row.ciResult != state.ciResult {
 						taskHeads[checkSetKey{strings.ToLower(head.repo), head.head}] = true
 					}
@@ -1217,7 +1311,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		}
 		if sameSet {
 			stampLegacy = stampLegacy || setRow.unstamped
-			if scopeCleared || taskWorkflow && setRow.unstamped || setRow.artifact != core.DerefString(artifact) || !setRow.samePullChecks(head) ||
+			if scopeCleared || taskWorkflow && setRow.unstamped || setRow.artifact != core.DerefString(artifact) || !setRow.sameScope(head) ||
 				!slices.Equal(slices.Sorted(slices.Values(setRow.pullRequests)), slices.Sorted(slices.Values(head.pullRequests))) {
 				seq := setRow.eventSeq
 				if taskWorkflow {
@@ -1233,6 +1327,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 				if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, seq, &serial); err != nil {
 					return settled, err
 				}
+				quiet++
 			}
 			continue
 		}
@@ -1263,7 +1358,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		}
 	}
 	restamp := stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil
-	if len(part) > 0 || settled.events > 0 || restamp {
+	if len(part) > 0 || settled.parts > 0 || restamp {
 		if _, err := tx.Exec(ctx, `
 			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, $2)
 			on conflict (issue_key) do update set serial = excluded.serial,
@@ -1365,7 +1460,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 					part = append(part, wake)
 				}
 			}
-			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return settled, err
 			}
@@ -1558,7 +1653,8 @@ func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set check
 			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq, pull_checks = excluded.pull_checks,
 			verification_serial = coalesce(check_state_sets.verification_serial, excluded.verification_serial)`,
 		issue, set.repo, set.head, artifact, checkkit.NonNilStrings(head.checks), nonNilInts(head.pullRequests), seq, stamp,
-		workflowstore.PublishedPullChecks{EventSeq: seq, VerificationVersion: head.verificationVersion, Pulls: head.pullChecks}); err != nil {
+		workflowstore.PublishedPullChecks{EventSeq: seq, VerificationVersion: head.verificationVersion,
+			Pulls: head.pullChecks, RevisionChecks: head.revisionChecks}); err != nil {
 		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), checkStateKey{repo: set.repo, head: set.head})
 	}
 	return nil

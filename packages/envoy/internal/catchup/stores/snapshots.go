@@ -13,6 +13,8 @@ import (
 const (
 	infoWait      = 2 * time.Second
 	infoAgainWait = 4 * time.Second
+
+	indexQuestions = 8
 )
 
 type storeSnapshots struct {
@@ -23,10 +25,10 @@ type storeSnapshots struct {
 }
 
 type kindSnapshots struct {
-	current  *snapshotFlight
-	next     *snapshotFlight
-	running  bool
-	requests chan struct{}
+	current   *snapshotFlight
+	next      *snapshotFlight
+	running   bool
+	questions chan struct{}
 }
 
 type snapshotFlight struct {
@@ -50,7 +52,7 @@ func (p *Places) snapshotsFor(stream string) *storeSnapshots {
 	if state == nil {
 		state = new(storeSnapshots)
 		for kind := range state.kinds {
-			state.kinds[kind].requests = make(chan struct{}, 1)
+			state.kinds[kind].questions = make(chan struct{}, indexQuestions)
 		}
 		p.snapshots[stream] = state
 	}
@@ -184,25 +186,31 @@ func (r infoRequests) RequestWithContext(ctx context.Context, subject string, bo
 	if err != nil {
 		return nil, err
 	}
-	place, err := r.store.places.Take(ctx, r.store.kind)
-	if err != nil {
-		return nil, err
-	}
-	defer place.Release()
-	return r.store.requestInfo(ctx, conn, subject, body)
+	return inPlace(ctx, r.store.places, r.store.kind, func() (*nats.Msg, error) {
+		return r.store.requestInfo(ctx, conn, subject, body)
+	})
 }
 
 const infoRequest = ".STREAM.INFO."
 
-func (s *Store) request(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
-	if !strings.Contains(subject, infoRequest) {
-		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
-			return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
+func (s *Store) askIndex(ctx context.Context, conn *nats.Conn, stream, subject string, body []byte) (*nats.Msg, error) {
+	s.places.snapshotMu.Lock()
+	questions := s.places.snapshotsFor(stream).kinds[s.kind].questions
+	s.places.snapshotMu.Unlock()
+	reply, _, err := bus.Bounded(ctx, conn, func() (*nats.Msg, error) {
+		select {
+		case questions <- struct{}{}:
+			defer func() { <-questions }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return inPlace(ctx, s.places, s.kind, func() (*nats.Msg, error) {
+			return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
+				return s.requestInfo(question, conn, subject, body)
+			})
 		})
-	}
-	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
-		return s.requestInfo(question, conn, subject, body)
 	})
+	return reply, err
 }
 
 func askInfo(ctx context.Context, ask func(context.Context) (*nats.Msg, error)) (*nats.Msg, error) {
@@ -228,14 +236,7 @@ func (s *Store) requestInfo(ctx context.Context, conn *nats.Conn, subject string
 	s.places.snapshotMu.Lock()
 	state := s.places.snapshotsFor(stream)
 	s.places.snapshotMu.Unlock()
-	requests := state.kinds[s.kind].requests
 	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
-		select {
-		case requests <- struct{}{}:
-			defer func() { <-requests }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
 	})
 	if err == nil {

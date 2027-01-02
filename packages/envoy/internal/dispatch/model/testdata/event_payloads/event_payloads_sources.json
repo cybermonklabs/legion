@@ -2259,7 +2259,7 @@
       "file": "comment.created-writer-under.json",
       "event_type": "comment.created",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_row.go",
       "source_symbol": "Server.QueueCommentCreated",
       "additional_sources": [
         {
@@ -2540,8 +2540,8 @@
       "file": "decision.kept-writer.json",
       "event_type": "decision.kept",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/decisions.go",
-      "source_symbol": "server.keepDecisionNode"
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issuekit/decisions.go",
+      "source_symbol": "server.WriteDecisionKeep"
     },
     {
       "file": "deploy.recorded-writer.json",
@@ -3161,6 +3161,19 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/agent_interrupts.go",
       "source_symbol": "server.recordWithdrawals"
+    },
+    {
+      "file": "milestone.recorded-writer.json",
+      "event_type": "milestone.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/milestones.go",
+      "source_symbol": "Server.commitMilestones",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/work_event_payloads.go",
+          "symbol": "MilestoneRecordedEventPayload"
+        }
+      ]
     },
     {
       "file": "node.changed-writer.json",
@@ -4451,9 +4464,7 @@
     },
     {
       "event_type": "check_in.changed",
-      "files": [
-        "check_in.changed-writer.json"
-      ],
+      "files": ["check_in.changed-writer.json"],
       "payload_members": [
         "change",
         "check_in_id",
@@ -4466,9 +4477,7 @@
     },
     {
       "event_type": "check_in.reminded",
-      "files": [
-        "check_in.reminded-writer.json"
-      ],
+      "files": ["check_in.reminded-writer.json"],
       "payload_members": [
         "check_in_id",
         "due_at",
@@ -5449,6 +5458,11 @@
       "event_type": "message.withdrawn",
       "files": ["message.withdrawn-writer.json"],
       "payload_members": ["attempt", "message_id", "session_id", "target", "turn_id"]
+    },
+    {
+      "event_type": "milestone.recorded",
+      "files": ["milestone.recorded-writer.json"],
+      "payload_members": ["id", "issue", "removed"]
     },
     {
       "event_type": "node.changed",

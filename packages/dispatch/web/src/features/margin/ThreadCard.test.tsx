@@ -33,6 +33,7 @@ import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment, DisplayTree } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { commentDeliveries } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -515,34 +516,47 @@ test("the author can edit a comment and an edited comment carries its marker", a
   }
 });
 
-test("Resolve is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing", async () => {
-  const user = userEvent.setup();
-  const actions: string[] = [];
-  const onAction = (_id: string, action: string) => actions.push(action);
-  const held = renderCard(undefined, { onAction, pendingAction: true });
-  try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
-    expect(resolve).toHaveAttribute("aria-disabled", "true");
-    expect(resolve).toHaveAttribute("aria-busy", "true");
-    act(() => resolve.focus());
-    await user.keyboard("{Enter}");
-    await user.click(resolve);
-    expect(resolve).toHaveFocus();
-    expect(actions).toEqual([]);
-  } finally {
-    held.unmount();
-  }
+for (const [name, action] of [
+  ["Resolve", "resolve"],
+  ["Reopen", "reopen"],
+] as const) {
+  test(`${name} is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing`, async () => {
+    const user = userEvent.setup();
+    const actions: string[] = [];
+    const onAction = (_id: string, sent: string) => actions.push(sent);
+    const resolved = action === "reopen";
+    const shown = thread({
+      resolved,
+      root: {
+        comment: comment("root-1", "Root comment", "2026-09-10T00:00:00Z", { resolved }),
+        kind: "comment",
+      },
+    });
+    const held = renderCard(shown, { onAction, pendingAction: true });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await user.click(button);
+      expect(button).toHaveFocus();
+      expect(actions).toEqual([]);
+    } finally {
+      held.unmount();
+    }
 
-  const idle = renderCard(undefined, { onAction });
-  try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
-    expect(resolve).not.toHaveAttribute("aria-disabled");
-    await user.click(resolve);
-    expect(actions).toEqual(["resolve"]);
-  } finally {
-    idle.unmount();
-  }
-});
+    const idle = renderCard(shown, { onAction });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      await user.click(button);
+      expect(actions).toEqual([action]);
+    } finally {
+      idle.unmount();
+    }
+  });
+}
 
 test("an expanded text thread can keep its posts visible with Reply closed", async () => {
   const user = userEvent.setup();
@@ -551,7 +565,6 @@ test("an expanded text thread can keep its posts visible with Reply closed", asy
     onToggle,
     reply: {
       close: () => {},
-      focus: false,
       isOpen: false,
       mutationKey: undefined,
       open: () => undefined,
@@ -1428,6 +1441,28 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
   }
 });
 
+test("an open suggestion card shows the words it replaces once, struck out beside the new words, and a comment keeps its quote", () => {
+  const suggested = renderCard(suggestionThread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("del")).toHaveTextContent("selected text");
+    expect(card.querySelector("ins")).toHaveTextContent("Replacement");
+    expect(
+      within(card).getAllByText("selected text"),
+      "the replaced words stand again as a quote above their struck-out copy"
+    ).toHaveLength(1);
+  } finally {
+    suggested.unmount();
+  }
+  const commented = renderCard(thread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("blockquote")).toHaveTextContent("selected text");
+  } finally {
+    commented.unmount();
+  }
+});
+
 test("a suggestion tied to no text offers Reject and no Accept", () => {
   const floating = suggestionThread({ anchor: null });
 
@@ -1498,17 +1533,33 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
     onToggle: () => {
       toggled = true;
     },
-    renderDeliveries: (comment) =>
-      comment.id === root.id ? (
-        <button
-          onClick={() => {
-            retried = true;
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      ) : null,
+    deliveries: {
+      of: (commentId) =>
+        commentId === root.id
+          ? commentDeliveries([
+              {
+                attempt: 1,
+                comment_id: root.id,
+                created_at: new Date().toISOString(),
+                delivery: "steer",
+                duplicate: false,
+                envelope_id: null,
+                error: null,
+                reply_id: null,
+                resolve_error: null,
+                session_id: "worker-session",
+                state: "failed",
+                target: "session:worker-session",
+              },
+            ])
+          : [],
+      retry: {
+        press: () => {
+          retried = true;
+        },
+        retrying: false,
+      },
+    },
   });
 
   try {

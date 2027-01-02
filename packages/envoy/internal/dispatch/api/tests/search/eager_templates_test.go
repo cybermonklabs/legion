@@ -20,7 +20,7 @@ var (
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultAfterADelete",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
-		"TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph",
 		"TestHiddenVectorsMadeReadableAppearInEachMeaningResult",
 	}
 	walkTwinHiddenUsers = []string{
@@ -29,7 +29,7 @@ var (
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultAfterADelete",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
-		"TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph",
 		"TestHiddenVectorsMadeReadableAppearInEachMeaningResult",
 	}
 	filteredBaseUsers = []string{
@@ -68,14 +68,6 @@ var (
 	readerCostUsers = []string{
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt",
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList",
-	}
-	cutReadsCorpusUsers = []string{
-		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
-		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
-		"TestASearchAtACutWalksNoVectorIndex",
-		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
-		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
-		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
 	}
 	hiddenRowsBaseUsers = []string{
 		"TestAHiddenProjectMovesNoCheckOfAListedProject",
@@ -145,13 +137,9 @@ func eagerTemplates() []storetest.Filled {
 }
 
 func besideTemplates() []storetest.Filled {
-	cutReads := testserver.FilledInMain(func(t testing.TB) storetest.Filled {
-		return cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})
-	})
 	hiddenRows := testserver.FilledInMain(hiddenRowsBaseFilled)
 	hiddenRowsVector := testserver.FilledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
 	return testserver.EagerFor(
-		testserver.EagerTemplate{Filled: cutReads, Users: cutReadsCorpusUsers},
 		testserver.EagerTemplate{Filled: hiddenRows, Users: hiddenRowsBaseUsers},
 		testserver.EagerTemplate{Filled: hiddenRowsVector, Users: hiddenRowsVectorUsers},
 		testserver.EagerTemplate{Filled: testserver.FilledInMain(searchResultsFilled), Users: searchResultsUsers},

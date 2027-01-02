@@ -55,6 +55,15 @@ type TransferChange struct {
 	Start      *TransferStart
 }
 
+// Stay is the number of the stay on its side that the change begins or goes on with. The old side counts its
+// consumer, its note and its letter to the agent by it.
+func (c TransferChange) Stay() uint64 {
+	if c.Continues != 0 {
+		return c.Continues
+	}
+	return c.Place
+}
+
 // TransferStart is where the side of a change starts to serve the session, and the topics it serves. Seq is
 // the last number of the log that the other side settled, so this side serves from the number after it.
 // Reason is empty where that number is known. Otherwise Seq is the number before the first message that the

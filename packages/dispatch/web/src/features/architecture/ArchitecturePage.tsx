@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
+import { Button, Chip, CONTROL_WRAP, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -11,7 +11,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -29,6 +29,7 @@ import {
   usePageAddress,
   withAddressFields,
 } from "../../lib/page-address";
+import { isPlainClick } from "../../lib/plain-click";
 import {
   badgeHigh,
   badgeLow,
@@ -56,7 +57,6 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";
@@ -88,6 +88,29 @@ function rowAround(node: Element | null): HTMLElement | null {
 }
 
 type PaneView = AttachmentView | "no-work";
+
+function scopeCounts(
+  totals: ArchitectureTree["totals"]
+): readonly { readonly label: string; readonly view: PaneView }[] {
+  const noWork =
+    totals.components_without_work === 1
+      ? "component with no tracked work"
+      : "components with no tracked work";
+  const retired = totals.retired_links === 1 ? "issue points" : "issues point";
+  return [
+    { label: `${totals.components_without_work} ${noWork}`, view: "no-work" },
+    { label: `${totals.unassigned} unassigned`, view: "unassigned" },
+    { label: `${totals.not_architectural} not architectural`, view: "none" },
+    ...(totals.retired_links === 0
+      ? []
+      : [
+          {
+            label: `${totals.retired_links} ${retired} at retired components`,
+            view: "retired" as const,
+          },
+        ]),
+  ];
+}
 
 const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
@@ -175,6 +198,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   if (tree.isError) {
     return (
       <QueryError
+        error={tree.error}
         message="Could not load the architecture."
         onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
@@ -396,7 +420,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${MD_CLEARANCE_FOR_28} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -407,53 +431,22 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p
-          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
-          data-testid="architecture-scope"
-        >
+        <p className={CONTROL_WRAP} data-testid="architecture-scope">
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
           <span aria-hidden="true">·</span>
-          <ScopeLink
-            active={view === "no-work"}
-            count={tree.totals.components_without_work}
-            label={
-              tree.totals.components_without_work === 1
-                ? "component with no tracked work"
-                : "components with no tracked work"
-            }
-            onToggle={() => setView(view === "no-work" ? null : "no-work")}
-          />
-          <span aria-hidden="true">·</span>
-          <ScopeLink
-            active={view === "unassigned"}
-            count={tree.totals.unassigned}
-            label="unassigned"
-            onToggle={() => setView(view === "unassigned" ? null : "unassigned")}
-          />
-          <span aria-hidden="true">·</span>
-          <ScopeLink
-            active={view === "none"}
-            count={tree.totals.not_architectural}
-            label="not architectural"
-            onToggle={() => setView(view === "none" ? null : "none")}
-          />
-          {tree.totals.retired_links === 0 ? null : (
-            <>
-              <span aria-hidden="true">·</span>
-              <Chip
-                onClick={() => setView(view === "retired" ? null : "retired")}
-                selected={view === "retired"}
-                size="compact"
-                tone="high"
-              >
-                {tree.totals.retired_links}{" "}
-                {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
-                components
-              </Chip>
-            </>
-          )}
+          {scopeCounts(tree.totals).map((count) => (
+            <Chip
+              data-control={CONTROL.chip}
+              key={count.view}
+              label={count.label}
+              onClick={() => setView(view === count.view ? null : count.view)}
+              selected={view === count.view}
+              size="page"
+              smallOnPhone
+            />
+          ))}
         </p>
       </header>
 
@@ -614,28 +607,6 @@ function SourceLine({
         </div>
       )}
     </div>
-  );
-}
-
-function ScopeLink({
-  active,
-  count,
-  label,
-  onToggle,
-}: {
-  active: boolean;
-  count: number;
-  label: string;
-  onToggle: () => void;
-}): ReactNode {
-  return (
-    <span
-      className={`inline-flex min-h-11 md:min-h-0 xl:any-pointer-coarse:min-h-11 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
-    >
-      <TextButton aria-pressed={active} onClick={onToggle} tone="inherit" wrap>
-        {count} {label}
-      </TextButton>
-    </span>
   );
 }
 

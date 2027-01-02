@@ -1,10 +1,9 @@
+import type { Message } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
-import type { Message } from "../../../api/types";
 import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -14,7 +13,7 @@ import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
-import { pageChrome } from "../page-structure";
+import { pageChrome, STAGE_COLUMN } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
@@ -176,10 +175,7 @@ export function ThreadsView({
     </div>
   );
   return (
-    <section
-      aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
-    >
+    <section aria-label={PRESET_NAMES.threads} className={`${STAGE_COLUMN} flex gap-6 pb-6`}>
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"} ref={list}>
           <ThreadList

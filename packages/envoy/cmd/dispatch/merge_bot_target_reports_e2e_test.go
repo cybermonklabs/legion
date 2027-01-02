@@ -72,7 +72,7 @@ values ($1,$2,$3,'automation/merge-bot-build/test/1','first',clock_timestamp(),c
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(report))
 	if err := records.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: staging.Repo, Staging: staging.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true, TargetReportsDigest: digest,
+		Repo: staging.Repo, Staging: staging.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
 		At: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)

@@ -21,6 +21,7 @@ go_test(
         }],
         "command": "nats-server",
     }])},  # keep
+    shards = 1,  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
@@ -30,6 +31,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscensus",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsproof",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",

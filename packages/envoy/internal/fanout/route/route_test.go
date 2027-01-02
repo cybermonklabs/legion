@@ -73,13 +73,13 @@ type fakeVisibility struct {
 	asked   []Judgement
 }
 
-func (f *fakeVisibility) Judge(j Judgement) (Answer, []byte, error) {
+func (f *fakeVisibility) Judge(j Judgement) visible.Verdict {
 	f.asked = append(f.asked, j)
 	answer, set := f.answers[j.Session]
 	if !set {
-		return Whole, nil, nil
+		return visible.Verdict{Answer: Whole}
 	}
-	return answer, f.cut[j.Session], nil
+	return visible.Verdict{Answer: answer, Data: f.cut[j.Session]}
 }
 
 type world struct {
@@ -189,6 +189,7 @@ type copyBodyText struct {
 	OriginSubject     string            `json:"origin_subject"`
 	OriginProject     string            `json:"origin_project"`
 	ProtectedProjects []string          `json:"protected_projects"`
+	SourceProjects    []string          `json:"source_projects"`
 	Body              string            `json:"body"`
 }
 
@@ -470,6 +471,9 @@ func TestAChainThatLeadsNowhereLeavesTheMailInTheNamedSessionsMailbox(t *testing
 			if c := v.Copies[0]; c.Context != "ctx-ses_a-handover" {
 				t.Errorf("copy judged by %q, want the rights ses_a's handover repeats", c.Context)
 			}
+			if end, err := EndOf("ses_a", func(id string) (*ListEntry, error) { return w.s.sessions[id].current, nil }); err != nil || end != "ses_a" {
+				t.Errorf("by the newest entries alone the chain ends at %q (%v), want ses_a", end, err)
+			}
 		})
 	}
 }
@@ -507,6 +511,7 @@ func TestTheBorderOfDaemonInstructions(t *testing.T) {
 		}{
 			{"with no border, none is copied and each is counted", nil, DropNoBorder, Counts{NoBorder: 1}},
 			{"stored before the border, not copied and counted", []Option{InstructionsFrom(start.Add(3 * time.Second))}, DropBeforeBorder, Counts{BeforeBorder: 1}},
+			{"stored before a border in the year 9999, not copied and counted", []Option{InstructionsFrom(time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))}, DropBeforeBorder, Counts{BeforeBorder: 1}},
 			{"stored at the border, copied", []Option{InstructionsFrom(start.Add(2 * time.Second))}, "", Counts{}},
 			{"stored after the border, copied", []Option{InstructionsFrom(start.Add(time.Second))}, "", Counts{}},
 		} {
@@ -565,8 +570,11 @@ func TestTopicsMatchByNATSWildcards(t *testing.T) {
 			if want := row.match; (len(got) == 1) != want || len(got) > 1 {
 				t.Errorf("copies for %v, want a copy %t", got, want)
 			}
-			if got := MatchingTopics([]string{"notifications.elsewhere", row.pattern}, row.subject); (len(got) == 1) != row.match || row.match && got[0] != row.pattern {
-				t.Errorf("the matching topics are %q, want the list's own %t", got, row.match)
+			w.list("ses_a", "notifications.elsewhere", row.pattern, row.pattern)
+			w.list("ses_b", "notifications.elsewhere")
+			at, followers := w.s.Followers(row.subject, w.at)
+			if at != w.seq || (len(followers) == 1) != row.match || row.match && (followers[0].Session != "ses_a" || !slices.Equal(followers[0].Topics, []string{row.pattern, row.pattern})) {
+				t.Errorf("at %d the followers are %+v, want at %d ses_a alone by each of its topics that match: %t", at, followers, w.seq, row.match)
 			}
 		})
 	}

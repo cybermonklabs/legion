@@ -151,6 +151,18 @@ type rankWindowGitHub struct {
 	runs          []rankCheckRun
 	nextRun       int64
 	unserved      []string
+	// readiness, where set, adds GitHub's readiness facts of a pull request at the stand-in's
+	// base to each pull request node a GraphQL query answers. It runs under mu.
+	readiness func(p rankWindowPull, base string) map[string]any
+}
+
+// pullNode is p's GraphQL node, with its readiness facts where the stand-in answers them.
+func (g *rankWindowGitHub) pullNode(p rankWindowPull) map[string]any {
+	node := p.node()
+	if g.readiness != nil {
+		maps.Copy(node, g.readiness(p, g.base))
+	}
+	return node
 }
 
 func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
@@ -377,7 +389,7 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 	slices.Sort(numbers)
 	nodes := make([]any, 0, len(numbers))
 	for _, n := range numbers {
-		if node := g.pulls[n].node(); node["state"] == "OPEN" {
+		if node := g.pullNode(g.pulls[n]); node["state"] == "OPEN" {
 			nodes = append(nodes, node)
 		}
 	}
@@ -408,7 +420,7 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 			}
 			alias := fmt.Sprintf("p%d", i)
 			if p, found := g.pulls[int(n)]; found {
-				repository[alias] = p.node()
+				repository[alias] = g.pullNode(p)
 				continue
 			}
 			repository[alias] = nil

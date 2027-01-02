@@ -27,6 +27,7 @@ import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { expectView, viewPanel } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -72,7 +73,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   try {
     const page = await context.newPage();
     const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/subscribers`
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
@@ -558,8 +559,7 @@ test("Back keeps a pending question visible while the previous document's ask re
       await expect(pendingCard).toBeVisible();
     });
 
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
     await answeredCard.getByRole("radio", { name: "Ship" }).check();
@@ -606,7 +606,10 @@ test("Back keeps a pending question visible while the previous document's ask re
 
     await page.unroute(isNotes);
     const retriedNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
-    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
     const retried = await retriedNotes;
     expect(retried.status()).toBe(200);
     const notesRows: AskListRow[] = await retried.json();
@@ -740,7 +743,10 @@ test("a later-started document read keeps the pending question that an earlier r
     await expect(failure).toBeVisible();
     await page.unroute(inRace);
     const refreshedSpec = page.waitForResponse((response) => isSpec(new URL(response.url())));
-    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
     const refreshed = await refreshedSpec;
     expect(refreshed.status()).toBe(200);
     expect(await refreshed.json()).toEqual(expect.arrayContaining([driverRow, pendingRow]));
@@ -1219,7 +1225,10 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await expect(page.getByTestId("issue-details")).toBeHidden();
 
     const stateRow = await top(listTrigger(header, "Status"));
-    expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
+    const statusPill = header.locator('[data-list-form="select-pill"]');
+    const priority = page.getByLabel(/^Priority of /);
+    expect(await top(priority)).toBe(await top(statusPill));
+    expect(await middle(listTrigger(header, "Status"))).toBe(await middle(priority));
     expect(await top(close)).toBe(await top(detailsButton));
     expect(await top(close)).toBeGreaterThan(stateRow);
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);

@@ -422,6 +422,7 @@
     "/blocks/*/token",
     "/token"
   ],
+  "GET /api/v2/artifacts/{id}/versions": [],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",
@@ -466,6 +467,23 @@
     "/items/*/blocks/*/table/rows/*/cells/*/id",
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
+  ],
+  "GET /api/v2/issues/{key}/runs": [
+    "/holders",
+    "/holders_revision",
+    "/runs/*/agent",
+    "/runs/*/end_commit",
+    "/runs/*/ended_at",
+    "/runs/*/model",
+    "/runs/*/pull_request",
+    "/runs/*/rating",
+    "/runs/*/rating_reason",
+    "/runs/*/repo",
+    "/runs/*/report",
+    "/runs/*/result",
+    "/runs/*/session",
+    "/runs/*/start_commit",
+    "/runs/*/type"
   ],
   "GET /api/v2/me/inbox": [
     "/counts/asks_waiting",

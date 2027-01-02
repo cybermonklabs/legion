@@ -28,7 +28,6 @@ type Fixture = {
   long_suspended?: Session & {
     link: string;
     suspended_since: string;
-    mark_after_restore?: unknown;
     presence_gone_at?: string;
   };
   turned_private?: Session & {
@@ -56,6 +55,10 @@ function unknown(reason: string): never {
   throw new Error(reason);
 }
 
+function requireOwnersRecord(session: Session): void {
+  unknown(`this test cannot read the owner's record of ${session.id}`);
+}
+
 function isSession(value: unknown): value is Session {
   return (
     typeof value === "object" &&
@@ -77,18 +80,6 @@ function isAgent(value: unknown): value is Agent {
     typeof value.session_id === "string" &&
     "state" in value &&
     typeof value.state === "string"
-  );
-}
-
-// The owner's mark of a session, as the person copied it from the marks store.
-function isMark(value: unknown): value is { state: string; at: string } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "state" in value &&
-    typeof value.state === "string" &&
-    "at" in value &&
-    typeof value.at === "string"
   );
 }
 
@@ -205,7 +196,7 @@ async function listed(request: APIRequestContext, id: string): Promise<Agent | u
 // "unreadable" where Dispatch answers 404 (the project list names projects a viewer cannot read,
 // so it cannot tell), or the status of any other answer.
 async function projectAccess(request: APIRequestContext, project: string): Promise<string> {
-  const response = await request.get(`/api/v1/projects/${encodeURIComponent(project)}/access`, {
+  const response = await request.get(`/api/v2/projects/${encodeURIComponent(project)}/access`, {
     maxRedirects: 0,
   });
   if (response.status() === 404) return "unreadable";
@@ -471,25 +462,10 @@ test("c-long-suspended: a session suspended over 1 hour after its Envoy presence
 }) => {
   const fixture = readFixture();
   const session = fixture.long_suspended ?? unknown("the fixture names no prepared session");
+  requireOwnersRecord(session);
   const recorded = Date.parse(session.suspended_since);
   if (Date.now() - recorded <= HOUR_MS) {
     unknown(`${session.id} was suspended at ${session.suspended_since}, not over 1 hour ago`);
-  }
-  // The test cannot read the owner's marks or Envoy's presence. The person records both after the
-  // restore; without them, a missing or changed entry cannot tell a suspension the restore lost
-  // from a Dispatch that dropped the entry.
-  const mark = session.mark_after_restore;
-  if (!isMark(mark)) {
-    unknown(
-      `the fixture records no owner's mark of ${session.id} read after the restore ` +
-        "(long_suspended.mark_after_restore)"
-    );
-  }
-  if (mark.state !== "stands" || recordedTime(mark.at) !== recorded) {
-    unknown(
-      `the owner's mark of ${session.id} read after the restore is ${mark.state} at ${mark.at}, ` +
-        `not standing at the recorded ${session.suspended_since}: the prepared session did not stay suspended`
-    );
   }
   const presenceGone = recordedTime(session.presence_gone_at);
   if (!(presenceGone >= recorded && presenceGone <= Date.now())) {
@@ -510,7 +486,7 @@ test("c-long-suspended: a session suspended over 1 hour after its Envoy presence
         `recorded end of its presence or within the hour`
     );
   }
-  expect(row.state, `${session.id}'s registry state while the owner's mark stands`).toBe(
+  expect(row.state, `${session.id}'s registry state after its Envoy presence ended`).toBe(
     "suspended"
   );
   expect(
@@ -532,6 +508,7 @@ test("d-turned-private: a suspended session whose project turned private shows t
   const session =
     fixture.turned_private ??
     unknown("the fixture names no session of a project that turned private");
+  requireOwnersRecord(session);
   const secondState =
     fixture.second_viewer_storage_state ??
     unknown("the fixture names no second viewer's sign-in state");
@@ -585,6 +562,7 @@ test("e-unreadable-projects: a suspended session whose record names no readable 
   const fixture = readFixture();
   const session =
     fixture.unreadable_projects ?? unknown("the fixture names no session with unreadable projects");
+  requireOwnersRecord(session);
   const owner =
     typeof session.owner === "string" && session.owner !== ""
       ? session.owner.toLowerCase()

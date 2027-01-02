@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from probe import (APPROVAL, ARCHITECT, BASE, BUILTIN, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, REPO,
-                   ROLE, ROOT, WINDOW_CHECKS, compose_role, fixture, keep_lines, load_rules, score)
+from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, REPO, ROOT,
+                   WINDOW_CHECKS, compose_role, fixture, keep_lines, load_rules, score)
 
 CASES = json.loads((ROOT / 'cases.json').read_text())
 HOLD = f'hold #{NUMBER} until INFRA-999998 ends its copy of the issue table'
@@ -149,8 +149,9 @@ class PromptLinesTest(unittest.TestCase):
                          + 'Two <!-- task_by_command: yes --> markers\nNo newline')
 
     def test_filters_the_built_in_prompt_and_gives_the_repository_file_as_it_is(self):
-        files = {BUILTIN: 'Built-in line kept. <!-- task_by_command: no -->\nBuilt-in line dropped. <!-- task_by_command: yes -->\n',
-                 ROLE: 'Repository line. <!-- task_by_command: yes -->\nRepository line without a marker.\n'}
+        files = {'packages/daemon/internal/prompts/roles/merger.md':
+                 'Built-in line kept. <!-- task_by_command: no -->\nBuilt-in line dropped. <!-- task_by_command: yes -->\n',
+                 '.legion/roles/merger.md': 'Repository line. <!-- task_by_command: yes -->\nRepository line without a marker.\n'}
         with tempfile.TemporaryDirectory() as directory:
             for path, text in files.items():
                 (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)

@@ -34,10 +34,11 @@
 //     ends the reads after a recorded gap. repair_loss.go and repair_receipts.go recover lost copies,
 //     repair_groups.go the commit statuses together, and repair_lists.go the other objects by GitHub's
 //     lists. repair_outbox.go keeps each answer until it is published. repair_readers.go holds the
-//     reader of each object kind (Readers). repair_budget.go holds each installation's requests, pace
-//     and choice of the next read, repair_turns.go its one loop of reads, and repair_passes.go the
-//     limits that hold across passes. repair_stream.go stops the reads before the stream of the
-//     answers is full.
+//     reader of each object kind (Readers). repair_budget.go decides which read goes next and how many
+//     fit, repair_limits.go holds each installation's requests and pace, and repair_installations.go
+//     finds the installation of each repository and reports what is owed. repair_turns.go is an
+//     installation's one loop of reads, and repair_passes.go holds the limits across passes.
+//     repair_stream.go stops the reads before the stream of the answers is full.
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
 //     selection (cichecks.Select), and a name a gap touches unread.

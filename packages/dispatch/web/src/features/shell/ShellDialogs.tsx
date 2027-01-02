@@ -34,7 +34,7 @@ export function ShellDialogs({
 export function ShellSearch({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const parts = useDialogParts();
   const address = usePageAddress();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(open);
   const [openedAt, setOpenedAt] = useState<Opening>();
   if (open !== (openedAt !== undefined)) {
     setOpenedAt(open ? readOpening(address) : undefined);
@@ -85,6 +85,7 @@ function WaitingSearch({
       placeholder="Search Dispatch"
       say={say}
       type="search"
+      width="2xl"
       words={words}
     >
       {header}
@@ -100,7 +101,7 @@ function Shortcuts({
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
   const parts = useDialogParts();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(snapshot !== null);
   if (parts !== undefined) {
     return <parts.ShortcutHelp early={words} onClose={onClose} snapshot={snapshot} />;
   }
@@ -112,6 +113,7 @@ function Shortcuts({
       onClose={onClose}
       say={say}
       type="search"
+      width="2xl"
       words={words}
     />
   );
@@ -134,6 +136,7 @@ function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
       }}
       say={say}
       type="text"
+      width="lg"
       words={words}
     />
   );

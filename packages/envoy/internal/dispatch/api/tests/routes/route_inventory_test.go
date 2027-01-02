@@ -19,6 +19,25 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	return routes
 }
 
+func composedWithMadeUpCases() []core.Route { return apptest.Composed(true) }
+
+// TestEachV1RouteNamesAServedSuccessor holds each route that the Link of an /api/v1 answer can name to
+// the routes that a deployment of this build serves.
+func TestEachV1RouteNamesAServedSuccessor(t *testing.T) {
+	t.Parallel()
+	mounted, served := apptest.Table(false), map[string]bool{}
+	for _, route := range mounted {
+		served[route.Method+" "+route.Pattern] = true
+	}
+	for _, route := range mounted {
+		for _, pattern := range []string{route.Successor.Pattern, route.Successor.None, route.Successor.Threads} {
+			if name := route.Successor.Method + " /api/v2" + pattern; pattern != "" && !served[name] {
+				t.Errorf("the Successor of %s %s is %s, which this build does not serve: name the route that took its place", route.Method, route.Pattern, name)
+			}
+		}
+	}
+}
+
 // TestEveryEventStreamIsAskedForItsCaller holds each composed route that declares an event stream,
 // by its kind or by its content type, to a row of TestAnEventStreamEndsOnceItsCallersSignInDoes
 // (everyEventStreamIsAsked). A stream with no row there could go on after its caller's sign-in ends
@@ -34,39 +53,39 @@ func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart1(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), false, 1)
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), false, 1)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart2(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), false, 2)
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), false, 2)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart3(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), false, 3)
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), false, 3)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart1(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), true, 1)
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), true, 1)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart2(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), true, 2)
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), true, 2)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart3(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), true, 3)
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), true, 3)
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of
 // each API version with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t))
+	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composedWithMadeUpCases())
 }
 
 // TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken sends each composed

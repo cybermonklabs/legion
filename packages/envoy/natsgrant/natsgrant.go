@@ -517,13 +517,6 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
 }
 
-// DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
-// answered by the stream's leader: its info and its stored-message get, by subject or by sequence.
-// The control store sets no allow_direct, and a direct get there is no read of Dispatch's.
-func DispatchControlReads() []string {
-	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
-}
-
 // TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
 // answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
 // A direct get is no part of them: a replica answers one, and its answer to a missing key can be
@@ -574,12 +567,12 @@ func DispatchOutboxInbox(machineID string) string {
 // get, which lists every session without a consumer, since a create under a free name would cover
 // each other reader of that bucket too, the requests to the listener's endpoints for this Dispatch
 // and their answers (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch
-// asks and the listener beside it can answer as this one user, the control store's two leader reads
-// (DispatchControlReads), the two of the records of moves (TransferReads), the read of the held
-// roles from the role service (native.RoleHoldersSubject) under its own machine id in the
-// listener's spelling, and last the question who follows a topic (FanoutAsk). The presence, control
-// and record reads are allows with no deny beside them, so a hub takes them by a reload and no deny
-// digest changes. Subscribe: the account replies of the listener beside envoy-dispatch, for
+// asks and the listener beside it can answer as this one user, the two leader reads of the records
+// of moves (TransferReads), the read of the held roles from the role service
+// (native.RoleHoldersSubject) under its own machine id in the listener's spelling, and last the
+// question who follows a topic (FanoutAsk). The presence and record reads are allows with no deny
+// beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: the account
+// replies of the listener beside envoy-dispatch, for
 // storeWords as Listener takes them, every session's agent stream frames, the document-room
 // subjects, the server's answers about the records of moves (bus.TransferReplyPrefix), every subject
 // under Dispatch's reply prefix (DispatchReplyPrefix), each endpoint's requests in the endpoints'
@@ -695,7 +688,6 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	served := dispatchEndpointsServed(machineID)
 	publish = append(publish, served.Publish...)
 	subscribe = append(subscribe, served.Subscribe...)
-	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, TransferReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
 	publish = append(publish, FanoutAsk)
@@ -711,18 +703,19 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
-// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// copies and makes the last of them, and nothing of the refusal history. Of the last-seen bucket it
+// leaves out the create alone: it answers Dispatch from the records, and a role claim sent to it
+// refreshes the claimant's entry and its last-seen record. It
 // keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
 // a listener writes that lane only where it deletes a session's consumer.
 //
 // Of Dispatch's lane it writes the copies that its send route stores for Dispatch, each for one
 // session, on the subject that native.DispatchAgentSubject makes: Dispatch names a project in the send,
 // or none (contracts.NoProject). Nothing else of that lane is its to write, since Dispatch's outbox
-// publishes the events there. A deny beats an allow in NATS, so in place of the lane's one deny it has
-// several: one for each number of tokens after bus.DispatchTopicPrefix but those copies' three, one for
-// each other family that contracts.SubjectProjectFamilies names, and one for DaemonEngineSubjects. They
-// leave open a subject with three tokens there whose family neither of the two names. The publish route
-// refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
+// publishes the events there. A deny beats an allow in NATS, so it denies each other family of the lane
+// by name, and each subject of the lane with fewer or more tokens than those copies have. That leaves
+// open one with as many, in a family that contracts.SubjectProjectFamilies does not name. The publish
+// route refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
@@ -730,21 +723,22 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // those records (bus.TransferReplyPrefix), its own account replies, for storeWords as
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
-// Dispatch alone makes. It holds no call on a session's presence record: no session
-// registers at this listener, and no program ends one through it.
+// Dispatch alone makes. It reads the sessions' presence records, which say whether the recipient of a
+// message runs on the new path, and writes none: no session registers at this listener, and no program
+// ends one through it.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID), dispatchLane)
-	unused := slices.Concat(Refusals(machineID), LastSeen())
+	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		unused = append(unused, KVWrite(bucket)...)
 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads())
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
@@ -1110,8 +1104,9 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
 // consumer's info there, a session's selection record with the info of its store
 // (consumernames.SessionBucket), its interests and its known-session record. Each read is the
-// leader's, since a move is decided on what the stream holds now. It holds no consumer create,
-// delete, pull or ack, no mailbox, no direct get and no publish on a notification topic.
+// leader's, since a move is decided on what the stream holds now. It asks the read service to end
+// the list of any session (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull
+// or ack, no mailbox, no direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
@@ -1123,6 +1118,7 @@ func SessionMove() Permissions {
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
 	}
+	publish = append(publish, catchupMoveEnds)
 	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
 }
 
@@ -1197,6 +1193,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
+// It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
+// It deletes topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1208,10 +1206,13 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream)
+	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+topology.LeftoverStream, jsAPI+"STREAM.DELETE."+topology.LeftoverStream,
+		jsAPI+"CONSUMER.INFO."+topology.LeftoverStream+"."+topology.LeftoverStreamReader)
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
@@ -1287,11 +1288,12 @@ var streamConfigurationCalls = []string{
 // stream: a create or an update carries a configuration of the caller's choosing, and a source or a
 // republish in it reads every stream of the account, since nats-server checks a republish
 // destination only against the stream's own subjects. The topology service keeps Topology whole,
-// the create and update of each stream of topology.Declared by name and no delete, since the
-// topology Job makes those streams from that table; so its account can read every stream that way,
-// and a deployment runs it only in that Job. The operator's grant holds stream calls only while the
-// writer hold is held (Operator), and every other start beside the auth service reads its streams
-// and makes none (bus.StreamsOperatorMadeEnvVar).
+// the create and update of each stream of topology.Declared by name, the update of the log and the
+// delete of topology.LeftoverStream, since the topology Job makes the first from that table and adds
+// lanes to the log, and no other login could remove the last outside a hold; so its account can read
+// every stream that way, and a deployment runs it only in that Job. The operator's grant holds stream
+// calls only while the writer hold is held (Operator), and every other start beside the auth service
+// reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
@@ -1370,6 +1372,22 @@ func otherDeclaredStreams() []string {
 	return append([]string{bus.Stream}, otherProtectedBuckets()...)
 }
 
+// FanoutSignCalls are the operator's calls for envoy-infra fanout sign, which checks a slice's note of a
+// lost message: it gives each server the lead of the log or of the mailboxes in turn, reads messages there
+// by number, and reads and ends the note. They reach no other key of native.FanoutBucket.
+func FanoutSignCalls() []string {
+	return []string{
+		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+		jsAPI + "STREAM.LEADER.STEPDOWN." + native.MailboxStream,
+		jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		jsAPI + "STREAM.MSG.GET." + native.MailboxStream,
+		jsAPI + "DIRECT.GET." + kvStream + native.FanoutBucket + "." + fanoutSigns,
+		fanoutSigns,
+	}
+}
+
+const fanoutSigns = kvSubjects + native.FanoutBucket + ".sign.*"
+
 func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
@@ -1381,6 +1399,8 @@ func operatorReleased() []string {
 	for _, bucket := range copiedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
+	publish = append(publish, FanoutSignCalls()...)
+	publish = append(publish, CatchupOperatorCalls()...)
 	return append(publish,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		bus.StreamConsumerNamesSubject,
@@ -1447,7 +1467,8 @@ func operatorHeld() []string {
 
 // Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
 // outside the three, as while the hold row cannot be read, gets the released grant without the
-// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
+// deletes of the role service's stores (RoleServiceStores) and without the write on fan-out's notes
+// of a loss (FanoutSignCalls), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
@@ -1458,18 +1479,22 @@ func Operator(phase OperatorPhase) Permissions {
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
-		publish = operatorReleased()
+		publish = withoutFanoutSigns(operatorReleased())
 	}
 	return operatorGrant(phase, publish)
 }
 
 // HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
 // row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
-// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
-// move reads: under a hold, the operator user of the account that holds the store has the deletes
-// (OperatorHeldIn).
+// (RoleServiceStores) and without the write on fan-out's notes of a loss (FanoutSignCalls). The two differ
+// because a hold must not let this login delete a store that a move reads, or write a store of fan-out:
+// under a hold, the operator user of the account that holds the store has both (OperatorHeldIn).
 func HeldClientsOperator() Permissions {
-	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
+	return operatorGrant(OperatorPhasePrepare, withoutFanoutSigns(operatorPrepare()))
+}
+
+func withoutFanoutSigns(publish []string) []string {
+	return slices.DeleteFunc(publish, func(call string) bool { return call == fanoutSigns })
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {

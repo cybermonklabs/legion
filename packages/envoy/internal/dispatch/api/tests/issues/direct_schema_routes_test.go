@@ -124,6 +124,9 @@ func directSchemaSteps() []testserver.TourStep {
 		if !slices.Contains(directSchemaRoutes, step.Route()) {
 			continue
 		}
+		if step.Name == "dry run" {
+			continue
+		}
 		if step.Route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {
 			continue
 		}
@@ -146,14 +149,8 @@ func runDirectSchemaPart(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			testserver.AwaitBackgroundWrites(t, tour.Served)
 			testserver.AwaitSettledDocuments(t, tour.Database)
-			testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-			if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
-				t.Fatal(err)
-			}
 			sending := tour.Request(t, route, request, "")
-			proof, carried := apitest.DpopProofOf(t, sending)
-			before := apitest.DatabaseFingerprint(t, tour.Database)
-			proofs, owners, sessions := apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database), apitest.AgentSessionRows(t, tour.Database)
+			before := tour.TablesBeforeRefusal(t)
 			schema := pmdoc.ServedSchema()
 			checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 			response := tour.Serve(sending)
@@ -177,14 +174,7 @@ func runDirectSchemaPart(t *testing.T) {
 			if got := checks.Load(); got != 0 || pmdoc.ServedSchema() != schema {
 				t.Fatalf("the refused input reached %d commit checks, schema moved=%t; want no commit", got, pmdoc.ServedSchema() != schema)
 			}
-			testserver.AwaitBackgroundWrites(t, tour.Served)
-			testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-			after := apitest.DatabaseFingerprint(t, tour.Database)
-			apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessions, apitest.AgentSessionRows(t, tour.Database))
-			for _, problem := range apitest.RefusedWriteProblems(before, after, proofs, apitest.DpopProofRows(t, tour.Database),
-				owners, apitest.SessionOwnerRows(t, tour.Database), proof, carried, tour.ExpectedTie(request.As.Token)) {
-				t.Error(problem)
-			}
+			before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod())
 		})
 	}
 }

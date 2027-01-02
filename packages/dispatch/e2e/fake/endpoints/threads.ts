@@ -1,20 +1,25 @@
+import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
-
-import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../web/src/api/types";
+import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
+import type { Result } from "../../../web/src/api/paths";
+import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
   answers,
   type Endpoint,
   getEndpoint,
+  jsonBody,
   named,
+  refusal,
   singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import type { AskThread, ThreadReply, World } from "../world";
+import { closeWithdrawal, scenarioIssue } from "../issue-state";
+import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
-function tree(text: string) {
+export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
 }
 
@@ -24,12 +29,6 @@ function actor(who: Actor): Actor {
 
 function answeredAt(thread: AskThread): string {
   return new Date(Date.parse(thread.at) + 500).toISOString();
-}
-
-function canonicalLogin(value: string): string {
-  return value
-    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
-    .replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
 }
 
 function isOwnWrite(author: Actor, login: string): boolean {
@@ -52,17 +51,24 @@ function previewLine(body: string): string {
   return characters.length > 160 ? `${characters.slice(0, 159).join("")}…` : preview;
 }
 
-/** Each world's read marks by thread id: the `read_through` a person's `PUT
- *  /api/v1/me/threads/{id}/read` last set, which the Inbox and the reply rows read after it. */
 const readMarks = new WeakMap<World, Map<string, string>>();
+
+const postedReplies = new WeakSet<ThreadReply>();
+
+export function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
+  const added = replyStore(world).get(thread.id);
+  if (added === undefined) return thread.replies;
+  return [...thread.replies, ...added].sort((left, right) => compareTimestamps(left.at, right.at));
+}
 
 function laterOf(left: string | null, right: string | undefined): string | null {
   if (right === undefined) return left;
   if (left === null) return right;
-  return Date.parse(right) > Date.parse(left) ? right : left;
+  return compareTimestamps(right, left) > 0 ? right : left;
 }
 
-function row(thread: AskThread, login: string, marked?: string) {
+function row(world: World, thread: AskThread, login: string) {
+  const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
     at: answeredAt(thread),
@@ -80,8 +86,8 @@ function row(thread: AskThread, login: string, marked?: string) {
       kind: "question",
     },
     answer,
-    ...thread.replies.map((reply) => ({ ...reply, kind: "reply" })),
-  ].sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+    ...repliesOf(world, thread).map((reply) => ({ ...reply, kind: "reply" })),
+  ].sort((left, right) => compareTimestamps(left.at, right.at));
   const joinIndex = writes.findIndex(({ author }) => isOwnWrite(author, login));
   const joined = writes[joinIndex];
   if (joined === undefined) return undefined;
@@ -92,16 +98,16 @@ function row(thread: AskThread, login: string, marked?: string) {
   );
   const last = replies.at(-1);
   if (last === undefined) return undefined;
-  if (canonicalLogin(answer.author.id) === login && Date.parse(last.at) < Date.parse(answer.at)) {
+  if (canonicalLogin(answer.author.id) === login && compareTimestamps(last.at, answer.at) < 0) {
     return undefined;
   }
 
   let through = laterOf(thread.readThrough, marked) ?? joined.at;
   for (const { at, author } of [joined, ...later]) {
-    if (isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)) through = at;
+    if (isOwnWrite(author, login) && compareTimestamps(at, through) > 0) through = at;
   }
   const unread = writes.filter(
-    ({ at, author }) => !isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)
+    ({ at, author }) => !isOwnWrite(author, login) && compareTimestamps(at, through) > 0
   ).length;
   const firstLine = previewLine(last.body);
   return {
@@ -135,9 +141,9 @@ function replyRows(world: World, issue?: string) {
   const login = canonicalLogin(world.signedInAs.login);
   return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .map((thread) => row(thread, login, readMarks.get(world)?.get(thread.id)))
+    .map((thread) => row(world, thread, login))
     .filter((row) => row !== undefined)
-    .sort((left, right) => Date.parse(right.reply.created_at) - Date.parse(left.reply.created_at));
+    .sort((left, right) => compareTimestamps(right.reply.created_at, left.reply.created_at));
 }
 
 export const myReplies = getEndpoint(
@@ -225,7 +231,7 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     ask_id: thread.id,
     author: actor(given.author),
     body: given.body,
-    body_tree: tree(given.body),
+    ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
     created_at: given.at,
     deleted_at: null,
     deleted_by: null,
@@ -246,6 +252,7 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
 
 function detail(thread: AskThread, world: World): AskRead {
   const answer = answerOf(thread);
+  const withdrawn = closeWithdrawal(world, thread);
   return {
     answers: answer === null ? [] : [answer],
     ask: {
@@ -272,20 +279,35 @@ function detail(thread: AskThread, world: World): AskRead {
       question: thread.question,
       question_tree: tree(thread.question),
       referenced_by_count: 0,
-      revision: answer === null ? 1 : 2,
-      state: answer === null ? "open" : "answered",
+      revision: answer === null && withdrawn === null ? 1 : 2,
+      state: withdrawn !== null ? "resolved" : answer === null ? "open" : "answered",
       urgency: "med",
-      waiting_on_person: world.signedInAs.login,
+      ...(withdrawn === null
+        ? { waiting_on_person: world.signedInAs.login }
+        : { resolution: withdrawn }),
     },
     claimant: null,
     edits: [],
     followers:
       thread.author.kind === "session" ? [{ session_id: thread.author.id, since: thread.at }] : [],
-    replies: thread.replies.map((given) => reply(thread, given)),
+    replies: repliesOf(world, thread).map((given) => reply(thread, given)),
     route: null,
     route_holder: null,
     route_status: null,
     route_status_reason: null,
+  };
+}
+
+export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
+  const {
+    opened_event_id: _event,
+    referenced_by_count: _count,
+    ...ask
+  } = detail(thread, world).ask;
+  const last = repliesOf(world, thread).at(-1);
+  return {
+    ...ask,
+    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
   };
 }
 
@@ -300,118 +322,178 @@ const askDetail: Endpoint = {
   path: "/api/v1/asks/{id}",
 };
 
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  const { key } = named(issueSubscribers, ask);
-  if (!world.threads.some((thread) => thread.issue.key === key)) {
-    throw new UnmodelledRequest("issue absent from the fixture");
-  }
-  return [];
-});
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-const issueDetail: Endpoint = getEndpoint(
-  "/api/v1/issues/{key}",
-  (world, ask) => {
-    if (
-      singleQuery(ask, "artifacts") !== "documents" ||
-      singleQuery(ask, "versions") !== "latest" ||
-      singleQuery(ask, "referenced_by_count") !== "none"
-    ) {
-      throw new UnmodelledQuery(
-        "expected artifacts=documents, versions=latest and referenced_by_count=none"
-      );
+const ID_PREFIX = /^[0-9a-f-]{8,}$/iu;
+
+const commentDetail: Endpoint = {
+  answer: (world, ask) => {
+    const { id } = named(commentDetail, ask);
+    if (!UUID.test(id)) {
+      if (ID_PREFIX.test(id)) throw new UnmodelledRequest("comment id prefixes are not modelled");
+      const error = "comment id must be a whole uuid or a unique prefix of 8 characters or more";
+      return answers({ code: "COMMENT_ID_INPUT", error }, 400);
     }
-    const { key } = named(issueDetail, ask);
-    const thread = world.threads.find((held) => held.issue.key === key);
-    if (thread === undefined) throw new UnmodelledRequest("issue absent from the fixture");
-    const { issue } = thread;
-    return {
-      advances: [],
-      advances_revision: 0,
-      approval_gate: [],
-      artifact_count: 0,
-      artifacts: [],
-      assignee: world.signedInAs.login,
-      blocked_by: [],
-      blocks: [],
-      children: [],
-      claim: null,
-      closed_at: null,
-      comment_count: thread.replies.length,
-      components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-      conversation_nodes: false,
-      created_at: thread.at,
-      created_by: { id: world.signedInAs.login, kind: "user", proven: true },
-      decisions_artifact_id: "",
-      design_gates: [],
-      due_date: null,
-      external_links: [],
-      holder_state: null,
-      key: issue.key,
-      labels: [],
-      last_seen: null,
-      last_seq: 0,
-      needs: [],
-      number: Number(issue.key.slice(issue.key.lastIndexOf("-") + 1)),
-      open_asks: [],
-      parent: null,
-      plan_artifact_id: "",
-      plan_needed_by: [],
-      plan_needs: [],
-      primary_artifact_id: "",
-      priority: null,
-      priority_from: null,
-      progress: { children: null, tasks: null },
-      project: issue.project,
-      rank: "W",
-      rank_revision: 0,
-      referenced_by_count: null,
-      repo: null,
-      resolved_priority: null,
-      resolved_repo: null,
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-      status: "triage",
-      takeable_at: null,
-      title: issue.title,
-      updated_at: world.at,
-      verification_artifact_id: "",
-    };
+    const canonical = id.toLowerCase();
+    for (const thread of world.threads) {
+      const given = repliesOf(world, thread).find((held) => held.id === canonical);
+      if (given === undefined) continue;
+      const read: Result<"/api/v1/comments/{id}", "get"> = {
+        comment: reply(thread, given),
+        replies: [],
+      };
+      return answers(read);
+    }
+    return answers({ code: "NOT_FOUND", error: "not found" }, 404);
   },
-  ["artifacts", "referenced_by_count", "versions"]
-);
+  method: "GET",
+  path: "/api/v1/comments/{id}",
+};
+
+const THREAD_PAGE_KEYS = ["order", "limit", "before", "author", "person"];
+
+const THREAD_PAGE_VALUES: Record<string, string> = {
+  author: "one non-empty login or session ID",
+  before:
+    "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
+  limit: "one integer from 1 to 100",
+  order: "activity",
+  person: "one value: in",
+};
+
+const POSITION =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+function threadPageProblem(query: URLSearchParams): string | undefined {
+  const invalid = (key: string) => `${key} must be ${THREAD_PAGE_VALUES[key]}`;
+  const repeated = THREAD_PAGE_KEYS.find((key) => query.getAll(key).length > 1);
+  if (repeated !== undefined) return invalid(repeated);
+  if (!query.has("order")) {
+    const early = THREAD_PAGE_KEYS.slice(1).find((key) => query.has(key));
+    if (early === undefined) return undefined;
+    return `${early} must be absent without order=activity; with it, ${THREAD_PAGE_VALUES[early]}`;
+  }
+  if (query.get("order") !== "activity") return invalid("order");
+  const limit = query.get("limit");
+  if (
+    limit !== null &&
+    !(/^[+-]?\d+$/u.test(limit) && Number(limit) >= 1 && Number(limit) <= 100)
+  ) {
+    return invalid("limit");
+  }
+  const before = query.get("before");
+  if (before !== null && !POSITION.test(before)) return invalid("before");
+  if (query.get("author") === "") return invalid("author");
+  const person = query.get("person");
+  if (person !== null && person !== "in") return invalid("person");
+  return undefined;
+}
+
+type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;
+
+const issueComments: Endpoint = {
+  answer: (world, ask) => {
+    const { key } = named(issueComments, ask);
+    if (scenarioIssue(world, key) === undefined) {
+      throw new UnmodelledRequest("issue absent from the fixture");
+    }
+    const threads = world.threads.filter((held) => held.issue.key === key);
+    const problem = threadPageProblem(ask.query);
+    if (problem !== undefined) return answers({ code: "INVALID_QUERY", error: problem }, 400);
+    if (ask.query.has("order")) {
+      const page: IssueComments = { before: null, remaining: 0, threads: [] };
+      return answers(page);
+    }
+    if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return answers([]);
+    const listed: IssueComments = threads
+      .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
+      .sort(
+        (left, right) =>
+          compareTimestamps(left.created_at, right.created_at) ||
+          (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+      );
+    return answers(listed);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/comments",
+  queries: ["artifact", "author", "before", "limit", "order", "person"],
+};
 
 export const threadEndpoints: readonly Endpoint[] = [
   askDetail,
   agentStates,
-  issueDetail,
-  issueSubscribers,
+  commentDetail,
+  issueComments,
 ];
 
-/** A person's read mark on a thread they joined: `{ "read_through": <time> }`, kept for the
- *  world, so the Inbox and the reply rows count the thread read through that time. */
 export const threadReadMark: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(threadReadMark, ask);
-    if (id === undefined || !world.threads.some((thread) => thread.id === id)) {
+    const thread = world.threads.find((held) => held.id === id);
+    if (thread === undefined) {
       throw new UnmodelledRequest(`no thread ${id ?? ""} in this world`);
     }
-    let through: unknown;
-    try {
-      through = (JSON.parse(ask.body?.toString("utf8") ?? "") as { read_through?: unknown })
-        .read_through;
-    } catch {
-      throw new UnmodelledRequest("expected a JSON body");
+    const { read_through: through } = jsonBody(ask);
+    if (typeof through !== "string" || !isTimestamp(through)) {
+      throw new UnmodelledRequest("expected read_through as an RFC 3339 timestamp");
     }
-    if (typeof through !== "string" || Number.isNaN(Date.parse(through))) {
-      throw new UnmodelledRequest("expected read_through as a time");
+    const now = Date.now();
+    if (Date.parse(through) > now + 60_000) {
+      throw new UnmodelledRequest("read_through must not be in the future");
     }
+    const login = canonicalLogin(world.signedInAs.login);
+    const authors = [thread.author, ...repliesOf(world, thread).map(({ author }) => author)];
+    if (thread.answer !== null) authors.push({ id: thread.answer.by, kind: "user" });
+    if (!authors.some((author) => isOwnWrite(author, login))) return answers(undefined, 204);
+
+    const clock = new Date(now).toISOString();
+    const cutoff = compareTimestamps(through, clock) > 0 ? clock : through;
     const marks = readMarks.get(world) ?? new Map<string, string>();
     readMarks.set(world, marks);
-    marks.set(id, laterOf(marks.get(id) ?? null, through) ?? through);
+    marks.set(thread.id, laterOf(marks.get(thread.id) ?? null, cutoff) ?? cutoff);
     return answers(undefined, 204);
   },
   method: "PUT",
   path: "/api/v1/me/threads/{id}/read",
+};
+
+export const askReply: Endpoint = {
+  answer: (world, ask) => {
+    const { key } = named(askReply, ask);
+    const { ask_id: askId, body, ...rest } = jsonBody(ask);
+    const extra = Object.keys(rest).sort();
+    if (extra.length > 0)
+      throw new UnmodelledRequest(`unmodelled comment field: ${extra.join(", ")}`);
+    if (typeof askId !== "string" || askId.trim() === "") {
+      throw new UnmodelledRequest("expected ask_id as a nonempty string");
+    }
+    const thread = world.threads.find((held) => held.id === askId && held.issue.key === key);
+    if (thread === undefined) {
+      throw new UnmodelledRequest(`no ask ${askId} on ${key ?? ""} in this world`);
+    }
+    if (typeof body !== "string" || body.trim() === "") {
+      throw new UnmodelledRequest("expected a body with text");
+    }
+    const text = body.replace(/\r\n?/gu, "\n");
+    if (text.includes(":::") && hasContainerDirective(text.replace(/^\uFEFF/u, ""), "ask")) {
+      return refusal(
+        "DECISION_BLOCK_IN_BODY",
+        "A reply cannot hold an ask block. Open an ask in the issue’s document or with `dispatch ask`. To show an example, put it in a fenced code block.",
+        400
+      );
+    }
+    const given: ThreadReply = {
+      at: new Date().toISOString(),
+      author: { id: world.signedInAs.login, kind: "user" },
+      body: text,
+      id: crypto.randomUUID(),
+    };
+    postedReplies.add(given);
+    const replies = replyStore(world);
+    replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
+    const answer: Result<"/api/v1/issues/{key}/comments", "post"> = reply(thread, given);
+    return answers(answer, 201);
+  },
+  method: "POST",
+  path: "/api/v1/issues/{key}/comments",
 };

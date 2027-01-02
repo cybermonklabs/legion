@@ -22,19 +22,18 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -87,7 +86,7 @@ func startOncePrograms(t *testing.T) *oncePrograms {
 	jetStream, err := conn.JetStream(testnats.MaxWait(t))
 	noError(t, "open JetStream", err)
 	noError(t, "make the private projects' bucket", envoybustest.ProvisionPrivateProjects(jetStream, 1))
-	noError(t, "make the role service's stores", rolestoretest.ProvisionOn(jetStream))
+	noError(t, "make the role service's stores", envoybustest.ProvisionRoleStores(jetStream))
 	p.stream, err = envoybustest.Connect([]string{p.hub}, envoybustest.WithEnvironment(onlySetting(natscred.NkeySeedEnvVar, seed)))
 	noError(t, "connect the stream's administrator as a client of it", err)
 	t.Cleanup(func() { envoybustest.Close(t, p.stream) })

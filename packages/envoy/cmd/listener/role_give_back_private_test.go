@@ -94,47 +94,55 @@ func TestARoleMessageJudgedWhileARegistrationsReleaseFailsReachesTheKeptLane(t *
 }
 
 // TestAPrivateProjectsMessageToAPublicRoleIsDroppedOnce: the session, registered with a token of
-// INFRA alone, holds a role of INFRA, which is public. A Dispatch comment of an issue of PRIV
-// addressed to that role reaches the session's agent subject. The session may keep its role, so
-// the relay drops the message as private_project_not_named and acknowledges it, once: it is not
-// delivered, not kept, and not given back.
+// INFRA alone, holds a role of a public project, of INFRA or of one that its token does not name. A
+// Dispatch comment of an issue of PRIV addressed to that role reaches the session's agent subject.
+// The session may keep its role, so the relay drops the message as private_project_not_named and
+// acknowledges it, once: it is not delivered, not kept, and not given back.
 func TestAPrivateProjectsMessageToAPublicRoleIsDroppedOnce(t *testing.T) {
 	t.Parallel()
-	g := newRoleGiveBackRig(t)
-	infra := g.token(roleGiveBackHolder, "INFRA")
-	standIn := startSessionStandIn(t, g.rig.url, roleGiveBackHolder, answerDone)
-	g.register(t, infra, roleGiveBackHolder, "epoch-1", roleGiveBackLane("INFRA"))
-	g.claim(t, infra, roleGiveBackPublicRole)
-	g.requireRoleHolder(t, roleGiveBackPublicRole, roleGiveBackHolder)
+	for _, row := range []struct{ name, role string }{
+		{"of a project the session receives", roleGiveBackPublicRole},
+		{"of a project its token does not name", "legion-other-other-1-tester"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRoleGiveBackRig(t)
+			infra := g.token(roleGiveBackHolder, "INFRA")
+			standIn := startSessionStandIn(t, g.rig.url, roleGiveBackHolder, answerDone)
+			g.register(t, infra, roleGiveBackHolder, "epoch-1", roleGiveBackLane("INFRA"))
+			g.claim(t, infra, row.role)
+			g.requireRoleHolder(t, row.role, roleGiveBackHolder)
 
-	data := dispatchComment(t, "PRIV", "for INFRA's tester", contracts.RoleSubject("INFRA", roleGiveBackPublicRole), "")
-	var item contracts.Envelope
-	if err := json.Unmarshal(data, &item); err != nil {
-		t.Fatalf("UNKNOWN: decode the Dispatch comment of PRIV: %v", err)
-	}
-	stored, err := g.rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(roleGiveBackHolder), data)
-	if err != nil {
-		t.Fatalf("UNKNOWN: store the Dispatch comment of PRIV on the holder's agent subject: %v", err)
-	}
-	message := roleGiveBackForward{eventID: item.EventID, seq: stored.Sequence}
-	g.step("a Dispatch comment of PRIV-1 to INFRA's role %s stored on the holder's agent subject at %d", roleGiveBackPublicRole, message.seq)
-	marker, _ := g.rig.storeEvent(t, roleGiveBackEvent("INFRA"))
+			data := dispatchComment(t, "PRIV", "for the public role's holder", contracts.RoleSubject(contracts.RoleProject(row.role), row.role), "")
+			var item contracts.Envelope
+			if err := json.Unmarshal(data, &item); err != nil {
+				t.Fatalf("UNKNOWN: decode the Dispatch comment of PRIV: %v", err)
+			}
+			stored, err := g.rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(roleGiveBackHolder), data)
+			if err != nil {
+				t.Fatalf("UNKNOWN: store the Dispatch comment of PRIV on the holder's agent subject: %v", err)
+			}
+			message := roleGiveBackForward{eventID: item.EventID, seq: stored.Sequence}
+			g.step("a Dispatch comment of PRIV-1 to the public role %s stored on the holder's agent subject at %d", row.role, message.seq)
+			marker, _ := g.rig.storeEvent(t, roleGiveBackEvent("INFRA"))
 
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for !slices.Contains(g.frames, marker.EventID) || !g.settled(t, message.seq) || g.rig.withheld(t, withheldPrivateProject) < 1 {
-		g.requireNotDelivered(t, standIn, message, "the relay judged a message of PRIV to a role of INFRA")
-		if time.Now().After(deadline) {
-			t.Fatalf("the message of PRIV to INFRA's role at %d was not dropped: the closing event arrived %t, the message was acknowledged %t, frames withheld as %s: %d (a message given back stays unacknowledged). In order:\n%s",
-				message.seq, slices.Contains(g.frames, marker.EventID), g.settled(t, message.seq), withheldPrivateProject, g.rig.withheld(t, withheldPrivateProject), g.order(message.eventID))
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	g.drain(t, standIn, message, 2*time.Second)
-	if withheld := g.rig.withheld(t, withheldPrivateProject); withheld != 1 {
-		t.Errorf("frames withheld as %s: %d, want the message of PRIV to INFRA's role dropped once. In order:\n%s", withheldPrivateProject, withheld, g.order(message.eventID))
-	}
-	if kept := g.keptCopies(t, bus.KeptFilter(), message.eventID); len(kept) != 0 {
-		t.Errorf("the message of PRIV to INFRA's role has kept copies %v, want none: the session holds that role", roleGiveBackPlaces(kept))
+			deadline := time.Now().Add(listenerWaitBound(t))
+			for !slices.Contains(g.frames, marker.EventID) || !g.settled(t, message.seq) || g.rig.withheld(t, withheldPrivateProject) < 1 {
+				g.requireNotDelivered(t, standIn, message, "the relay judged a message of PRIV to a public role")
+				if time.Now().After(deadline) {
+					t.Fatalf("the message of PRIV to the public role %s at %d was not dropped: the closing event arrived %t, the message was acknowledged %t, frames withheld as %s: %d (a message given back stays unacknowledged). In order:\n%s",
+						row.role, message.seq, slices.Contains(g.frames, marker.EventID), g.settled(t, message.seq), withheldPrivateProject, g.rig.withheld(t, withheldPrivateProject), g.order(message.eventID))
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			g.drain(t, standIn, message, 2*time.Second)
+			if withheld := g.rig.withheld(t, withheldPrivateProject); withheld != 1 {
+				t.Errorf("frames withheld as %s: %d, want the message of PRIV to the public role %s dropped once. In order:\n%s", withheldPrivateProject, withheld, row.role, g.order(message.eventID))
+			}
+			if kept := g.keptCopies(t, bus.KeptFilter(), message.eventID); len(kept) != 0 {
+				t.Errorf("the message of PRIV to the public role %s has kept copies %v, want none: the session holds that role", row.role, roleGiveBackPlaces(kept))
+			}
+		})
 	}
 }
 

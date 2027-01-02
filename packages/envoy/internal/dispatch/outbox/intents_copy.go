@@ -31,9 +31,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // targets are the targets of that event's own intents - the mentions this event carries, and no
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
-// intent(s) on this chain have settled, a pending one that a later attempt delivered as failed
-// (intentAttemptStateSQL). It leaves out each one that waits for the later release
-// (model.MentionLeftToLaterReleaseSQL), which can still fail, and each taken attempt of a role that
+// intent(s) on this chain have settled, each in the state that intentAttemptStateSQL gives it. It
+// leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL), which
+// can still fail, and each taken attempt of a role that
 // names no session: Envoy keeps it for the role's next holder, so it reached nobody yet. Where the
 // role service keeps one for a role that sessionID holds now, and sessionID takes its mode, it returns
 // skip = true: that mention comes to sessionID (keptMentionComesTo).
@@ -200,11 +200,10 @@ func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
 
 // intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d, and
 // atService is the parameter that says whether roles go through the role service. Through the listener a
-// pending attempt whose mention a later attempt delivered reads failed: the relay sends it no more, and
-// settles attempt 1 only once its event is published, so a copy of that event would wait for it until its
-// intent's bound. An earlier send of it may have landed, so the copy goes under its key. Through the role
-// service the later attempt can still end unread, and this one is then sent again, so it stays pending: the
-// copy does not wait for it (goesBeforeTheCopy), and does not go under its key (mayStillCome).
+// pending attempt whose mention a later attempt delivered reads failed: the relay sends it again only where the
+// later one ends unread, and an earlier send of it may have landed, so the copy goes under its key. Through the
+// role service it stays pending: the copy does not wait for it (goesBeforeTheCopy), and does not go under its key,
+// under which it could still come (mayStillCome).
 func intentAttemptStateSQL(atService string) string {
 	return `case when not ` + atService + ` and d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 }
@@ -425,8 +424,8 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // later one on this session's chain: an edit's, where the edit added the mention and a Retry put it
 // on the comment's event too.
 //
-// An attempt of a role target that does not name sessionID holds the copy of the role's holder alone
-// (mayReachSession).
+// An attempt of a role target that does not name sessionID holds the copy of the role's holder alone, or every
+// session's, where it is a Retry under way (mayReachSession).
 //
 // No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
 // role: no send is coming for it, so nothing would end the wait.
@@ -454,10 +453,10 @@ func copyWaitsForIntentAttempt(
 // holder's copy waits for one that names another session too: else the copy comes first and the mention after
 // it, or under the mention's key and in its place.
 //
-// A Retry that the intent pass sends is the exception: every session's copy waits for it, since the session that
-// it reaches can give the role up before the attempt names it (intentCopyAttempt.retryUnderWay).
+// For a Retry that the intent pass sends through the role service every session's copy waits, since the session
+// that it reaches can give the role up before the attempt names it (intentCopyAttempt.retryUnderWay).
 func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) bool {
-	if read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
+	if deps.atService() && read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
 		return true
 	}
 	role, ofRole := strings.CutPrefix(read.target, "role:")

@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var (
@@ -168,7 +168,7 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 	case read.refusal != nil:
 	case len(notice.Role) > maxNoticedRoleBytes:
 		read.refusal = fmt.Errorf("its role's name is %d bytes long, past the %d a notice's rows hold", len(notice.Role), maxNoticedRoleBytes)
-	case !roles.Valid(notice.Role):
+	case !roleresolution.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
@@ -535,7 +535,8 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome,
 			 first_tried_at, last_try_reason, first_try_unknown)
 		select $1, $2, $3, $4, $5, $6, $7, case when $8 then now() end, case when $8 then $9 end,
-			r.first_tried_at, case when $10 or r.last_try_reason = $11 or r.open_try_at is not null then $11 end, coalesce(r.first_try_unknown, true)
+			r.first_tried_at, case when $10 or r.last_try_reason = $11 or r.open_try_at is not null or $3 = 1 and coalesce(r.first_try_unknown, true) then $11 end,
+			coalesce(r.first_try_unknown, true)
 		from `+roleRowSQL+` and $3 = 1
 		on conflict (event_id, role, keep_attempt) do nothing
 	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered, expiryUndelivered,

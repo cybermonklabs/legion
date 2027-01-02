@@ -88,6 +88,7 @@ import {
   verificationIssueRow,
   verificationUnreadable,
 } from "./issue-page-v";
+import { pressChord } from "./keyboard";
 import { expect, type Request, type Route, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
@@ -102,7 +103,6 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
       failed: 0,
       negative_control: "Removed the row's state and the run failed.",
       observed,
-      role: "tester",
       run: "bun run e2e -- e2e/issue-page-v.e2e.ts",
       ...(screenshots === undefined ? {} : { screenshots }),
       surface: "browser",
@@ -747,8 +747,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     traffic.reset();
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("k");
+    await pressChord(page, "t", "k");
     const body = verificationBody(page);
     await expect
       .poll(() => focusInside(body), {
@@ -940,8 +939,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     ).toEqual([]);
 
     await verificationCard(page, nodeOf(1)).focus();
-    await page.keyboard.press("t");
-    await page.keyboard.press("k");
+    await pressChord(page, "t", "k");
     await expect(page, "t k from a row of the view does not turn it off").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "conversation")}$`)
     );
@@ -969,8 +967,7 @@ test("the Verification view keeps its rows when its document's blocks read fails
     const blocksRead = await refuseBlocksRead(page, seeded.verificationArtifactId);
 
     await verificationCard(page, ids[0] ?? "").focus();
-    await page.keyboard.press("t");
-    await page.keyboard.press("k");
+    await pressChord(page, "t", "k");
     await expect(page, "t k from a row of the view does not turn it off").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "conversation")}$`)
     );
@@ -991,8 +988,7 @@ test("the Verification view keeps its rows when its document's blocks read fails
     await nextFrames(page);
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("k");
+    await pressChord(page, "t", "k");
     await expect(page, "t k from the page does not turn the view on again").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "verification")}$`)
     );
@@ -1219,14 +1215,12 @@ test("the Verification view keeps the focus in the view when Retry is pressed by
     await expect(retry, "the refused blocks read draws no Retry").toHaveCount(1);
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("k");
+    await pressChord(page, "t", "k");
     await expect(page, "the first t k did not turn the Verification view off").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "conversation")}$`)
     );
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("k");
+    await pressChord(page, "t", "k");
     await expect(
       retry,
       "t k with the blocks read refused leaves the focus elsewhere than its Retry"
@@ -1358,7 +1352,6 @@ async function seedLiveCheck(): Promise<LiveCheckSeed> {
       commit: HEAD_SHA,
       negative_control: "Stopped the deployed program and the health check failed.",
       observed: "200 OK",
-      role: "tester",
       run,
       surface: "api",
       verdict: "pass",

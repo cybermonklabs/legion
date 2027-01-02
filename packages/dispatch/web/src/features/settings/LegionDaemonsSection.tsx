@@ -8,6 +8,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -28,7 +29,6 @@ import {
 } from "../../theme/shell-classes";
 import { stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
 
 interface DaemonInput {
@@ -200,6 +200,7 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isError ? (
         <div className="mt-6">
           <QueryError
+            error={legion.error}
             message="Couldn't load the Legion daemons."
             onRetry={legion.retry}
             retrying={legion.isFetching}

@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const recipientOrderPrevious = "5833500d6183c3209b558f925f2b78cc74a2d744"
+const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
 
 func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *testing.T) {
 	t.Parallel()
@@ -37,6 +37,7 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *te
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
+	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
@@ -144,6 +145,7 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
+	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
@@ -480,10 +482,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	if copies := run.copies(before, later, contracts.LegacyAgentSubject(session)); len(copies) != 1 || copies[0].Sequence != acknowledged.Sequence {
 		run.productFatalf("stored later copy: e2 storage proof does not identify one exact session copy: %+v; observed %+v", copies, acknowledged)
 	}
-	for _, subject := range []string{
-		contracts.LegacyDispatchIssueSubject(earlier.Issue, earlier.Type),
-		contracts.DispatchIssueSubject(earlier.Project, earlier.Issue, earlier.Type),
-	} {
+	for _, subject := range run.issueSubjects(earlier) {
 		topics := run.copies(before, earlier, subject)
 		if len(topics) != 1 {
 			run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), subject)
@@ -558,6 +557,8 @@ type recipientOrderRun struct {
 	storage   []recipientOrderStored
 	requests  []map[string]any
 	processes map[string]*dispatchProcess
+
+	previousSends bool
 }
 
 func recipientOrderBuilds(t *testing.T) *twoBuilds {
@@ -911,12 +912,17 @@ func (r *recipientOrderRun) copies(stored []recipientOrderStored, event recipien
 	return copies
 }
 
+func (r *recipientOrderRun) issueSubjects(event recipientOrderEvent) []string {
+	subjects := []string{contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)}
+	if r.previousSends {
+		subjects = append(subjects, contracts.LegacyDispatchIssueSubject(event.Issue, event.Type))
+	}
+	return subjects
+}
+
 func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipientOrderEvent, recipients ...string) {
 	r.t.Helper()
-	want := append([]string{
-		contracts.LegacyDispatchIssueSubject(event.Issue, event.Type),
-		contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type),
-	}, recipients...)
+	want := append(r.issueSubjects(event), recipients...)
 	var got []string
 	for _, copy := range r.copies(stored, event, "") {
 		got = append(got, copy.Subject)
@@ -930,22 +936,18 @@ func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipi
 
 func (r *recipientOrderRun) topics(stored []recipientOrderStored, events ...recipientOrderEvent) {
 	r.t.Helper()
-	for _, projectForm := range []bool{false, true} {
-		var previous uint64
-		for _, event := range events {
-			subject := contracts.LegacyDispatchIssueSubject(event.Issue, event.Type)
-			if projectForm {
-				subject = contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)
-			}
+	previous := map[int]uint64{}
+	for _, event := range events {
+		for form, subject := range r.issueSubjects(event) {
 			copies := r.copies(stored, event, subject)
 			if len(copies) != 1 {
 				r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), subject)
 				continue
 			}
-			if copies[0].Sequence <= previous {
-				r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on project form %t", event.ID, event.Seq, copies[0].Sequence, previous, projectForm)
+			if copies[0].Sequence <= previous[form] {
+				r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous[form], subject)
 			}
-			previous = copies[0].Sequence
+			previous[form] = copies[0].Sequence
 		}
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -50,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -1177,7 +1179,8 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 			}
 			return settle(ctx, tx)
 		}); err != nil {
-			if ctx.Err() != nil {
+			var changed *treelock.IssueChangedError
+			if ctx.Err() != nil || errors.As(err, &changed) {
 				return nil, nil, err
 			}
 			failed[summary.Key] = err
@@ -1556,7 +1559,7 @@ func (a *Admission) readmitLeaver(ctx context.Context, tx pgx.Tx, stored record.
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: observation.HandedOver, Seq: max(stored.LastDispatchSeq, observation.Seq),
-		ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(),
+		ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(), OnlyLeavesTree: true,
 	}
 	if err := a.readmitHanded(ctx, tx, stored, o); err != nil {
 		return err
@@ -1669,6 +1672,7 @@ type observed struct {
 	Seq                                int64
 	ReadmittedSeq                      int64
 	TodoMove                           int64
+	OnlyLeavesTree                     bool
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1729,6 +1733,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
 	var err error
+	stored.ResumedGoalSpec, err = a.engine.GoalSpecOnReturn(ctx, tx, stored)
+	if err != nil {
+		return err
+	}
 	if orphan {
 		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
 			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)
@@ -1792,6 +1800,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
+	}
+	if !o.OnlyLeavesTree {
+		if err := record.ForgetPodFailures(ctx, tx, stored.Key); err != nil {
+			return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
+		}
 	}
 	if err := a.store.MarkIssueMoved(ctx, tx, stored.Key, a.now()); err != nil {
 		return err
@@ -2474,6 +2487,10 @@ type RetainedAdmissionWork struct {
 	PromoteMember bool
 }
 
+func queuedRootOwesMembers(issue record.Issue) bool {
+	return issue.MembersOwed && issue.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree)
+}
+
 func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmissionWork, error) {
 	issues, _, facts, err := a.reread(ctx, tx)
 	if err != nil {
@@ -2490,7 +2507,7 @@ func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmiss
 		root := claim.IsTreeRoot(issue.Key, issue.Tree)
 		queuedRoot := issue.Status == "todo" && root
 		declaredWait := root && issue.Phase == phase.Admitted && issue.DeclaredSeq != 0
-		if queuedRoot && issue.MembersOwed {
+		if queuedRootOwesMembers(issue) {
 			return RetainedAdmissionWork{Settle: true, PromoteMember: true}, nil
 		}
 		settle = settle || declaredWait || issue.AwaitingPerson() || issue.WaitsOnChildren() || issue.MembersOwed ||
@@ -2612,6 +2629,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
+	if run != nil && store.InAdmission(ctx) {
+		run.report.DeferredMembers = slices.ContainsFunc(issues, queuedRootOwesMembers)
+	}
 	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
 		return 0, nil, err
@@ -3156,8 +3176,44 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if err := rows.Err(); err != nil {
 		return facts, fmt.Errorf("read stopped issues and native teams for admission: %w", err)
 	}
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	judged := a.carriedTaskReads(readings, issues)
+	a.judgedTaskReads.Store(&judged)
+	a.suppressImplicitChildWaits(context.WithValue(ctx, taskAdmissionReadKey{}, judged), &facts, issues)
+	return facts, nil
+}
+
+func (a *Admission) carriedTaskReads(readings map[string]taskAdmissionRead, issues []record.Issue) map[string]taskAdmissionRead {
+	previous := a.judgedTaskReads.Load()
+	judged := make(map[string]taskAdmissionRead, len(issues))
+	for _, issue := range issues {
+		if read, found := readings[issue.Key]; found {
+			judged[issue.Key] = read
+		} else if previous != nil {
+			if read, found := (*previous)[issue.Key]; found {
+				judged[issue.Key] = read
+			}
+		}
+	}
+	return judged
+}
+
+// SuppressImplicitChildWaits removes from facts the waits on open children that admission does not judge
+// (record.LineFacts.SuppressImplicitChildWaits), by the last Dispatch read of each live issue that live
+// admission judged with, which a pass that reads no Dispatch carries on: those of every issue it reads through
+// the task workflow, unless that read found Dispatch without the workflow route or a plan whose tasks name no
+// role (taskAdmissionRead.fromOlderWire). The state's projection applies it to the facts it shows
+// (projection.Inputs), whose request holds no read of Dispatch.
+func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
+	if judged := a.judgedTaskReads.Load(); judged != nil {
+		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
+	}
+	a.suppressImplicitChildWaits(ctx, facts, issues)
+}
+
+func (a *Admission) suppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
 	if a.taskAdmission == nil {
-		return facts, nil
+		return
 	}
 	facts.TaskTrees, facts.ApprovedTrees = make(map[string]bool), make(map[string]bool)
 	mark := func(root record.Issue) {
@@ -3177,7 +3233,6 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	for _, root := range facts.Roots {
 		mark(root)
 	}
-	return facts, nil
 }
 
 // runsAsTasks reports a root whose current Dispatch read shows its work as tasks. A root that

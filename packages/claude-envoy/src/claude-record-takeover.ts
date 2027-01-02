@@ -25,6 +25,7 @@ import {
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
   relayPosition,
+  type SavedFollows,
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
@@ -467,9 +468,11 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-export function claudeRecordReplay(view: RecordView): ReplayStateFile {
-  const { state = { topics: [] }, position = { follows: {} } } = savedFollows(view)
-  return { ledger: [], state, consumer: position }
+export type RestoredFollows = ReplayStateFile & Partial<Pick<SavedFollows, "lastAskAt">>
+
+export function claudeRecordReplay(view: RecordView): RestoredFollows {
+  const { state = { topics: [] }, position = { follows: {} }, lastAskAt } = savedFollows(view)
+  return { ledger: [], state, consumer: position, lastAskAt }
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
@@ -497,18 +500,23 @@ export function claudeRecordStateWriter(
     now: runtime.now,
     inOrder: write,
     saved: async (known) => known ?? restored.state,
-    current: async () => savedFollows(await runtime.read()).state,
-    append: (change) => runtime.append([runtime.record("follow-change", change)]),
+    current: async () => savedFollows(await runtime.read()),
+    append: (lines) =>
+      runtime.append(
+        lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
+      ),
     appendIf: runtime.appendIf,
   })
+  const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
+    snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
-    followAgain: follows.followAgain,
+    takeChanges: follows.takeChanges,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot
       return write(async () => {
-        const position = newest
+        const position = withOwnTimes(newest)
         const text = JSON.stringify(position)
         if (position === undefined || text === saved) return
         await runtime.append([runtime.record("relay-position", relayPosition(position))])
@@ -516,7 +524,12 @@ export function claudeRecordStateWriter(
       })
     },
     idle: () => writing,
-    state: () => ({ ledger: [], state: follows.newest() ?? restored.state, consumer: newest }),
+    state: () => ({
+      ledger: [],
+      state: follows.newest() ?? restored.state,
+      consumer: withOwnTimes(newest),
+    }),
+    knownTopics: () => (follows.known() ?? restored.state)?.topics ?? [],
     areFollowsSaved: follows.isSaved,
   }
 }

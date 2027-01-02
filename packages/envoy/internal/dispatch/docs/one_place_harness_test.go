@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -113,12 +114,18 @@ func newOnePlaceDocumentOnOccurrence(t *testing.T, service *Service, markdown, q
 func (d *onePlaceDocument) anchorOnOccurrence(t *testing.T, quote string, occurrence *int, kind onePlaceKind) {
 	t.Helper()
 	mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}
-	if kind.suggests != "" {
-		mark.Attrs = &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+	var (
+		anchored Anchored
+		err      error
+	)
+	if kind.suggests == "" {
+		anchored, err = joinedMarkQuote(d.service, d.artifactID, mark, quote, occurrence)
+	} else {
+		browserMarkOnOccurrence(t, d.service, d.artifactID, string(kind.mark), quote, occurrence, pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
 			ID: pmdoc.Some(mark.ID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
-		}}
+		}})
+		anchored, err = d.service.VerifyMark(context.Background(), d.artifactID, kind.mark, mark.ID)
 	}
-	anchored, err := joinedMarkQuote(d.service, d.artifactID, mark, quote, occurrence)
 	if err != nil {
 		t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
 	}
@@ -252,7 +259,7 @@ func (d *onePlaceDocument) settle(t *testing.T) {
 
 func (d *onePlaceDocument) state(t *testing.T) string {
 	t.Helper()
-	tree, err := persistedProofTree(t, d.service.store, d.artifactID).JSON()
+	tree, err := wholeTree(persistedProofTree(t, d.service.store, d.artifactID))
 	if err != nil {
 		t.Fatalf("encode the stored document: %v", err)
 	}
@@ -322,7 +329,7 @@ func (d *onePlaceDocument) requireRefusedAccept(t *testing.T, actor model.Actor)
 	t.Helper()
 	document := func() (tree *pmdoc.Node, encoded string) {
 		tree = liveTree(t, d.service, d.artifactID)
-		raw, err := tree.JSON()
+		raw, err := pmdoctest.EncodeTokenJSON(tree)
 		if err != nil {
 			t.Fatalf("encode the document: %v", err)
 		}

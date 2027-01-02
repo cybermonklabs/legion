@@ -1,106 +1,15 @@
 package core
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"hash"
-	"io"
-	"log/slog"
 	"net/http"
-	"strings"
-	"sync"
-	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
-
-const listAnswerEntryBytes = 256
-
-type ListAnswerKey struct {
-	route string
-	owner string
-	Etag  string `json:"-" dispatch:"private"`
-	Sight string `json:"-" dispatch:"private"`
-	Gzip  bool   `json:"-" dispatch:"private"`
-	// generation is the cache's generation the read took before it read its basis
-	// (Server.ListAnswerGeneration). Forget moves the generation on, so the answer of a read
-	// begun before it is not kept (keep), and no key made after it names an answer kept before it.
-	generation uint64
-}
-
-type ListAnswerBytes []byte
-
-type ListAnswerCache struct {
-	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-	generation atomic.Uint64
-	// keeping orders keep against Forget: keep checks the generation and puts under it, and
-	// Forget moves the generation on and drops every answer, each holding keeping.
-	keeping sync.Mutex
-
-	hooks listAnswersTestHooks
-}
-
-func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
-	if c == nil {
-		return false
-	}
-	kept, held := c.Get(key)
-	if !held {
-		return false
-	}
-	writeListAnswerBytes(w, key.Gzip, kept)
-	c.hooks.afterKeptAnswer()
-	return true
-}
-
-// keep keeps body under key unless Forget ran after the read took key's generation. The check
-// and the put hold keeping, as Forget does, so no answer of an older generation is put after it.
-func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
-	if c == nil {
-		return
-	}
-	c.keeping.Lock()
-	defer c.keeping.Unlock()
-	if key.generation != c.generation.Load() {
-		return
-	}
-	key.owner = strings.Clone(key.owner)
-	c.PutSize(key, body, listAnswerEntrySize(key, body))
-}
-
-// Forget drops every kept answer, and the answers of the reads begun before it (keep): after a
-// test restore, a key can come again with other rows behind it (the forget test hook).
-func (c *ListAnswerCache) Forget() {
-	if c == nil {
-		return
-	}
-	c.keeping.Lock()
-	defer c.keeping.Unlock()
-	c.generation.Add(1)
-	c.DeleteFunc(func(ListAnswerKey) bool { return true })
-}
-
-func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
-	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.Etag)+len(key.Sight)) + listAnswerEntryBytes
-}
-
-func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {
-	w.Header().Set("Content-Type", "application/json")
-	if gzipped {
-		w.Header().Set("Content-Encoding", CompressedEncoding)
-	}
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(body); err != nil {
-		slog.Warn("dispatch: write list answer failed", "error", err)
-	}
-}
 
 // WriteListAnswer answers r with list, and keeps the answer under key where ownerHeld allows it.
 func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key ListAnswerKey, list any, ownerHeld bool) {
@@ -114,7 +23,7 @@ func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key Lis
 
 func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.Gzip {
-		s.ListAnswers.keep(key, body)
+		s.Hooks.AroundListKeep(key.Begun, func() { s.ListAnswers.Keep(key, body) })
 	}
 	writeListAnswerBytes(w, gzipped, body)
 }
@@ -135,91 +44,19 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-func encodeListAnswer(list any, compress bool) (body ListAnswerBytes, gzipped bool, err error) {
-	var encoded bytes.Buffer
-	if !compress {
-		if err := json.NewEncoder(&encoded).Encode(list); err != nil {
-			return nil, false, fmt.Errorf("encode the list answer: %w", err)
-		}
-		return encoded.Bytes(), false, nil
-	}
-	writer := AcquireGzip(&encoded)
-	defer ReleaseGzip(writer)
-	plain := countedWriter{out: writer}
-	if err := encodeJSONLine(&plain, list); err != nil {
-		return nil, false, fmt.Errorf("encode the compressed list answer: %w", err)
-	}
-	if plain.count < CompressibleMinimum {
-		return encodeListAnswer(list, false)
-	}
-	if err := writer.Close(); err != nil {
-		return nil, false, fmt.Errorf("close the compressed list answer: %w", err)
-	}
-	return bytes.Clone(encoded.Bytes()), true, nil
-}
-
-type countedWriter struct {
-	out   io.Writer
-	count int
-}
-
-func (w *countedWriter) Write(body []byte) (int, error) {
-	written, err := w.out.Write(body)
-	w.count += written
-	return written, err
-}
-
-// ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
-// took (ListAnswerGeneration) before it read its basis. The answer of a caller from whom rows are
+// ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
-func (s *Server) ListAnswerKeyFor(r *http.Request, generation uint64, route, owner, etag string) ListAnswerKey {
+func ListAnswerKeyFor(r *http.Request, route, owner, etag string, begun ListReadBegun) ListAnswerKey {
 	sight := ListAnswerSight(r.Context())
-	key := ListAnswerKey{
-		route: route,
-		owner: owner,
+	return ListAnswerKey{
+		Route: route,
+		Owner: owner,
 		Etag:  etag,
 		Sight: sight,
+		Begun: begun,
 		Gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
-	key.generation = generation
-	return key
-}
-
-// ListAnswerGeneration is the generation a list read names in its key (ListAnswerKeyFor). The read
-// takes it before its basis, the first read its ETag and its answer come from, so a Forget after
-// any of those reads keeps the read's answer out (ListAnswerCache.keep).
-func (s *Server) ListAnswerGeneration() uint64 {
-	if s.ListAnswers == nil {
-		return 0
-	}
-	return s.ListAnswers.generation.Load()
-}
-
-func ListAnswerSight(ctx context.Context) string {
-	viewer, held := ViewerFrom(ctx)
-	switch {
-	case !held:
-		return "unresolved"
-	case access.SeesEveryRow(viewer):
-		return ""
-	}
-	digest := sha256.New()
-	for _, project := range viewer.Sees {
-		digest.Write([]byte(project))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
-}
-
-// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
-// that an answer from before something was hidden from them is sent again.
-func SightedTag(ctx context.Context, etag string) string {
-	if !ViewerHidesRows(ctx) {
-		return etag
-	}
-	sum := sha256.Sum256([]byte(etag + ListAnswerSight(ctx)))
-	return QuotedTag(sum[:])
 }
 
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {

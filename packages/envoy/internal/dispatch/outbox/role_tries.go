@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type roleTry struct {
@@ -48,7 +48,7 @@ func (f *roleForward) failedTry(err error) *roleTry {
 	case errors.Is(err, errHandoverProbeFailed), errors.Is(err, errHandoverCut) && cut:
 		return lost
 	case f.keptFor == "" && busHandedOff(err) && (cut || errors.Is(err, bus.ErrNotAcknowledged) ||
-		errors.Is(err, roles.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
+		errors.Is(err, roleresolution.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
 		return lost
 	}
 	return &roleTry{reason: err.Error()}
@@ -238,7 +238,8 @@ func readRoleTries(
 	var tried pgtype.Timestamptz
 	err = tx.QueryRow(ctx, `
 		select case when not coalesce(r.first_try_unknown, $3) then coalesce(r.first_tried_at, now()) end, coalesce(r.last_try_reason, ''),
-		       coalesce(r.last_try_reason = $4, false) or r.open_try_at is not null and r.open_try_at is distinct from $5::timestamptz
+		       coalesce(r.first_try_unknown, $3) or coalesce(r.last_try_reason = $4, false) or
+		       r.open_try_at is not null and r.open_try_at is distinct from $5::timestamptz
 		from `+roleRowSQL, eventID, role, firstTryUnknown, rolesend.MaybeStored, openedAt).Scan(&tried, &reason, &doubt)
 	return tried.Time, doubt, reason, err
 }

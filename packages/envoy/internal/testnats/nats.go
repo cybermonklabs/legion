@@ -869,9 +869,10 @@ func (s *Server) whileStopped(t testing.TB, change func()) bool {
 
 func (s *Server) Log() string { return s.log.String() }
 
-// CutStream stops the server, cuts stream's first block to keep's size, removes its index, and
-// starts the server again, and waits for its named clients as restartForNamedClients does. An
-// unfinished shutdown fails t without calling keep or changing files, and returns zero for both sizes.
+// CutStream stops the server, cuts stream's first block to keep's size, removes its index, starts the
+// server again and waits until the server lists each named client that it had. A member of a cluster
+// must have no named client, which could connect to another member. An unfinished shutdown fails t
+// without calling keep or changing files, and returns zero for both sizes.
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
 	s.awaitConsumersStored(t, stream)
@@ -898,7 +899,7 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 
 // FlipStored restarts s with one byte of each body changed in the stream's first message block on s's
 // own disk, so that s can read none of them, or, the second time, with each whole again. It waits for
-// s's named clients as restartForNamedClients does. An unfinished shutdown fails t without changing files.
+// s's named clients as CutStream does. An unfinished shutdown fails t without changing files.
 func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	t.Helper()
 	s.restartForNamedClients(t, func() {
@@ -920,10 +921,6 @@ func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	})
 }
 
-// restartForNamedClients is whileStopped, and it returns once every named client that s had is
-// connected to it again: a request made before the client reads that the restart closed its connection
-// is lost with that connection. A client with no name, such as Connect makes, never reconnects. A member
-// of a cluster must have no named client, which could move to another member.
 func (s *Server) restartForNamedClients(t testing.TB, change func()) {
 	t.Helper()
 	var connected map[string]int
@@ -933,6 +930,7 @@ func (s *Server) restartForNamedClients(t testing.TB, change func()) {
 	if !s.whileStopped(t, change) {
 		return
 	}
+	// A request that a client sends before it reads that its connection closed is lost with that connection.
 	until(t, boundOf(t), fmt.Sprintf("the clients %v to connect again after the server at %s restarted", connected, s.url), func() (map[string]int, bool) {
 		again := s.namedClients(t)
 		for name, count := range connected {
@@ -952,6 +950,7 @@ func (s *Server) namedClients(t testing.TB) map[string]int {
 	}
 	clients := map[string]int{}
 	for _, client := range connz.Conns {
+		// A client with no name, such as Connect makes, never reconnects.
 		if client.Name != "" {
 			clients[client.Name]++
 		}
@@ -1165,13 +1164,17 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 
 func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Helper()
+	t.Fatalf("%s", b.announceGiveUp(t, what, reading))
+}
+
+func (b waitEnd) announceGiveUp(t testing.TB, what, reading string) string {
 	text := fmt.Sprintf("testnats: %s: gave up waiting for %s at %s, short of the test binary's deadline (testDeadline)", t.Name(), what, b)
 	if reading != "" {
 		text += "; last read: " + reading
 	}
 	text = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(text)
 	_, _ = os.Stderr.WriteString(text + "\n")
-	t.Fatalf("%s", text)
+	return text
 }
 
 func (s *Server) launch(t testing.TB) startTimes {

@@ -1,3 +1,5 @@
+import type { ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
+import { PaletteScope, SegmentedControl } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -13,13 +15,11 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
-import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -35,7 +35,6 @@ import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
 import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
-import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
@@ -280,7 +279,7 @@ export function PlanFilterBody({
     >
       {}
       {failedLines.map((line) => (
-        <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
+        <div className="mb-3" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
             failure={line.failure}
             message={line.message}
@@ -295,29 +294,20 @@ export function PlanFilterBody({
           `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
           below. */}
       {empty ? null : (
-        // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
-        <div
-          aria-label={PRESET_NAMES.plan}
-          className={`mb-3 flex min-w-0 flex-wrap gap-2 ${pressClearance}`}
-          data-plan-switch=""
-          role="group"
-        >
-          <PageButton
-            aria-pressed={!steps}
-            data-plan-view="chart"
-            onClick={() => show(false)}
-            variant={steps ? "secondary" : "primary"}
-          >
-            {PLAN_WORDS.chart}
-          </PageButton>
-          <PageButton
-            aria-pressed={steps}
-            data-plan-view="steps"
-            onClick={() => show(true)}
-            variant={steps ? "primary" : "secondary"}
-          >
-            {PLAN_WORDS.tasks}
-          </PageButton>
+        <div className="mb-3">
+          <PaletteScope name="page">
+            <SegmentedControl
+              data-plan-switch=""
+              label={PRESET_NAMES.plan}
+              onChange={(view) => show(view === "steps")}
+              parts={[
+                { label: PLAN_WORDS.chart, value: "chart" },
+                { label: PLAN_WORDS.tasks, value: "steps" },
+              ]}
+              size="page"
+              value={steps ? "steps" : "chart"}
+            />
+          </PaletteScope>
         </div>
       )}
       {empty ? (

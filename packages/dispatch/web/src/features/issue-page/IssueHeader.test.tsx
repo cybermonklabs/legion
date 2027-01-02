@@ -1,4 +1,14 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueCoverage,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UserIssueState,
+} from "@legion/contracts";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -32,16 +42,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
-import type {
-  ApprovalGateLine,
-  ArtifactReview,
-  Ask,
-  IssueCoverage,
-  IssueDetails,
-  StatusChangeAnswer,
-  Subscriber,
-  UserIssueState,
-} from "../../api/types";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import {
   answerStatusChanges,
@@ -53,7 +53,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { producingMessages } from "./contents-entries";
 import { PIN_CONTROL } from "./HeaderActs";
@@ -3199,10 +3199,9 @@ function subscriber(session: string, title: string): Subscriber {
 test("Agents following in Issue actions reads the issue's agents only once pressed, lists them under the first line, and then counts them", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("planner", "Planner"),
-    subscriber("reviewer", "Reviewer"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner"), subscriber("reviewer", "Reviewer")],
+  });
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 

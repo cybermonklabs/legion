@@ -33,43 +33,43 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const testSettingsTaken = true
+func refusedTestSettings([]string) []string { return nil }
 
 type bootTestSettings struct {
-	BlockIndexTestWake        bool
-	ApplicationName           *string
-	ExtraLeaseCaller          string
-	MigrateTestRetryBudget    time.Duration
-	DeliveryShortHolds        bool
-	DeliveryStandbyReports    bool
-	CIOverdueAfter            time.Duration
-	SafeDeleteHooks           *safedeletehooks.Switches
-	CoverageStatementTimeout  time.Duration
-	OIDCGiveUp                clock.Deadline
-	BrokerTokenGiveUp         clock.Deadline
-	CreateStaged              bool
-	DeliveryCommit            string
-	GoingFrozenSearch         *core.GoingFrozenSearch
-	RoomFaults                roombus.FaultSettings
-	EmbedderOff               bool
-	PoolBudget                int
-	PoolIdle                  time.Duration
-	MigrateWaitOnce           bool
-	SearchIndexBackground     bool
-	ReconcileAtStart          bool
-	CIReconcileAtStart        bool
-	ArchitectureImportAtStart bool
-	MergeBotFast              bool
-	SearchFillShortHold       bool
-	ListenerRosterUncached    bool
-	IndexBuildJobOff          bool
-	OpenAPIOnFirstRequest     bool
-	RoomOutageRenewalOff      bool
-	RoomOutageRenewalPeriod   time.Duration
-	LargeTableBytes           int64
-	SmallIndexBuildBudget     time.Duration
-	ExtraMigrations           string
-	RetiredIndexes            []string
+	BlockIndexTestWake       bool
+	ApplicationName          *string
+	ExtraLeaseCaller         string
+	MigrateTestRetryBudget   time.Duration
+	DeliveryShortHolds       bool
+	IntakeTakeDeadline       clock.Deadline
+	CIRepairPassLimit        time.Duration
+	DeliveryStandbyReports   bool
+	CIOverdueAfter           time.Duration
+	SafeDeleteHooks          *safedeletehooks.Switches
+	CoverageStatementTimeout time.Duration
+	OIDCGiveUp               clock.Deadline
+	BrokerTokenGiveUp        clock.Deadline
+	CreateStaged             bool
+	DeliveryCommit           string
+	GoingFrozenSearch        *core.GoingFrozenSearch
+	RoomFaults               roombus.FaultSettings
+	EmbedderOff              bool
+	PoolBudget               int
+	PoolIdle                 time.Duration
+	MigrateWaitOnce          bool
+	SearchIndexBackground    bool
+	ReconcileAtStart         bool
+	CIReconcileAtStart       bool
+	MergeBotFast             bool
+	SearchFillShortHold      bool
+	ListenerRosterUncached   bool
+	IndexBuildJobOff         bool
+	OpenAPIOnFirstRequest    bool
+	RoomOutageRenewalPeriod  time.Duration
+	LargeTableBytes          int64
+	SmallIndexBuildBudget    time.Duration
+	ExtraMigrations          string
+	RetiredIndexes           []string
 }
 
 var testSettingRows = []setting{
@@ -95,7 +95,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_ROOM_QUERY_DEADLINE", Default: "the room queries' `500ms` budget from each query's start", Required: "no",
 		Description: "When each document room query a test process asks ends, instead of 500 ms after its start. The check of a published write for a lost edit keeps its own deadline. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_ROOM_REREAD", Default: "`on`", Required: "no",
-		Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup."},
+		Description: "`off` stops every check of a test process's live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the checks repair. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", Default: "`on`", Required: "no",
 		Description: "`off` stops periodic awareness outage marks in a test process. Initial disconnect announcements, direct awareness queries and reconnect announcements stay active. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", Default: "`15s`", Required: "no",
@@ -136,8 +136,6 @@ var testSettingRows = []setting{
 		Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process."},
 	{Name: "DISPATCH_TEST_VERSION_PASS_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Wait before the version pass's first call and after each call in a test process, instead of the 30 seconds before the first call and the 2 or 30 seconds after each that a deployment waits; a positive Go duration."},
-	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
-		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
 	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
@@ -186,7 +184,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
-		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
+		Description: "The statement_timeout of a test process's `GET /api/v2/search-coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
 		Description: "The lock timeout of each read a test process booted with `DISPATCH_SEARCH_FILL=off` makes of the tables the keyword fill writes, in place of the five seconds a deployment waits; the statement timeout stays one second past it and the client's deadline four seconds past that, unless `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` sets the deadline, so a lock wait still ends with Postgres's lock timeout and a read that runs on with its statement timeout. A Go duration of at least `1ms`, since the reads send it to Postgres in whole milliseconds and Postgres reads `0ms` as no lock timeout, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", Default: "`10s`, four seconds past the statement timeout", Required: "no",
@@ -362,7 +360,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline))
 	boot.RoomFaults.RereadOff, err = fillOff(env, "DISPATCH_TEST_ROOM_REREAD")
 	problems.invalid("DISPATCH_TEST_ROOM_REREAD", err)
-	boot.RoomOutageRenewalOff, err = fillOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL")
+	boot.RoomFaults.OutageRenewalOff, err = fillOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL")
 	problems.invalid("DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", err)
 	problems.invalid("DISPATCH_TEST_ROOM_DROP_LEGACY", testHookLegacyRoomChannels(env, &boot.RoomFaults.DropLegacy))
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
@@ -487,7 +485,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
 		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 		{"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", &boot.OpenAPIOnFirstRequest},
@@ -501,6 +498,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		testHookBool(env, setting.name, setting.target)
 	}
 	return boot
+}
+
+func aroundRUMConfig(env settingValues, localFixture bool, config *routes.RUMConfig) (*routes.RUMConfig, error) {
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && override.Host != "" {
+		config.IntakeOrigin = override
+	}
+	return config, nil
 }
 
 func rumIntakeOverride(env settingValues, localFixture bool) (url.URL, error) {

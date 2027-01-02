@@ -102,7 +102,6 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
@@ -278,9 +277,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				}
 			}
 		}
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-		}
 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
@@ -308,6 +304,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
 	}
+	for _, advisory := range natsgrant.WakeReaderAdvisories() {
+		b.stream(holder(bus.Stream), ClientsAccount, advisory)
+	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}
@@ -329,6 +328,17 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, account := range storeAccounts {
 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
 		}
+	}
+	for _, call := range natsgrant.FanoutSignCalls() {
+		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, call) }
+		if slices.ContainsFunc(b.at(ClientsAccount).ServiceImports, crosses) {
+			continue
+		}
+		response := Response{}
+		if strings.HasPrefix(call, jsAPI+"STREAM.LEADER.") {
+			response = readResponse
+		}
+		b.service(holder(calledStream(call)), ClientsAccount, call, response)
 	}
 	if step == StepContainment {
 		edgeStreams := []string{bus.Stream}
@@ -377,11 +387,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	for _, call := range natsgrant.SessionMove().Publish {
-		stream, _ := jsNames(call)
-		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
-			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		if stream := calledStream(call); stream != "" {
+			b.service(holder(stream), MoveToolAccount, call, Response{})
 		}
-		b.service(holder(stream), MoveToolAccount, call, Response{})
 	}
 
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
@@ -589,7 +597,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
-		natsgrant.KindConsumerDrill,
+		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}

@@ -23,7 +23,18 @@ import (
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
+func driveOf(name string) (apitest.RowDrive, bool) {
+	for _, drives := range []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives, testserver.MadeUpDrives} {
+		if drive, ok := drives[name]; ok {
+			return drive, true
+		}
+	}
+	return apitest.RowDrive{}, false
+}
+
+// drivenRows is the rows of class and their drives, and the visits of the rows whose place in the
+// table is part, counted modulo parts: every route of the class is a row, so each is in one part.
+func drivenRows(t *testing.T, class api.ReadWritesForTest, part, parts int) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == core.ReadWritesNothingForTest {
@@ -33,26 +44,24 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 			}
 		}
 	}
+	inClass := func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && route.Read.Writes == class && !route.AtSecondAddress() && (len(only) == 0 || only[apptest.RouteName(route)])
+	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
+		if !inClass(route) {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
-			continue
-		}
-		drive, ok := testserver.ReadRowDrives[name]
-		if !ok {
-			drive, ok = apitest.GetWriteDrives[name]
-		}
+		drive, ok := driveOf(name)
 		if !ok {
 			missing = append(missing, name)
 			continue
 		}
 		rows = append(rows, name)
-		drives[name] = drive
+		drives[name] = testserver.DriveAt(t, table, route, drive)
 	}
 	if len(missing) != 0 {
 		sort.Strings(missing)
@@ -71,7 +80,13 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	return rows, drives
+	dealt := map[string]bool{}
+	for at := part; at < len(rows); at += parts {
+		dealt[rows[at]] = true
+	}
+	return rows, drives, apptest.VisitsOfEntries(t, true, func(route core.ApiRouteForTest) bool {
+		return inClass(route) && dealt[apptest.RouteName(route)]
+	})
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
@@ -175,7 +190,7 @@ func driveReadRowsPart(t *testing.T) {
 	if part < 0 {
 		t.Fatalf("readRowParts does not list %s, so nothing says which rows it drives", t.Name())
 	}
-	rows, drives := drivenRows(t, core.ReadWritesNothingForTest)
+	rows, drives, visits := drivenRows(t, core.ReadWritesNothingForTest, part, len(parts))
 	world := newDriveWorld(t)
 	world.Calibrate(t)
 	world.Precheck(t)
@@ -184,6 +199,7 @@ func driveReadRowsPart(t *testing.T) {
 		name := rows[at]
 		t.Run(name, func(t *testing.T) {
 			world.DriveRead(t, name, drives[name], &tally)
+			visits.AddNamed(name)
 		})
 	}
 	world.Tracer.Settle(t, "after the world's last row")
@@ -205,7 +221,7 @@ func driveReadRowsPart(t *testing.T) {
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, core.ReadWritesStateForTest)
+	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest, 0, 1)
 	worlds := map[string]*testserver.DriveWorld{}
 	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
@@ -241,6 +257,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			if after := stored(t, world, drive); after != 1 {
 				t.Errorf("GET %s: the store holds %d of what it writes (%s), want one", target, after, drive.Stored)
 			}
+			visits.AddNamed(name)
 		})
 	}
 }

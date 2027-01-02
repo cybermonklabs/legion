@@ -20,8 +20,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -126,9 +127,9 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	for _, person := range []string{listed, unlisted} {
 		migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
 		broker.Says("token-of-"+person, ciphertoken.Introspection{
-			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
+			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: cipheroauth.ProjectScopeNamed,
 			Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		})
 	}
 	migrateSQL(t, builds.database, `insert into project_access (project_key, principal_kind, principal, added_by)
@@ -191,7 +192,7 @@ func issueRLSOwnerLogin(t *testing.T, database *store.Store) (string, string) {
 		}
 	})
 	migrateSQL(t, database, `grant usage, create on schema public to `+quoted)
-	migrateSQL(t, database, `grant dispatch_app to `+quoted+` with set true, inherit false`)
+	migrateSQL(t, database, `grant dispatch_app, dispatch_open to `+quoted+` with set true, inherit false`)
 	statements := migrateRead[[]string](t, database, `select coalesce(array_agg(statement order by ordering, statement), '{}') from (
 		select 1 as ordering, format('alter %s %s owner to %I', case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end, c.oid::regclass, $1::text) as statement
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','S','f')

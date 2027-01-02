@@ -15,13 +15,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { borderDefault } from "../../theme/shell-classes";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
@@ -30,8 +24,11 @@ import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import { LateStatus } from "../writes/LateStatus";
-import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
+import { isLive, type Write } from "../writes/write-rows";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
@@ -87,6 +84,7 @@ export function AgentMessageComposer({
   const queryClient = useQueryClient();
   const store = useHeldSends();
   const { sending, sendingNow } = hold;
+  const inHeldFoot = useInHeldFoot();
   const [ownIssueKey, setOwnIssueKey] = useState(() => {
     const held = store.get(sendKey)?.request;
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
@@ -139,7 +137,7 @@ export function AgentMessageComposer({
     : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
 
   return (
-    <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
+    <div className={inHeldFoot ? undefined : `mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
       {replyTo === null ? (
         <AgentIssuePicker
           box={box}
@@ -169,6 +167,7 @@ export function AgentMessageComposer({
           }
           heldSend={heldSend}
           hostDraft={keptDraft}
+          inline={inHeldFoot}
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}
@@ -354,7 +353,6 @@ export function AgentIssuePicker({
       options={issueOptions}
       searchLabel="Issue"
       triggerAriaLabel="Choose issue"
-      triggerClassName={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
       value={issueKey}
     >
       Issue: {issueKey === "" ? "No issue" : committedLabel}

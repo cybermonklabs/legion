@@ -22,7 +22,6 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped and before the earlier image is pinned, in a rollback to a release that does
 -- not hold this migration, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
--- docs/kubernetes/reaching-the-daemons-database-by-hand.md gives the password file and the password-free URL.
 -- It deletes every queued forward_merge_read row across all projects and drops forward_read,
 -- losing the observations and answers. Where the rollback also runs the way back of
 -- 20261207062440_drop_outbox_kinds, run this block before it: that way back restores a foreign key

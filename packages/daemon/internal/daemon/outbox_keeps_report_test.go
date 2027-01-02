@@ -31,81 +31,85 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce cuts the report of a worker
-// after its owner records it and before Dispatch has it. The daemon keeps no intent for a worker's
-// report and has no part in its way: the launcher in the agent's pod keeps the report that the agent
-// saved, as a file, and sends it to Dispatch until it has the final answer.
-//
-// One daemon against a real Dispatch launches the worker's task and stops. The agent saves its report
-// while Dispatch does not answer, and the launcher stops too: the intent is on the disk alone. The
-// launcher starts again, with no daemon up, and Dispatch records the report: one accepted receipt on the
-// attempt, one workflow.report.accepted event. Then the launcher loses that answer and starts once more:
-// it sends the same saved report again, and Dispatch answers with the first receipt and records nothing
-// new. The launcher here has the login of the daemon, because this test runs no login service.
 func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *testing.T) {
-	r := newKeepsRig(t, "Outbox keeps a report")
+	r := prepareDaemonTemplateAlongside(t, func() *keepsRig {
+		return newKeepsRig(t, "Outbox keeps a report")
+	})
 	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
 	r.o.runtime = fakeRuntime(agentProgramRuntime{Runtime: r.rt}, r.built).runtime
-	issue := r.issue("A worker reports across restarts")
-	r.plan(issue, dispatch.WorkflowTask{ID: "own", Role: "planner", Type: "planning", Agent: "planner", Needs: []string{}, Merges: new(false)})
 	r.boot()
-	r.status(issue, "todo")
-	r.answerArchitect(issue)
-	worker := r.startTask(issue, "own")
-	var launch store.SavedTaskLaunch
-	testwait.Eventually(t, "the daemon to record the session of the worker's launch", func() bool {
-		var found bool
-		var err error
-		launch, found, err = r.built.store.LatestTaskLaunch(t.Context(), issue, worker.launch.Task, worker.launch.Attempt)
-		if err != nil {
-			t.Fatal(err)
+	// The parallel cases start after the daemon has stopped.
+	defer r.d.stop()
+	for _, scenario := range []struct {
+		name   string
+		outage bool
+	}{
+		{name: "dispatch-unavailable", outage: true},
+		{name: "answer-lost"},
+	} {
+		issue := r.issue("A worker reports across restarts: " + scenario.name)
+		r.plan(issue, dispatch.WorkflowTask{ID: "own", Role: "planner", Type: "planning", Agent: "planner", Needs: []string{}, Merges: new(false)})
+		r.status(issue, "todo")
+		r.answerArchitect(issue)
+		worker := r.startTask(issue, "own")
+		var launch store.SavedTaskLaunch
+		testwait.Eventually(t, "the daemon to record the session of the worker's launch", func() bool {
+			var found bool
+			var err error
+			launch, found, err = r.built.store.LatestTaskLaunch(t.Context(), issue, worker.launch.Task, worker.launch.Attempt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return found && launch.Session == worker.session && launch.Claim == worker.token
+		})
+		saved := launcherwire.SavedReport{
+			Key: uuid.NewString(), Method: http.MethodPut, Path: "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports",
+			Body: fmt.Sprintf(`{"summary":"The own task is planned.","body":"{\"note\":\"The own task is planned.\"}","launch":%d,"binding_id":%q,"session":%q}`,
+				launch.Launch, launch.BindingID, worker.session),
+			Issue: issue, Attempt: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID, Session: worker.session,
+			SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 		}
-		return found && launch.Session == worker.session && launch.Claim == worker.token
-	})
-	saved := launcherwire.SavedReport{
-		Key: uuid.NewString(), Method: http.MethodPut, Path: "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports",
-		Body: fmt.Sprintf(`{"summary":"The own task is planned.","body":"{\"note\":\"The own task is planned.\"}","launch":%d,"binding_id":%q,"session":%q}`,
-			launch.Launch, launch.BindingID, worker.session),
-		Issue: issue, Attempt: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID, Session: worker.session,
-		SavedAt: time.Now().UTC().Truncate(time.Millisecond),
-	}
-	t.Logf("the daemon recorded launch %d of attempt %s in session %s", launch.Launch, launch.Attempt, launch.Session)
-	launcher := newKeepsLauncher(t, issue, worker.token, r.client)
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			launcher := newKeepsLauncher(t, issue, worker.token, r.client)
+			launcher.save(saved)
+			if scenario.outage {
+				launcher.away.Store(true)
+				stop := launcher.start()
+				testwait.Eventually(t, "the launcher to try to send the saved report while Dispatch does not answer", func() bool { return launcher.tries.Load() > 0 })
+				stop()
+				if _, err := os.Stat(launcher.answerPath(saved.Key)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the launcher holds an answer to the report although Dispatch gave none: %v", err)
+				}
+				if attempt := keepsAttempt(t, r.client, issue, launch.Attempt); attempt.Report != nil {
+					t.Fatalf("Dispatch holds the report %+v before the launcher reached it", attempt.Report)
+				}
+				launcher.away.Store(false)
+			}
 
-	r.d.stop()
-	launcher.away.Store(true)
-	launcher.save(saved)
-	stop := launcher.start()
-	testwait.Eventually(t, "the launcher to try to send the saved report while Dispatch does not answer", func() bool { return launcher.tries.Load() > 0 })
-	stop()
-	if _, err := os.Stat(launcher.answerPath(saved.Key)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the launcher holds an answer to the report although Dispatch gave none: %v", err)
-	}
-	if attempt := keepsAttempt(t, r.client, issue, launch.Attempt); attempt.Report != nil {
-		t.Fatalf("Dispatch holds the report %+v before the launcher reached it", attempt.Report)
-	}
+			stop := launcher.start()
+			first := launcher.answer(t, saved.Key, "the launcher's first final answer with no daemon up")
+			stop()
+			if first.Status != http.StatusOK || first.receipt.ID == "" || first.receipt.Status != "accepted" {
+				t.Fatalf("Dispatch answered the report with %d %s, want 200 and an accepted receipt", first.Status, first.Body)
+			}
+			r.recordedOnce(t, issue, launch.Attempt, first.receipt.ID, worker.session, "after the first final answer")
+			if scenario.outage {
+				return
+			}
 
-	launcher.away.Store(false)
-	stop = launcher.start()
-	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "Dispatch to show the worker's report after the launcher started again, with no daemon up",
-		func() bool { return keepsAttempt(t, r.client, issue, launch.Attempt).Report != nil })
-	first := launcher.answer(t, saved.Key, "the launcher's first final answer")
-	stop()
-	if first.Status != http.StatusOK || first.receipt.ID == "" || first.receipt.Status != "accepted" {
-		t.Fatalf("Dispatch answered the replayed report with %d %s, want 200 and an accepted receipt", first.Status, first.Body)
+			if err := os.Remove(launcher.answerPath(saved.Key)); err != nil {
+				t.Fatal(err)
+			}
+			stop = launcher.start()
+			again := launcher.answer(t, saved.Key, "the launcher's final answer to the same report after it lost the first")
+			stop()
+			if again.Status != http.StatusOK || again.receipt.ID != first.receipt.ID {
+				t.Fatalf("Dispatch answered the same report again with %d %s, want 200 and the first receipt %s", again.Status, again.Body, first.receipt.ID)
+			}
+			r.recordedOnce(t, issue, launch.Attempt, first.receipt.ID, worker.session, "after the same report came again")
+		})
 	}
-	r.recordedOnce(issue, launch.Attempt, first.receipt.ID, "after the first restart")
-
-	if err := os.Remove(launcher.answerPath(saved.Key)); err != nil {
-		t.Fatal(err)
-	}
-	stop = launcher.start()
-	again := launcher.answer(t, saved.Key, "the launcher's final answer to the same report after it lost the first")
-	stop()
-	if again.Status != http.StatusOK || again.receipt.ID != first.receipt.ID {
-		t.Fatalf("Dispatch answered the same report again with %d %s, want 200 and the first receipt %s", again.Status, again.Body, first.receipt.ID)
-	}
-	r.recordedOnce(issue, launch.Attempt, first.receipt.ID, "after the same report came again")
 }
 
 func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
@@ -129,11 +133,11 @@ func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 	path := "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports"
 	submission := report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Facts: facts}
-	submit := func(write report.Submission) (int, []byte) {
+	submit := func(key string, write report.Submission) (int, []byte) {
 		t.Helper()
 		return dispatchAnswerWithClient(t, client, r.board.base, http.MethodPut, path, write, func(request *http.Request) {
 			request.Header.Set("Authorization", "DPoP "+token)
-			request.Header.Set("Idempotency-Key", uuid.NewString())
+			request.Header.Set("Idempotency-Key", key)
 		})
 	}
 
@@ -145,19 +149,24 @@ func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
 		}
 		wrong := submission
 		wrong.BindingID = uuid.NewString()
-		if status, body := submit(wrong); status != http.StatusConflict {
+		if status, body := submit(uuid.NewString(), wrong); status != http.StatusConflict {
 			t.Fatalf("the wrong binding returned %d %s, want a conflict", status, body)
 		}
 		if source := keepsAttempt(t, r.client, issue, launch.Attempt); source.Report != nil {
 			t.Fatalf("the wrong binding left a report on the implementation: %+v", source.Report)
 		}
-		status, body := submit(submission)
+		key := uuid.NewString()
+		status, body := submit(key, submission)
 		if err := json.Unmarshal(body, &accepted); status != http.StatusOK || err != nil ||
 			accepted.Status != report.Accepted || accepted.ID == "" || accepted.HandoffID == "" ||
 			!accepted.ForLaunch(issue, launch.Attempt, launch.Launch, worker.session) || !accepted.Facts.SameAs(facts) {
 			t.Fatalf("report while daemon is down = %d %s (%v), want acceptance for launch %+v", status, body, err, launch.TaskLaunch)
 		}
-		r.recordedOnce(issue, launch.Attempt, accepted.ID, "while the daemon was stopped")
+		status, retry := submit(key, submission)
+		if status != http.StatusOK || string(retry) != string(body) {
+			t.Fatalf("retry while the daemon was stopped = %d %s, want the original receipt %s", status, retry, body)
+		}
+		r.recordedOnce(t, issue, launch.Attempt, accepted.ID, worker.session, "while the daemon was stopped")
 		if next := typedPlanSlot(t, readTypedPlan(t, r.client, issue), "verify"); !next.Ready || next.Attempt != "" {
 			t.Fatalf("the stopped daemon left the successor %+v, want ready and unstarted", next)
 		}
@@ -168,24 +177,27 @@ func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
 	if len(successor.Inputs) != 1 || successor.Inputs[0].Attempt != launch.Attempt || !successor.Inputs[0].Attests {
 		t.Fatalf("the tester took inputs %+v, want the implementation attempt %s", successor.Inputs, launch.Attempt)
 	}
-	r.recordedOnce(issue, launch.Attempt, accepted.ID, "after the tester started")
+	r.recordedOnce(t, issue, launch.Attempt, accepted.ID, worker.session, "after the tester started")
 }
 
 // recordedOnce asserts that Dispatch holds the receipt as the attempt's report and one accepted
 // event in all for it.
-func (r *keepsRig) recordedOnce(issue, attempt, receipt, when string) {
-	r.t.Helper()
-	if got := keepsAttempt(r.t, r.client, issue, attempt); got.Report == nil || got.Report.ID != receipt {
-		r.t.Fatalf("%s the attempt %s of %s holds the report %+v, want the receipt %s", when, attempt, issue, got.Report, receipt)
+func (r *keepsRig) recordedOnce(t *testing.T, issue, attempt, receipt, session, when string) {
+	t.Helper()
+	if got := keepsAttempt(t, r.client, issue, attempt); got.Report == nil || got.Report.ID != receipt {
+		t.Fatalf("%s the attempt %s of %s holds the report %+v, want the receipt %s", when, attempt, issue, got.Report, receipt)
 	}
 	accepted := 0
-	for _, event := range postEvents(r.t, r.board.base, r.board.token, issue) {
+	for _, event := range postEvents(t, r.board.base, r.board.token, issue) {
 		if event.Type == "workflow.report.accepted" {
+			if event.Actor.Kind != "session" || event.Actor.ID != session {
+				t.Fatalf("%s Dispatch attributes the accepted report to %+v, want worker session %s", when, event.Actor, session)
+			}
 			accepted++
 		}
 	}
 	if accepted != 1 {
-		r.t.Fatalf("%s Dispatch holds %d workflow.report.accepted events of %s, want one", when, accepted, issue)
+		t.Fatalf("%s Dispatch holds %d workflow.report.accepted events of %s, want one", when, accepted, issue)
 	}
 }
 

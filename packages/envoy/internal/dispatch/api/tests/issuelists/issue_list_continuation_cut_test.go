@@ -17,14 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apilists "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut holds the stored key
 // statement of a continued first page with pinned=true and with route_status, which a list without
 // continuation=true reads by walking the parent chains, to that list and to the Go oracle, over
-// cutChains and for its two restricted readers. In each list the test first requires what tells the
+// cutChains and for its two readers who miss a project. In each list the test first requires what tells the
 // two readings apart: for advances=, an issue the reader may read that the reader who sees every
 // project reads otherwise, and for priority=, an issue whose priority comes from an issue above it
 // that the reader may not read. The pins and the routes each leave out issues that the filter keeps,
@@ -45,6 +45,9 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", "SEEN")
+	apitest.SeedExec(t, database, "make the live agent the one reader's by its row and the other's by its newest tie", `
+		with used as (update agent_sessions set person = $1 where id = 'ses_continuation_live')
+		insert into session_owners (session_id, login) values ('ses_continuation_live', $2)`, apitest.CutChainSeenReader, apitest.CutChainHiddenReader)
 	listenerURL := testserver.RosterListenerURL(t, roster)
 	names := testserver.V2TextNames()
 	issues := apitest.LoadStoredIssues(t, database)
@@ -86,16 +89,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 		{Query: "advances=" + apitest.CutChainB, Advances: apitest.CutChainB},
 		{Query: "advances=" + apitest.CutChainB + "&own=true", Advances: apitest.CutChainB, Own: true},
 	}
-	sorts := []struct {
-		order   apiissues.V2OrderForTest
-		sort    string
-		compare func(a, b apitest.StoredIssueMeta) int
-	}{
-		{apiissues.V2OrderStatusForTest, "status", oracleCompareIssues},
-		{apiissues.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-		{apiissues.V2OrderRankForTest, "rank", oracleCompareRank},
-		{apiissues.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
-	}
+	sorts := slices.Concat([]oracleOrder{{apilists.V2OrderStatusForTest, "status", oracleCompareIssues}}, oracleReorders)
 	routes := []struct{ path, project, prefix string }{
 		{"/api/v2/issues", "", "plain"}, {"/api/v2/projects/SEEN/issues", "SEEN", "plain_project"},
 	}
@@ -161,7 +155,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 								if got := v2ItemKeys(continued); !slices.Equal(got, wantKeys) || total != len(wantKeys) {
 									t.Errorf("GET %s with continuation=true as %s (side %d) keeps %v of total %d, want the same list without it, %v", target, reader.login, side, got, total, wantKeys)
 								}
-								name := storedKeyStatementName(route.prefix, list.pinned, side == core.PrioritySideDropForTest, list.routes) + apiissues.V2OrderNameForTest(sort.order)
+								name := storedKeyStatementName(route.prefix, list.pinned, side == core.PrioritySideDropForTest, list.routes) + apilists.V2OrderNameForTest(sort.order)
 								if !slices.ContainsFunc(sent, func(s apitest.SpeedStatement) bool { return names[s.Sql] == name }) {
 									t.Errorf("GET %s with continuation=true as %s sent no %s, so it does not read the stored membership", target, reader.login, name)
 								}

@@ -39,10 +39,67 @@ func frozen(pod *corev1.Pod) bool {
 		ready.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time)
 }
 
-// endedForSilence closes the word that the Sandbox keeps of the end, so that the next daemon knows it too.
-const endedForSilence = ", so the daemon ended the pod"
+// DeleteIssuePod ends a pod that somebody asked the daemon to end. That is no failure of the pod, so it counts for
+// nothing.
+func (r *Runtime) DeleteIssuePod(ctx context.Context, issue, end string) (string, error) {
+	failed := func(err error) (string, error) {
+		return "", fmt.Errorf("sandbox runtime: end the pod of %s: %w", issue, err)
+	}
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return failed(err)
+	}
+	release, free := r.tryLockPod(name)
+	if !free {
+		return failed(runtime.ErrTurnBusy)
+	}
+	defer release()
+	if err := r.releaseHolds("end the pod of " + issue); err != nil {
+		return "", err
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	s, err := r.readSandbox(ctx, name)
+	if err != nil {
+		return failed(err)
+	}
+	if s == nil || s.mode() == modeSuspended {
+		return "", nil
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil {
+		return failed(err)
+	}
+	if !ownedBy(pod, s.UID) {
+		return "", nil
+	}
+	if podServes(pod) {
+		uid := string(pod.UID)
+		if why := r.unsentReports(issue, uid, true).Keeps(uid); why != "" {
+			return failed(errors.New(why))
+		}
+	}
+	if _, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: end + endedByDaemon}}, false); err != nil {
+		return failed(err)
+	}
+	r.log.Warn("sandbox runtime: ended the pod of an issue on request", "sandbox", name, "pod", pod.UID, "node", pod.Spec.NodeName, "end", end)
+	return pod.Name, nil
+}
 
-type frozenEnd struct{ ownEnd }
+const endedByDaemon = ", so the daemon ended the pod"
+
+type frozenEnd struct {
+	ownEnd
+	counted bool
+}
+
+func (e frozenEnd) annotations() map[string]*string {
+	named := e.ownEnd.annotations()
+	if uid := string(e.uid); e.counted {
+		named[frozenPodAnnotation] = &uid
+	}
+	return named
+}
 
 func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 	r.meanToEndPod(string(e.uid), e.end)
@@ -52,10 +109,11 @@ func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 // record of the same pod counts nothing.
 func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	silent := fmt.Errorf("the launcher of pod %s on node %s did not answer", pod.Name, pod.Spec.NodeName)
-	if err := r.recordPodFailure(ctx, s, pod, "", true, silent); err != nil {
+	if err := r.recordPodFailure(ctx, s, pod, runtime.PodFailure{Frozen: true}, silent); err != nil {
 		return nil, fmt.Errorf("record that it did not answer: %w", err)
 	}
-	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd{uid: pod.UID, end: silent.Error() + endedForSilence}})
+	ended, err := r.suspendOver(ctx, s, pod,
+		frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: silent.Error() + endedByDaemon}, counted: r.countsPod(s)}, false)
 	if err != nil {
 		return nil, err
 	}

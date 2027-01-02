@@ -195,6 +195,8 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	if before := count(t, store, ciRows); before != 0 {
 		t.Fatalf("control: events.ci_jobs holds %d of the CI case's rows before its stream exists", before)
 	}
+	store.StopReader(t)
+	store.StartShippedReader(t)
 	// The input tries again at least once a second, so 30 s is a reader that logs no failed connect.
 	waited := time.Now()
 	absent := testwait.Until(t, "two failed connects of the reader's CI input while the CI stream is absent", func() (int, bool) {
@@ -713,8 +715,7 @@ const (
 
 // dispatchEvent is a row of Dispatch's event log as the outbox's route publishes it
 // (telemetrytest.Publish's dispatch-outbox), of project on issue, or on the project where issue is
-// empty; a project of "" is an issue event of no project, on its legacy subject alone. A session
-// wrote it (dispatchEventBy names the writer).
+// empty. A session wrote it (dispatchEventBy names the writer).
 func dispatchEvent(t *testing.T, id int64, project, issue, kind string, payload any) telemetrytest.Publish {
 	t.Helper()
 	return dispatchEventBy(t, id, project, issue, kind, payload, model.Actor{Kind: "session", ID: "ses_private_rule"})
@@ -732,6 +733,19 @@ func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payloa
 		t.Fatal(err)
 	}
 	return telemetrytest.Publish{Route: "dispatch-outbox", Event: data}
+}
+
+func dispatchEventOfNoProject(t *testing.T, id int64, issue, kind string, payload any, actor model.Actor) telemetrytest.Publish {
+	t.Helper()
+	subject, eventID := contracts.LegacyDispatchIssueSubject(issue, kind), fmt.Sprintf("dispatch-%d", id)
+	body, err := json.Marshal(contracts.Envelope{
+		EventID: eventID, Source: "dispatch", SourceEventID: fmt.Sprint(id), Topic: subject, DedupeKey: eventID,
+		IssuedAt: time.Now().UnixMilli(), Payload: string(dispatchEventBy(t, id, "", issue, kind, payload, actor).Event), TraceID: eventID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return telemetrytest.Publish{Route: "stored", Subject: subject, Body: body}
 }
 
 // dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record: a
@@ -763,8 +777,8 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 
 // The private rule (REFERENCE.md). Project PB is marked public (project.access_changed carrying
 // visibility public) and has an issue event and a record; then project PV is made private and has
-// an issue event and a record, and an issue event of no project is published, each through the
-// outbox's route. Each reaches events.bus and its typed table; legion_reader reads PB's event and
+// an issue event and a record, each published through the outbox's route, and an issue event of no
+// project is stored. Each reaches events.bus and its typed table; legion_reader reads PB's event and
 // record in the public views and reads nothing of PV and nothing of the row of no project there;
 // and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
 // written_at, though PV's rows were written later. An event of PB's issue whose reason was given on
@@ -810,7 +824,7 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		dispatchEvent(t, 9201, "PV", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PV", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPrivate}),
 		dispatchEvent(t, 9202, "PV", "PV-1", "issue.updated", issue),
 		dispatchRecord(t, 9203, "PV", "PV-1"),
-		dispatchEvent(t, 9301, "", "LEGACY-1", "issue.updated", issue),
+		dispatchEventOfNoProject(t, 9301, "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_private_rule"}),
 	} {
 		telemetrytest.Direct(t, store, publish)
 	}
@@ -1404,15 +1418,15 @@ func dispatchRowOwnerAndParties(t *testing.T, store *telemetrytest.Store) {
 		id             int
 		writer, reason string
 	}{
-		{dispatchEventBy(t, 9701, "", "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "user", ID: " Olga@Example.com"}),
+		{dispatchEventOfNoProject(t, 9701, "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "user", ID: " Olga@Example.com"}),
 			"dispatch_events", "owner=person:olga@example.com parties=person:olga@example.com", 9701, "a person", "their login, folded"},
-		{dispatchEventBy(t, 9702, "", "LEGACY-2", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_no_project"}),
+		{dispatchEventOfNoProject(t, 9702, "LEGACY-2", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_no_project"}),
 			"dispatch_events", "owner=session:ses_no_project parties=session:ses_no_project", 9702, "a session", "its id"},
-		{dispatchEventBy(t, 9703, "", "LEGACY-3", "issue.updated", issue, model.Actor{Kind: "token", Owner: &carol}),
+		{dispatchEventOfNoProject(t, 9703, "LEGACY-3", "issue.updated", issue, model.Actor{Kind: "token", Owner: &carol}),
 			"dispatch_events", "owner=person:carol@example.com parties=person:carol@example.com", 9703, "a personal token", "the person it belongs to"},
-		{dispatchEventBy(t, 9704, "", "LEGACY-4", "issue.updated", issue, model.Actor{}),
+		{dispatchEventOfNoProject(t, 9704, "LEGACY-4", "issue.updated", issue, model.Actor{}),
 			"dispatch_events", "owner= parties=", 9704, "the shared token", "nobody"},
-		{dispatchEventBy(t, 9705, "", "LEGACY-5", "issue.updated", issue, model.Actor{Kind: "system", ID: "owner-fallback"}),
+		{dispatchEventOfNoProject(t, 9705, "LEGACY-5", "issue.updated", issue, model.Actor{Kind: "system", ID: "owner-fallback"}),
 			"dispatch_events", "owner= parties=", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
 			"dispatch_events", "owner= parties=", 9706, "a person, on a row of a project", "its project"},

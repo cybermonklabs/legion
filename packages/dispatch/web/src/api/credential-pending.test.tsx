@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { CredentialPendingResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -9,7 +10,6 @@ import {
 } from "../features/issue-page/window-focus-fixture";
 import { api } from "./client";
 import { useCredentialRequests } from "./credential-pending";
-import type { CredentialPendingResponse } from "./types";
 
 function renderPending(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

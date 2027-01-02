@@ -1,3 +1,4 @@
+import type { Comment, MyReplyRow } from "@legion/contracts";
 import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,10 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { Comment, MyReplyRow } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";
@@ -39,6 +38,7 @@ import {
   useCommentActionQueue,
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+import { useCardReadHold } from "../writes/read-hold";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { MESSAGE_WORDS } from "./message-words";
 import { NewMessageThread } from "./NewMessageThread";
@@ -95,7 +95,11 @@ export function ConversationPin({
   readonly kind: ConversationPinKind;
   readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
-  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
+  const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
+  const readHeld = useCardReadHold();
+  const toggle = () => {
+    if (!readHeld()) togglePin();
+  };
   if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
   return (
     // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu
@@ -291,7 +295,7 @@ export function NewThreadPane({
               { label: MESSAGE_WORDS.comment, value: "comment" },
               { label: MESSAGE_WORDS.message, value: "message" },
             ]}
-            size="compact"
+            size="page"
             value={kind}
           />
           {messageOpened ? (

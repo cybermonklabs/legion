@@ -16,6 +16,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests, watchTableChunk } from "./traffic";
 import { asUser } from "./users";
@@ -250,6 +251,52 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
     await context.close();
   }
 });
+
+for (const [width, height] of [
+  [1280, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): the model and its six issues, then the page opened with a mouse and by touch.
+  test(`at ${width} px the fold of a component's done work is ${height} px high with its triangle first, and by touch it and each issue's fold take a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    await seedArchitecture();
+    for (const hasTouch of [false, true]) {
+      const context = await asUser(browser, "alice", {
+        hasTouch,
+        viewport: { height: 900, width },
+      });
+      try {
+        const page = await context.newPage();
+        await page.goto("/projects/CORE/architecture?component=web");
+        const details = page.getByTestId("component-details");
+        const fold = details.getByRole("button", { name: /^(Show|Hide) 1 done$/ });
+        const triangle = fold.locator("svg");
+        for (const [name, turn] of [
+          ["Show 1 done", "none"],
+          ["Hide 1 done", "90deg"],
+        ] as const) {
+          const where = `${name} at ${width} px ${hasTouch ? "by touch" : "with a mouse"}`;
+          await expect(fold, where).toHaveText(name);
+          await expect(triangle, where).toHaveCSS("rotate", turn);
+          const face = await fold.boundingBox();
+          expect(face?.height, where).toBe(height);
+          const mark = await triangle.boundingBox();
+          expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+          if (hasTouch) {
+            await expectClearPresses(
+              details.getByRole("button", { name: /^((Show|Hide) 1 done|Expand children of .*)$/ }),
+              where
+            );
+          }
+          if (name === "Show 1 done") await fold.click();
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  });
+}
 
 // SLOW(>=2s): import the model, then follow two dependencies and return at desktop and narrow widths.
 test("Component dependency diagram shows and follows build and runtime arrows", async ({
@@ -680,7 +727,7 @@ test("a components write that settles after a live update took away the control 
 });
 
 // SLOW(>=2s): two sources imported before the page draws, one of them twice, then a refresh of each, one after the other
-test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line, and no tap on a total or a Refresh lands on the chip under it", async ({
+test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line; at 1440 px and at 820 px, no tap on a total or a Refresh lands on the chip under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -707,86 +754,96 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
     "legion/arch": { contents: "read", files: model, installation_id: 101 },
   });
   expect((await syncArchitectureSource("CORE", "acme/infra")).last_error).toBeNull();
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1440 },
-  });
-  const page = await context.newPage();
+  for (const { taps, width } of [
+    { taps: true, width: 1440 },
+    { taps: false, width: 820 },
+  ]) {
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    const page = await context.newPage();
 
-  try {
-    await page.goto("/projects/CORE/architecture");
-    const upper = page.getByRole("button", { exact: true, name: "Refresh legion/arch" });
-    const lower = page.getByRole("button", { exact: true, name: "Refresh acme/infra" });
-    for (const { from, link, repo } of [
-      { from: 20, link: upper, repo: "legion/arch" },
-      { from: -20, link: lower, repo: "acme/infra" },
-    ]) {
-      await expect(upper).not.toHaveAttribute("aria-disabled");
+    try {
+      await page.goto("/projects/CORE/architecture");
+      const upper = page.getByRole("button", { exact: true, name: "Refresh legion/arch" });
+      const lower = page.getByRole("button", { exact: true, name: "Refresh acme/infra" });
+      if (taps) {
+        for (const { from, link, repo } of [
+          { from: 20, link: upper, repo: "legion/arch" },
+          { from: -20, link: lower, repo: "acme/infra" },
+        ]) {
+          await expect(upper).not.toHaveAttribute("aria-disabled");
+          await expect(lower).not.toHaveAttribute("aria-disabled");
+          const [box, above, below] = await Promise.all(
+            [link, upper, lower].map(async (each) => {
+              const bounds = await each.boundingBox();
+              if (bounds === null) throw new Error("a Refresh is not drawn");
+              return bounds;
+            })
+          );
+          expect(below.y, "acme/infra is on the line under legion/arch").toBeGreaterThan(above.y);
+          const left = Math.max(above.x, below.x);
+          const right = Math.min(above.x + above.width, below.x + below.width);
+          expect(right, "the two Refresh links stand over one another").toBeGreaterThan(left);
+          expect(Math.abs(from), "the tap is outside the link's own box").toBeGreaterThan(
+            box.height / 2
+          );
+          const asked = page.waitForRequest(
+            (request) =>
+              request.method() === "POST" &&
+              request.url().endsWith("/api/v2/projects/CORE/architecture-syncs")
+          );
+          await page.touchscreen.tap((left + right) / 2, box.y + box.height / 2 + from);
+          const request = await asked;
+          expect(
+            request.postDataJSON(),
+            `at ${width} px a tap ${from} px from the middle of ${repo}'s`
+          ).toEqual({
+            repos: [repo],
+          });
+          await request.response();
+        }
+      }
+
+      const totals = page.getByTestId("architecture-scope");
+      const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
       await expect(lower).not.toHaveAttribute("aria-disabled");
-      const [box, above, below] = await Promise.all(
-        [link, upper, lower].map(async (each) => {
-          const bounds = await each.boundingBox();
-          if (bounds === null) throw new Error("a Refresh is not drawn");
-          return bounds;
-        })
+      const overChip = await lower.evaluate(
+        (link, under) => {
+          if (under === null) throw new Error("the chip is not drawn");
+          const own = link.getBoundingClientRect();
+          const other = under.getBoundingClientRect();
+          link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
+          const moved = link.getBoundingClientRect();
+          const below = under.getBoundingClientRect();
+          return moved.bottom <= below.top && moved.left < below.right && moved.right > below.left;
+        },
+        await chip.elementHandle()
       );
-      expect(below.y, "acme/infra is on the line under legion/arch").toBeGreaterThan(above.y);
-      const left = Math.max(above.x, below.x);
-      const right = Math.min(above.x + above.width, below.x + below.width);
-      expect(right, "the two Refresh links stand over one another").toBeGreaterThan(left);
-      expect(Math.abs(from), "the tap is outside the link's own box").toBeGreaterThan(
-        box.height / 2
-      );
-      const asked = page.waitForRequest(
-        (request) =>
-          request.method() === "POST" &&
-          request.url().endsWith("/api/v2/projects/CORE/architecture-syncs")
-      );
-      await page.touchscreen.tap((left + right) / 2, box.y + box.height / 2 + from);
-      const request = await asked;
-      expect(request.postDataJSON(), `a tap ${from} px from the middle of ${repo}'s`).toEqual({
-        repos: [repo],
+      expect(overChip, `at ${width} px the Refresh stands over the chip`).toBe(true);
+      expect(
+        await designFindings(page, '[aria-label="Refresh acme/infra"]', "presses"),
+        `at ${width} px a Refresh that stands over the chip takes every press on its 44 px square`
+      ).toEqual([]);
+      await totals.evaluate((line) => {
+        line.style.width = "480px";
       });
-      await request.response();
+      const underLink = await chip.evaluate((node) => {
+        const own = node.getBoundingClientRect();
+        return [...(node.parentElement?.querySelectorAll("button") ?? [])].some((link) => {
+          const above = link.getBoundingClientRect();
+          return above.bottom <= own.top && above.left < own.right && above.right > own.left;
+        });
+      });
+      expect(underLink, `at ${width} px the chip stands under a total`).toBe(true);
+      expect(
+        await designFindings(page, '[data-testid="architecture-scope"]', "presses"),
+        `at ${width} px each total and the chip take every press on their own 44 px square`
+      ).toEqual([]);
+    } finally {
+      await context.close();
     }
-
-    const totals = page.getByTestId("architecture-scope");
-    const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
-    await expect(lower).not.toHaveAttribute("aria-disabled");
-    const overChip = await lower.evaluate(
-      (link, under) => {
-        if (under === null) throw new Error("the chip is not drawn");
-        const own = link.getBoundingClientRect();
-        const other = under.getBoundingClientRect();
-        link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
-        const moved = link.getBoundingClientRect();
-        const below = under.getBoundingClientRect();
-        return moved.bottom <= below.top && moved.left < below.right && moved.right > below.left;
-      },
-      await chip.elementHandle()
-    );
-    expect(overChip, "the Refresh stands over the chip").toBe(true);
-    expect(
-      await designFindings(page, '[aria-label="Refresh acme/infra"]', "presses"),
-      "a Refresh that stands over the chip takes every press on its 44 px square"
-    ).toEqual([]);
-    await totals.evaluate((line) => {
-      line.style.width = "480px";
-    });
-    const underLink = await chip.evaluate((node) => {
-      const own = node.getBoundingClientRect();
-      return [...(node.parentElement?.querySelectorAll("button") ?? [])].some((link) => {
-        const above = link.getBoundingClientRect();
-        return above.bottom <= own.top && above.left < own.right && above.right > own.left;
-      });
-    });
-    expect(underLink, "the chip stands under a total").toBe(true);
-    expect(
-      await designFindings(page, '[data-testid="architecture-scope"]', "presses"),
-      "each total and the chip take every press on their own 44 px square"
-    ).toEqual([]);
-  } finally {
-    await context.close();
   }
 });
 

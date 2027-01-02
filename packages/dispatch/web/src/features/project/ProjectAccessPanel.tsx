@@ -27,7 +27,9 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
@@ -252,6 +254,7 @@ export function ProjectAccessPanel({
   if (access.isError) {
     return (
       <QueryError
+        error={access.error}
         message={apiErrorMessage(access.error, "Could not load project access.")}
         onRetry={() => access.refetch()}
         retrying={access.isFetching}
@@ -323,6 +326,7 @@ export function ProjectAccessPanel({
       </section>
       {me.isError ? (
         <QueryError
+          error={me.error}
           message="Could not check project access permissions."
           onRetry={() => me.refetch()}
           retrying={me.isFetching}

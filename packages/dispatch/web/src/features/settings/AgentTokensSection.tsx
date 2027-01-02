@@ -4,13 +4,14 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 
 import { ApiError, api } from "../../api/client";
 import { meQuery, projectsQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { replaceQueryData, signedInLogin } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusWithinRing,
@@ -31,7 +32,6 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
@@ -41,7 +41,6 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
 
@@ -353,6 +352,7 @@ export function AgentTokensSection(): ReactNode {
         );
   const callerRefusal = me.isError
     ? {
+        error: me.error,
         message: CALLER_UNREAD,
         onRetry: () => me.refetch(),
         retrying: me.isFetching,
@@ -476,6 +476,7 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isError ? (
         <div className="mt-6">
           <QueryError
+            error={tokens.error}
             message="Couldn't load agent tokens."
             onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
@@ -540,6 +541,7 @@ export function AgentTokensSection(): ReactNode {
           ) : checkingReplacement ? (
             projects.isError ? (
               <QueryError
+                error={projects.error}
                 message="Could not check the token's projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}

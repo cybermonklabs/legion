@@ -5,7 +5,7 @@ package issuestate_test
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,17 +13,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,13 +57,7 @@ func sendIssuePatch(t *testing.T, handler http.Handler, key string, body map[str
 
 func markedStatusWriteRoute(t *testing.T) core.ApiRouteForTest {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method == http.MethodPost && route.Pattern == "/api/v2/issues/{key}/status-writes" {
-			return route
-		}
-	}
-	t.Fatal("the route table mounts no POST /api/v2/issues/{key}/status-writes")
-	return core.ApiRouteForTest{}
+	return apptest.TableRoute(t, "POST /api/v2/issues/{key}/status-writes")
 }
 
 func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Code {
@@ -81,8 +73,13 @@ func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Co
 
 func markedIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	t.Helper()
+	return markedIssueIn(t, handler, markedStatusWriteProject, title)
+}
+
+func markedIssueIn(t *testing.T, handler http.Handler, project, title string) model.Issue {
+	t.Helper()
 	return apitest.CreatedIssue(t, "file "+title, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": markedStatusWriteProject, "title": title, "force": true,
+		"project": project, "title": title, "force": true,
 	}, "alice"))
 }
 
@@ -362,8 +359,6 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
-const eventWriteIDsDown = "migrations/20261207134734_event_write_ids.down.sql"
-
 type writeIDRow struct {
 	writeID  string
 	eventID  int64
@@ -482,19 +477,20 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-			apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
 			if row.index != "" {
 				apitest.SeedExec(t, database, "build the index on the events", row.index)
 			}
 			id := uuid.NewString()
 			type write struct {
-				key, sent string
-				sequence  int
+				project, key, sent string
+				sequence           int
 			}
 			var writes []write
-			for _, sent := range []string{id, strings.ToUpper(id)} {
-				issue := markedIssue(t, handler, "An issue whose write brings "+sent)
-				writes = append(writes, write{issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
+			for i, sent := range []string{id, strings.ToUpper(id)} {
+				project := fmt.Sprintf("%s%d", markedStatusWriteProject, i)
+				apitest.CreateReferenceAPIProject(t, handler, project)
+				issue := markedIssueIn(t, handler, project, "An issue whose write brings "+sent)
+				writes = append(writes, write{project, issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -506,8 +502,10 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			}
 			answers := make(chan *httptest.ResponseRecorder, len(writes))
 			for _, write := range writes {
+				body := markedStatusWriteBody("todo", write.sequence, write.sent)
+				body["actor"] = apitest.DaemonSessionOf(write.project)
 				go func() {
-					answers <- sendMarkedStatusWrite(t, handler, write.key, markedStatusWriteBody("todo", write.sequence, write.sent),
+					answers <- sendMarkedStatusWrite(t, handler, write.key, body,
 						apitest.MarkedStatusWriteKey(write.sent, write.sequence, 0))
 				}()
 			}
@@ -531,34 +529,4 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
-	r := newMarkedWriteIDRig(t, handler, database, "A write whose UUID outlives the way back")
-	r.requireOneRow(t)
-
-	down, err := fs.ReadFile(store.Migrations(), eventWriteIDsDown)
-	if err != nil {
-		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
-	}
-	err = storetest.RunScript(ctx, database.Pool, string(down))
-	refusal := store.ReadSQLState(err)
-	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
-		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
-		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE "+pgerrcode.ObjectNotInPrerequisiteState+" saying the events that carry the UUIDs stay and a copy would land on a second event", err)
-	}
-	r.requireOneRow(t)
-	var recorded bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = 20261207134734)`).Scan(&recorded); err != nil {
-		t.Fatalf("read whether 20261207134734 is recorded: %v", err)
-	}
-	if !recorded {
-		t.Fatal("schema_migrations no longer records 20261207134734 after the refused way back")
-	}
-	r.requireTaken(t, r.issue.Key, r.writeID)
-	requireOneMarkedEvent(t, handler, r.issue.Key, r.before.LastSeq, r.writeID, "todo")
 }

@@ -1,10 +1,8 @@
 package route
 
 import (
-	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyform"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -62,14 +60,14 @@ func (msg *mail) checkFirstName() error {
 	return nil
 }
 
-func (msg *mail) copyFor(id string, r recipient, cut bool, text []byte) (Copy, error) {
+func (msg *mail) copyFor(id string, r recipient, judged visible.Verdict) (Copy, error) {
 	if err := msg.load(); err != nil {
 		return Copy{}, err
 	}
 	if err := msg.checkFirstName(); err != nil {
 		return Copy{}, err
 	}
-	b := msg.shown(r.named != "" && r.named != id, cut, text)
+	b := msg.shown(r.named != "" && r.named != id, judged)
 	if b.err != nil {
 		return Copy{}, b.err
 	}
@@ -85,19 +83,20 @@ func (msg *mail) copyFor(id string, r recipient, cut bool, text []byte) (Copy, e
 	}, nil
 }
 
-func (msg *mail) shown(successor, cut bool, text []byte) built {
+func (msg *mail) shown(successor bool, judged visible.Verdict) built {
+	cut := judged.Answer == Cut
 	if successor {
 		if !cut {
-			text = msg.frame.Data()
+			judged = visible.Verdict{Data: msg.frame.Data()}
 		}
 		var err error
-		if text, err = senderByIDAlone(text); err != nil {
+		if judged.Data, err = copyrules.SenderByIDAlone(judged.Data); err != nil {
 			return built{err: err}
 		}
 		cut = true
 	}
 	if cut {
-		c, err := msg.form.Cut(text)
+		c, err := msg.form.Cut(judged.Data, judged.SourceProjects)
 		return built{c, err}
 	}
 	if msg.whole == nil {
@@ -105,27 +104,4 @@ func (msg *mail) shown(successor, cut bool, text []byte) built {
 		msg.whole = &built{c, err}
 	}
 	return *msg.whole
-}
-
-// senderByIDAlone is text with nothing of its sender but the id. The listener cut the sender to what the
-// session may see that the message names, and the one that replaced it can have fewer rights.
-func senderByIDAlone(text []byte) ([]byte, error) {
-	var fields, sender map[string]json.RawMessage
-	if err := json.Unmarshal(text, &fields); err != nil {
-		return nil, fmt.Errorf("route: the message's fields without its sender's: %w", err)
-	}
-	if stated, held := fields["sender"]; held {
-		if err := json.Unmarshal(stated, &sender); err != nil {
-			return nil, fmt.Errorf("route: the message's sender: %w", err)
-		}
-	}
-	if sender == nil {
-		return text, nil
-	}
-	alone, err := json.Marshal(map[string]json.RawMessage{"session_id": sender["session_id"]})
-	if err != nil {
-		return nil, fmt.Errorf("route: the sender's id alone: %w", err)
-	}
-	fields["sender"] = alone
-	return contracts.EncodeInStoredOrder(text, fields)
 }

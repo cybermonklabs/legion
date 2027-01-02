@@ -3,6 +3,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -38,6 +39,10 @@ from release_workflows_test import (
 )
 
 
+class ReceiverArchiveRun(WorkflowRun):
+    require_receiver_archives = True
+
+
 class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
     artifact = "merge-proofs-image-oci-amd64"
     archive = "envoy-merge-proofs-amd64.oci.tar"
@@ -54,7 +59,7 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
     def test_merge_proofs_archive_publishes_with_attestation(self):
         world = self.world("merge-proofs-present")
-        present = WorkflowRun("present", world)
+        present = ReceiverArchiveRun("present", world)
         self.assertEqual(present.results["envoy_publish"]["result"], "success", present.ledger("failure"))
         self.assertEqual({name for name in present.artifacts if name.startswith("merge-proofs-image-oci-")},
                          {self.artifact})
@@ -73,9 +78,10 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
         self.assertEqual(build[2:4], (present.sha, present.sha))
         self.assertIn(f"LEGION_COMMIT={present.sha}", build)
         rows = present.ledger()
-        order = [rows.index(row) for row in (("index", self.image), ("attest-image", self.image, IMAGE_DIGEST),
-                                              ("image", f"{self.image}:{present.sha}"))]
-        self.assertEqual(order, sorted(order))
+        for _, image, *_ in listener_indexes:
+            order = [rows.index(row) for row in (("index", image), ("attest-image", image, IMAGE_DIGEST),
+                                                 ("image", f"{image}:{present.sha}"))]
+            self.assertEqual(order, sorted(order), image)
 
     def test_merge_proofs_build_failure_skips_publication(self):
         world = self.world("merge-proofs-build-failed")
@@ -86,11 +92,49 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
+    def test_automatic_receiver_index_requires_both_archives(self):
+        arm64_artifact = "intake-receiver-image-oci-arm64"
+        amd64_archive = "envoy-intake-receiver-amd64.oci.tar"
+        arm64_archive = "envoy-intake-receiver-arm64.oci.tar"
+        image = f"{LISTENER_IMAGE}-intake-receiver"
+        publisher = "envoy_publish/publish_indexes"
+        for missing in (True, False):
+            with self.subTest(missing_arm64=missing):
+                name = "receiver-arm64-missing" if missing else "receiver-archives-present"
+                plant = {arm64_artifact: lambda _: {}} if missing else None
+                run = ReceiverArchiveRun(name, self.world(name), plant=plant)
+                failures = run.ledger("failure")
+                self.assertEqual(run.results["intake_receiver_docker"]["result"], "success", failures)
+                self.assertEqual(run.job_results[publisher]["result"], "failure" if missing else "success", failures)
+                self.assertEqual(
+                    {artifact: set(files) for artifact, files in run.artifacts.items()
+                     if artifact.startswith("intake-receiver-image-oci-")},
+                    {"intake-receiver-image-oci-amd64": {amd64_archive}, arm64_artifact: {arm64_archive}},
+                )
+                self.assertCountEqual(
+                    [row[-2] for row in run.ledger("image-input") if row[1] == "intake_receiver_docker" and row[-2]],
+                    ["linux/amd64", "linux/arm64"],
+                )
+                tag = f"{image}:{run.sha}"
+                published = [row for row in run.ledger("index-archives", "index", "attest-image", "image")
+                             if row[1] in (image, tag)]
+                if missing:
+                    self.assertTrue(any(row[1:3] == (publisher, "intake") and arm64_archive in row[3]
+                                        for row in failures), failures)
+                    self.assertEqual(published, [])
+                else:
+                    self.assertEqual(published, [
+                        ("index-archives", image, amd64_archive, arm64_archive),
+                        ("index", image),
+                        ("attest-image", image, IMAGE_DIGEST),
+                        ("image", tag),
+                    ])
+
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
-        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
-                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
+        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker",
+                "intake_receiver_docker", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
         required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
         optional = {
             "bazel/images/postgres/BUILD.bazel": ("postgres-fixture-oci",),
@@ -104,6 +148,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
+                self.assert_probed_before_upload(run, "worker_image_test")
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
                 self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "")])
                 self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, "")])
@@ -145,6 +190,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(order, sorted(order))
                 self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
         world.missing = {}
+        self.assert_probe_changes_refused("worker_image_test", ("disabled", "after upload"), event="workflow_dispatch", source_commit=selected)
         run = WorkflowRun("rollback-target", world, event="workflow_dispatch", source_commit=selected, rollback_target="legion-v9.8.7")
         self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "legion-v9.8.7")])
         self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "9.8.7", selected, "")])
@@ -176,15 +222,44 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
 
-    def test_a_dispatch_run_builds_its_two_images_alone(self):
-        world = self.world("manual-dispatch")
-        run = WorkflowRun("dispatch", world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+    def test_a_run_of_dispatch_or_loadtest_builds_its_images_alone(self):
+        world = self.world("manual-alone")
+        selected = world.base_sha
+        for images, jobs, artifacts in (
+            ("dispatch", ("envoy_image_test", "merge_window_docker"), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"}),
+            ("loadtest", ("loadtest_image_build",), {"loadtest-oci-amd64"}),
+        ):
+            with self.subTest(images=images):
+                run = WorkflowRun(images, world, event="workflow_dispatch", source_commit=selected, images=images)
+                run.assert_published()
+                reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+                self.assertEqual(reached, dict.fromkeys(("image_source", *jobs), "success"))
+                self.assertEqual(set(run.artifacts), artifacts)
+                for row in run.ledger("image-input"):
+                    self.assertEqual(row[2:4], (selected, selected))
+
+    def test_a_loadtest_run_fails_for_a_commit_without_its_dockerfile(self):
+        world = self.world("manual-loadtest-absent")
+        dockerfile = "packages/envoy/docker/loadtest.Dockerfile"
+        world.missing = {world.base_sha: (dockerfile,)}
+        run = WorkflowRun("loadtest-absent", world, event="workflow_dispatch", source_commit=world.base_sha, images="loadtest")
         run.assert_published()
-        reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
-        self.assertEqual(reached, dict.fromkeys(("image_source", "envoy_image_test", "merge_window_docker"), "success"))
-        self.assertEqual(set(run.artifacts), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"})
-        for row in run.ledger("image-input"):
-            self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
+        self.assertEqual(run.results["loadtest_image_build"]["result"], "failure")
+        self.assertEqual(run.artifacts, {})
+        self.assertIn(f"the selected commit has no {dockerfile}.", str(run.ledger("failure")))
+
+    def test_a_job_that_compares_packed_plugins_has_bun(self):
+        planners = set()
+        for path in sorted(WORKFLOWS.glob("*.yaml")):
+            for name, job in load_workflow(path.name)["jobs"].items():
+                for index, step in enumerate(job.get("steps", [])):
+                    run = step.get("run", "")
+                    if "pi-envoy-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
+                        continue
+                    planners.add((path.name, name))
+                    installs = {before.get("if") for before in job["steps"][:index] if before.get("uses") == "./.github/actions/setup-bun"}
+                    self.assertTrue(installs & {None, step.get("if")}, f"{path.name} {name}: no bun for {step['name']}")
+        self.assertEqual(planners, {("dispatch-grant-backfill.yaml", "plan_releases"), ("release.yaml", "worker_image"), ("release.yaml", "worker_image_test")})
 
     def test_a_called_image_job_holds_no_more_than_its_caller_grants(self):
         world = self.world("called-grant")
@@ -237,7 +312,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         git("commit", "-q", "--allow-empty", "-m", "source")
         git("tag", "-a", "-m", "tag", "annotated")
         commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
-        for name in ("envoy_image_test", "merge_window_docker"):
+        for name in ("envoy_image_test", "merge_window_docker", "loadtest_image_build"):
             step, = [step for step in run_job("release.yaml", name)["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
             for selected, refused in ((commit, False), (tag, True)):
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
@@ -247,7 +322,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
         step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
-        for images, required in (("all", True), ("", True), ("dispatch", False)):
+        for images, required in (("all", True), ("", True), ("dispatch", False), ("loadtest", False)):
             _, value = eval_expr(step["if"], {"steps": {"source": {"outputs": {"images": images}}}})
             self.assertEqual(truthy(value), required, images)
         bin_dir = self.work / "rollback-bin"
@@ -503,7 +578,8 @@ esac
         matrix = job["strategy"]["matrix"]["include"]
         # packages/envoy/cmd/merge-bot-check/README.md: each legion-envoy release holds
         # merge-bot-check-amd64.tar.gz and merge-bot-check-arm64.tar.gz (INFRA-7964).
-        self.assertEqual(sorted(row["arch"] for row in matrix), ["amd64", "arm64"])
+        listed = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["envoy"]
+        self.assertEqual(sorted(row["arch"] for row in matrix), sorted(listed))
         for row in matrix:
             self.assertEqual(row["runner"].endswith("-arm"), row["arch"] == "arm64")
         [build] = [step for step in job["steps"] if "./cmd/merge-bot-check" in step.get("run", "")]

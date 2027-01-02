@@ -6,15 +6,19 @@ export const DWELL_MS = 1_000;
 
 const OBSERVED_SHARES = Array.from({ length: 21 }, (_, step) => step / 20);
 
+function scrollerOf(element: Element): HTMLElement | undefined {
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    if (node === document.body || node === document.documentElement) return undefined;
+    const overflow = window.getComputedStyle(node).overflowY;
+    if (overflow !== "visible" && overflow !== "clip") return node;
+  }
+  return undefined;
+}
+
 function readableHeight(entry: IntersectionObserverEntry): number {
   const root = entry.rootBounds?.height ?? window.innerHeight;
-  for (let node = entry.target.parentElement; node !== null; node = node.parentElement) {
-    if (node === document.body || node === document.documentElement) break;
-    const overflow = window.getComputedStyle(node).overflowY;
-    if (overflow === "visible" || overflow === "clip") continue;
-    return node.clientHeight > 0 ? Math.min(root, node.clientHeight) : root;
-  }
-  return root;
+  const room = scrollerOf(entry.target)?.clientHeight ?? 0;
+  return room > 0 ? Math.min(root, room) : root;
 }
 
 function readable(entry: IntersectionObserverEntry): boolean {
@@ -96,7 +100,19 @@ function watchReadable(element: Element, listener: EntryListener): () => void {
     listener(entry);
   };
   const unwatch = watch(element, onEntry);
+  const sizes =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(() => {
+          if (shared === undefined) return;
+          shared.observer.unobserve(element);
+          shared.observer.observe(element);
+        });
+  sizes?.observe(element);
+  const scroller = scrollerOf(element);
+  if (scroller !== undefined) sizes?.observe(scroller);
   return () => {
+    sizes?.disconnect();
     unwatch();
     tall?.observer.disconnect();
   };

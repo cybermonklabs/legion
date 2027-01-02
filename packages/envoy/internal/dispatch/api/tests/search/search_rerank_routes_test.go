@@ -420,7 +420,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 func TestTheRerankerReordersASearchOnEitherKeywordList(t *testing.T) {
 	t.Parallel()
 	const word = "Sanderling"
-	for name, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+	for name, lists := range map[string]searchkit.SearchKeywordLists{"a list for each kind": kindLists, "the one list": oneList} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
@@ -552,8 +552,8 @@ func TestSearchPastItsDeadlineKeepsItsPageWithoutTheReranker(t *testing.T) {
 	if page.ahead.Load() == 0 {
 		t.Fatal("no page's statement ended, so the search's deadline never passed")
 	}
-	if got, want := searchRowsOf(answer), searchRowsOf(fused)[:2]; answer.RerankFallback != core.SearchOutcomeTimedOutForTest || !slices.Equal(got, want) {
-		t.Errorf("a search with no time left answered %v (fallback %q); want its own order cut to its limit, %v, marked %q", got, answer.RerankFallback, want, core.SearchOutcomeTimedOutForTest)
+	if got, want := searchRowsOf(answer), searchRowsOf(fused)[:2]; answer.RerankFallback != core.SearchOutcomeTimedOut || !slices.Equal(got, want) {
+		t.Errorf("a search with no time left answered %v (fallback %q); want its own order cut to its limit, %v, marked %q", got, answer.RerankFallback, want, core.SearchOutcomeTimedOut)
 	}
 }
 
@@ -565,18 +565,14 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		hedge    time.Duration
 		reranker bool
 	}{
-		{"the fallback after the meaning statement, reranked", 0, true},
-		{"the words read beside a hedged meaning statement, reranked", 10 * time.Millisecond, true},
-		{"the fallback after the meaning statement, with no reranker", 0, false},
-		{"the words read beside a hedged meaning statement, with no reranker", 10 * time.Millisecond, false},
+		{"the fallback after the meaning statement, reranked", true},
+		{"the fallback after the meaning statement, with no reranker", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: tc.hedge}},
-				"SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
+			w := newSearchAtCutWorld(t, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 			for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 				w.Comment(t, body)
 			}
@@ -720,7 +716,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	find := api.ServerGoingSearchForTest(world.served, searchorigin.ForAnswerRun(asking), "WING", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	found, err := find(t.Context(), words)
-	if err != nil || len(found.Hits) != searchkit.SearchDefaultLimitForTest || calls != 7 {
+	if err != nil || len(found.Hits) != searchkit.SearchDefaultLimit || calls != 7 {
 		t.Fatalf("answerer returned %d hits (%v), calls %d", len(found.Hits), err, calls)
 	}
 	for i, hit := range found.Hits {

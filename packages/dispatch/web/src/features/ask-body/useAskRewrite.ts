@@ -1,8 +1,9 @@
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useState } from "react";
 
-import type { WriteBounds } from "../../api/client";
+import { api, type WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
+import { sameRead } from "../../api/read-purpose";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
@@ -13,6 +14,7 @@ import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { doubtedNote } from "../writes/keyed-write";
+import { useCardReadHold } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
@@ -46,6 +48,15 @@ function startedRunKey(askId: string): readonly [string, string] {
   return ["ask-rewrite-started-run", askId];
 }
 
+async function runGoesOn(askId: string, run: string): Promise<boolean> {
+  const { ask } = await api.getAsk(askId);
+  return (
+    ask.state === "open" &&
+    ask.rewrite?.state === "rewriting" &&
+    compareTimestamps(ask.rewrite.at, run) === 0
+  );
+}
+
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
   readonly draft: string | undefined;
@@ -77,6 +88,7 @@ export function useAskRewrite({
   root: Element | null;
 }): AskRewrite {
   const queryClient = useQueryClient();
+  const readHeld = useCardReadHold();
   const [showingOriginal, setShowingOriginal] = useState(false);
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
   const readAgain = (rewritten: Ask): Promise<void> =>
@@ -100,7 +112,7 @@ export function useAskRewrite({
     inline: true,
     kind: askRewriteWrite,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
-    method: "POST",
+    method: "PUT",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSuccess: (answer, press) => {
       if (answer?.started) {
@@ -160,14 +172,17 @@ export function useAskRewrite({
     shownRewrite?.state === "rewriting" &&
     typeof startedRun === "string" &&
     compareTimestamps(shownRewrite.at, startedRun) === 0
-      ? `/api/v2/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
+      ? `/api/v2/asks/${ask.id}/rewrite?at=${encodeURIComponent(startedRun)}`
       : null;
-  const refreshWording = () => readAgain(ask);
+  const run = typeof startedRun === "string" ? startedRun : undefined;
   const streamed = useModelDraft<{ readonly body: string } | null>(
     draftPath,
-    refreshWording,
-    typeof startedRun === "string" ? startedRun : undefined,
-    refreshWording
+    async (last) => {
+      const asBefore = sameRead();
+      if (!last && run !== undefined && (await runGoesOn(ask.id, run))) return;
+      await asBefore(() => readAgain(ask));
+    },
+    run
   );
   const failed = shownRewrite?.state === "failed";
   const settled =
@@ -184,7 +199,7 @@ export function useAskRewrite({
     }
   };
   const send = (instructions?: string, keyTarget?: Element | null) => {
-    if (!runs) return;
+    if (!runs || readHeld()) return;
     armKeyTarget(keyTarget, armAcceptedPress);
     setShowingOriginal(false);
     setBox(closedBox(ask.id));

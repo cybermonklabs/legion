@@ -221,7 +221,6 @@
 ["TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple"]	300
 ["TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes"]	300
 ["TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject"]	300
-["TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee"]	300
 ["TestRacingReparentsAcrossProjectsCommitNoRing"]	300
 ["TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue"]	300
 ["TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds"]	300

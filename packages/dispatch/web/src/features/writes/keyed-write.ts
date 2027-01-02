@@ -156,12 +156,14 @@ const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "ASK_EDITED",
   "ASK_NOT_DECLINABLE",
   "CAP_EXCEEDED",
+  "CHECK_IN_NOT_OWNER",
   "INVALID_ANSWER",
   "INVALID_ASK_BLOCK",
   "INVALID_MARKDOWN",
   "INVALID_OP",
   "NOT_ANSWERER",
   "PROJECTS_REQUIRED",
+  "REQUEST_TOO_LARGE",
   // Dispatch has no model for Rewrite: its configuration's answer, never a model busy for a moment.
   "REWRITE_NO_MODEL",
   "SNOOZE_INPUT",
@@ -473,8 +475,10 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
   return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
 }
 
+export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
+
 export async function writeUnderKey<T>(
-  attempt: (bounds: WriteBounds) => Promise<T>,
+  attempt: Attempt<T>,
   key: string,
   options: KeyedWriteOptions
 ): Promise<T | null> {

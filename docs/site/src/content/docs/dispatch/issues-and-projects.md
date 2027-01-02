@@ -23,9 +23,8 @@ through a personal agent token.
 The project page has these tabs.
 
 - **Issues** shows the project's issues as a List or a Board.
+  The List has a view of the open issues and a view of the done ones.
 - **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
-- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
-  attempts, failures, fixes and ratings.
 - **Architecture** shows the project's components and how much tracked work each has. The tab
   appears when you add an architecture source in **Settings → Architecture sources**.
 - **Access** shows who can see the project.
@@ -146,7 +145,7 @@ gets one more comment that lists those changes.
 The **List** and **Board** buttons switch between two views of the same issues. Press `v` to
 toggle. Dispatch remembers your choice.
 
-The **List** is a sortable table, initially ordered by **Queue**, with Done excluded.
+The **List** opens on the open issues: a sortable table, initially ordered by **Queue**, with Done excluded.
 Queue numbers are the waiting order of Todo issues labelled `legion`, using the Board's rank order.
 Click a column heading to sort; hold Shift to add another sort column.
 Use **Group by** for status, priority, assignee, created by, claimed by, or an age band.
@@ -188,6 +187,33 @@ A move can place an issue between issues of any project you may see, with
 `GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
+
+### Open and Done
+
+Two tabs stand above the List: **Open** and **Done**, each with its count of issues.
+The count of the view on screen follows its filters.
+The address of Done is `/projects/<KEY>/issues?view=done`, and a link to `/projects/<KEY>/finished` opens it too.
+Done is always a table.
+Pick **Board**, or press `v`, to leave it for the Board.
+
+Done lists the project's done issues, the one closed last first.
+It shows what Legion recorded for each issue:
+
+- **Plan**: whose plan it is, its number of tasks, and the number of runs when there were several.
+  Press it to read each plan with its source, run and version, and each task with its steps.
+- **Duration**: the time from the first start to the last end, or `n/a` when Dispatch does not know both.
+- **Attempts**, **Failures** and **Fixes**: how many of each the issue had.
+- **Rating**: each rating out of 5 with its reason.
+  Press it to read the whole.
+
+Those columns do not sort or filter the table.
+The others do, as in the open view.
+The filter on **Closed** keeps the issues closed in the last 1, 7, 28 or 90 days, or between two days in UTC.
+The open view has the **Closed** column too, hidden until you show it in **Columns**.
+
+Done has no status strip, no checkboxes and no bulk actions, and shows at most 250 rows per page.
+It keeps its own column widths, order and visibility.
+While a new version of Dispatch goes out, Done can list the issues before it can show what Legion recorded for them.
 
 ### Moving cards
 
@@ -370,7 +396,7 @@ controls stay in reach.
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
 
-- **Advances**: the priorities the issue serves.
+- **Advances**: the priorities the issue serves. A limited member sees none.
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
@@ -382,8 +408,6 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   released agent program can confirm a request yet, so it stays even after the agent has stopped
   listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
   never comes back, you need do nothing. A project document lists its subscribers the same way.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
-  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
@@ -413,11 +437,18 @@ slow link, so Dispatch's count is what keeps a slow upload going. While an uploa
 progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
 grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
 not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
-reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
-process keeps that count for the uploads it receives itself, so where more than one Dispatch
-process serves the page, a slow upload can still be given up and tried again while it is going
-up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
-bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
+reaching Dispatch while the browser still has more of the file to send is given up within 15 seconds
+of the last of it Dispatch received. Once the browser has handed over the whole file, Dispatch has
+at least 15 seconds from the first question it answers after that. Over HTTP/2 the page's question
+waits behind the file, so until that first answer the page waits twice the time that the last part
+needs, for at most its last 1 MiB. It takes the speed from the file itself, or 64 KiB a second for a
+file under 2 MiB. That wait is at least 15 seconds and at most 4 minutes. After a try that was given
+up there, the next try under the same name has a wait at least twice as long as the one before, up to
+the 4 minutes. Each Dispatch process keeps that count for the uploads it receives itself, so where
+more than one Dispatch process serves the page, a slow upload can still be given up and tried again
+while it is going up. An upload through the `dispatch` command is kept going by Dispatch's count the
+same way, on a bound of 20 seconds, and must still finish within the command's 60-second limit on
+every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
@@ -632,6 +663,12 @@ below them, and the open questions stand below the answered ones.
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
 Verification tab shows the tree instead: the checks are written there, under their requirements.
+
+### What references the issue
+
+**Referenced by**, at the foot of the page, lists every issue, document, ask, comment, and message
+that links here. Its button reads and opens the list, and then shows how many there are. Every view
+has it but **Threads** and the **Artifacts** tab, which has a list of its own.
 
 ### Writing in the Conversation
 

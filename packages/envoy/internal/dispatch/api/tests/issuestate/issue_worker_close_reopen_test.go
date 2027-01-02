@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -51,7 +52,7 @@ const workerCloseReopenParts = 5
 
 func requireWorkerCloseReopenPart(t *testing.T, part int) {
 	t.Helper()
-	closed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
+	closed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ issuestatetest.ChildStatusRoute) {
 		t.Helper()
 		read.RequireIssue(t, tree.Child, "done", tree.Root)
 	}

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { basename } from "node:path"
+import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
+import { basename, join } from "node:path"
 import {
   mockScheduledFileSystem,
   mockScheduledFileWatch,
@@ -1181,4 +1182,163 @@ describe("a role that a Claude session holds", () => {
       }
     },
   )
+})
+
+describe("a session whose messages envoy-agent brought before, and whose plugin brings them again", () => {
+  const KEPT = "notifications.team.rows-way-kept"
+  const LEFT = "notifications.team.rows-way-left"
+  const NEW = "notifications.team.rows-way-new"
+  const ALL = [KEPT, LEFT, NEW]
+
+  const returning = async (sessionID: string, seed: number) => {
+    const stateDirectory = scratchState()
+    const askedFile = join(scratchState(), "envoy-asked.json")
+    const listener = createListenerModel()
+    const claudes = scheduledClaude(listener, { seed, product })
+    const { scheduler, start, saved } = claudes
+    const before = start("p0", { offset: 1_000 })
+    const session = await started(scheduler, before, stateDirectory, sessionID)
+    await acted(scheduler, before, "follow", () => session.follow([KEPT, LEFT]))
+    await stopped(scheduler, before, session)
+    const seen = (session: { topics: () => readonly string[] }) =>
+      Object.fromEntries(
+        ALL.map((topic) => [
+          topic,
+          [session.topics(), listener.row(sessionID)?.topics, saved(sessionID).state?.topics].map(
+            (topics) => topics?.includes(topic) ?? false,
+          ),
+        ]),
+      )
+    return {
+      ...claudes,
+      listener,
+      seen,
+      askedFile,
+      fileNow: () => JSON.parse(readFileSync(askedFile, "utf8")) as unknown,
+      beside: (asked: Record<string, unknown>, row: readonly string[]) => {
+        writeFileSync(askedFile, JSON.stringify(asked))
+        listener.seedRow(sessionID, [`notifications.agent.${sessionID}`, ...row])
+      },
+      again: (name: string, offset: number) => {
+        const claude = start(name, { offset })
+        const starting = async () => {
+          const { pending } = await act(scheduler, claude, "start", () =>
+            claude.start(stateDirectory, sessionID, { askedFile }),
+          )
+          return await scheduler.drive(
+            `${name}'s start`,
+            pending,
+            (choice) => choice.kind === "advance" || choicesOf(name, "write", "timer")(choice),
+          )
+        }
+        return { claude, starting: starting() }
+      },
+    }
+  }
+
+  const STAYS = [true, true, true]
+  const GONE = [false, false, false]
+
+  test("a topic that the agent left there does not come back, one that it followed there stays, and a later start keeps what the agent did since", async () => {
+    const { scheduler, seen, fileNow, beside, again } = await returning("ses_rows_way_back", 411)
+    beside({ topics: [NEW], role: "reviewer", instance: "instance-1" }, [KEPT, NEW])
+
+    const { claude: first, starting } = again("p1", 60_000)
+    const session = await starting
+    const atFirst = seen(session)
+    const marked = fileNow()
+    await acted(scheduler, first, "unfollow", () => session.unfollow([NEW]))
+    await acted(scheduler, first, "follow", () => session.follow([LEFT]))
+    await stopped(scheduler, first, session)
+    const { claude: second, starting: restarting } = again("p2", 120_000)
+    const restarted = await restarting
+    try {
+      expect({ atFirst, marked, atSecond: seen(restarted) }).toEqual({
+        atFirst: { [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS },
+        marked: { role: "reviewer", instance: "instance-1", taken_over: true },
+        atSecond: { [KEPT]: STAYS, [LEFT]: STAYS, [NEW]: GONE },
+      })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
+
+  test("a topic that the agent was leaving there, and that the listener still has, is taken off the listener's row", async () => {
+    const { scheduler, seen, beside, again } = await returning("ses_rows_way_leaving", 412)
+    beside({ topics: [NEW], leaving: [LEFT] }, ALL)
+
+    const { claude, starting } = again("p1", 60_000)
+    const session = await starting
+    try {
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+
+      expect(seen(session)).toEqual({ [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test("where the listener does not answer, the saved list and the file stay as they are, and a later try does it", async () => {
+    const sessionID = "ses_rows_way_no_answer"
+    const { scheduler, listener, saved, seen, fileNow, beside, again } = await returning(
+      sessionID,
+      413,
+    )
+    const asked = { topics: [NEW] }
+    beside(asked, [KEPT, NEW])
+    let isDown = true
+    listener.holdEvery(
+      ({ op }) => op === "read" && isDown,
+      "before-apply",
+      (hold) => hold.fail(503),
+    )
+
+    const { claude, starting } = again("p1", 60_000)
+    const session = await starting
+    const meanwhile = { saved: saved(sessionID).state?.topics.includes(LEFT), file: fileNow() }
+    const tooEarly = await acted(scheduler, claude, "early unfollow", () =>
+      session.unfollow([NEW]).then(JSON.stringify, String),
+    )
+    isDown = false
+    try {
+      expect(tooEarly).toContain("nothing changed; try again in a minute")
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+
+      expect({ meanwhile, seen: seen(session), file: fileNow() }).toEqual({
+        meanwhile: { saved: true, file: asked },
+        seen: { [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS },
+        file: { taken_over: true },
+      })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test("where the file cannot be read, an unfollow is refused until a later try has made the list", async () => {
+    const { scheduler, seen, askedFile, beside, again } = await returning(
+      "ses_rows_way_unreadable",
+      414,
+    )
+    beside({ topics: [NEW] }, [KEPT, NEW])
+    renameSync(askedFile, `${askedFile}.aside`)
+    mkdirSync(askedFile)
+    const { claude, starting } = again("p1", 60_000)
+    const session = await starting
+    const tooEarly = await acted(scheduler, claude, "early unfollow", () =>
+      session.unfollow([NEW]).then(JSON.stringify, String),
+    )
+    rmdirSync(askedFile)
+    renameSync(`${askedFile}.aside`, askedFile)
+    try {
+      expect(tooEarly).toContain("nothing changed; try again in a minute")
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+
+      expect(seen(session)).toEqual({ [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
 })

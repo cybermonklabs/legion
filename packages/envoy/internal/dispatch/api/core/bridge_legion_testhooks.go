@@ -13,14 +13,10 @@ import (
 
 var AdmitsDelegationForTest = AdmitsDelegation
 
-var ArtifactMetadataForTest = ArtifactMetadata
-
 type CheckStateCIFieldsForTest struct {
 	Ci     *model.CheckCI
 	Result *displaymodel.CheckResult
 }
-
-var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
 func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
@@ -33,8 +29,6 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 }
 
 type GoingMutationKeyForTest = GoingMutationKey
-
-var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 

@@ -18,27 +18,52 @@ import (
 
 var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
+// OrphanedDocumentNodes answers the first limit nodes of documents that hold no row though their
+// issue does, in the order of their addresses. Hardly any node is one, so the read passes the node
+// of every document: it walks them in steps (store.KeysetStep), and a node orphaned behind the
+// walk's place is the next walk's to find. A step probes each node's row and, only where there is
+// none, its issue. As joins, these conditions let the planner read a whole table for each step.
 func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select n.id from graph_nodes n
-		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
-		order by n.id
-		limit $1
-	`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
-	}
-	orphaned, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
-	}
-	return orphaned, nil
+	return orphanedDocumentNodes(ctx, q, limit, documentWalkRows)
 }
 
+func orphanedDocumentNodes(ctx context.Context, q store.Queryer, limit, walkRows int) ([]string, error) {
+	var orphaned []string
+	for after := ""; ; {
+		through, more, err := store.KeysetStep(ctx, q, walkRows,
+			`select id as key from graph_nodes where kind = '`+graphstore.KindArtifact+`' and id > $1 order by id`, after)
+		if err != nil {
+			return nil, fmt.Errorf("read the next document nodes of the walk: %w", err)
+		}
+		if through == "" {
+			return orphaned, nil
+		}
+		rows, err := q.Query(ctx, orphanedDocumentStep, after, through)
+		if err != nil {
+			return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+		}
+		step, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+		}
+		orphaned = append(orphaned, step...)
+		if len(orphaned) >= limit || !more {
+			return orphaned[:min(len(orphaned), limit)], nil
+		}
+		after = through
+	}
+}
+
+var orphanedDocumentStep = `
+	select n.id from graph_nodes n
+	where n.kind = '` + graphstore.KindArtifact + `' and n.id > $1 and n.id <= $2 and ` + orphanedDocumentNode("n") + `
+	order by n.id`
+
 func orphanedDocumentNode(n string) string {
-	return n + `.state <> '` + graphstore.StateGone + `'
-		  and not exists (select 1 from artifacts a where a.ref_key = ` + n + `.id)
-		  and exists (select 1 from issues i where i.key = split_part(` + n + `.id, '/', 1))`
+	return n + `.state <> '` + graphstore.StateGone + `' and coalesce(
+		(select false from artifacts a where a.ref_key = ` + n + `.id limit 1),
+		(select true from issues i where i.key = split_part(` + n + `.id, '/', 1) limit 1),
+		false)`
 }
 
 var ErrNotOrphaned = errors.New("the node is not an orphaned document's")

@@ -60,9 +60,11 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	return server, seed, func(withRow bool) { server.Regrant(t, grant(withRow)) }
 }
 
+func unobserved(envoybustest.AcknowledgedSend) {}
+
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest.ConnectOption) *envoybustest.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil,
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), unobserved,
 		append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, extra...)...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)
@@ -178,11 +180,9 @@ func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []mo
 	for i, event := range written {
 		want[i] = fmt.Sprint(event.ID)
 	}
-	stored := streamBySubject(t, adminURL)
-	for _, subject := range issueSubjectsOf(issue) {
-		if !slices.Equal(stored[subject], want) {
-			t.Fatalf("%s holds events %v, want each once in order %v", subject, stored[subject], want)
-		}
+	subject := issueSubjectOf(issue)
+	if stored := streamBySubject(t, adminURL)[subject]; !slices.Equal(stored, want) {
+		t.Fatalf("%s holds events %v, want each once in order %v", subject, stored, want)
 	}
 }
 

@@ -1,12 +1,15 @@
 import {
+  type Actor,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
@@ -24,7 +27,6 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -338,12 +340,12 @@ function post<P extends PathsOf<"post">>(
   return send(pattern, "POST", args, options);
 }
 
-function postAnswering<T, P extends PathsOf<"post">>(
+function putAnswering<T, P extends PathsOf<"put">>(
   pattern: P,
-  args: CallArgs<P, "post">,
+  args: CallArgs<P, "put">,
   options: ApiOptions
 ): Promise<T> {
-  return send(pattern, "POST", args, options);
+  return send(pattern, "PUT", args, options);
 }
 
 function put<P extends PathsOf<"put">>(
@@ -452,8 +454,14 @@ export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
 
-export function getIssueLegion(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
+export async function getIssueLegion(key: string, options: ApiOptions = {}) {
+  const { legion } = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { exclude: ["artifacts"], include: ["legion"] } },
+    options
+  );
+  if (legion === undefined) throw new Error(`${key}'s read carries no Legion state`);
+  return legion;
 }
 
 export function getIssueEvents(
@@ -803,8 +811,8 @@ export async function handAskOn(
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
-  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrites">(
-    "/api/v2/asks/{id}/rewrites",
+  return putAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrite">(
+    "/api/v2/asks/{id}/rewrite",
     { params: { id } },
     options
   );
@@ -815,8 +823,8 @@ export function rewriteAskWithInstructions(
   instructions: string,
   options: ApiOptions = {}
 ) {
-  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/instructed-rewrites">(
-    "/api/v2/asks/{id}/instructed-rewrites",
+  return putAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrite">(
+    "/api/v2/asks/{id}/rewrite",
     { params: { id }, body: { instructions } },
     options
   );
@@ -832,9 +840,7 @@ export function getDefinition(id: string, options: ApiOptions = {}) {
 
 export function openModelDraft(subject: "definition" | "rewrite", id: string, options: ApiOptions) {
   const pattern: PathsOf<"get"> =
-    subject === "definition"
-      ? "/api/v2/definitions/{id}/stream"
-      : "/api/v2/asks/{id}/rewrites/stream";
+    subject === "definition" ? "/api/v2/definitions/{id}" : "/api/v2/asks/{id}/rewrite";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
     expectedStatus: 200,
@@ -952,10 +958,10 @@ export function getAsk(id: string, options: ApiOptions = {}) {
 }
 
 export function listMyDefinitions(
-  query: Query<"/api/v2/me/definitions", "get"> = {},
+  query: Query<"/api/v2/definitions", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v2/me/definitions", { query }, options);
+  return get("/api/v2/definitions", { query }, options);
 }
 
 export function getReaderWords(
@@ -1234,6 +1240,15 @@ export function replyToMessageDelivery(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
     { actor, as: "agent" }
+  );
+}
+
+export function reportHeldMessages(actor: Actor, count: number, reason?: string) {
+  return request(
+    `/api/v2/agents/${encodeURIComponent(actor.id)}`,
+    "PATCH",
+    { held_messages: { count, ...(reason === undefined ? {} : { reason }) } },
+    { actor, as: "agent", idempotencyKey: crypto.randomUUID() }
   );
 }
 
