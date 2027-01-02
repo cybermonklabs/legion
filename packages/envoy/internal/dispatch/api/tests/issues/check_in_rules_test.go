@@ -5,6 +5,7 @@ package issues_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
@@ -164,6 +166,54 @@ func TestATakeoverMovesALimitedMembersCheckInOnlyToAnAgentThatTheirWordsReach(t 
 			}
 		})
 	}
+}
+
+// TestALimitedMembersCheckInNamesOnlyAnAgentThatTheirWordsReach holds that a limited member turns a check-in on, and gives it to
+// another agent, only for an agent of theirs of which a login named the issue's project. Their other agent is refused as a
+// session that Dispatch does not know, and what is set stays.
+func TestALimitedMembersCheckInNamesOnlyAnAgentThatTheirWordsReach(t *testing.T) {
+	t.Parallel()
+	const guest, near, far, nobody = "bob@example.com", apitest.AnswersSession, apitest.AnswersOther, "session-nobody"
+	f := newCheckInFixture(t)
+	apitest.CreateInteractionIssue(t, f.Handler, "SIDE", "Paint the boat", "before")
+	for session, named := range map[string]string{near: "{ANS,SIDE}", far: "{SIDE}"} {
+		apitest.SeedExec(t, f.Database, "the projects that the logins of "+session+" named", `
+			insert into agent_sessions (id, target_project_keys) values ($1, $2::text[])
+			on conflict (id) do update set target_project_keys = excluded.target_project_keys`, session, named)
+		if _, err := access.TieSession(t.Context(), f.Database.Pool, session, guest, access.ProofHeld); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, project := range []string{"ANS", "SIDE"} {
+		testserver.SeedMember(t, f.Database, f.Deps, guest, "restricted", project)
+	}
+	thread := f.thread(t, "Report here every two hours.")
+	names := func(session string) *httptest.ResponseRecorder {
+		return f.setCheckIn(t, f.Issue, map[string]any{"thread_id": thread, "session_id": session}, guest)
+	}
+	holder := func() string {
+		if checkIn := f.readIssue(t, f.Issue, "alice").CheckIn; checkIn != nil {
+			return checkIn.SessionID
+		}
+		return ""
+	}
+	requireRefused := func(held string) {
+		t.Helper()
+		for _, session := range []string{far, nobody} {
+			if response := names(session); response.Code != http.StatusBadRequest || apitest.RefusalCode(response.Body.Bytes()) != "INVALID_INPUT" ||
+				!strings.Contains(response.Body.String(), "names no session Dispatch knows") {
+				t.Errorf("a check-in for %s beside one of %q: %d %s, want 400 INVALID_INPUT for a session that nobody knows", session, held, response.Code, response.Body)
+			}
+		}
+		if got := holder(); got != held {
+			t.Errorf("after the refusals the check-in names %q, want %q", got, held)
+		}
+	}
+	requireRefused("")
+	requireStatus(t, "a check-in for an agent whose login named the project", names(near), http.StatusOK, "")
+	requireRefused(near)
+	testserver.SeedMember(t, f.Database, f.Deps, guest, "full", "")
+	requireStatus(t, "the same check-in for the other agent, by a full member", names(far), http.StatusOK, "")
 }
 
 // TestACheckInTakesTheFiveIntervalsAndAPromptOfOneTo4000Characters pins the limits the route

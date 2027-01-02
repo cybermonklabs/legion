@@ -10,7 +10,7 @@ import (
 )
 
 // LimitedFollowerDescription says in a route's description whom a limited member can make a follower.
-const LimitedFollowerDescription = "A limited member, or an agent of theirs, can make only an agent a follower whose login names the project of the question or the thread. Any other id, one that no agent has included, is refused alike with 400 FOLLOWER_INPUT."
+const LimitedFollowerDescription = "A limited member, or an agent of theirs, can make only an agent a follower whose login names the project of the question or the thread, or, where that is in no project, one that they see. Any other id, one that no agent has included, is refused alike with 400 FOLLOWER_INPUT, also where that agent follows already."
 
 // FollowerUnreachedRefusal is how a route declares the refusal of RefuseUnreachedFollower.
 var FollowerUnreachedRefusal = apicode.Refusal{Condition: apicode.FollowerUnreached, Code: apicode.FollowerInput}
@@ -31,8 +31,12 @@ func RefuseUnreachedFollower(r *http.Request, q core.Queryer, session string, of
 		return err
 	}
 	if !reaches {
+		named := "this project"
+		if project == "" {
+			named = "a project that you see"
+		}
 		return core.Errorf(apicode.FollowerInput, "what you write here doesn't reach session %s, so it can't follow this: "+
-			"Dispatch knows no login of it that names this project", session)
+			"Dispatch knows no login of it that names %s", session, named)
 	}
 	return nil
 }

@@ -4330,9 +4330,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the role service delivers, it has judged the login of the holder itself, so the attempt names the session that the service reached.
   `GET /api/v2/settings/new-issue` leaves the session out for a limited member whose messages do not reach it (`access.SessionLoginClause`).
 
-- A limited member, or an agent of theirs, makes an agent an issue's route, or a follower of a question or a thread, only where what they write there reaches it: a login of the agent ever named the project of the item (`access.WriterReachesSession`).
+- A limited member, or an agent of theirs, makes an agent an issue's route, or a follower of a question or a thread, only where what they write there reaches it: a login of the agent ever named the project of the item, or, for an item of no project, one that they see (`access.WriterReachesSession`).
+  The same holds for the agent that a limited member names for a check-in, which has to be one of theirs (`requireKnownSession`).
   They make a role the route only where its name gives a project and they see each one that it gives (`access.WriterReachesRole`).
-  Anything else is refused as an id that nobody knows is, with `400 ROUTE_INVALID` or `400 FOLLOWER_INPUT`, and nothing is stored.
+  Anything else is refused as an id that nobody knows is, with `400 ROUTE_INVALID`, `400 FOLLOWER_INPUT` or, for a check-in, `400 INVALID_INPUT`, and nothing is stored.
   Whether the writer can open the question, the thread or the issue is asked first, so one that they cannot open is not found, whichever agent they name.
   The route is judged under the issue's lock, and a write that sends back the route which the issue already has passes (`refuseUnreachedRoute`).
   A full member sets any agent and any role.
