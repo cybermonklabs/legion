@@ -121,6 +121,7 @@ func requireMarksInAnotherProject(t *testing.T, reaches bool, arrange func(rig s
 		name string
 		send func(token projectToken) *httptest.ResponseRecorder
 	}
+	passedOver := []string{"PATCH one of the direct conversation", "PATCH many of the direct conversation"}
 	items, requests := []map[string]any{}, []request{}
 	for _, name := range slices.Sorted(maps.Keys(targets)) {
 		target := targets[name]
@@ -146,6 +147,12 @@ func requireMarksInAnotherProject(t *testing.T, reaches bool, arrange func(rig s
 		return token.send(http.MethodPut, "/api/v1/asks/"+question.ID+"/agreement", map[string]any{"answer_event_id": answer, "agreed": true})
 	}})
 	tokens := rig.projectTokens(t, countsPublicProject)
+	if reaches {
+		tokens = append(tokens, projectToken{"the person's own sign-in", true, nil, func(method, path string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.send(t, method, path, body)
+		}})
+	}
 	arrange(rig)
 	rig.forgetMarks(t)
 	for _, token := range tokens {
@@ -164,7 +171,7 @@ func requireMarksInAnotherProject(t *testing.T, reaches bool, arrange func(rig s
 		for _, asked := range requests {
 			got := asked.send(token)
 			wrote := !maps.Equal(rig.storedMarks(t), before)
-			if want := token.acts && reaches; wrote != want {
+			if want := token.acts && reaches && !slices.Contains(passedOver, asked.name); wrote != want {
 				t.Errorf("%s: %s answers %d %s, written: %t, want %t", token.name, asked.name, got.Code, got.Body.String(), wrote, want)
 			}
 			if !token.acts && got.Code != http.StatusForbidden {

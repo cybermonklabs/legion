@@ -276,24 +276,33 @@ func TestAMarksWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) 
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	if updated := write("comment", map[string]any{"read_through": now()}, nil); updated != 1 {
-		t.Fatalf("type=comment marked %d threads read, want the comment thread", updated)
+	if updated := write("message", map[string]any{"read_through": now()}, nil); updated != 0 {
+		t.Fatalf("type=message marked %d threads read, want none: no thread is a message's", updated)
 	}
-	require("unread after type=comment is read", apitest.UnreadThreads(t, seed.Handler, "alice"), seed.comment)
+	if updated := write("comment", map[string]any{"read_through": now()}, nil); updated != 2 {
+		t.Fatalf("type=comment marked %d threads read, want the comment and the message thread", updated)
+	}
+	require("unread after type=comment is read", apitest.UnreadThreads(t, seed.Handler, "alice"), seed.comment, seed.message)
 	if updated := write("decision,agent", map[string]any{"read_through": now()}, map[string]any{"project": []string{"none"}}); updated != 1 {
 		t.Fatalf("type=decision,agent under project none marked %d threads read, want the agent thread", updated)
 	}
-	require("unread after the filter's project beside type", apitest.UnreadThreads(t, seed.Handler, "alice"), seed.comment, seed.agent)
+	require("unread after the filter's project beside type", apitest.UnreadThreads(t, seed.Handler, "alice"), seed.comment, seed.message, seed.agent)
 
 	if updated := write("comment,message", map[string]any{"dismissed_through": now()}, nil); updated != 2 {
 		t.Fatalf("type=comment,message dismissed %d threads, want the comment and the message thread", updated)
 	}
 	require("the Inbox after the dismissal", apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateInboxForTest), seed.comment, seed.message)
 
-	if updated := write("comment", map[string]any{"dismissed": false}, nil); updated != 1 {
-		t.Fatalf("type=comment restored %d threads, want the comment thread", updated)
+	if updated := write("message", map[string]any{"dismissed": false}, nil); updated != 0 {
+		t.Fatalf("type=message restored %d threads, want none: no thread is a message's", updated)
 	}
-	require("the Inbox after the restore", apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateInboxForTest), seed.message)
+	if updated := write("decision", map[string]any{"dismissed_through": now()}, nil); updated != 1 {
+		t.Fatalf("type=decision dismissed %d threads, want the decision's", updated)
+	}
+	if updated := write("comment", map[string]any{"dismissed": false}, nil); updated != 2 {
+		t.Fatalf("type=comment restored %d threads, want the comment and the message thread", updated)
+	}
+	require("the Inbox after the restore", apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateInboxForTest), seed.decision)
 }
 
 func TestAMarksWriteRefusesATypeItCannotNarrowBy(t *testing.T) {

@@ -229,7 +229,7 @@ func marksMoves(t *testing.T, w *callerfixture.CallerWorld, placed string) []mar
 }
 
 var (
-	marksVolatile = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"|"(seq|ask_id|answer_event_id|last_reply_id|message_id|reply_id|token_id)": ("[^"]*"|\d+)`)
+	marksVolatile = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"|"(seq|ask_id|answer_event_id|last_reply_id|comment_id|reply_id|token_id)": ("[^"]*"|\d+)`)
 	marksTables   = []string{"user_threads", "user_agent_comment_thread_dismissed", "user_document_reads", "user_issue_state", "user_agent_state",
 		"user_agent_read", "user_agent_reply_read", "user_agent_pin", "agreements"}
 )
