@@ -211,7 +211,9 @@ func withoutAChange(told *Told, seen Seen) (side Side, lack Lack) {
 		return NotKnown, LacksPath
 	case told.Moved != nil && *told.Moved != 0:
 		return NotKnown, LacksMove
-	case told.Path == pathLegacy, told.Path == pathNone, told.Path == "":
+	case told.Path == "":
+		return told.There.side()
+	case told.Path == pathLegacy, told.Path == pathNone:
 		return Old, lack
 	}
 	return NotKnown, LacksPath
@@ -231,5 +233,5 @@ func neverMoved(told *Told, seen Seen) bool {
 		}
 		return seen.Whole
 	}
-	return told.Path == "" && seen.Whole
+	return told.Path == "" && told.There == NothingThere && seen.Whole
 }
