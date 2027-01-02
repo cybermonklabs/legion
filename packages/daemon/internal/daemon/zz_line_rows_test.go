@@ -133,7 +133,7 @@ func TestLineRows(t *testing.T) {
 				if strings.Contains(line, " VERDICT ") {
 					_, result, _ = strings.Cut(line, " VERDICT ")
 				}
-				for _, mark := range []string{" CHECK ", " VERDICT ", " MERGE REPORT ", " CLOSE ", " MERGERS ", " START ", " CARRIED", " HELD", " LINGER ", " IMPORT GAP ", " SIGNED ", " BY HAND ", "_test.go:", "--- FAIL"} {
+				for _, mark := range []string{" CHECK ", " VERDICT ", " ROWS ", " MERGE REPORT ", " CLOSE ", " MERGERS ", " START ", " CARRIED", " HELD", " LINGER ", " IMPORT GAP ", " SIGNED ", " BY HAND ", "_test.go:", "--- FAIL"} {
 					if strings.Contains(line, mark) {
 						fmt.Printf("%.900s\n", line)
 						break
