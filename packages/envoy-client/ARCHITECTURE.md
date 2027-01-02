@@ -525,7 +525,7 @@ Each host supplies the session identity, working directory and shell environment
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
-  A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
+  A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
 
@@ -539,8 +539,59 @@ Each host supplies the session identity, working directory and shell environment
   Until Envoy's answer, an end from elsewhere is passed over as well.
   The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
 
+- The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`made` of `stepOfNews`), and the host hands it to Envoy right after the save.
+  A role's topic and the session's own addresses get none, since they are not asked for as follows.
+  That is one place for all hosts, and it waits for no heartbeat, in which a message of the topic could be missing.
+  The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic, also where the person ends its other spelling.
+  It names nothing in `asked`, so it is no new ask of the agent.
+  A line that makes such a follow is saved only while its topic is still saved, and is made again otherwise, so a topic that another process ends meanwhile does not come back.
+  A line that only hands on an open follow needs no such check, since an end that comes meanwhile is later than that follow.
+
+- A follow that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) counts as asked only for the process whose library has it, since another process that saved it can have ended before it was sent.
+  The host keeps the ids of the changes that its library has (`atLibrary` in `session-mail-host.ts`): from the opening, from each hand-on, and those that the library made.
+  Where a list, a registration or a waiting follow of the session names a topic that Envoy lacks and that has such a follow, the host hands on that same change, and saves nothing new.
+  A registration and a waiting follow say so with `unless-asked` (`change` in `session-mail-host.ts`).
+  Without it a follow is a new change each time, with an answer of its own.
+  Each spelling of a topic has its own such follow, and one in the other spelling counts only where the topic has none of its own (`unansweredAskOf`).
+  Two topics can therefore name one follow, and it goes to the library once.
+  It does so once, so neither a list nor a registration repeats the ask in this process, also where the listener's answer has closed it.
+  Of two live processes each asks once, and Envoy's list holds the topic once, since a call names topics to add and no ids.
+  This is about follows only: an unfollow that a process saved and did not send is given to Envoy by the next start.
+
+- A topic that was left after a follow of it was asked for stays ended, also where Envoy gets that follow only then (`leftSinceAsked` in `savedFollows`).
+  The follow can wait in the library of a process that hears nothing of the end in another one, and that library still sends it.
+  Only a saved end that is later than the follow counts, and only an unfollow of the session on either path or a person's unsubscribe request.
+  An end that comes in Envoy's own news does not count, since Envoy's next answer can have the topic again.
+  A topic that the saved list only lacks does not count as left: a follow from before the first list has no saved topic, and another process can save that first list without it.
+  Nor does the session's own address, which the relay keeps apart from the list.
+  `savedFollows` works it out from the order of the lines, and nothing is saved for it, so an older process of the session reads the same record.
+  Such a follow does not bring the topic back into the saved list.
+  Where Envoy's list has the topic while that follow is open, or in the answer to that follow, the host saves one unfollow and hands it on.
+  The agent hears nothing of that.
+  A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
+
+- Some cases stay in which such a topic comes back, and the agent can leave it again.
+  A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.
+  A follow that the listener's answer has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.
+  That answer does not count either where the topic was followed on the relay and left once more after the follow, or where the library made the follow itself, since `savedFollows` has no id of the follow then.
+  A topic that a person takes off Envoy's list directly comes back where Envoy gets an older follow after that, since the saved line does not tell such an end from any other end of Envoy.
+  Three more orders need a second process that acts in the same moments:
+  Two processes have the same open follow, Envoy has answered one of them and then the unfollow, and the other one gives Envoy its copy after that.
+  A process registers by a read of the record from before another process followed the topic and left it.
+  A process saves a change once more after another one had Envoy's answer to it and left the topic, and the session then starts again.
+
+- Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
+  The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.
+  The agent is told once: with Envoy's reason where the answer names the topic, and as changed elsewhere where nothing in the answer does.
+  The library leaves the list out of an answer that changes nothing in the last one that it gave, so the host keeps that one (`listOfLibrary`) and ends the topic only where the saved list lacks it too, since another process can have saved an older or a newer one.
+  Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
+
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
   The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+  An open unfollow does not count either where a later open change of the topic is a follow, also where the same news answers that follow.
+  That unfollow can still reach Envoy afterwards, and Envoy's next list without the topic then makes a new follow of it.
+  Another process can hear of that end first, as changed elsewhere: the topic stays there too, and Envoy is asked for it again (`isAskedAgain`).
+  Any other reason of Envoy ends it there, and the agent is told, since the open unfollow is not the cause.
 
 - The place of Envoy's list (`at` in `native.list`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).

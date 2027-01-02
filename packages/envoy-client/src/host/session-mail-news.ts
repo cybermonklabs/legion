@@ -1,12 +1,13 @@
 import {
   AGENT_TOPIC_PREFIX,
   normalizeSubscriptionTopic,
+  ROLE_TOPIC_PREFIX,
   topicForms,
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
-import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
+import type { ListAt, SessionGap, TakenOff, TopicChange } from "../native/session-news";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
@@ -17,7 +18,7 @@ import {
   type NativeSessionPayload,
   type Notice,
 } from "./records-native";
-import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
+import { followChange, type SavedFollows, savedFollows, unansweredAskOf } from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
   addedBackWords,
@@ -224,9 +225,11 @@ function noticesOf(
       add(refusedWords(refusal), about);
   }
   const newest = newestChanges(view);
+  const isFollowed = normalized(saved?.topics ?? []);
   for (const removal of news.takenOff) {
     const { topic, reason } = removal;
-    const isOwnEnd = newest.get(topic)?.kind === "unfollow";
+    const isOwnEnd =
+      newest.get(topic)?.kind === "unfollow" && !isFollowed.has(normalizeSubscriptionTopic(topic));
     if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
       add(refusedWords(removal), aboutTopic(topic) + newId());
   }
@@ -313,17 +316,53 @@ function listWithout(
   };
 }
 
+export type ListedTopics = Pick<NativeList, "topics">;
+
+const closedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
+  new Set(takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic])));
+
+export function listOfLibraryAfter(
+  before: ListedTopics | undefined,
+  news: SessionNews
+): ListedTopics | undefined {
+  const topics = (news.list ?? before)?.topics;
+  const closed = closedBy(news);
+  return (
+    topics && {
+      topics: news.followsGone === true ? [] : topics.filter((topic) => !closed.has(topic)),
+    }
+  );
+}
+
 export function stepOfNews(
   view: RecordView,
   heard: SessionNews,
+  ofLibrary: ListedTopics | undefined,
   writer: NewsWriter
-): NativeStep | undefined {
+): {
+  readonly step: NativeStep | undefined;
+  readonly asks: readonly TopicChange[];
+  readonly isStillWanted: ((now: RecordView) => boolean) | undefined;
+} {
   const { native } = view;
+  const { sessionId } = view.binding;
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
   const isFollowed = normalized(saved?.topics ?? []);
+  const listsNow = heard.list === undefined ? [ofLibrary, native.list] : [heard.list];
+  const mayBeListed = listsNow.map((list) => list && normalized(list.topics));
+  const isAskOver = (topic: string): boolean => {
+    const ask = unansweredAskOf(savedBefore, topic);
+    return (
+      ask !== undefined &&
+      heard.answered.includes(ask.id) &&
+      mayBeListed.every((topics) => topics?.has(normalizeSubscriptionTopic(topic)) === false)
+    );
+  };
+  const newest = newestChanges(view);
   const isAskedAgain = (topic: string): boolean =>
-    savedBefore.leftSinceListed.has(topic) &&
+    !isAskOver(topic) &&
+    (savedBefore.leftSinceListed.has(topic) || newest.get(topic)?.kind === "unfollow") &&
     topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
   const news: SessionNews = {
     ...heard,
@@ -332,29 +371,52 @@ export function stepOfNews(
     ),
   };
   const { list } = news;
-  const closed = new Set(
-    news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
-  );
+  const closed = closedBy(news);
+  const listed = new Set(list?.topics);
+  const isNamedIn = (ends: ReadonlySet<string>, topic: string): boolean =>
+    ends.has(topic) ||
+    (!listed.has(topic) &&
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => ends.has(form)));
   const answered = new Set(news.answered);
   for (const { id, topic, wasFollowed } of native.changes.values())
-    if (wasFollowed === true && closed.has(topic)) answered.add(id);
-  const made = news.changes ?? [];
-  const newest = newestChanges(view);
-  const standing = [...native.changes.values()].filter(
-    ({ topic }) =>
-      newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
-  );
-  const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
+    if (wasFollowed === true && isNamedIn(closed, topic)) answered.add(id);
+  const byLibrary = news.changes ?? [];
+  const { leftSinceAsked } = savedBefore;
+  const isLeft = (topic: string): boolean => isLeftSinceAsked(view, savedBefore, topic);
+  const open = [...native.changes.values()];
+  const standing = open.filter(({ topic, kind }) => {
+    const isAsked = newest.get(topic)?.kind === "follow";
+    const isSaved = isFollowed.has(normalizeSubscriptionTopic(topic));
+    return kind === "follow" ? !isLeft(topic) && (isAsked || !isSaved) : !isAsked && !isSaved;
+  });
+  const unanswered = [...byLibrary, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
-  const listed = new Set(list?.topics);
-  const isEnded = (topic: string) =>
-    ended.has(topic) ||
-    (!listed.has(topic) &&
-      topicForms(normalizeSubscriptionTopic(topic)).some((form) => takenOff.has(form)));
+  const isEnded = (topic: string) => ended.has(topic) || isNamedIn(takenOff, topic);
   for (const { topic } of unanswered) {
     ended.delete(topic);
     takenOff.delete(topic);
+  }
+  const waiting = new Map(unanswered.map((change) => [change.topic, change]));
+  const openFollows = normalized(
+    open.flatMap(({ topic, kind }) => (kind === "follow" ? [topic] : []))
+  );
+  const isAskLeft = (topic: string): boolean => {
+    const ask = leftSinceAsked.get(normalizeSubscriptionTopic(topic));
+    return (
+      (ask !== undefined && heard.answered.includes(ask)) ||
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => openFollows.has(form))
+    );
+  };
+  const leaves = (list?.topics ?? [])
+    .filter((topic) => isLeft(topic) && isAskLeft(topic) && waiting.get(topic)?.kind !== "unfollow")
+    .map((topic): TopicChange => ({ id: writer.newId(), topic, kind: "unfollow" }));
+  const lackedNow = lackedByEnvoy(view, list);
+  const endsUnsaid: TakenOff[] = [];
+  for (const topic of lackedNow) {
+    if (!isAskOver(topic) || waiting.has(topic) || isEnded(topic)) continue;
+    takenOff.add(topic);
+    endsUnsaid.push({ topic, reason: "changed_elsewhere" });
   }
   const base =
     list === undefined
@@ -367,22 +429,37 @@ export function stepOfNews(
       ? undefined
       : followed(
           base.filter((topic) => !isEnded(topic)),
-          unanswered
+          [...unanswered, ...leaves]
         );
-  const waiting = new Map(unanswered.map(({ topic, kind }) => [topic, kind]));
   const staysFollowed = (topic: string): boolean =>
-    next === undefined ? waiting.get(topic) === "follow" : next.has(topic);
-  const notices = noticesOf(view, saved, next, staysFollowed, news, writer);
+    next === undefined ? waiting.get(topic)?.kind === "follow" : next.has(topic);
+  const ends = { ...news, takenOff: [...news.takenOff, ...endsUnsaid] };
+  const notices = noticesOf(view, saved, next, staysFollowed, ends, writer);
   const told = new Set(news.takenOn.map(({ topic }) => topic));
   const changes = unanswered
     .filter(({ topic, wasFollowed }) => wasFollowed === true && told.has(topic))
     .map(({ wasFollowed: _, ...change }) => change);
+  const lacked =
+    list === undefined
+      ? []
+      : lackedNow.filter(
+          (topic) => next?.has(topic) === true && !topic.startsWith(ROLE_TOPIC_PREFIX)
+        );
+  const openAsk = (topic: string): TopicChange | undefined =>
+    waiting.get(topic) ?? openAskOf(view, savedBefore, topic);
+  const newAsks = lacked
+    .filter((topic) => openAsk(topic) === undefined)
+    .map(
+      (topic): TopicChange => ({ id: writer.newId(), topic, kind: "follow", wasFollowed: true })
+    );
+  const openAsks = lacked.flatMap((topic) => openAsk(topic) ?? []);
+  const made = [...newAsks, ...leaves];
   const isGone = (topic: string): boolean => news.followsGone === true || closed.has(topic);
   const given = list && recordOf(list);
   const listToSave = listWithout(given ?? native.list, isGone) ?? given;
   const payload: NativeSessionPayload = {
-    ...(made.length === 0 ? {} : { libraryChanges: made }),
-    ...(changes.length === 0 ? {} : { changes }),
+    ...(byLibrary.length === 0 ? {} : { libraryChanges: byLibrary }),
+    ...(changes.length + made.length === 0 ? {} : { changes: [...changes, ...made] }),
     ...(answered.size === 0 ? {} : { answered: [...answered] }),
     ...(listToSave === undefined ? {} : { list: listToSave }),
     ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
@@ -394,11 +471,20 @@ export function stepOfNews(
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
     ...(notices.length === 0 ? {} : { notices }),
   };
-  const follows =
-    next === undefined ? undefined : followStep(view.binding.sessionId, savedBefore, next);
-  return follows === undefined && Object.keys(payload).length === 0
-    ? undefined
-    : step(payload, follows);
+  const follows = next === undefined ? undefined : followStep(sessionId, savedBefore, next);
+  const isNothing = follows === undefined && Object.keys(payload).length === 0;
+  const isStillWanted = (now: RecordView): boolean => {
+    const savedNow = savedFollows(now);
+    return (
+      newAsks.every(({ topic }) => savedNow.state?.topics.includes(topic) === true) &&
+      leaves.every(({ topic }) => isLeftSinceAsked(now, savedNow, topic))
+    );
+  };
+  return {
+    step: isNothing ? undefined : step(payload, follows),
+    asks: [...openAsks, ...made],
+    isStillWanted: made.length === 0 ? undefined : isStillWanted,
+  };
 }
 
 export function stepOfWishes(
@@ -435,10 +521,46 @@ export function stepOfWishes(
   };
 }
 
+export function splitByAsk<Wish extends Pick<TopicChange, "topic" | "kind">>(
+  view: RecordView,
+  wanted: readonly Wish[]
+): { readonly open: readonly TopicChange[]; readonly unasked: readonly Wish[] } {
+  const saved = savedFollows(view);
+  const open: TopicChange[] = [];
+  const unasked = wanted.filter(({ topic, kind }) => {
+    const isSaved = kind === "follow" && saved.state?.topics.includes(topic) === true;
+    const ask = isSaved ? openAskOf(view, saved, topic) : undefined;
+    if (ask !== undefined) open.push(ask);
+    return ask === undefined;
+  });
+  return { open, unasked };
+}
+
+function openAskOf(
+  { native }: RecordView,
+  saved: SavedFollows,
+  topic: string
+): TopicChange | undefined {
+  const ask = unansweredAskOf(saved, topic);
+  return ask && (native.changes.get(ask.id) ?? { ...ask, kind: "follow", wasFollowed: true });
+}
+
+const isLeftSinceAsked = (
+  { binding }: RecordView,
+  { leftSinceAsked }: SavedFollows,
+  topic: string
+): boolean =>
+  leftSinceAsked.has(normalizeSubscriptionTopic(topic)) && !isOwnSubject(binding.sessionId, topic);
+
 const normalized = (topics: Iterable<string>): ReadonlySet<string> =>
   new Set([...topics].map(normalizeSubscriptionTopic));
 
-export function notAtEnvoy(
+export function notAtEnvoy(view: RecordView, list?: Pick<NativeList, "topics">): readonly string[] {
+  const asked = normalized(followed([], newestChanges(view).values()));
+  return lackedByEnvoy(view, list).filter((topic) => !asked.has(normalizeSubscriptionTopic(topic)));
+}
+
+export function lackedByEnvoy(
   view: RecordView,
   list: Pick<NativeList, "topics"> | undefined = view.native.list
 ): readonly string[] {
@@ -446,7 +568,8 @@ export function notAtEnvoy(
   const { sessionId } = view.binding;
   const { state, leftSinceListed } = savedFollows(view);
   const listed = list.topics.filter((topic) => !leftSinceListed.has(topic));
-  const known = normalized(followed(listed, newestChanges(view).values()));
+  const ends = [...newestChanges(view).values()].filter(({ kind }) => kind === "unfollow");
+  const known = normalized(followed(listed, ends));
   return (state?.topics ?? []).filter(
     (topic) =>
       !known.has(normalizeSubscriptionTopic(topic)) &&
@@ -491,11 +614,13 @@ export function changedOnRelay(
   view: RecordView,
   newId: () => string
 ): NativeSessionPayload | undefined {
-  const saved = savedFollows(view).state;
-  if (saved === undefined) return undefined;
-  const isFollowed = normalized(saved.topics);
+  const savedBefore = savedFollows(view);
+  if (savedBefore.state === undefined) return undefined;
+  const isFollowed = normalized(savedBefore.state.topics);
   const wanted = [...newestChanges(view).values()].flatMap(({ topic, kind }) => {
-    const now = isFollowed.has(normalizeSubscriptionTopic(topic)) ? "follow" : "unfollow";
+    const isSaved = isFollowed.has(normalizeSubscriptionTopic(topic));
+    if (!isSaved && !isLeftSinceAsked(view, savedBefore, topic)) return [];
+    const now = isSaved ? "follow" : "unfollow";
     return kind === now ? [] : [{ topic, kind: now } as const];
   });
   if (wanted.length === 0) return undefined;

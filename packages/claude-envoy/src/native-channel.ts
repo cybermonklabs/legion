@@ -407,7 +407,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (unsent.size > 0) {
         if ((await takeSaved(current)) === undefined) return
         const changes = [...unsent.values()]
-        if (changes.length > 0) await current.session.change(changes)
+        if (changes.length > 0) await current.session.change(changes, "unless-asked")
         settle(unsent, changes)
       }
       const marked = [...unsaved.values()]
