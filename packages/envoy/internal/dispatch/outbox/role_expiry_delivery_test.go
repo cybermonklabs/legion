@@ -389,6 +389,42 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	}
 }
 
+func TestAKeptDeliverysExpiryWhoseAskerDoesNotDecodeHoldsNoLaterNoticeBack(t *testing.T) {
+	const role = "kept-delivery-undecodable-asker"
+	rig := newRoleRig(t)
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	seedIssue(t, rig.database, "T-1", nil)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	var posts []listenerwire.DispatchPost
+	var queued []roleAttempt
+	for index, kind := range keptDeliveryKinds {
+		post := seedRolePost(t, rig.database, kind.post, role)
+		kept := keepDelivery(t, rig, role, post)
+		carried := roleAttempt{
+			attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+			state: model.DeliveryStateQueued, failure: sqlNull,
+		}
+		seedRoleAttempts(t, rig.database, post, role, carried)
+		if index == 0 {
+			seedExec(t, rig.database, "an asker whose owner is a number",
+				`update comment_deliveries set requested_by = '{"kind":"user","id":"alice","owner":7}' where comment_id = $1`, post.ID)
+		}
+		expire(t, rig.client, role, kept)
+		posts, queued = append(posts, post), append(queued, carried)
+	}
+	if len(posts) < 2 {
+		t.Fatalf("the test has %d posts, want a later one behind the first", len(posts))
+	}
+
+	passExpiries(t, outbox)
+
+	for index, post := range posts {
+		if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttempt(queued[index])}; !slices.Equal(got, want) {
+			t.Errorf("the attempts of post %d are %+v once both copies ended, want %+v", index+1, got, want)
+		}
+	}
+}
+
 // TestReleaseOnesExpiryPassSettlesTheKeptRoleCopiesOfMovedPosts: one expiry pass settles, in the
 // order their kept copies ended, the queued attempt of a moved issue message to a role, and that of a
 // moved issue message whose edit gave it a mention of the role, whose attempt a comment intent names.

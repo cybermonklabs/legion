@@ -536,7 +536,7 @@ func TestEachAttemptOfTheRoleKnowsTheEndOfItsKeptCopy(t *testing.T) {
 			return err
 		}
 		failed, err := attempts.FailKeptCopy(ctx, tx, kept, "unheld", "sent", []string{"arrived"})
-		if err != nil || len(failed) != 1 || failed[0].Sent || failed[0].Attempt.Attempt != carrier.Number || *failed[0].Attempt.Error != "unheld" {
+		if err != nil || len(failed) != 1 || failed[0].Sent || failed[0].Key != carrier || failed[0].Error != "unheld" {
 			t.Errorf("the end of the copy failed %+v (%v)", failed, err)
 		}
 		return err

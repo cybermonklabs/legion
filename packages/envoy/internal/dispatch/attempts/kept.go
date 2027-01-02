@@ -4,8 +4,6 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // KeptCopy is the copy of a post that the listener kept for a role while nobody held it. EnvelopeID names the one send
@@ -53,9 +51,15 @@ func KeptCopyEndedSQL(row string) string {
 		  and (sibling.send_ended_envelopes -> ` + row + `.envelope_id) is not null))`
 }
 
-// FailedCopy is an attempt that failed with the copy that carried it.
+// FailedCopy is what the receipt says of an attempt that failed with the copy that carried it. It leaves out the rest of the
+// attempt: an attempt that holds a value no build can decode, such as who asked for it, ends like any other, and holds back
+// no later notice.
 type FailedCopy struct {
-	Attempt model.CommentDelivery
+	Key
+	Delivery  string
+	SessionID *string
+	Duplicate bool
+	Error     string
 	// Sent is whether the listener had passed the copy on to a session.
 	Sent bool
 }
@@ -73,13 +77,13 @@ func FailKeptCopy(ctx context.Context, tx pgx.Tx, copied KeptCopy, unheld, sent 
 		where d.comment_id = $1 and d.target = $2 and d.envelope_id = $3 and d.reply_id is null
 		  and (d.state = 'sent' or d.state = 'queued' and d.session_id is null)
 		  and was.comment_id = d.comment_id and was.target = d.target and was.attempt = d.attempt
-		returning `+ColumnsOf("d")+`, was.state = 'sent'`,
+		returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, was.state = 'sent'`,
 		copied.PostID, copied.target(), copied.EnvelopeID, unheld, sent, arrived)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (failed FailedCopy, err error) {
-		failed.Attempt, err = Scan(row, &failed.Sent)
-		return failed, err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (FailedCopy, error) {
+		failed := FailedCopy{Key: Key{PostID: copied.PostID, Target: copied.target()}}
+		return failed, row.Scan(&failed.Number, &failed.Delivery, &failed.SessionID, &failed.Duplicate, &failed.Error, &failed.Sent)
 	})
 }

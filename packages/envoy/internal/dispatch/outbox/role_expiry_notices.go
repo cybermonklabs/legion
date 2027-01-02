@@ -294,8 +294,8 @@ func (d keptDelivery) fail(
 			copyEnd = sent
 		}
 		payload := model.CommentDeliveryEventPayload{
-			CommentID: d.post.ID, AskID: d.askID, Target: one.Attempt.Target, Attempt: one.Attempt.Attempt, Delivery: one.Attempt.Delivery,
-			SessionID: one.Attempt.SessionID, State: model.DeliveryStateFailed, Duplicate: one.Attempt.Duplicate, Error: *one.Attempt.Error,
+			CommentID: d.post.ID, AskID: d.askID, Target: one.Target, Attempt: one.Number, Delivery: one.Delivery,
+			SessionID: one.SessionID, State: model.DeliveryStateFailed, Duplicate: one.Duplicate, Error: one.Error,
 		}
 		kept = cmp.Or(kept, rolesend.LastingCause(payload.Error))
 		receipt := model.CommentDeliveryEvent.New(d.owner, graphWriter, payload)
