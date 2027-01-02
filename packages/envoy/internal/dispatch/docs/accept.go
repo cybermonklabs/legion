@@ -76,7 +76,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	}
 	if !inline {
 		next = next.Clone()
-		carryReplacedBlockIDs(valid, next, writtenBlockOrder(next), at, match, replacement)
+		carryReplacedBlockIDs(valid, writtenBlockOrder(next), at, match, replacement)
 	}
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err

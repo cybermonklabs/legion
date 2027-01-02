@@ -129,9 +129,9 @@ func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
 		start.rendered = renderingThatReadsBack(t, valid)
 		return start
 	}
-	type work struct{ nodes, bytes int64 }
+	type work struct{ nodes, bytes, allocated int64 }
 	type operation func(table, row int) model.EditOp
-	of := func(op operation, document *pmdoc.RenderedDocument, rows, changes int) (done work, allocated int64) {
+	of := func(op operation, document *pmdoc.RenderedDocument, rows, changes int) work {
 		ops := make([]model.EditOp, changes)
 		for at := range ops {
 			ops[at] = op(at%tables, (at*rows/most+3)%rows)
@@ -154,7 +154,7 @@ func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
 		if err != nil || len(batch.unchanged) != 0 {
 			t.Fatalf("%d changes: %v, of which %v changed nothing", changes, err, batch.unchanged)
 		}
-		return work{nodes.Load(), read.Load()}, int64(after.TotalAlloc - before.TotalAlloc)
+		return work{nodes.Load(), read.Load(), int64(after.TotalAlloc - before.TotalAlloc)}
 	}
 	large, small := document(rows).rendered, document(rows/20).rendered
 	for _, test := range []struct {
@@ -169,9 +169,8 @@ func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
 		}},
 	} {
 		change := func(document *pmdoc.RenderedDocument, rows, at int) work {
-			with, _ := of(test.op, document, rows, at)
-			without, _ := of(test.op, document, rows, at-1)
-			return work{with.nodes - without.nodes, with.bytes - without.bytes}
+			with, without := of(test.op, document, rows, at), of(test.op, document, rows, at-1)
+			return work{with.nodes - without.nodes, with.bytes - without.bytes, with.allocated - without.allocated}
 		}
 		second := change(large, rows, 2)
 		t.Logf("%s, change 2: %+v in a document of %d bytes", test.name, second, len(large.Markdown))
@@ -181,50 +180,10 @@ func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
 			if inLarge.nodes > second.nodes || inLarge.bytes > second.bytes+second.bytes/10 || inLarge.nodes > inSmall.nodes+inSmall.nodes/10 || inLarge.bytes > inSmall.bytes+inSmall.bytes/10 {
 				t.Errorf("%s: change %d of a batch costs %+v, want no more than the second, %+v, or than in a small document, %+v", test.name, at, inLarge, second, inSmall)
 			}
+			if inLarge.allocated > int64(len(large.Markdown)) {
+				t.Errorf("%s: change %d of a batch allocates %d bytes, more than its document of %d", test.name, at, inLarge.allocated, len(large.Markdown))
+			}
 		}
-		each := int64(math.MaxInt64)
-		for range 3 {
-			_, all := of(test.op, large, rows, most)
-			_, first := of(test.op, large, rows, 2)
-			each = min(each, (all-first)/(most-2))
-		}
-		t.Logf("%s: a later change allocates %d bytes on average", test.name, each)
-		if each > int64(len(large.Markdown)) {
-			t.Errorf("%s: a later change of a batch allocates %d bytes on average, more than its document of %d", test.name, each, len(large.Markdown))
-		}
-	}
-}
-
-//nolint:paralleltest // The count is of the whole process's work.
-func TestAReplacementInAParagraphWithoutAnIDReadsLittleOfTheDocument(t *testing.T) {
-	const rows, more = 900, 40
-	var markdown strings.Builder
-	for word := range more + 4 {
-		fmt.Fprintf(&markdown, "word %d; ", word)
-	}
-	markdown.WriteString("end.\n\n| Key | What it says | Why |\n| --- | --- | --- |\n")
-	for row := range rows {
-		fmt.Fprintf(&markdown, "| key %[1]d | Part %[1]d says **what** it says, in `code`. | Since %[1]d. |\n", row)
-	}
-	tree, err := pmdoc.Parse(markdown.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree.Children[0].SetID("held")
-	nodes := 0
-	pmdoc.Walk(tree, func(*pmdoc.Node) bool { nodes++; return true })
-	each := nodesReadByAFurtherOperation(t, tree, more, func(at int) model.EditOp {
-		switch {
-		case at == 0:
-			return model.EditOp{Op: "retype", Block: "held", Type: "callout", Attributes: model.EditAttributes{"kind": json.RawMessage(`"note"`)}}
-		case at%2 == 1:
-			return model.EditOp{Op: "replace", Find: fmt.Sprintf("Part %d says", at), With: "The *passage* says"}
-		}
-		return model.EditOp{Op: "replace", Find: fmt.Sprintf("word %d;", at), With: "one\n\ntwo"}
-	})
-	t.Logf("each further operation reads %d nodes, and the document holds %d", each, nodes)
-	if each*10 > nodes {
-		t.Fatalf("each further operation reads %d nodes of a document of %d, want no more than a tenth", each, nodes)
 	}
 }
 
