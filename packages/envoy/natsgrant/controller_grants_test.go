@@ -124,6 +124,46 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	}
 }
 
+// No grant that holds a controller right asks JetStream for a stored controller feed receipt or
+// for the marked expiries on Dispatch's durable, until INFRA-9600's test clears these calls. The topology service keeps the info read of the durable that it creates.
+func TestNoControllerGrantCallsJetStreamOnTheControllerStores(t *testing.T) {
+	t.Parallel()
+	receiptRead := "$JS.API.STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream
+	marked := topology.KeptNoticesStream + "." + topology.MarkedExpiryDurable
+	markedCalls := []string{
+		"$JS.API.CONSUMER.INFO." + marked,
+		"$JS.API.CONSUMER.MSG.NEXT." + marked,
+		"$JS.ACK." + marked + ".1.1.1.1.0",
+	}
+	dispatchEntry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "m", storeWords, true, nil)
+	require.NoError(t, err)
+	all := append([]string{receiptRead}, markedCalls...)
+	for _, row := range []struct {
+		name     string
+		grant    natsgrant.Permissions
+		subjects []string
+	}{
+		{"Listener", natsgrant.Listener("m", storeWords), all},
+		{"ListenerHost", natsgrant.ListenerHost("m", storeWords), all},
+		{"WebhookListener", natsgrant.WebhookListener("m", storeWords), all},
+		{"WebhookListenerHost", natsgrant.WebhookListenerHost("m", storeWords), all},
+		{"DispatchListener", natsgrant.DispatchListener("m", storeWords), all},
+		{"Host", natsgrant.Host("m"), all},
+		{"Dispatch", natsgrant.Dispatch("m", storeWords), all},
+		{"DispatchStaged", natsgrant.DispatchStaged(), all},
+		{"dispatch entry", dispatchEntry, all},
+		{"Edge", edge(t, "m", "PRIV"), all},
+		{"JSRead", natsgrant.JSRead(), all},
+		{"ControllerCutoverOperator", natsgrant.ControllerCutoverOperator(), all},
+		{"Topology", natsgrant.Topology(), []string{receiptRead}},
+	} {
+		for _, subject := range row.subjects {
+			require.False(t, publishes(row.grant, subject), "%s publishes %s", row.name, subject)
+		}
+	}
+	require.True(t, publishes(natsgrant.Topology(), markedCalls[0]), "control: the topology service reads the info of the durable that it creates")
+}
+
 // TestAnEmptiedStagedGrantHoldsNoDeny: the staged grant that a release leaves once it moves each entry
 // into Dispatch holds no allow and no deny, and DispatchStaged holds no deny.
 func TestAnEmptiedStagedGrantHoldsNoDeny(t *testing.T) {
