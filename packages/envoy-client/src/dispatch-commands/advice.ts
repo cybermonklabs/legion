@@ -208,7 +208,7 @@ export function renderAdvice(
       const divides =
         opts.isVerification === true
           ? ""
-          : ` For each requirement added or changed since the last approved spec, add \`--divides-json\` with a map from the requirement's block ID to the link of the approved parent requirement it divides, such as \`--divides-json '{"<requirement-id>":"dispatch://<PARENT>/spec#<block>"}'\`. Without that entry Dispatch records no approval and refuses with \`PARENT_APPROVAL_NEEDS_PERSON\`.`;
+          : ` For each requirement added or changed since the last approved spec, add \`--divides-json\` with a map from the requirement's block ID to the link of the approved parent requirement it divides, such as \`--divides-json '{"<requirement-id>":"dispatch://<PARENT>/spec#b-<parent-requirement-id>"}'\`. Without that entry Dispatch records no approval and refuses with \`PARENT_APPROVAL_NEEDS_PERSON\`.`;
       parts.push(
         `That architect records it again with ${named}, naming every version the approval covers.${divides} A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: \`dispatch request-approval\`.`
       );
