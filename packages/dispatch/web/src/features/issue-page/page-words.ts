@@ -58,7 +58,7 @@ export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
 export type NodeType = keyof typeof NODE_TYPE_NAMES;
 
 export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
-  requirement: "requirement",
+  requirement: DISPATCH_NAMES.statement.toLowerCase(),
 } as const);
 
 export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {

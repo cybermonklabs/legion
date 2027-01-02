@@ -542,7 +542,7 @@ test.each([
   ["that may have been made", new SendStoppedError()],
   [
     "of an agent that is not subscribed",
-    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" }),
+    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "the agent is not subscribed" }),
   ],
 ])(
   "an Unsubscribe %s reads the subscribers again and hands the focus on once that read lands",

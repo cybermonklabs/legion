@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person's own Send, to that person alone. unread=true keeps the unread conversations; limit 1 to 200 " +
 			"(default 50) and offset. An issue's or a document's comment is listed under its own project's read rule, and a " +
 			"direct post under the rule of its conversation's parties. A limited member gets every conversation of their own agents, and of somebody else's agent that works in a project of theirs the ones that they wrote in. " +
-			"While a project is private, a session whose conversation the caller may not read answers an empty page.",
+			"While a project is private, an agent whose conversation the caller may not read answers an empty page.",
 		Handler:  (&Server{Server: s}).ListAgentComments,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:    agentCommentsQuery{},

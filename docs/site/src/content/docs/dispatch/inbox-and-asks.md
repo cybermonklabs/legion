@@ -823,7 +823,7 @@ Tap a row to open it.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, and **‹** and **›** to the previous and the next item.
 The item's own controls are in its card: **Priority level**, **Snooze** and **Dismiss** in the head band, **Assign to me**, **Open page**, **Reviews** and **Copy reference** in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
 Swipe left across an open item to read the next one, or right to read the previous one.
-An ask's card shows its urgency as a word in its head band, open or settled, and the strip shows none.
+An ask's card shows its urgency as a word in its head band, open or closed, and the strip shows none.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it.
 The item's words start right under the strip, also while the keyboard is up.
 `h` moves the focus to **Snooze** in the card's head band, and `y` copies the ask's reference from its card. To search, go back to the list and press `f`.

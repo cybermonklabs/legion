@@ -511,7 +511,7 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, a
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     listed = [];
-    throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
+    throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "the agent is not subscribed" });
   });
   const view = header(base);
   try {

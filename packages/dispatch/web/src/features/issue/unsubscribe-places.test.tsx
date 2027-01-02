@@ -601,7 +601,7 @@ test.each(LISTS)(
     answer = async () => {
       listed = [];
       return Response.json(
-        { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" },
+        { code: "SUBSCRIBER_NOT_FOUND", error: "the agent is not subscribed" },
         { status: 404 }
       );
     };

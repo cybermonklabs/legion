@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"first, and sort=-created_at the newest. " + ArtifactRowText +
 			" slug=<slug> keeps the one at ref_key agent/<session_id>/<slug>, as dispatch://agent/<session_id>/artifact/<slug> " +
 			"names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset" +
-			". A session Dispatch holds no file of, or whose conversation the caller may not read, answers the empty list; a session_id that " +
+			". An agent Dispatch holds no file of, or whose conversation the caller may not read, answers the empty list; a session_id that " +
 			"is empty or holds /, ?, #, whitespace, a control character or <>\"'`[]| is 400 INVALID_SESSION_ID. The list " +
 			"that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED); the read of one " +
 			"file by its slug does not.",

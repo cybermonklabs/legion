@@ -17,7 +17,7 @@
       "type": "string"
     },
     "session_title": {
-      "description": "The newest title the agent stamped; empty where it stamped none and where the reader may not see the session.",
+      "description": "The newest title the agent stamped; empty where it stamped none and where the reader may not see the agent.",
       "type": "string"
     },
     "text": {

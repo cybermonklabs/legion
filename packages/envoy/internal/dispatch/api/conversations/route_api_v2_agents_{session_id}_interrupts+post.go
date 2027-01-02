@@ -16,11 +16,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightOpenOnly,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the agent a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
-			"withdrawals, possibly empty. A cannot_stop answer includes the agent's reason. A session with no " +
+			"withdrawals, possibly empty. A cannot_stop answer includes the agent's reason. An agent with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +
-			"timeout or unreadable, respectively: no_responder when no agent listened or the caller may not see the session when the stop is sent, so nothing stopped, " +
+			"timeout or unreadable, respectively: no_responder when no agent listened or the caller may not see the agent when the stop is sent, so nothing stopped, " +
 			"timeout when the agent did not answer in time, and unreadable when it answered with a frame the " +
-			"route cannot read. Dispatch asks again after the wait whether the caller may see the session. A caller who " +
+			"route cannot read. Dispatch asks again after the wait whether the caller may see the agent. A caller who " +
 			"no longer may gets no_responder, and there the turn may have stopped. On timeout, the turn may still stop, and the live view says so for timeout and " +
 			"unreadable alike. While serving, Dispatch " +
 			"accepts valid late answers for up to one minute after the timeout, without changing the HTTP answer, " +

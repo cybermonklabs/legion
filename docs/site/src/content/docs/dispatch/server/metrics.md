@@ -154,11 +154,11 @@ Each server reads it every 5 s beside its sends, so a send that waits for its an
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
 
 `envoy_dispatch_outbox_unsent` is the number of events the outbox still owes a destination, by the label `destination`, and `envoy_dispatch_outbox_unsent_age_seconds` is the age of the oldest of them.
-The values are `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward` (a role's route, whether or not the role has a holder), `role_kept` (a role's expired copy, owed another keep), `delivery_intent` (a delivery not yet settled, on an event or not) and `other` (an event whose destinations cannot all be named).
+The values are `owner_topic`, `session`, `task_dependency` (the wake of an issue that needs the event's issue), `role_forward` (a role's route, whether or not the role has a holder), `role_kept` (a role's expired copy, owed another keep), `delivery_intent` (a delivery not yet settled, on an event or not) and `other` (an event whose destinations cannot all be named).
 An event counts once under each kind it owes, so the counts do not add up to a number of events.
 It counts from its commit, before the outbox first tries it.
 Its sessions and roles are the ones its write recorded, or, for an event an older release wrote without them, the ones the issue's route, claim, authors and followers name at the read.
-A role's holder and the issues that depend on the event's issue are the ones there are at the read.
+A role's holder and the issues that need the event's issue are the ones there are at the read.
 The publisher holder reads both in one database snapshot, first when it takes the hold and then 5 seconds after the last count ended, and `envoy_dispatch_outbox_unsent_read_timestamp_seconds` is when that read began.
 One count gets 12 s.
 While the backlog is too large to count in that time, no kind shows a number or an age until the backlog shrinks.
@@ -215,7 +215,7 @@ A server that opened no request pool has no series with the label `request-role`
 
 [`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
 `created_at` is the start of the transaction that wrote the event, so the time that transaction took to commit is in the measure.
-Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward`, `role_kept` or `other` (a destination the outbox has not classified).
+Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that needs the event's issue), `role_forward`, `role_kept` or `other` (a destination the outbox has not classified).
 Only a recognised agent-session subject counts as `session`; supported Dispatch session-copy forms are normalised before owner-topic classification.
 Other subjects under `notifications.dispatch.` count as `owner_topic`, or as `task_dependency` if they end in `.workflow.task.dependency_changed`.
 A plain subject outside those families that names no recognised agent session counts as `other`, without changing how the outbox sends or settles it.

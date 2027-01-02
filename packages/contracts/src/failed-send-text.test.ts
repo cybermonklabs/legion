@@ -64,6 +64,12 @@ for (const { name, reason, attempt, words, never = false } of [
     words: "API error 401: the session token has expired",
   },
   {
+    name: "a cause that names an agent by its id says agent, whatever word the id starts with",
+    reason: "no live session file-sync",
+    attempt: {},
+    words: "no live agent file-sync",
+  },
+  {
     name: "a plugin's cause says agent in each of its sentences",
     reason:
       "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself.",

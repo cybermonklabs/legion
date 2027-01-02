@@ -764,7 +764,7 @@ test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus t
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
-      throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
+      throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "the agent is not subscribed" });
     }
   );
   const view = renderPeople();

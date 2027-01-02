@@ -63,8 +63,8 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   approved: "Approved",
   approving: "Approving…",
   awaiting: "Awaiting approval",
-  await_you: "await you",
-  awaits_you: "awaits you",
+  waiting: "waiting on you",
+  is_waiting: "is waiting on you",
   documents: "Documents of this request",
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
@@ -210,15 +210,15 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   const only = waitingCount === 1;
   const label = only
     ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
-    : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
+    : `${waitingCount} ${APPROVAL_REQUEST_WORDS.waiting}`;
   return (
     <ApprovalText
       data-request-awaits=""
       label={label}
       state="awaiting"
-      title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
+      title={only ? `${label} ${APPROVAL_REQUEST_WORDS.is_waiting}` : label}
     >
-      {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
+      {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.is_waiting}`}</span> : null}
     </ApprovalText>
   );
 }

@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
 			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +
 			"less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me " +
-			"lists; agent lists their direct messages to an agent session holding a reply, in conversations they can read, " +
+			"lists; agent lists their direct messages to an agent holding a reply, in conversations they can read, " +
 			"including those taken as a turn except / or ! commands taken as a turn; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
 			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +

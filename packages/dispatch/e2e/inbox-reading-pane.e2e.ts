@@ -1446,10 +1446,10 @@ test("an approval whose Verification changed since its request is approved from 
       await expect(
         awaits,
         "the phone item under the question does not name what awaits review"
-      ).toHaveText("Verification v2 awaits you");
+      ).toHaveText("Verification v2 is waiting on you");
       await expect(awaits, "the waiting state has the wrong title").toHaveAttribute(
         "title",
-        "Verification v2 awaits you"
+        "Verification v2 is waiting on you"
       );
       const state = awaits.locator("xpath=..");
       await expect(state, "the phone item reads the request as approved").not.toContainText(
@@ -1583,7 +1583,7 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
 
           const awaits = approvalItem(page).locator("[data-request-awaits]");
           const shownText = `Verification v${version}`;
-          const awaitsText = `${shownText} awaits you`;
+          const awaitsText = `${shownText} is waiting on you`;
           await expect(
             awaits,
             `${caseLabel}: the item names the wrong waiting document`
