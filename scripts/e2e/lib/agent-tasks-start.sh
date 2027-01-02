@@ -477,12 +477,12 @@ asks_again_and_again() { asked_now && jq -e 'any(.[]; .code == "0")' "$dir/asked
 # cut_now: keeps the time of the last plan that Dispatch got when the first task is seen cancelled for the first time. The
 # events of an issue do not name its plans.
 cut_now() {
-  [ ! -e "$dir/cut.json" ] && jq -e 'any(.tasks[]; .cancelled and (.key | startswith("default/") | not))' "$dir/work.json" >/dev/null || return 0
-  staging met "$issue" | jq -e '{at: (first(.[] | select(.action == "count")).last // empty)}' >"$dir/cut-now.json" && mv "$dir/cut-now.json" "$dir/cut.json"
+  { jq -e '.at == null' "$dir/cut.json" && jq -e 'any(.tasks[]; .cancelled and (.key | startswith("default/") | not))' "$dir/work.json"; } >/dev/null || return 0
+  staging met "$issue" | jq '{at: first(.[] | select(.action == "count")).last}' >"$dir/cut-now.json" && mv "$dir/cut-now.json" "$dir/cut.json"
 }
 taken_now() {
   works_now && asked_now && cut_now || return 1
-  wrong=$(judge_taken "$dir") && [[ $wrong != *'was not cancelled' && $wrong != *'request that cancelled the first task' && $wrong != *'asked again for the cancelled task' && $wrong != *'before the cancellation' ]]
+  wrong=$(judge_taken "$dir") && [[ $wrong != *'was not cancelled' && $wrong != *'asked again for the cancelled task' && $wrong != *'before the cancellation' ]]
 }
 new_done() { works_now && wrong=$(judge_taken "$dir") && [[ $wrong != *'planned the task again'* && $wrong != 'the new task did not start' && $wrong != 'the new task has no report' ]]; }
 
@@ -637,11 +637,11 @@ run_start() {
   pod=$(staging read "$issue" pod | jq -er .name) || unknown "nobody can read the pod"
   within 1800 "the agent \"one\" asks for its task every few seconds" asks_again_and_again || unknown "the agent \"one\" did not ask for its task again and again"
   faulty=yes
-  staging on "$issue" dispatch count --from pod --match "^PUT /api/v2/issues/$issue/plans/" || unknown "the plans cannot be counted"
+  echo '{"at":null}' >"$dir/cut.json"
+  staging on "$issue" dispatch count --match "^PUT /api/v2/issues/$issue/plans/" || unknown "the plans cannot be counted"
   staging on "$issue" dispatch delay:6 --from daemon --match "^GET /api/v2/issues/$issue/workflow([?]|\$)" || unknown "the fault did not start"
   staging "do" "$issue" say 'Cancel the task "first" and plan it again for another agent: register a version of the plan that has the task "again" in place of "first", with the same role, with agent="two" and with the work that the issue gives to "again". Let the task "check" need and attest "again". Name "first" in --cancellations.' architect >/dev/null || unknown "the message to the architect was not written"
   within 1800 "the first task is cancelled, and its agent asked once more" taken_now || true
-  [ -e "$dir/cut.json" ] || echo '{"at":null}' >"$dir/cut.json"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
   within 3600 "the new task has a report" new_done || true
