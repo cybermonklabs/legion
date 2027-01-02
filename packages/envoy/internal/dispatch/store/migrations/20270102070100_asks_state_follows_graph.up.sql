@@ -204,9 +204,8 @@ begin
     update user_threads
     set replied_at = greatest(replied_at, p_at),
         last_reply_id = case when replied_at is null or p_at >= replied_at then p_write else last_reply_id end,
-        dismissed_at = case when muted then dismissed_at end,
+        dismissed_at = null,
         read_through = case
-          when muted then greatest(read_through, p_at)
           when replied_at is null and last_reply_id = p_write then p_at - interval '1 microsecond'
           else read_through
         end,
