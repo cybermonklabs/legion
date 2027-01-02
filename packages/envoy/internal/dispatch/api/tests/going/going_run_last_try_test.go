@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -302,5 +303,29 @@ func TestATryOfAChangeThatTheServerCannotCountIsNotSent(t *testing.T) {
 	if made := (testserver.CommandCallRun{W: w, Issue: issue}).Comments(t, words); !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() || fault.Failed.Load() != 1 || made != 0 {
 		t.Fatalf("a try whose count failed %d times answered %d %s, %v, and made %d comments; want %s and no comment",
 			fault.Failed.Load(), answer.Status, answer.Body, err, made, apicode.AgentCallFailed.FrameName())
+	}
+}
+
+func TestAnApprovedChangeGoesOnWhenNoAgentHeldItsRunForMoreThanThreeMinutes(t *testing.T) {
+	t.Parallel()
+	const words = "The ferry waits for its crew."
+	c := startCommandCall(t, words)
+	if _, err := c.W.Db.Pool.Exec(t.Context(), `update going_runs set lease_ends_at = now() - interval '3 minutes 1 second' where id = $1::uuid`, c.Id); err != nil {
+		t.Fatal(err)
+	}
+	if err := goingrun.Recover(t.Context(), api.ServerDepsForTest(c.W.Server).Store.Pool); err != nil {
+		t.Fatal(err)
+	}
+	res := apitest.DispatchRequest(t, c.W.Alice, http.MethodGet, c.Path, nil, "")
+	apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+	if run := apitest.DecodeBody[struct {
+		State      string `json:"state"`
+		StopReason string `json:"stop_reason"`
+	}](t, res); run.State != "queued" {
+		t.Fatalf("no agent held the run for 3m1s, and it reads %s %q; want it queued for the next agent", run.State, run.StopReason)
+	}
+	c.W.PlannerCarriesOut(t, lastTryAtOnce)
+	if row, made := c.W.ReadPlan(t, c.Path).Rows[0], c.Comments(t, words); row.State != "done" || made != 1 {
+		t.Fatalf("the next agent left the approved change %s %q with %d comments made; want it done, made once", row.State, row.Reason, made)
 	}
 }

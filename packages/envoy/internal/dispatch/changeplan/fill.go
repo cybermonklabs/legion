@@ -23,8 +23,6 @@ import (
 )
 
 const (
-	recordsRead     = 50
-	recordPages     = 4
 	recordRunes     = 160
 	recordTextRunes = 800
 	numbersRead     = 20
@@ -117,6 +115,7 @@ type filler struct {
 	several       []string
 	found         map[string]*finding
 	partial       map[string]int
+	holders       map[string]string
 	shown         map[string]string
 	more          []map[string]any
 	row           string
@@ -166,6 +165,11 @@ func (f *filler) fill() error {
 	if suggestible >= 0 {
 		questions[editSuggests] = noul("%s%s", askedOn, suggestsQuestion)
 	}
+	early, err := f.early(slots, suggestible < 0)
+	if err != nil {
+		return err
+	}
+	maps.Copy(questions, early.questions)
 	found, err := f.decide(questions)
 	if err != nil {
 		return err
@@ -182,7 +186,7 @@ func (f *filler) fill() error {
 			f.settle(slots[at], found)
 		}
 	}
-	if err := f.readRecords(slots); err != nil {
+	if err := f.readRecords(slots, early, found); err != nil {
 		return err
 	}
 	if done, err := f.edit(); err != nil || done {
@@ -766,7 +770,7 @@ func (f *filler) recordQuestions(s slot, open []string, questions map[string]age
 		return
 	}
 	questions[fitsOf+s.id] = noul("%sThe assistant is to make this call: %s This is the only %s there is: %s. Could this %s be the one that "+
-		"`request` means, going only by the words `request` uses to call it, such as “the cert %s”, “ben's %s” or “the %s about exports”, "+
+		"`request` means, going only by the words `request` uses to call it, such as “the pager %s”, “ben's %s” or “the %s about exports”, "+
 		"and not by what `request` asks to write, send or set there? A session may be called by the role its name holds, as "+
 		"session-<role>-<number> is “the <role>”. Answer no when those words name a subject, a person, session or role, a kind, a recipient "+
 		"or a time that this %s does not show.", askedOn, summary(f.operation), s.noun, cmp.Or(s.records[only], s.options[only]), s.noun, s.noun,
@@ -842,8 +846,14 @@ func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {
 	if f.fansOut(s) {
 		options[eachOne] = fmt.Sprintf("Each of these: `request` asks about every %s here, as \"each\", \"every\" or \"all\" of them, so the read is made once for each.", s.noun)
 	}
-	return choice(options, "%sThe assistant is to make this call: %s Which %s does `request` mean for its %s?",
+	asked := choice(options, "%sThe assistant is to make this call: %s Which %s does `request` mean for its %s?",
 		askedOn, summary(f.operation), s.noun, memberWords(s.name))
+	for _, key := range []string{f.holders[s.id], f.onPage(s)} {
+		if key != "" {
+			asked.Kept = append(asked.Kept, key)
+		}
+	}
+	return asked
 }
 
 func (f *filler) fansOut(s slot) bool {
@@ -974,11 +984,51 @@ func queryText(value any) string {
 	return fmt.Sprint(value)
 }
 
-func (f *filler) readRecords(slots []slot) error {
+func (f *filler) early(slots []slot, asks bool) (listing, error) {
+	path := maps.Clone(f.path)
+	defer func() { f.path = path }()
+	var ahead []slot
+	for _, s := range slots {
+		switch {
+		case s.member && s.required && len(s.options) == 0:
+			s.wanted = true
+			ahead = append(ahead, s)
+		case s.member || s.query || f.settled(s):
+		case len(s.options) != 1:
+			return listing{}, nil
+		default:
+			for value := range s.options {
+				f.path[s.name] = value
+			}
+		}
+	}
+	if !asks || len(ahead) == 0 {
+		return listing{}, nil
+	}
+	return f.listing(ahead, true, nil)
+}
+
+func (f *filler) readRecords(slots []slot, early listing, found answers) error {
 	for _, members := range []bool{false, true} {
-		if err := f.listRecords(slots, members); err != nil {
+		if members {
+			if !maps.Equal(early.path, f.path) {
+				for id := range early.listed {
+					delete(f.holders, id)
+					delete(f.partial, id)
+				}
+				early = listing{}
+			}
+			f.listed(early, found)
+		}
+		l, err := f.listing(slots, members, early.listed)
+		if err != nil {
 			return err
 		}
+		asked, err := f.decide(l.questions)
+		if err != nil {
+			return err
+		}
+		f.listed(l, asked)
 	}
 	for _, s := range slots {
 		switch {
@@ -998,18 +1048,25 @@ func (f *filler) readRecords(slots []slot) error {
 	return nil
 }
 
-func (f *filler) listRecords(slots []slot, members bool) error {
+type listing struct {
+	questions map[string]agentloop.Question
+	listed    map[string]slot
+	opens     map[string][]string
+	path      map[string]string
+}
+
+func (f *filler) listing(slots []slot, members bool, done map[string]slot) (listing, error) {
 	questions := map[string]agentloop.Question{}
 	listed := map[string]slot{}
 	opens := map[string][]string{}
 	for _, s := range slots {
-		if s.member != members || !s.wanted || f.settled(s) || s.list == "" || len(s.unfound) != 0 {
+		if _, asked := done[s.id]; asked || s.member != members || !s.wanted || f.settled(s) || s.list == "" || len(s.unfound) != 0 {
 			continue
 		}
 		if lists := f.listsOf(s); len(lists) != 0 {
 			found, err := f.findListed(s, lists)
 			if err != nil {
-				return err
+				return listing{}, err
 			}
 			if f.settleListed(s, found) || len(found.entries) == 0 {
 				continue
@@ -1022,7 +1079,7 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 		}
 		options, records, open, err := f.records(s)
 		if err != nil {
-			return err
+			return listing{}, err
 		}
 		if len(options) == 0 {
 			continue
@@ -1033,10 +1090,11 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 		listed[s.id] = s
 		opens[s.id] = open
 	}
-	found, err := f.decide(questions)
-	if err != nil {
-		return err
-	}
+	return listing{questions: questions, listed: listed, opens: opens, path: maps.Clone(f.path)}, nil
+}
+
+func (f *filler) listed(l listing, found answers) {
+	listed, opens := l.listed, l.opens
 	for _, s := range listed {
 		if answer := found[severalOf+s.id]; answer.Choice == several && chosenLikelihood(answer) > clearly {
 			f.several = append(f.several, s.id)
@@ -1062,7 +1120,6 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 			f.showAs(s.name, label)
 		}
 	}
-	return nil
 }
 
 func recordCalled(noun, label string) string {
@@ -1125,13 +1182,13 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 		}
 	}
 	var open []string
-	for _, item := range items {
+	offer := func(item map[string]any) {
 		value := firstText(item, keys)
 		if value == "" && f.read {
 			value = firstNumber(item, keys)
 		}
 		if value == "" {
-			continue
+			return
 		}
 		label := goingapi.Cut(firstText(item, labels), recordRunes)
 		if place, placed := f.placed[value]; placed {
@@ -1148,19 +1205,44 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 			open = append(open, value)
 		}
 	}
-	if s.noun == pageNouns["agents"] {
-		return options, records, open, f.markHolder(options)
+	for _, item := range items {
+		offer(item)
 	}
-	return options, records, open, nil
+	if s.noun != pageNouns["agents"] {
+		return options, records, open, nil
+	}
+	holder, err := f.markHolder(options, func(id string) error {
+		if _, offered := options[id]; offered || list.After == "" {
+			return nil
+		}
+		var item map[string]any
+		held := false
+		err := reading(f.ctx, f.writes, question.ReadLabel(f.catalogue, path, ""), func() (string, error) {
+			var err error
+			item, held, _, err = question.FindListed(f.ctx, readInto(f.source.Read), question.ListOf(list, path, query), id)
+			return "", err
+		})
+		if held {
+			offer(item)
+		}
+		return err
+	})
+	if holder != "" {
+		if f.holders == nil {
+			f.holders = map[string]string{}
+		}
+		f.holders[s.id] = holder
+	}
+	return options, records, open, err
 }
 
-func (f *filler) markHolder(options map[string]string) error {
+func (f *filler) markHolder(options map[string]string, find func(id string) error) (string, error) {
 	key := f.page.Issue
 	if strings.Contains(f.operation.Pattern, "/issues/{key}") && f.path["key"] != "" {
 		key = f.path["key"]
 	}
 	if key == "" {
-		return nil
+		return "", nil
 	}
 	path := f.version() + "/issues/" + url.PathEscape(key)
 	var raw json.RawMessage
@@ -1170,7 +1252,7 @@ func (f *filler) markHolder(options map[string]string) error {
 		raw, found, err = f.source.Read(f.ctx, path, nil)
 		return "", err
 	}); err != nil || !found {
-		return err
+		return "", err
 	}
 	var issue struct {
 		Claim *struct {
@@ -1181,16 +1263,20 @@ func (f *filler) markHolder(options map[string]string) error {
 		} `json:"claim"`
 	}
 	if json.Unmarshal(raw, &issue) != nil || issue.Claim == nil || issue.Claim.Actor.Kind != "session" {
-		return nil
+		return "", nil
 	}
 	holder := issue.Claim.Actor.ID
-	if _, offered := options[holder]; offered {
-		options[holder] += ", which holds the claim of " + key
-		if key == f.page.Issue {
-			options[holder] += ", the issue on this page"
-		}
+	if err := find(holder); err != nil {
+		return "", err
 	}
-	return nil
+	if _, offered := options[holder]; !offered {
+		return "", nil
+	}
+	options[holder] += ", which holds the claim of " + key
+	if key == f.page.Issue {
+		options[holder] += ", the issue on this page"
+	}
+	return holder, nil
 }
 
 func (f *filler) escapedPath() map[string]string {
@@ -1214,13 +1300,14 @@ func (f *filler) listedRecords(path string, list goingapi.Operation, query url.V
 	takes := func(name string) bool {
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
 	}
-	if !takes("limit") || !takes("offset") {
+	paged := question.ListOf(list, path, query)
+	if list.After == "" && (!takes("limit") || !takes("offset")) {
 		query = maps.Clone(query)
 		if takes("limit") {
 			if query == nil {
 				query = url.Values{}
 			}
-			query.Set("limit", strconv.Itoa(recordsRead))
+			query.Set("limit", strconv.Itoa(paged.Limit))
 		}
 		raw, found, err := f.source.Read(f.ctx, path, query)
 		var places map[string]goingapi.RecordPlace
@@ -1231,20 +1318,15 @@ func (f *filler) listedRecords(path string, list goingapi.Operation, query url.V
 			}
 			f.placed[address] = place
 		}
-		return records, found, !takes("limit") || len(records) < recordsRead, err
+		return records, found, !takes("limit") || len(records) < paged.Limit, err
 	}
 	read := readInto(f.source.Read)
 	records, whole, err = question.ReadList(f.ctx, func(ctx context.Context, at string, into any) (bool, error) {
 		held, err := read(ctx, at, into)
 		found = found || held
 		return held, err
-	}, question.PagedList[map[string]any]{Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: recordKey})
+	}, paged)
 	return records, found, whole, err
-}
-
-func recordKey(record map[string]any) string {
-	raw, _ := json.Marshal(record)
-	return string(raw)
 }
 
 func (f *filler) itemSchema(answer json.RawMessage) map[string]any {

@@ -539,8 +539,8 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 }
 
 // HoldClaim returns an unhanded run to the queue only under the exact live lease Claim made, and
-// keeps every claim from taking it until hold passes. It leaves the saved steps, budget and crash
-// count alone.
+// keeps every claim from taking it until hold passes; Claim then takes it after every other ready
+// run. It leaves the saved steps, budget and crash count alone.
 func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold time.Duration) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
