@@ -37,9 +37,7 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	grant := func(withRow bool) testnats.GrantedUser {
 		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
 		if !withRow {
-			dispatch.Subscribe = slices.DeleteFunc(slices.Clone(dispatch.Subscribe), func(entry string) bool {
-				return strings.HasPrefix(entry, natsgrant.ReplyRoot+".dispatch.")
-			})
+			dispatch.SubscribeDeny = append(slices.Clone(dispatch.SubscribeDeny), natsgrant.DispatchOutboxInbox(machine)+".>")
 		}
 		return testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 			Publish:   testnats.GrantRules{Allow: dispatch.Publish, Deny: dispatch.PublishDeny},

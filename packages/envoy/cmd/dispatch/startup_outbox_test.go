@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -125,7 +126,7 @@ func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
 	fake, logged := clocktest.New(time.Now()), &logtest.Recorder{}
 	sender, holders := dispatchenvoy.NewRoleClients(caller, service, fake, slog.New(logged))
 	runOutboxOn(t, connected.replyPath, connected.natsClient, database, broker, 1, func(startup *startupState) {
-		startup.roleSender, startup.roleHolders = sender, holders
+		startup.roleSender, startup.roleHolders, startup.envoyDirectory = sender, holders, envoytest.New(t).Direct()
 	})
 	appendEvents(t, database, broker, []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-outage", IssueKey: new("T-1"), Body: "For the role."}}}})

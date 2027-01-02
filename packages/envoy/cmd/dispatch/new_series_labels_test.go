@@ -133,6 +133,7 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		}
 	}
 	_, natsURL := testnats.Start(t)
+	serveBusEnvoy(t, natsURL)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL:     natsURL,
 		SettleDelay: time.Hour,

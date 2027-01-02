@@ -7,13 +7,17 @@ import (
 	"net/http"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 )
 
 // A process whose roles leave the outbox out does not depend on it. The server's grant lacks the
-// inbox that ENVOY_MACHINE_ID names, so the worker process, which runs the outbox, is refused it and
+// outbox's inbox of ENVOY_MACHINE_ID, so the worker process, which runs the outbox, is refused it and
 // answers 503 on both probes. The api process beside it answers 200 on both, with each field of the
 // reply path null, and only the worker ever connects as dispatch-outbox.
 func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
@@ -21,8 +25,9 @@ func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	const machine = "outbox-api-role"
 	server, seed, _ := outboxInboxServer(t, machine, false)
-	_, js := streamCheckBus(t, server.AdminURL)
+	conn, js := streamCheckBus(t, server.AdminURL)
 	provisionStreamsBesideNotifications(t, js)
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
 	database := storetest.Open(t)
 	start := func(role string) *dispatchProcess {
 		return startTaggedRole(t, database, "outbox-inbox-"+role, role, dispatchOptions{

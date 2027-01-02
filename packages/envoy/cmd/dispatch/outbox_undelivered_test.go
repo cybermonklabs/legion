@@ -67,7 +67,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
 	close(serving)
-	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: resolveWith(t, map[string]string{machineIDSetting: busMachine}),
+	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: resolveWith(t, map[string]string{machineIDSetting: testMachineID}),
 		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker), natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
 	closeNATS := state.connectMessageBus()

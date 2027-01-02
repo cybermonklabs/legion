@@ -625,8 +625,8 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	if closedRetry.Code != http.StatusCreated {
 		t.Fatalf("delivery to closed issue: status=%d body=%s", closedRetry.Code, closedRetry.Body.String())
 	}
-	if targets := listener.Targets(); slices.ContainsFunc(targets, func(session string) bool { return session != "s1" }) {
-		t.Fatalf("the role's sends went to %v, want s1 alone", targets)
+	if targets := listener.Targets(); slices.ContainsFunc(targets, func(session string) bool { return session != "" && session != "s1" }) {
+		t.Fatalf("the role's sends went to %v, want nobody before s1 holds the role, and s1 alone after", targets)
 	}
 	closedAttempt := apitest.DecodeBody[model.MessageDelivery](t, closedRetry)
 	if closedAttempt.Attempt != 3 || closedAttempt.State != "sent" || closedAttempt.SessionID != "s1" {

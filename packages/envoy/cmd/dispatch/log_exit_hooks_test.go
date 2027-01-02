@@ -94,6 +94,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			_, natsURL := multiprocessNATS(t)
 			envoybustest.ProvisionURL(t, natsURL, 1)
+			serveBusEnvoy(t, natsURL)
 			database := storetest.Open(t)
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, heldLinesCommand())
 			p.waitHealthy(t)

@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-const busMachine = "dispatch-test"
-
 type busEnvoy struct {
 	*envoytest.Envoy
 	natsURL string
@@ -134,7 +132,7 @@ func (b *busEnvoy) keepRecords() {
 }
 
 func (b *busEnvoy) env() map[string]string {
-	return map[string]string{machineIDSetting: busMachine}
+	return map[string]string{machineIDSetting: testMachineID}
 }
 
 // Set is envoytest's, with the presence records of sessions.
@@ -214,7 +212,7 @@ func (b *busEnvoy) Questions() []sendQuestion {
 
 func (b *busEnvoy) subject(endpoint string) string {
 	b.t.Helper()
-	subject, err := native.DispatchEndpointSubject(endpoint, bus.ListenerSpelling(busMachine))
+	subject, err := native.DispatchEndpointSubject(endpoint, bus.ListenerSpelling(testMachineID))
 	if err != nil {
 		b.t.Fatalf("name the subject of %s: %v", endpoint, err)
 	}
@@ -319,8 +317,14 @@ func (b *busEnvoy) forward(body, answer []byte) error {
 	if sent.Holder == nil {
 		return nil
 	}
+	held := forward.item
+	held.DedupeKey = contracts.RoleForwardDedupeKey(held, sent.Holder.Session)
+	data, err := json.Marshal(held)
+	if err != nil {
+		return err
+	}
 	return b.conn.PublishMsg(&natsgo.Msg{
-		Subject: contracts.LegacyAgentSubject(sent.Holder.Session), Data: request.Envelope,
+		Subject: contracts.LegacyAgentSubject(sent.Holder.Session), Data: data,
 		Header: natsgo.Header{natsgo.MsgIdHdr: {request.PublicationID}},
 	})
 }
@@ -368,7 +372,7 @@ func (r recordedRoles) Request(ctx context.Context, body []byte, limitPassed fun
 
 func rolesOf(t *testing.T, roles *busEnvoy) func(*startupState) {
 	t.Helper()
-	caller, err := dispatchenvoy.NewRoleCaller(busMachine)
+	caller, err := dispatchenvoy.NewRoleCaller(testMachineID)
 	if err != nil {
 		t.Fatalf("name Dispatch as a caller of the role service: %v", err)
 	}

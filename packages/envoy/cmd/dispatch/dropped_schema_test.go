@@ -266,7 +266,7 @@ func awaitDroppedSchemaNone(t *testing.T, side *droppedSchemaSide, what, owed st
 var (
 	droppedSchemaIDs       = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	droppedSchemaTimes     = regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})`)
-	droppedSchemaEnvelopes = regexp.MustCompile(`release-one-(envelope|kept)-[0-9]+`)
+	droppedSchemaEnvelopes = regexp.MustCompile(`release-one-(envelope|kept)-[0-9]+|\b[0-9a-f]{32}\b`)
 )
 
 func droppedSchemaName(shape storetest.MessageShape, index int) string {
