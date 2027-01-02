@@ -47,6 +47,22 @@ func TestZZAPushAndAWakeGoWhereAReadGoes(t *testing.T) {
 		{zzUncut, zzEventOf(t, "comment.created", map[string]any{"reply_block": 7}), false, false},
 		{"an undelivered event of a public project that the token does not name", zzUndelivered(t, "ACME", "OPEN"), true, true},
 		{"a comment's receipt that reached this session", receipt("comment.delivery", "PRIV.reviewer", "ses_a"), false, true},
+		{"a taken comment of a role of the private project", receipt("comment.accepted", "PRIV.reviewer", ""), false, true},
+		{"a taken comment of a role of the private project that reached this session", receipt("comment.accepted", "PRIV.reviewer", "ses_a"), false, true},
+		{"a taken comment of a role of the public project", receipt("comment.accepted", "ACME.reviewer", ""), true, true},
+		{"a taken comment that cannot be read", zzEventOf(t, "comment.accepted", "no object"), false, false},
+		{"a withdrawn comment of a role of the private project", receipt("comment.withdrawn", "PRIV.reviewer", ""), false, true},
+		{"a withdrawn comment of a role of the private project that reached this session", receipt("comment.withdrawn", "PRIV.reviewer", "ses_a"), false, true},
+		{"a withdrawn comment of a role of the public project", receipt("comment.withdrawn", "ACME.reviewer", ""), true, true},
+		{"a withdrawn comment that cannot be read", zzEventOf(t, "comment.withdrawn", "no object"), false, false},
+		{"a taken message of a role of the private project", receipt("message.accepted", "PRIV.reviewer", ""), false, true},
+		{"a taken message of a role of the private project that reached this session", receipt("message.accepted", "PRIV.reviewer", "ses_a"), false, true},
+		{"a taken message of a role of the public project", receipt("message.accepted", "ACME.reviewer", ""), true, true},
+		{"a taken message that cannot be read", zzEventOf(t, "message.accepted", "no object"), false, false},
+		{"a withdrawn message of a role of the private project", receipt("message.withdrawn", "PRIV.reviewer", ""), false, true},
+		{"a withdrawn message of a role of the private project that reached this session", receipt("message.withdrawn", "PRIV.reviewer", "ses_a"), false, true},
+		{"a withdrawn message of a role of the public project", receipt("message.withdrawn", "ACME.reviewer", ""), true, true},
+		{"a withdrawn message that cannot be read", zzEventOf(t, "message.withdrawn", "no object"), false, false},
 	} {
 		for who, sees := range map[string]bool{"a holder outside": row.outsider, "a holder inside": row.insider} {
 			t.Run(row.name+", "+who, func(t *testing.T) {

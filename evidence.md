@@ -219,3 +219,6 @@ No check was carried. Run again there: the six with ten labels (20270101T210213Z
 private and expiry ended
 - 06:5xZ lc-v-private at 42704067: private run 20270102T064810Z-427040673897-2546 (2/2 PASSED), expiry control 20270102T064757Z-427040673897-50f9 (red, both parts, 'connection closed ... got nil').
 - lc-v-private RECORDED at 42704067 (07:11Z); all six count there
+- 08:01Z NEW HEAD #19752 431d8a416186bd13800477d72c59843da9784737 = 42704067 + main e79a98642b4a; by hand 3 planted faults in natslayout/reviewed/testdata/mutants. Judge carries 42704067 -> this.
+- step 42704067 -> 431d8a41: contracts (two new receipts comment.accepted/withdrawn, direct_session_id keeps quote), frameprojects/cut.go (hideDeliveries none only for comment.delivery, KeptForRole), projectaccess/kept.go AwaitKept, ends.go, enroll.go, private_projects gone. lc-v-private MUST RUN + R5 controls + unseen scene + allevents.
+- 08:1xZ bg_200 runs go-h431.sh 431d8a41 (pf labels, unseen+allevents with new receipts, r5+faults controls, expiry2): logs in the bucket by title; find run ids with the runs/*-431d8a41.submit files. CarryReader-3 judges running, mail-order, loss, model.
