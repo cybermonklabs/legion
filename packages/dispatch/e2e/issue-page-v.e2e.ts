@@ -115,378 +115,390 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
 // SLOW(>=2s): a whole seeded issue with one result recorded and another withdrawn, then seven
 test("the Verification filter is readable @phone", async ({ browser }) => {
   test.setTimeout(420_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
+  await phase(
+    browser,
+    seedWholeIssue,
+    async (page, seeded) => {
+      const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
+      const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
 
-    await recordPass(seeded, "1 passed, with a shot of the page", [
-      `dispatch://${seeded.key}/artifact/${seeded.documents.image}`,
-    ]);
-    const recorded = await getIssueResults(seeded.key);
-    const withdrawing = (recorded.checks ?? []).find(
-      (check) => check.block_id === seeded.checks.uncontrolled
-    );
-    expect(withdrawing?.results ?? [], "the seed recorded no result to withdraw").not.toEqual([]);
-    for (const result of withdrawing?.results ?? []) {
-      await retractCheckResult(result.id, { reason: "The run was wrong." }, asRecorder);
-    }
+      await recordPass(seeded, "1 passed, with a shot of the page", [
+        `dispatch://${seeded.key}/artifact/${seeded.documents.image}`,
+      ]);
+      const recorded = await getIssueResults(seeded.key);
+      const withdrawing = (recorded.checks ?? []).find(
+        (check) => check.block_id === seeded.checks.uncontrolled
+      );
+      expect(withdrawing?.results ?? [], "the seed recorded no result to withdraw").not.toEqual([]);
+      for (const result of withdrawing?.results ?? []) {
+        await retractCheckResult(result.id, { reason: "The run was wrong." }, asRecorder);
+      }
 
-    const statements = (await getIssueCoverage(seeded.key)).requirements ?? [];
-    const covered = statements.filter((statement) => statement.checks > 0).length;
-    const nodeOf = (index: number) => blockNodeId(specSlug, requirementBlockId(index));
-    const twice = blockNodeId(verificationSlug, seeded.checks.passed);
-    const servedBy = new Map(
-      seeded.checks.all.map((check, at) => [nodeOf(at + 1), [blockNodeId(verificationSlug, check)]])
-    );
-    const legendOf = (checks: readonly DrawnCheck[]) => {
-      const states = [...new Map(checks.map((check) => [check.id, check.state])).values()];
-      return Object.fromEntries(
-        Object.keys(NODE_STATE_WORDS.check).map((state) => [
-          state,
-          states.filter((held) => held === state).length,
+      const statements = (await getIssueCoverage(seeded.key)).requirements ?? [];
+      const covered = statements.filter((statement) => statement.checks > 0).length;
+      const nodeOf = (index: number) => blockNodeId(specSlug, requirementBlockId(index));
+      const twice = blockNodeId(verificationSlug, seeded.checks.passed);
+      const servedBy = new Map(
+        seeded.checks.all.map((check, at) => [
+          nodeOf(at + 1),
+          [blockNodeId(verificationSlug, check)],
         ])
       );
-    };
-    const drawnChecksNow = async () =>
-      (await verificationCards(page)).flatMap((card) => card.checks);
+      const legendOf = (checks: readonly DrawnCheck[]) => {
+        const states = [...new Map(checks.map((check) => [check.id, check.state])).values()];
+        return Object.fromEntries(
+          Object.keys(NODE_STATE_WORDS.check).map((state) => [
+            state,
+            states.filter((held) => held === state).length,
+          ])
+        );
+      };
+      const drawnChecksNow = async () =>
+        (await verificationCards(page)).flatMap((card) => card.checks);
 
-    for (const width of [1440, 1024, 800, 760, 390, 320]) {
-      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
-      await openPreset(page, seeded.key, "verification");
-      expect(await activePreset(page), `the view is not named Verification at ${width} px`).toBe(
-        PRESET_NAMES.verification
-      );
-      await expect
-        .poll(() => verificationCardBoxes(page).count(), {
-          message: `the Verification filter draws no statement at ${width} px`,
-        })
-        .toBeGreaterThan(0);
-      await expectIssuePageDrawn(page);
-      const cards = await verificationCards(page);
+      for (const width of [1440, 1024, 800, 760, 390, 320]) {
+        await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
+        await openPreset(page, seeded.key, "verification");
+        expect(await activePreset(page), `the view is not named Verification at ${width} px`).toBe(
+          PRESET_NAMES.verification
+        );
+        await expect
+          .poll(() => verificationCardBoxes(page).count(), {
+            message: `the Verification filter draws no statement at ${width} px`,
+          })
+          .toBeGreaterThan(0);
+        await expectIssuePageDrawn(page);
+        const cards = await verificationCards(page);
 
-      expect(
-        cards.map((card) => card.id).sort(),
-        `the Verification view draws other statements than the issue's at ${width} px`
-      ).toEqual(statements.map((statement) => blockNodeId(specSlug, statement.block_id)).sort());
-      expect(
-        new Set(cards.flatMap((card) => card.checks.map((check) => check.id))).size,
-        `the Verification view draws no six checks at ${width} px`
-      ).toBe(6);
-      expect(
-        Object.fromEntries(cards.map((card) => [card.id, card.checks.map((check) => check.id)])),
-        `a card draws other checks than the ones that serve its statement at ${width} px`
-      ).toEqual(Object.fromEntries(cards.map((card) => [card.id, servedBy.get(card.id) ?? []])));
+        expect(
+          cards.map((card) => card.id).sort(),
+          `the Verification view draws other statements than the issue's at ${width} px`
+        ).toEqual(statements.map((statement) => blockNodeId(specSlug, statement.block_id)).sort());
+        expect(
+          new Set(cards.flatMap((card) => card.checks.map((check) => check.id))).size,
+          `the Verification view draws no six checks at ${width} px`
+        ).toBe(6);
+        expect(
+          Object.fromEntries(cards.map((card) => [card.id, card.checks.map((check) => check.id)])),
+          `a card draws other checks than the ones that serve its statement at ${width} px`
+        ).toEqual(Object.fromEntries(cards.map((card) => [card.id, servedBy.get(card.id) ?? []])));
 
-      expect(
-        await boxesPastTheirCard(page),
-        `an element reaches past its card at ${width} px`
-      ).toEqual([]);
-      expect(
-        await overlappingTexts(page),
-        `two pieces of text are drawn over each other at ${width} px`
-      ).toEqual([]);
+        expect(
+          await boxesPastTheirCard(page),
+          `an element reaches past its card at ${width} px`
+        ).toEqual([]);
+        expect(
+          await overlappingTexts(page),
+          `two pieces of text are drawn over each other at ${width} px`
+        ).toEqual([]);
 
-      const frame = await verificationFrame(page);
-      expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
-        frame.page.viewport
-      );
-      if (width === 1440 || width === 1024) {
-        const measure = width === 1440 ? 1180 : frame.body.parent - 48;
-        expect(
-          Math.abs(frame.body.width - measure),
-          `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`
-        ).toBeLessThanOrEqual(1);
-      }
-      if (width > 760) {
-        expect(
-          [frame.body.top, frame.body.bottom],
-          `the body's top and bottom margins are not 24 and 32 px at ${width} px`
-        ).toEqual([24, 32]);
-      } else {
-        expect(frame.body.top, `the body's top margin is not 8 px at ${width} px`).toBe(8);
-        expect(
-          Math.abs(frame.body.width - (frame.body.parent - 20)),
-          `the body is ${frame.body.width} px wide in a column of ${frame.body.parent} px at ${width} px`
-        ).toBeLessThanOrEqual(1);
-        await expect(
-          page.locator("[data-verification-head]"),
-          `a column heading is drawn at ${width} px`
-        ).toBeHidden();
-        expect(
-          frame.firstCard,
-          `the first statement is no card with a 4 px left edge and 8 px corners at ${width} px`
-        ).toMatchObject({ borderLeft: "4px", radius: "8px" });
-        expect(
-          Math.abs((frame.firstCard.gap ?? Number.NaN) - 8),
-          `the first two cards do not stand 8 px apart at ${width} px`
-        ).toBeLessThanOrEqual(1);
-      }
-      if (width === 800) {
-        expect(
-          frame.columns.heads,
-          "the table draws other than three headings at 800 px"
-        ).toHaveLength(3);
-        for (const [at, percent] of [38, 36, 26].entries()) {
-          const head = frame.columns.heads[at] ?? 0;
+        const frame = await verificationFrame(page);
+        expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
+          frame.page.viewport
+        );
+        if (width === 1440 || width === 1024) {
+          const measure = width === 1440 ? 1180 : frame.body.parent - 48;
           expect(
-            Math.abs(head - (frame.columns.table * percent) / 100),
-            `heading ${at + 1} is ${head} px of the table's ${frame.columns.table} px, not ${percent} per cent, at 800 px`
-          ).toBeLessThanOrEqual(2);
+            Math.abs(frame.body.width - measure),
+            `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`
+          ).toBeLessThanOrEqual(1);
         }
+        if (width > 760) {
+          expect(
+            [frame.body.top, frame.body.bottom],
+            `the body's top and bottom margins are not 24 and 32 px at ${width} px`
+          ).toEqual([24, 32]);
+        } else {
+          expect(frame.body.top, `the body's top margin is not 8 px at ${width} px`).toBe(8);
+          expect(
+            Math.abs(frame.body.width - (frame.body.parent - 20)),
+            `the body is ${frame.body.width} px wide in a column of ${frame.body.parent} px at ${width} px`
+          ).toBeLessThanOrEqual(1);
+          await expect(
+            page.locator("[data-verification-head]"),
+            `a column heading is drawn at ${width} px`
+          ).toBeHidden();
+          expect(
+            frame.firstCard,
+            `the first statement is no card with a 4 px left edge and 8 px corners at ${width} px`
+          ).toMatchObject({ borderLeft: "4px", radius: "8px" });
+          expect(
+            Math.abs((frame.firstCard.gap ?? Number.NaN) - 8),
+            `the first two cards do not stand 8 px apart at ${width} px`
+          ).toBeLessThanOrEqual(1);
+        }
+        if (width === 800) {
+          expect(
+            frame.columns.heads,
+            "the table draws other than three headings at 800 px"
+          ).toHaveLength(3);
+          for (const [at, percent] of [38, 36, 26].entries()) {
+            const head = frame.columns.heads[at] ?? 0;
+            expect(
+              Math.abs(head - (frame.columns.table * percent) / 100),
+              `heading ${at + 1} is ${head} px of the table's ${frame.columns.table} px, not ${percent} per cent, at 800 px`
+            ).toBeLessThanOrEqual(2);
+          }
+        }
+
+        expect(
+          await namedCommit(page),
+          `the page names no one commit for the issue's results at ${width} px`
+        ).toBe(HEAD_SHA.slice(0, 10));
+        expect(
+          (await page.locator("[data-verification-result]").allInnerTexts()).filter((drawn) =>
+            drawn.includes(HEAD_SHA.slice(0, 10))
+          ),
+          `a result draws a commit of its own at ${width} px`
+        ).toEqual([]);
+
+        expect(
+          (await page.locator("[data-verification-covered]").innerText()).replace(/\s+/g, " "),
+          `the count of the statements that carry a check does not read covered at ${width} px`
+        ).toBe(
+          `${covered} ${VERIFICATION_WORDS.of} ${statements.length} ${VERIFICATION_WORDS.covered}`
+        );
+        for (const part of [
+          "[data-verification-covered]",
+          "[data-verification-legend]",
+          "[data-verification-head]",
+        ]) {
+          const read = (await page.locator(part).allInnerTexts()).join(" ").toLowerCase();
+          expect(read, `${part} reads proven at ${width} px`).not.toContain("proven");
+        }
+        expect(
+          (await page.locator("[data-verification-covered]").innerText()).toLowerCase(),
+          `the coverage count reads met at ${width} px`
+        ).not.toContain("met");
+
+        const stateOf = new Map(cards.map((card) => [card.id, card.state]));
+        expect(
+          [1, 2, 3, 4, 5, 6].map((index) => stateOf.get(nodeOf(index))),
+          `a statement does not read by how its checks stand at ${width} px`
+        ).toEqual(["met", "not_met", "unknown", "unknown", "unknown", "unknown"]);
+        expect(
+          cards.find((card) => card.id === nodeOf(1))?.stateWord,
+          `the statement every check of which passed does not read Met at ${width} px`
+        ).toBe(VERIFICATION_WORDS.states.met);
+        expect(
+          cards.find((card) => card.id === nodeOf(2))?.stateWord,
+          `the statement one check of which failed does not read Not met at ${width} px`
+        ).toBe(VERIFICATION_WORDS.states.not_met);
+
+        expect(
+          cards.find((card) => card.id === nodeOf(7))?.gapKinds,
+          `a statement no check serves carries no gap at ${width} px`
+        ).toEqual(["no_check"]);
+        expect(
+          (await page.locator('[data-gap-kind="no_check"]').first().innerText()).trim(),
+          `the gap is not said in the page's own words at ${width} px`
+        ).toBe(GAP_LINES.no_check);
+
+        const drawnChecks = cards.flatMap((card) => card.checks);
+        const states = new Map(
+          drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])
+        );
+        expect(
+          [...states.keys()].sort(),
+          `the Verification view draws not every seeded state at ${width} px`
+        ).toEqual(["failed", "no-result", "older", "passed", "retracted", "unmarked"]);
+        expect(
+          [...states],
+          `a state is drawn in other words or another shape than the page declares at ${width} px`
+        ).toEqual(
+          [...states.keys()].map((state) => [
+            state,
+            `${NODE_STATE_WORDS.check[state as CheckState]} ${GLYPH_TOKENS.states.check[state as CheckState]}`,
+          ])
+        );
+        expect(
+          new Set([...states.values()]).size,
+          `two of the seeded states are drawn the same way at ${width} px: ${JSON.stringify([...states])}`
+        ).toBe(states.size);
+
+        expect(
+          await checkLegendCounts(page),
+          `the legend does not count the drawn checks in their states at ${width} px`
+        ).toEqual(legendOf(drawnChecks));
+
+        expect(
+          drawnChecks.filter((check) => check.results > 1).map((check) => check.id),
+          `a check draws more than its newest result at ${width} px`
+        ).toEqual([]);
+        expect(
+          drawnChecks.find((check) => check.id === twice)?.earlier,
+          `the check with two results does not say how many earlier ones it holds at ${width} px`
+        ).toBe(`1 ${VERIFICATION_WORDS.earlier_one}`);
+        const opened = verificationCheck(page, twice);
+        const standing = opened.locator("[data-verification-result][data-result-stands]");
+        await expect(
+          standing,
+          `check 1 marks no one result as the one it stands on at ${width} px`
+        ).toHaveCount(1);
+        expect(
+          (await standing.locator("p").first().innerText()).slice(
+            0,
+            VERIFICATION_WORDS.stands.length
+          ),
+          `check 1's standing result's line does not begin with its mark at ${width} px`
+        ).toBe(VERIFICATION_WORDS.stands);
+        const folded = opened.locator("[data-verification-earlier]");
+        await folded.click();
+        await expect(folded, "the line does not say it opened").toHaveAttribute(
+          "aria-expanded",
+          "true"
+        );
+        expect(
+          (await drawnChecksNow()).find((check) => check.id === twice)?.results,
+          `the line does not open the earlier result in place at ${width} px`
+        ).toBe(2);
+        await folded.click();
+        await page.mouse.move(0, 0);
+        await expect
+          .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
+            message: `a second press on the line does not fold the earlier result at ${width} px`,
+          })
+          .toBe(1);
+
+        await focusThePage(page);
+        await expect(
+          rowBody(opened),
+          `check 1's facts are drawn with the focus off it at ${width} px`
+        ).toHaveCount(0);
+        await opened.locator("[data-verification-check-words]").focus();
+        await expect(
+          rowBody(opened).first(),
+          `the focus on check 1's words does not open its facts at ${width} px`
+        ).toBeVisible();
+        expect(
+          await nodeCommands(page).count(),
+          `the check's command is not drawn as code at ${width} px`
+        ).toBeGreaterThan(0);
+        expect(
+          (
+            await nodeCommands(page)
+              .first()
+              .evaluate((element) => getComputedStyle(element).fontFamily)
+          ).toLowerCase(),
+          `the command is not set in a monospace face at ${width} px`
+        ).toMatch(/mono/);
+        expect(
+          await copyCommandControls(page).count(),
+          `a command has no copy control at ${width} px`
+        ).toBe(await nodeCommands(page).count());
+        expect(
+          (await opened.innerText()).replace(/\s+/g, " "),
+          `the check draws its when attribute as a schema token at ${width} px`
+        ).toContain(CHECK_WHEN_WORDS.before_merge);
+        expect(
+          await opened.innerText(),
+          `the check draws the schema's own token at ${width} px`
+        ).not.toContain("before_merge");
+
+        const shot = rowBody(opened).locator("img").first();
+        await expect(
+          shot,
+          `the seeded screenshot is drawn as no picture at ${width} px`
+        ).toBeVisible();
+        await expect
+          .poll(() => shot.evaluate((element: HTMLImageElement) => element.naturalWidth), {
+            message: `the seeded screenshot draws no image at ${width} px`,
+          })
+          .toBeGreaterThan(0);
+        expect(
+          await boxesPastTheirCard(page),
+          `an element of the opened check reaches past its card at ${width} px`
+        ).toEqual([]);
+        expect(
+          await overlappingTexts(page),
+          `two pieces of text are drawn over each other with check 1's facts open at ${width} px`
+        ).toEqual([]);
+        expect(
+          (await page.locator("[data-verification-result]").allInnerTexts()).filter((drawn) =>
+            drawn.includes(HEAD_SHA.slice(0, 10))
+          ),
+          `a result draws a commit of its own with check 1's facts open at ${width} px`
+        ).toEqual([]);
+
+        const failing = verificationCheck(
+          page,
+          blockNodeId(verificationSlug, seeded.checks.failed)
+        );
+        await focusThePage(page);
+        await failing.locator("[data-verification-check-words]").hover();
+        await nextFrames(page);
+        await expect(
+          failing,
+          `the pointer over check 2's words says it opened its facts at ${width} px`
+        ).toHaveAttribute("aria-expanded", "false");
+        await expect(
+          rowBody(failing),
+          `the pointer over check 2's words opened its facts at ${width} px`
+        ).toHaveCount(0);
+        await page.mouse.move(0, 0);
+
+        await page.emulateMedia({ forcedColors: "active" });
+        const painted = await paintedMarks(page);
+        expect(painted.forced, `the page does not read forced colours at ${width} px`).toBe(true);
+        expect(
+          painted.read,
+          `the cards draw no state's word or shape once the colours are forced at ${width} px`
+        ).toBeGreaterThan(0);
+        expect(
+          painted.unseen,
+          `a state's word or shape is not painted where a reader sees it once the colours are forced at ${width} px`
+        ).toEqual([]);
+        const glyphs = await glyphsWithNoBox(page);
+        expect(
+          glyphs.drawn,
+          `the view draws no shape once the colours are forced at ${width} px`
+        ).toBeGreaterThan(0);
+        expect(
+          glyphs.empty,
+          `a shape draws no box once the colours are forced at ${width} px`
+        ).toEqual([]);
+        const pressed = issuePage(page).locator('[data-verification-chip][aria-pressed="true"]');
+        await expect(pressed, `no one chip is pressed at ${width} px`).toHaveCount(1);
+        await expect(
+          pressed,
+          `the pressed chip has no thicker edge once the colours are forced at ${width} px`
+        ).toHaveCSS("border-top-width", "3px");
+        await page.emulateMedia({ forcedColors: "none" });
       }
 
-      expect(
-        await namedCommit(page),
-        `the page names no one commit for the issue's results at ${width} px`
-      ).toBe(HEAD_SHA.slice(0, 10));
-      expect(
-        (await page.locator("[data-verification-result]").allInnerTexts()).filter((drawn) =>
-          drawn.includes(HEAD_SHA.slice(0, 10))
-        ),
-        `a result draws a commit of its own at ${width} px`
-      ).toEqual([]);
-
-      expect(
-        (await page.locator("[data-verification-covered]").innerText()).replace(/\s+/g, " "),
-        `the count of the statements that carry a check does not read covered at ${width} px`
-      ).toBe(
-        `${covered} ${VERIFICATION_WORDS.of} ${statements.length} ${VERIFICATION_WORDS.covered}`
-      );
-      for (const part of [
-        "[data-verification-covered]",
-        "[data-verification-legend]",
-        "[data-verification-head]",
-      ]) {
-        const read = (await page.locator(part).allInnerTexts()).join(" ").toLowerCase();
-        expect(read, `${part} reads proven at ${width} px`).not.toContain("proven");
-      }
-      expect(
-        (await page.locator("[data-verification-covered]").innerText()).toLowerCase(),
-        `the coverage count reads met at ${width} px`
-      ).not.toContain("met");
-
-      const stateOf = new Map(cards.map((card) => [card.id, card.state]));
-      expect(
-        [1, 2, 3, 4, 5, 6].map((index) => stateOf.get(nodeOf(index))),
-        `a statement does not read by how its checks stand at ${width} px`
-      ).toEqual(["met", "not_met", "unknown", "unknown", "unknown", "unknown"]);
-      expect(
-        cards.find((card) => card.id === nodeOf(1))?.stateWord,
-        `the statement every check of which passed does not read Met at ${width} px`
-      ).toBe(VERIFICATION_WORDS.states.met);
-      expect(
-        cards.find((card) => card.id === nodeOf(2))?.stateWord,
-        `the statement one check of which failed does not read Not met at ${width} px`
-      ).toBe(VERIFICATION_WORDS.states.not_met);
-
-      expect(
-        cards.find((card) => card.id === nodeOf(7))?.gapKinds,
-        `a statement no check serves carries no gap at ${width} px`
-      ).toEqual(["no_check"]);
-      expect(
-        (await page.locator('[data-gap-kind="no_check"]').first().innerText()).trim(),
-        `the gap is not said in the page's own words at ${width} px`
-      ).toBe(GAP_LINES.no_check);
-
-      const drawnChecks = cards.flatMap((card) => card.checks);
-      const states = new Map(
-        drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])
-      );
-      expect(
-        [...states.keys()].sort(),
-        `the Verification view draws not every seeded state at ${width} px`
-      ).toEqual(["failed", "no-result", "older", "passed", "retracted", "unmarked"]);
-      expect(
-        [...states],
-        `a state is drawn in other words or another shape than the page declares at ${width} px`
-      ).toEqual(
-        [...states.keys()].map((state) => [
-          state,
-          `${NODE_STATE_WORDS.check[state as CheckState]} ${GLYPH_TOKENS.states.check[state as CheckState]}`,
-        ])
-      );
-      expect(
-        new Set([...states.values()]).size,
-        `two of the seeded states are drawn the same way at ${width} px: ${JSON.stringify([...states])}`
-      ).toBe(states.size);
-
+      await page.route(RESULTS_ROUTE, async (route) => {
+        const answer = await route.fetch();
+        const body: { checks?: { block_id: string; pass_stands?: unknown }[] } =
+          await answer.json();
+        for (const check of body.checks ?? []) {
+          if (check.block_id === seeded.checks.passed) delete check.pass_stands;
+        }
+        await route.fulfill({ json: body, response: answer });
+      });
+      await page.setViewportSize(DESKTOP);
+      await openPreset(page, seeded.key, "verification");
+      await expect(
+        verificationCardBoxes(page).first(),
+        "the Verification view draws no statement on the rewritten answer"
+      ).toBeVisible();
+      await expectIssuePageDrawn(page);
+      await expect
+        .poll(
+          async () =>
+            (await drawnChecksNow())
+              .filter((check) => check.state === "unreadable")
+              .map((check) => [check.word, check.shape]),
+          { message: "a check whose results the page cannot read draws no state of its own" }
+        )
+        .toEqual([[NODE_STATE_WORDS.check.unreadable, GLYPH_TOKENS.states.check.unreadable]]);
       expect(
         await checkLegendCounts(page),
-        `the legend does not count the drawn checks in their states at ${width} px`
-      ).toEqual(legendOf(drawnChecks));
-
-      expect(
-        drawnChecks.filter((check) => check.results > 1).map((check) => check.id),
-        `a check draws more than its newest result at ${width} px`
-      ).toEqual([]);
-      expect(
-        drawnChecks.find((check) => check.id === twice)?.earlier,
-        `the check with two results does not say how many earlier ones it holds at ${width} px`
-      ).toBe(`1 ${VERIFICATION_WORDS.earlier_one}`);
-      const opened = verificationCheck(page, twice);
-      const standing = opened.locator("[data-verification-result][data-result-stands]");
-      await expect(
-        standing,
-        `check 1 marks no one result as the one it stands on at ${width} px`
-      ).toHaveCount(1);
-      expect(
-        (await standing.locator("p").first().innerText()).slice(
-          0,
-          VERIFICATION_WORDS.stands.length
-        ),
-        `check 1's standing result's line does not begin with its mark at ${width} px`
-      ).toBe(VERIFICATION_WORDS.stands);
-      const folded = opened.locator("[data-verification-earlier]");
-      await folded.click();
-      await expect(folded, "the line does not say it opened").toHaveAttribute(
-        "aria-expanded",
-        "true"
-      );
-      expect(
-        (await drawnChecksNow()).find((check) => check.id === twice)?.results,
-        `the line does not open the earlier result in place at ${width} px`
-      ).toBe(2);
-      await folded.click();
-      await page.mouse.move(0, 0);
-      await expect
-        .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
-          message: `a second press on the line does not fold the earlier result at ${width} px`,
-        })
-        .toBe(1);
-
-      await focusThePage(page);
-      await expect(
-        rowBody(opened),
-        `check 1's facts are drawn with the focus off it at ${width} px`
-      ).toHaveCount(0);
-      await opened.locator("[data-verification-check-words]").focus();
-      await expect(
-        rowBody(opened).first(),
-        `the focus on check 1's words does not open its facts at ${width} px`
-      ).toBeVisible();
-      expect(
-        await nodeCommands(page).count(),
-        `the check's command is not drawn as code at ${width} px`
-      ).toBeGreaterThan(0);
-      expect(
-        (
-          await nodeCommands(page)
-            .first()
-            .evaluate((element) => getComputedStyle(element).fontFamily)
-        ).toLowerCase(),
-        `the command is not set in a monospace face at ${width} px`
-      ).toMatch(/mono/);
-      expect(
-        await copyCommandControls(page).count(),
-        `a command has no copy control at ${width} px`
-      ).toBe(await nodeCommands(page).count());
-      expect(
-        (await opened.innerText()).replace(/\s+/g, " "),
-        `the check draws its when attribute as a schema token at ${width} px`
-      ).toContain(CHECK_WHEN_WORDS.before_merge);
-      expect(
-        await opened.innerText(),
-        `the check draws the schema's own token at ${width} px`
-      ).not.toContain("before_merge");
-
-      const shot = rowBody(opened).locator("img").first();
-      await expect(
-        shot,
-        `the seeded screenshot is drawn as no picture at ${width} px`
-      ).toBeVisible();
-      await expect
-        .poll(() => shot.evaluate((element: HTMLImageElement) => element.naturalWidth), {
-          message: `the seeded screenshot draws no image at ${width} px`,
-        })
-        .toBeGreaterThan(0);
-      expect(
-        await boxesPastTheirCard(page),
-        `an element of the opened check reaches past its card at ${width} px`
-      ).toEqual([]);
-      expect(
-        await overlappingTexts(page),
-        `two pieces of text are drawn over each other with check 1's facts open at ${width} px`
-      ).toEqual([]);
-      expect(
-        (await page.locator("[data-verification-result]").allInnerTexts()).filter((drawn) =>
-          drawn.includes(HEAD_SHA.slice(0, 10))
-        ),
-        `a result draws a commit of its own with check 1's facts open at ${width} px`
-      ).toEqual([]);
-
-      const failing = verificationCheck(page, blockNodeId(verificationSlug, seeded.checks.failed));
-      await focusThePage(page);
-      await failing.locator("[data-verification-check-words]").hover();
-      await nextFrames(page);
-      await expect(
-        failing,
-        `the pointer over check 2's words says it opened its facts at ${width} px`
-      ).toHaveAttribute("aria-expanded", "false");
-      await expect(
-        rowBody(failing),
-        `the pointer over check 2's words opened its facts at ${width} px`
-      ).toHaveCount(0);
-      await page.mouse.move(0, 0);
-
-      await page.emulateMedia({ forcedColors: "active" });
-      const painted = await paintedMarks(page);
-      expect(painted.forced, `the page does not read forced colours at ${width} px`).toBe(true);
-      expect(
-        painted.read,
-        `the cards draw no state's word or shape once the colours are forced at ${width} px`
-      ).toBeGreaterThan(0);
-      expect(
-        painted.unseen,
-        `a state's word or shape is not painted where a reader sees it once the colours are forced at ${width} px`
-      ).toEqual([]);
-      const glyphs = await glyphsWithNoBox(page);
-      expect(
-        glyphs.drawn,
-        `the view draws no shape once the colours are forced at ${width} px`
-      ).toBeGreaterThan(0);
-      expect(
-        glyphs.empty,
-        `a shape draws no box once the colours are forced at ${width} px`
-      ).toEqual([]);
-      const pressed = issuePage(page).locator('[data-verification-chip][aria-pressed="true"]');
-      await expect(pressed, `no one chip is pressed at ${width} px`).toHaveCount(1);
-      await expect(
-        pressed,
-        `the pressed chip has no thicker edge once the colours are forced at ${width} px`
-      ).toHaveCSS("border-top-width", "3px");
-      await page.emulateMedia({ forcedColors: "none" });
-    }
-
-    await page.route(RESULTS_ROUTE, async (route) => {
-      const answer = await route.fetch();
-      const body: { checks?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
-      for (const check of body.checks ?? []) {
-        if (check.block_id === seeded.checks.passed) delete check.pass_stands;
-      }
-      await route.fulfill({ json: body, response: answer });
-    });
-    await page.setViewportSize(DESKTOP);
-    await openPreset(page, seeded.key, "verification");
-    await expect(
-      verificationCardBoxes(page).first(),
-      "the Verification view draws no statement on the rewritten answer"
-    ).toBeVisible();
-    await expectIssuePageDrawn(page);
-    await expect
-      .poll(
-        async () =>
-          (await drawnChecksNow())
-            .filter((check) => check.state === "unreadable")
-            .map((check) => [check.word, check.shape]),
-        { message: "a check whose results the page cannot read draws no state of its own" }
-      )
-      .toEqual([[NODE_STATE_WORDS.check.unreadable, GLYPH_TOKENS.states.check.unreadable]]);
-    expect(
-      await checkLegendCounts(page),
-      "the legend does not count the check whose results the page cannot read in its own state"
-    ).toEqual(legendOf(await drawnChecksNow()));
-    await page.unroute(RESULTS_ROUTE);
-  });
+        "the legend does not count the check whose results the page cannot read in its own state"
+      ).toEqual(legendOf(await drawnChecksNow()));
+      await page.unroute(RESULTS_ROUTE);
+    },
+    { details: "shut" }
+  );
 });
 
 // SLOW(>=2s): a new issue's view loaded and waited out to a 1.5 s quiet window before it is read.

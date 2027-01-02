@@ -4,7 +4,6 @@ import { STATUS_TRIGGER_SELECTOR } from "../../components/list/status-select";
 import { takesPageKeys, useKeymap } from "../../hooks/keymap";
 import { outsideAskCard } from "../inbox/ask-card";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
 import { usableControl } from "./usable-control";
@@ -15,30 +14,6 @@ const HEADER = "[data-issue-header]";
 function headerControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ?? null;
   return usableControl(node) ? node : null;
-}
-
-function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonElement | null {
-  const header = document.querySelector(HEADER);
-  const active = document.activeElement;
-  if (header == null || !(active instanceof HTMLElement) || !header.contains(active)) {
-    return null;
-  }
-  const found = chipBox(active, header);
-  if (found === null) {
-    return null;
-  }
-  const { box, chip } = found;
-  const actions = [...box.querySelectorAll<HTMLButtonElement>(CHIP_ACTIONS)].filter(
-    (button) => button !== chip
-  );
-  if (active !== chip && !actions.some((button) => button === active)) {
-    return null;
-  }
-  const button = actions.find((each) => ACTION_WORDS[action].test(each.textContent ?? ""));
-  if (button === undefined) {
-    return null;
-  }
-  return usableControl(button) ? button : null;
 }
 
 function outsideInputsAndAskCards(): boolean {
@@ -92,22 +67,6 @@ export function useHeaderKeys(
         !pin.isPending &&
         headerControl(ISSUE_ACTIONS_BUTTON) !== null &&
         outsideInputsAndAskCards(),
-    },
-    {
-      effect: "moves nothing",
-      id: "approve",
-      keys: "a",
-      label: "Approve the focused approval request",
-      run: () => focusedApprovalAction("approve")?.click(),
-      when: () => focusedApprovalAction("approve") !== null,
-    },
-    {
-      effect: "moves the reader",
-      id: "request-changes",
-      keys: "Shift+R",
-      label: "Request changes on the focused approval request",
-      run: () => focusedApprovalAction("request-changes")?.click(),
-      when: () => focusedApprovalAction("request-changes") !== null,
     },
     {
       effect: "moves the reader",

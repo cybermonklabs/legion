@@ -91,12 +91,6 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueHistory.tsx",
-    "to": "packages/dispatch/web/src/features/conversation/failed-read-line.tsx",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/issue-page/node-references/references-list.ts",
     "to": "packages/dispatch/web/src/features/refs/edge-names.ts",
     "owner": "INFRA-1196"

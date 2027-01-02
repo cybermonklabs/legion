@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
+import { ROW_MARKER } from "../../components/row-marker";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
 import { moveTheScroll } from "../../lib/readers-place";
@@ -211,6 +212,7 @@ export function NodeRow({
       style={rowEdges(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
+      {...ROW_MARKER}
     >
       {rowDepthGuides(depth)}
       <div

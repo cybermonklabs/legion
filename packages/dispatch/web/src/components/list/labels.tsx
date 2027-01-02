@@ -5,7 +5,7 @@ import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
 import { LabelPill } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
-import { type PageWords, usePageWords } from "../tooltips";
+import { usePageWords } from "../tooltips";
 
 export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undefined);
 
@@ -54,7 +54,7 @@ export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNo
 
 export type LabelChipShape = "default" | "details";
 
-const detailsChip = `min-h-5 rounded-md border px-1 text-xs font-medium ${pageLabelChip}`;
+const quietChip = `min-h-5 rounded-full px-2 text-xs font-medium ${pageLabelChip}`;
 
 export function EditorLabels({
   chip = "default",
@@ -70,10 +70,10 @@ export function EditorLabels({
         page === null
           ? chip === "default"
             ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
-            : `inline-flex shrink-0 items-center whitespace-nowrap ${detailsChip}`
+            : `inline-flex shrink-0 items-center whitespace-nowrap ${quietChip}`
           : chip === "default"
             ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${detailsChip}`
+            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${quietChip}`
       }
       data-list-part="labels"
       data-list-form={chip === "details" ? "details" : "editor"}
@@ -89,25 +89,5 @@ export function EditorLabels({
     </CappedGroup>
   ) : (
     chips
-  );
-}
-
-export function HeaderLabelChip({
-  label,
-  words,
-}: {
-  label: string;
-  words: Pick<PageWords, "authorText">;
-}): ReactNode {
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center whitespace-nowrap ${detailsChip}`}
-      data-header-label=""
-      data-list-part="labels"
-      data-list-form="header"
-      {...words.authorText}
-    >
-      {label}
-    </span>
   );
 }
