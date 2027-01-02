@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "outcome": {
+      "enum": [
+        "pass",
+        "fail",
+        "not_run"
+      ],
+      "type": "string"
+    },
+    "test_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "test_id",
+    "outcome"
+  ],
+  "type": "object"
+}

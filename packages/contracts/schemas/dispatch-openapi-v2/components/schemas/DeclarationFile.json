@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "blob": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "blob"
+  ],
+  "type": "object"
+}

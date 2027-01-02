@@ -1,8 +1,8 @@
 package humadoc
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/cireports"
 	"github.com/sjawhar/envoy/dispatchops/priorities"
-	"github.com/sjawhar/envoy/dispatchops/testreports"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -10,5 +10,5 @@ import (
 // the operations of these sets, and the server refuses to start with one that no handler binds. A
 // module adds its line here with its operation package.
 func Sets() []*routing.Set {
-	return []*routing.Set{priorities.Operations, testreports.Operations}
+	return []*routing.Set{priorities.Operations, cireports.Operations}
 }
