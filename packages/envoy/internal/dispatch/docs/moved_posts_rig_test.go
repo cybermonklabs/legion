@@ -79,9 +79,10 @@ func writeIndexedBaseMessage(t *testing.T, database *store.Store, id, body strin
 func embedBaseWindows(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	movedExec(t, database.Pool, `
-		update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = 'base-model',
-		       embedded_hash = content_hash, embedded_at = clock_timestamp()
-		where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedding, model, embedded_hash, embedded_at)
+		select kind, id, text_snapshot, content_hash, covers, project_key, array_fill(0.5::real, array[1536])::vector, 'base-model',
+		       content_hash, clock_timestamp()
+		from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
 	movedExec(t, database.Pool, `delete from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
 }
 
