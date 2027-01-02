@@ -1306,6 +1306,23 @@ function changesCollaborators(event: DispatchEvent): boolean {
   }
 }
 
+function changesGraphAlone(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "child.added":
+    case "child.removed":
+    case "child.status":
+    case "document.retired":
+      return true;
+    default:
+      return false;
+  }
+}
+
 function changesSteps(event: DispatchEvent): boolean {
   switch (event.type) {
     case "handoff.recorded":
@@ -1738,6 +1755,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesReferenceGraph(event)) {
     targets.push({ queryKey: ["issue", key, "references"] });
+  }
+  if (changesGraphAlone(event)) {
+    targets.push({ exact: true, queryKey: ["conversation-tree", key, "graph"] });
   }
   if (changesCollaborators(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });

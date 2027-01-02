@@ -24,18 +24,23 @@ function useKeptOnceDrawn(
 export function useDocumentsDrawn(
   { asked, views, works }: ConversationPage,
   documents: Partial<Record<"spec" | "verification", Artifact>>,
-  activated: Readonly<Record<"spec" | "verification", boolean>>
+  activated: Readonly<Partial<Record<"spec" | "verification", boolean>>>
 ): DocumentsDrawn {
   const drawnHere = (document: Artifact | undefined) =>
     views === "today" || (views === "both" && holdsSpecDocument(document));
   const verificationWithoutTree = views === "tree" && !works;
   return {
-    spec: useKeptOnceDrawn(asked, documents.spec, activated.spec && drawnHere(documents.spec)),
+    spec: useKeptOnceDrawn(
+      asked,
+      documents.spec,
+      activated.spec === true && drawnHere(documents.spec)
+    ),
     treeShown: views === "tree" || views === "both",
     verification: useKeptOnceDrawn(
       asked,
       documents.verification,
-      activated.verification && (verificationWithoutTree || drawnHere(documents.verification))
+      activated.verification === true &&
+        (verificationWithoutTree || drawnHere(documents.verification))
     ),
     verificationWithoutTree,
   };

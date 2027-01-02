@@ -44,6 +44,7 @@ const TABS_WITH_CHILDREN: ReadonlySet<IssueTab> = new Set([
   "verification",
   "decisions",
   "plan",
+  "graph",
 ]);
 
 const TAKES_FOCUS = "a[data-child-link], [data-children-done-toggle], [data-children-none]";

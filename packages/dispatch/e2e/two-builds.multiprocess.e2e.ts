@@ -583,6 +583,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
   const plansChart = hasChunk(dist, "PlanPanel");
+  const drawsGraph = hasChunk(dist, "GraphTab");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -1123,11 +1124,16 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
     },
     {
       after: async (page) => {
-        if (!plansChart) return;
-        await navigateInApp(page, `${issue}/plan`);
-        await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
+        if (plansChart) {
+          await navigateInApp(page, `${issue}/plan`);
+          await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
+        }
+        if (drawsGraph) {
+          await navigateInApp(page, `${issue}/graph`);
+          await expect(page.getByRole("tree", { name: "Graph" })).toBeVisible();
+        }
       },
-      loads: ["plan-chart"],
+      loads: ["plan-chart", "graph"],
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [

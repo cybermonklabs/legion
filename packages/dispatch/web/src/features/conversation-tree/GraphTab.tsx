@@ -1,0 +1,410 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+  type FocusEvent,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useNavigate } from "react-router-dom";
+
+import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { KeptPanel } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
+import { QueryError } from "../../components/QueryError";
+import { ListMoreControl } from "../../components/ShowMore";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
+import { useNearCards } from "../../lib/near-cards";
+import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { type AssembledTree, askedBy, assembleTree } from "./assemble";
+import { EARLIER_COMMENTS } from "./graph-pages";
+import {
+  askInDocument,
+  askOfBlock,
+  GRAPH_LOOK,
+  type GraphMore,
+  graphLines,
+  graphNodes,
+  moreId,
+} from "./graph-rows";
+import { useKeepTreePlace } from "./keep-tree-place";
+import { ROW_ATTRIBUTE } from "./row-name";
+import { servedRowsOf, useSteadyHands } from "./steady-rows";
+import { TreeCrumbs } from "./TreeCrumbs";
+import { DecidedProvider } from "./TreeDecided";
+import { TreeList } from "./TreeList";
+import { TreeRefreshLine } from "./TreeRefreshLine";
+import {
+  depthStyle,
+  READING_PAPER,
+  ROW_GRID,
+  ROW_SPACE,
+  type RowHands,
+  rowDomId,
+  TREE_STEPS,
+  TreeRowItem,
+} from "./TreeRow";
+import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { GRAPH_WORDS } from "./tree-words";
+import { crumbWords } from "./tree-zoom";
+import { treeReadError } from "./useConversationTree";
+import { useIssueGraph } from "./useIssueGraph";
+import { useRowPress } from "./useRowPress";
+import { readingBindings, type TreeKeys, useTreeKeys } from "./useTreeKeys";
+import { useTreePlace } from "./useTreePlace";
+
+const MORE_ATTRIBUTE = "data-graph-more";
+
+const EARLIER_WORDS = { ...LIST_MORE_WORDS, show_more: GRAPH_WORDS.earlier };
+
+const NO_LINES: readonly never[] = [];
+const NO_MENU: readonly never[] = [];
+const NO_SERVES: readonly never[] = [];
+const NONE: ReadonlySet<string> = new Set();
+
+const nothing = () => {};
+
+const READS_ONLY: Pick<
+  TreeKeys,
+  | "acts"
+  | "editing"
+  | "enter"
+  | "leave"
+  | "maySettle"
+  | "mayWrite"
+  | "moveRow"
+  | "next"
+  | "openUnder"
+  | "option"
+  | "startEdit"
+  | "unsaved"
+> = {
+  acts: { accept: nothing, reject: nothing, say: nothing, undo: nothing, undoSteps: [] },
+  editing: false,
+  enter: nothing,
+  leave: nothing,
+  maySettle: false,
+  mayWrite: false,
+  moveRow: nothing,
+  next: nothing,
+  openUnder: nothing,
+  option: () => false,
+  startEdit: nothing,
+  unsaved: NONE,
+};
+
+function rowOfNode(tree: AssembledTree, node: string | null): string | null {
+  if (node === null) return null;
+  return tree.order.find((id) => tree.rows.get(id)?.node.id === node) ?? null;
+}
+
+function standsIn(tree: AssembledTree, zoom: string | null, id: string | null): id is string {
+  if (id === null || !tree.rows.has(id)) return false;
+  if (zoom === null) return true;
+  for (let at: string | null | undefined = id; at != null; at = tree.rows.get(at)?.parent) {
+    if (at === zoom) return true;
+  }
+  return false;
+}
+
+export default function GraphTab({
+  issueKey,
+  route,
+  search,
+  visible,
+}: {
+  readonly issueKey: string;
+  readonly route: IssueRoute;
+  readonly search: string;
+  readonly visible: boolean;
+}): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <KeptPanel aria-label={GRAPH_WORDS.label} id="issue-graph-panel" shown={visible}>
+      <GraphOutline
+        issueKey={issueKey}
+        node={route.kind === "graph" ? (route.node ?? null) : null}
+        onZoom={(node) =>
+          navigate({
+            pathname: buildIssuePath({
+              key: issueKey,
+              kind: "graph",
+              ...(node === undefined ? {} : { node }),
+            }),
+            search,
+          })
+        }
+        visible={visible}
+      />
+    </KeptPanel>
+  );
+}
+
+function GraphOutline({
+  issueKey,
+  node,
+  onZoom,
+  visible,
+}: {
+  readonly issueKey: string;
+  readonly node: string | null;
+  readonly onZoom: (node: string | undefined) => void;
+  readonly visible: boolean;
+}): ReactNode {
+  const asks = useQuery(issueAsksQuery(issueKey)).data;
+  const read = useIssueGraph(issueKey, askInDocument(issueKey, asks, node), visible);
+  const reader = useQuery(whoAmIQuery()).data?.login;
+  const nodes = useMemo(
+    () => graphNodes(issueKey, read.nodes, read.conversation, asks),
+    [asks, issueKey, read.conversation, read.nodes]
+  );
+  const titles = useTreeTitles(issueKey, nodes);
+  const tree = useMemo(() => assembleTree(nodes, GRAPH_LOOK), [nodes]);
+  const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
+  const zoom = useMemo(
+    () => rowOfNode(tree, askOfBlock(issueKey, asks, node)),
+    [asks, issueKey, node, tree]
+  );
+  const [list, setList] = useState<HTMLDivElement | null>(null);
+  const [tab, setTab] = useState<HTMLDivElement | null>(null);
+  const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
+  useKeepTreePlace(tab);
+
+  const now = useRef({ node, onZoom, tree, zoom });
+  now.current = { node, onZoom, tree, zoom };
+  const setZoom = useCallback((next: (before: string | null) => string | null) => {
+    const { node: at, onZoom: open, tree: drawn, zoom: before } = now.current;
+    const to = next(before);
+    const id = to === null ? undefined : drawn.rows.get(to)?.node.id;
+    if (to !== before && (id ?? null) !== at) open(id);
+  }, []);
+  const afterScroll = useRef(nothing);
+  const place = useTreePlace({
+    afterScroll,
+    lines: NO_LINES,
+    list,
+    scrolledTo: () => false,
+    setZoom,
+    tab,
+    tree,
+    whole: issueKey,
+    zoom,
+  });
+  const { focusRowSoon, folded, itemOf, items, select, selected, setSelected, showRow } = place;
+  const { toggleFold, zoomTo } = place;
+  const drawnNow = useRef({ places: read.places, select, tree });
+  drawnNow.current = { places: read.places, select, tree };
+  const serves = useMemo(() => servedRowsOf(tree), [tree]);
+  const lines = useMemo(
+    () => graphLines(issueKey, tree, items, read.places, folded, place.zoomed),
+    [folded, issueKey, items, place.zoomed, read.places, tree]
+  );
+  const shown = useMemo(
+    () => lines.map((line) => ("item" in line ? line.item.id : line.more.id)),
+    [lines]
+  );
+
+  const ready = visible && !read.loading;
+  const landedAt = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!visible) landedAt.current = undefined;
+    if (!ready || landedAt.current === zoom) return;
+    const row = standsIn(tree, zoom, selected) ? selected : (zoom ?? tree.order[0]);
+    if (row === undefined) return;
+    landedAt.current = zoom;
+    showRow(row);
+  }, [ready, selected, showRow, tree, visible, zoom]);
+
+  const { press: pressMore } = usePressAndFocus();
+  const openMore = (at: string) => {
+    const above = shown[shown.indexOf(moreId(at)) - 1];
+    const before = new Set(tree.order);
+    void pressMore({
+      focusTarget: (brought) => {
+        const { places, select: selectNow, tree: drawn } = drawnNow.current;
+        const nodesRead = new Set([...(brought ?? [])].map((id) => askOfBlock(issueKey, asks, id)));
+        const rowsRead = drawn.order.flatMap((id) => {
+          const row = before.has(id) ? undefined : drawn.rows.get(id);
+          return row !== undefined && nodesRead.has(row.node.id) ? [row] : [];
+        });
+        const first =
+          at === EARLIER_COMMENTS
+            ? rowsRead.filter((row) => row.parent === null).at(-1)
+            : rowsRead[0];
+        const next = first?.id ?? (places.has(at) ? undefined : (above ?? drawn.order[0]));
+        if (next !== undefined) selectNow(next);
+        return undefined;
+      },
+      read: () => read.open(at),
+    });
+  };
+
+  const [note, setNote] = useState<{ row: string; words: string } | null>(null);
+  const rowPress = useRowPress({
+    focusRowSoon,
+    folded,
+    issueKey,
+    say: (row, words) => setNote(words === undefined ? null : { row, words }),
+    select,
+    setSelected,
+    showRow,
+    toggleFold,
+    tree,
+    zoomTo,
+  });
+  const { menuRow } = rowPress;
+  const hands = useSteadyHands<RowHands>({
+    act: nothing,
+    closeMenu: rowPress.closeMenu,
+    draft: nothing,
+    holdDatePicker: nothing,
+    leave: nothing,
+    menuAct: rowPress.menuAct,
+    quote: nothing,
+    stopAnswer: nothing,
+  });
+
+  useTreeKeys(
+    {
+      ...READS_ONLY,
+      folded,
+      list,
+      select,
+      selected,
+      show: showRow,
+      shown,
+      toggleFold,
+      tree,
+      zoom,
+      zoomTo,
+    },
+    "graph",
+    readingBindings
+  );
+
+  const onClick = (event: MouseEvent<HTMLDivElement>) => {
+    const pressed = rowPress.press(event);
+    if (pressed !== undefined) select(pressed.id, false);
+  };
+
+  const onFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
+    const row = target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
+    const id = row ?? lines.find((line) => "more" in line && rowDomId(line.more.id) === target.id);
+    if (id === undefined) return;
+    setSelected(typeof id === "string" ? id : "more" in id ? id.more.id : id.item.id);
+  };
+
+  if (read.error !== null) {
+    return (
+      <QueryError
+        error={treeReadError(read.error)}
+        message={GRAPH_WORDS.failed}
+        onRetry={read.retry}
+        retrying={read.retrying}
+      />
+    );
+  }
+  if (read.loading) return <LoadingLine>{GRAPH_WORDS.loading}</LoadingLine>;
+  const tabStop = selected !== null && itemOf.has(selected) ? selected : items[0]?.id;
+  const drawMore = ({ depth, id, left, place: at }: GraphMore) => (
+    <div className={`${ROW_GRID} ${ROW_SPACE} pr-2`} key={id} role="none" style={depthStyle(depth)}>
+      <div className="col-start-3 min-w-0">
+        <ListMoreControl
+          marks={{ [MORE_ATTRIBUTE]: at, id: rowDomId(id) }}
+          more={{
+            held: read.opening === at,
+            left,
+            onMore: () => openMore(at),
+            words: at === EARLIER_COMMENTS ? EARLIER_WORDS : LIST_MORE_WORDS,
+          }}
+        />
+      </div>
+    </div>
+  );
+  return (
+    <NoTooltips>
+      <DecidedProvider value={decided}>
+        <TreeTitlesProvider titles={titles}>
+          <div className="@container/tab" data-testid="graph-tab" ref={setTab}>
+            <div className={TREE_STEPS}>
+              <div className={`@container/tree min-w-0 ${READING_PAPER}`}>
+                <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
+                  {place.crumbs.length === 0 || zoom === null ? null : (
+                    <TreeCrumbs
+                      here={crumbWords(tree, zoom)}
+                      key={zoom}
+                      onZoom={zoomTo}
+                      trail={place.crumbs}
+                    />
+                  )}
+                  {read.absent ? (
+                    <p className="pb-2 text-sm text-page-muted" data-graph-absent="" role="status">
+                      {GRAPH_WORDS.absent}
+                    </p>
+                  ) : null}
+                  <TreeRefreshLine
+                    error={read.refreshError}
+                    onRetry={read.retry}
+                    retrying={read.retrying}
+                  />
+                  {lines.length === 0 ? (
+                    <p className="text-sm text-page-muted">{GRAPH_WORDS.empty}</p>
+                  ) : null}
+                  <TreeList
+                    label={GRAPH_WORDS.label}
+                    onClick={onClick}
+                    onFocus={onFocus}
+                    ref={setList}
+                  >
+                    {lines.map((line) => {
+                      if ("more" in line) return drawMore(line.more);
+                      const { depth, id, parent } = line.item;
+                      const row = tree.rows.get(id);
+                      if (row === undefined) return null;
+                      return (
+                        <TreeRowItem
+                          answering={false}
+                          asked={askedBy(row, reader)}
+                          depth={depth}
+                          draft=""
+                          editing={false}
+                          folded={folded.has(id)}
+                          hands={hands}
+                          here={undefined}
+                          issueKey={issueKey}
+                          key={id}
+                          maySettle={false}
+                          mayWrite={false}
+                          menuItems={menuRow === id ? rowPress.menuItems(row) : NO_MENU}
+                          menuOpen={menuRow === id}
+                          near={near}
+                          note={note?.row === id ? note.words : undefined}
+                          parentNode={parent}
+                          pending={false}
+                          position={place.places.position.get(id) ?? 1}
+                          row={row}
+                          selected={selected === id}
+                          serves={serves.get(id) ?? NO_SERVES}
+                          siblings={place.places.siblings.get(parent)?.length ?? 1}
+                          tabStop={tabStop === id}
+                        />
+                      );
+                    })}
+                  </TreeList>
+                </div>
+              </div>
+            </div>
+            <span className="sr-only" data-tree-copied="" role="status">
+              {rowPress.copySaid}
+            </span>
+          </div>
+        </TreeTitlesProvider>
+      </DecidedProvider>
+    </NoTooltips>
+  );
+}

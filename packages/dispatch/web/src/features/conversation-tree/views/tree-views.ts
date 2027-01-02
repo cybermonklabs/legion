@@ -1,6 +1,12 @@
 import { parseDispatchReference } from "../../refs/routes";
-import { type AssembledTree, answerRowId, firstLineIn, type TreeRow } from "../assemble";
-import { type NodeState, nodeAddress } from "../conversation-wire";
+import {
+  type AssembledTree,
+  answerRowId,
+  firstLineIn,
+  storedNodeAddress,
+  type TreeRow,
+} from "../assemble";
+import type { NodeState } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
@@ -25,14 +31,14 @@ function sourceRowOf(tree: AssembledTree, address: string): string | undefined {
   if (exact !== undefined) return exact;
   const route = parseDispatchReference(address);
   if (route !== undefined && "id" in route) {
-    const row = rowIdOf(route.kind, route.id);
+    const row = `${tree.prefix}${rowIdOf(route.kind, route.id)}`;
     const answer = answerRowId(row);
     if (tree.rows.has(answer)) return answer;
     if (tree.rows.has(row)) return row;
   }
   return tree.order.find((id) => {
     const node = tree.rows.get(id)?.node;
-    return node !== undefined && nodeAddress(node) === address;
+    return node !== undefined && storedNodeAddress(node) === address;
   });
 }
 

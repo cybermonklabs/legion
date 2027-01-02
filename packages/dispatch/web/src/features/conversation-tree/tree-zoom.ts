@@ -1,6 +1,6 @@
 import { type AssembledTree, firstLineIn } from "./assemble";
 import type { DrawnItem } from "./tree-lines";
-import { TREE_WORDS } from "./tree-words";
+import { kindWord, TREE_WORDS } from "./tree-words";
 
 export interface Crumb {
   readonly id: string | null;
@@ -32,16 +32,20 @@ export function crumbWords(tree: AssembledTree, id: string): string {
   const row = tree.rows.get(id);
   if (row === undefined) return "";
   const words = firstLineIn(tree, row, 40);
-  return words === "" ? TREE_WORDS.kinds[row.kind] : words;
+  return words === "" ? kindWord(row) : words;
 }
 
-export function crumbTrail(tree: AssembledTree, zoom: string | null): readonly Crumb[] {
+export function crumbTrail(
+  tree: AssembledTree,
+  zoom: string | null,
+  whole: string = TREE_WORDS.wholeTree
+): readonly Crumb[] {
   if (zoom === null || !tree.rows.has(zoom)) return [];
   const above: Crumb[] = [];
   for (let id = tree.rows.get(zoom)?.parent; id != null; id = tree.rows.get(id)?.parent) {
     above.unshift({ id, words: crumbWords(tree, id) });
   }
-  return [{ id: null, words: TREE_WORDS.wholeTree }, ...above];
+  return [{ id: null, words: whole }, ...above];
 }
 
 export interface CrumbLine {

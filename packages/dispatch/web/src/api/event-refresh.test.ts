@@ -308,3 +308,28 @@ test("a reconnect gap and an access change drop each issue's milestones with its
     client.clear();
   }
 });
+
+test("an open Graph is read again when a document or a child of its issue changes, and Conversation, which holds neither, is not", () => {
+  const client = new QueryClient();
+  const conversation = ["conversation-tree", "CORE-1"];
+  const graph = [...conversation, "graph"];
+  const other = ["conversation-tree", "CORE-9", "graph"];
+  for (const key of [conversation, graph, other]) client.setQueryData(key, { pages: [] });
+  for (const type of [
+    "artifact.created",
+    "artifact.removed",
+    "artifact.renamed",
+    "artifact.restored",
+    "artifact.version",
+    "child.added",
+    "child.removed",
+    "child.status",
+    "document.retired",
+  ] as const) {
+    const targets = eventRefreshTargets(eventOf(type, { ...PAYLOAD, child_key: "CORE-2" }), VIEWER);
+    expect(
+      [graph, conversation, other].map((key) => refreshes(client, targets, key)),
+      `${type}: Graph, Conversation, another issue's Graph`
+    ).toEqual([true, false, false]);
+  }
+});

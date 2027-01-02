@@ -18,7 +18,12 @@ import { useViewCounts } from "./useViewCounts";
 const ONE_CONTROL_QUERY = "(width <= 1024px)";
 const OUTLINE_QUERY = "(width < 1024px)";
 
-const OFF_THE_ROW: ReadonlySet<IssueTab> = new Set(["activity", "children", "collaborators"]);
+const OFF_THE_ROW: Readonly<Partial<Record<IssueTab, string>>> = {
+  activity: "Activity",
+  children: "Children",
+  collaborators: "Collaborators",
+  graph: CONTROL_LABELS.graph,
+};
 
 const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "conversation",
@@ -26,13 +31,14 @@ const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "verification",
   "decisions",
   "plan",
+  "graph",
 ]);
 
 const CHORDS = tabBindings([{ keys: "t w", label: "Dashboard tab", tab: "dashboard" }]);
 
 export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
   const every = useIssueTabs(row, useViewCounts(row.issue, row.page.views));
-  const tabs = useMemo(() => every.filter((tab) => !OFF_THE_ROW.has(tab.id)), [every]);
+  const tabs = useMemo(() => every.filter((tab) => OFF_THE_ROW[tab.id] === undefined), [every]);
   const outlined =
     useMediaQuery(OUTLINE_QUERY) && row.page.tree === true && OUTLINED.has(row.activeTab);
   const box = usePageEscape<HTMLDivElement>(row);
@@ -55,6 +61,7 @@ export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
         idPrefix="issue"
         onBeforeTabChange={row.onBeforeTabChange}
         onSelect={row.onSelect}
+        openOffRow={OFF_THE_ROW[row.activeTab]}
         subject={row.issue.key}
         tabs={tabs}
       >

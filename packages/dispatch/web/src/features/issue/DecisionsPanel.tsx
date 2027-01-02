@@ -552,18 +552,20 @@ export function DecisionsPanel({
     );
   }
   if (besideTree && entries.length === 0) return null;
+  const top = (
+    <>
+      {entries.length === 0 ? (
+        <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
+          This issue has no decisions yet.
+        </p>
+      ) : null}
+      <StatementNamesError failure={namesFailure} />
+    </>
+  );
   if (parts !== undefined) {
     return (
       <div className="space-y-4">
-        {entries.length === 0 ? (
-          <p
-            className={`text-sm ${textMutedOnSurface}`}
-            {...{ elementtiming: "issue-panel-empty" }}
-          >
-            This issue has no decisions yet.
-          </p>
-        ) : null}
-        <StatementNamesError failure={namesFailure} />
+        {top}
         <PartsList
           entries={entries}
           isClosed={isClosed}
@@ -581,14 +583,25 @@ export function DecisionsPanel({
     ({ decision }) => !decision.replaced && (isPersonDecision(decision) || decision.kept !== null)
   );
   const replaced = rows.filter((row) => row.decision.replaced);
+  const section = (
+    shown: readonly DecisionRow[],
+    title: string,
+    empty: string,
+    writes = false
+  ): ReactNode =>
+    besideTree && shown.length === 0 ? null : (
+      <DecisionSection
+        empty={empty}
+        issueKey={issueKey}
+        rows={shown}
+        spec={spec}
+        title={title}
+        writes={writes}
+      />
+    );
   return (
     <div className="space-y-4">
-      {entries.length === 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
-          This issue has no decisions yet.
-        </p>
-      ) : null}
-      <StatementNamesError failure={namesFailure} />
+      {top}
       {besideTree && questions.length === 0 ? null : (
         <Section
           elementTiming={entries.length === 0 ? undefined : PANEL_TIMING}
@@ -600,36 +613,9 @@ export function DecisionsPanel({
           ))}
         </Section>
       )}
-      {besideTree && waiting.length === 0 ? null : (
-        <DecisionSection
-          empty="Nothing waits for your review."
-          issueKey={issueKey}
-          rows={waiting}
-          spec={spec}
-          title="Waiting for your review"
-          writes={!isClosed}
-        />
-      )}
-      {besideTree && mine.length === 0 ? null : (
-        <DecisionSection
-          empty="No decisions of yours."
-          issueKey={issueKey}
-          rows={mine}
-          spec={spec}
-          title="Your decisions"
-          writes={false}
-        />
-      )}
-      {besideTree && replaced.length === 0 ? null : (
-        <DecisionSection
-          empty="No replaced decisions."
-          issueKey={issueKey}
-          rows={replaced}
-          spec={spec}
-          title="Replaced"
-          writes={false}
-        />
-      )}
+      {section(waiting, "Waiting for your review", "Nothing waits for your review.", !isClosed)}
+      {section(mine, "Your decisions", "No decisions of yours.")}
+      {section(replaced, "Replaced", "No replaced decisions.")}
     </div>
   );
 }

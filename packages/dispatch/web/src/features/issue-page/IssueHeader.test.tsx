@@ -2991,13 +2991,14 @@ test("Issue actions is the shared menu: arrows, End, Home and a name move in it,
       CONTROL_LABELS.set_parent,
       CONTROL_LABELS.agents_following,
       CONTROL_LABELS.copy_reference,
+      CONTROL_LABELS.graph,
     ]);
-    const [, agents, copy] = items;
+    const [, agents, , graph] = items;
     for (const [keys, reached] of [
       ["{ArrowDown}", agents],
-      ["{End}", copy],
+      ["{End}", graph],
       ["{ArrowDown}", first],
-      ["{ArrowUp}", copy],
+      ["{ArrowUp}", graph],
       ["{Home}", first],
       ["age", agents],
     ] as const) {
@@ -3122,6 +3123,7 @@ test.each([
   CONTROL_LABELS.set_parent,
   CONTROL_LABELS.agents_following,
   CONTROL_LABELS.copy_reference,
+  CONTROL_LABELS.graph,
 ])("typing %s in Issue actions goes to that action and presses nothing", async (name) => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
