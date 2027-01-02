@@ -204,7 +204,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_SRCS-}" "${RULE_EMBED-}" "${RULE_INPUTS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
+  local -a fields=("${RULE_SRCS-}" "${RULE_EMBED-}" "${RULE_INPUTS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "${RULE_SIZE-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -223,7 +223,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, embed, inputs, env, test, service, gotags, label, kind, race, tags, data, *args = (
+    sources, embed, inputs, env, test, service, gotags, size, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -241,6 +241,8 @@ for line in sys.stdin:
             attributes.append({"name": name, "type": "LABEL_LIST", "stringListValue": listed(text)})
     if gotags:
         attributes.append({"name": "gotags", "type": "STRING_LIST", "stringListValue": gotags.split(",")})
+    if size:
+        attributes.append({"name": "size", "type": "STRING", "stringValue": size})
     record = {"name": label, "ruleClass": kind, "attribute": attributes}
     if inputs:
         record["ruleInput"] = listed(inputs)
@@ -259,6 +261,9 @@ defaults() {
   skip='^(TestA|TestPackOne|TestPackTwo)$$'
   group1_run='^(TestA)$$'
   group1_skip=
+  group1_tags=deadline:1800
+  group1_size=
+  group1_env=
   pack_run='^(TestPackOne|TestPackTwo)$$'
   pack_inner='$(rootpath :daemon_plugin_pack_test_inner)'
   norace_race=auto
@@ -284,8 +289,8 @@ graph() {
     rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
       1800 '$(rootpath :daemon_test_inner)' -test.skip "$skip"
     rule "$pkg:daemon_test_inner" go_test on "ci-inner,manual" "$pkg:all_files,//:bazel_pins" -test.skip "$skip"
-    rule "$pkg:daemon_group1_test" sh_test - "deadline:1800" "$pkg:daemon_group1_test_inner" \
-      1800 '$(rootpath :daemon_group1_test_inner)' -test.run "$group1_run" \
+    RULE_SIZE="${group1_size-}" RULE_ENV="${group1_env-}" rule "$pkg:daemon_group1_test" sh_test - "$group1_tags" \
+      "$pkg:daemon_group1_test_inner" 1800 '$(rootpath :daemon_group1_test_inner)' -test.run "$group1_run" \
       ${group1_skip:+-test.skip} ${group1_skip:+"$group1_skip"}
     rule "$pkg:daemon_group1_test_inner" go_test on "ci-inner,manual" "$pkg:all_files" -test.run "$group1_run" \
       ${group1_skip:+-test.skip} ${group1_skip:+"$group1_skip"}
@@ -1245,6 +1250,38 @@ check "names the skipped test no part runs" \
   "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target of $dir runs by its -test.run without skipping it")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 
+echo "case: rule 6 fails naming a test that a part and the wrapper it splits both run whole"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$'
+run_check twice
+check "exits 1" "$(is "$status" 1)"
+check "names the test and both targets" \
+  "$(contains "$out" "^//$dir: TestA runs whole in 2 Go test targets that CI runs with its larger tests and that run it alike, $pkg:daemon_group1_test, $pkg:daemon_test, so that selection runs it 2 times")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 6 holds the part to the wrapper when only the Bazel macros' plumbing env differs"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$'
+group1_env='LEGION_CASE_CAPS=default'
+run_check twice_plumbing
+check "exits 1" "$(is "$status" 1)"
+check "names the test and both targets" \
+  "$(contains "$out" "^//$dir: TestA runs whole in 2 Go test targets that CI runs with its larger tests and that run it alike, $pkg:daemon_group1_test, $pkg:daemon_test, ")"
+
+for variant in small env manual; do
+  echo "case: rule 6 passes a test that the wrapper and a part run in two ways or selections ($variant)"
+  defaults
+  skip='^(TestPackOne|TestPackTwo)$$'
+  case $variant in
+    small) group1_size=small ;;
+    env) group1_env='LEGION_E2E_COMPOSED_CASES=subset' ;;
+    manual) group1_tags='deadline:1800,manual' ;;
+  esac
+  run_check "twice_$variant"
+  check "exits 0" "$(is "$status" 0)"
+  check "says nothing" "$(is "$out" "")"
+done
+
 echo "case: a skipped test run by the model command is covered"
 cat > "$root/tests/models/manifest.json" <<'JSON'
 {"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestB$"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
@@ -1354,12 +1391,14 @@ check "a part cannot cover its own subtest skip: exits 1" "$(is "$status" 1)"
 check "names only the part's own uncovered subtest skip" \
   "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/two")" '1:true')"
 
-echo "case: a test that several targets of one build run is no fault"
+echo "case: a test that several targets of one build run is no fault of coverage, and rule 6 names it once"
 defaults
 skip='^(TestPackOne|TestPackTwo)$$'
 extra="$(part daemon_group2_test on '^(TestA)$$')"$'\n'
 run_check run_by_three
-check "the race wrapper and two race parts that all run TestA: exits 0" "$(is "$status:$out" '0:')"
+check "the race wrapper and two race parts that all run TestA: exits 1" "$(is "$status" 1)"
+check "names TestA and the three targets, and nothing else" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA runs whole in 3 Go test targets that CI runs with its larger tests and that run it alike, $pkg:daemon_group1_test, $pkg:daemon_group2_test, $pkg:daemon_test, so that selection runs it 3 times")" '1:true')"
 extra=
 
 echo "case: rule 4 takes a skipped subtest as covered by the part that runs that subtest alone"
@@ -1575,7 +1614,8 @@ check "does not name its internal run" "$(is "$(contains "$out" "daemon_service_
 
 echo "case: a service test with no deadline, whose runner is an sh_binary, has its skip held to the parts"
 defaults
-extra="$(RULE_TEST="$pkg:daemon_skip_service_test_run" rule "$pkg:daemon_skip_service_test" service_test - - \
+extra="$(RULE_ENV='DISPATCH_TEST_DATABASE_URL=postgres://127.0.0.1:5433/skip' \
+  RULE_TEST="$pkg:daemon_skip_service_test_run" rule "$pkg:daemon_skip_service_test" service_test - - \
   "$pkg:daemon_skip_service_test_inner" '$(rootpath :daemon_skip_service_test_inner)' -test.skip '^(TestB)$$')
 $(rule "$pkg:daemon_skip_service_test_run" sh_binary - ci-service-inner "$pkg:daemon_skip_service_test_inner")
 $(rule "$pkg:daemon_skip_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.skip '^(TestB)$$')
@@ -1780,7 +1820,7 @@ extra=$(
   telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
   telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$'
   telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$'
-  rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files"
+  rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files" -test.skip '^(TestOneRecord|TestAnother|TestNoLoss)$$'
 )$'\n'
 run_check telemetry_reserved
 check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
