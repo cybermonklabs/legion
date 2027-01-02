@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `POST /api/internal/issues/{key}/runs/{run}/reports` is a call of its own, for the Legion daemon, its workers, the launcher and the plugins' `legion` tool.
+  It takes and answers what `PUT /api/v2/issues/{key}/runs/{run}/reports` does, and a report sent to both addresses under one `Idempotency-Key` counts once.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10463
