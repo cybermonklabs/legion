@@ -190,7 +190,7 @@ func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *recor
 	for _, awaited := range awaits {
 		launch := launches.At(awaited.Generation)
 		readPending := count.AwaitRead != nil && *count.AwaitRead == awaited
-		span := &spans[awaited.Span]
+		span := &spans[len(spans)-1]
 		var read *record.LaunchRead
 		final := true
 		if launch != nil {
