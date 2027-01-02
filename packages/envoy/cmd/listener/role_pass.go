@@ -169,7 +169,6 @@ func (p *rolePass) followConnection() {
 		p.settle(p.subscribe)
 		return nil
 	})
-	p.deps.client.AddCoreRefusalHook(p.subject, func() { p.running.TryGo(p.confirmAgain) })
 }
 
 func (p *rolePass) settle(ask func() error) {
