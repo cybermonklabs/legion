@@ -1,4 +1,4 @@
-import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import { type RefCallback, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 const EASE_MS = 160;
 const LONGEST_EASE_MS = 1_600;
@@ -160,37 +160,15 @@ function settle(
 }
 
 export function useGrowingBox(growing: boolean, filled: boolean): RefCallback<HTMLElement> {
+  const [box, setBox] = useState<HTMLElement | null>(null);
   const floor = useRef(0);
-  const node = useRef<HTMLElement | null>(null);
-  const settledFor = useRef<{ filled: boolean; growing: boolean } | undefined>(undefined);
-  const settling = useRef<(() => void) | undefined>(undefined);
-  const attach = useCallback(
-    (box: HTMLElement | null) => {
-      if (box === null) return undefined;
-      node.current = box;
-      const stopGrowing = startGrowing(box, growing, floor);
-      const last = settledFor.current;
-      if (last?.growing === growing) {
-        settling.current = settle(box, growing, last.filled, floor.current);
-      }
-      return () => {
-        node.current = null;
-        stopGrowing?.();
-        settling.current?.();
-        settling.current = undefined;
-      };
-    },
-    [growing]
+  useLayoutEffect(
+    () => (box === null ? undefined : startGrowing(box, growing, floor)),
+    [box, growing]
   );
-  useLayoutEffect(() => {
-    settledFor.current = { filled, growing };
-    const box = node.current;
-    settling.current?.();
-    settling.current = box === null ? undefined : settle(box, growing, filled, floor.current);
-    return () => {
-      settling.current?.();
-      settling.current = undefined;
-    };
-  }, [filled, growing]);
-  return attach;
+  useLayoutEffect(
+    () => (box === null ? undefined : settle(box, growing, filled, floor.current)),
+    [box, filled, growing]
+  );
+  return setBox;
 }
