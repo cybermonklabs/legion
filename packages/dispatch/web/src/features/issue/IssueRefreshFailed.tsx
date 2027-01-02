@@ -4,8 +4,10 @@ import type { ReactNode } from "react";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadAgainOnceBack } from "../../hooks/useReadAgainOnceBack";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { usePlanSteps } from "../plan/ServingSteps";
+import { useShownRowReads } from "./row-reads";
 
 export function IssueRefreshFailed({
   drawsTree,
@@ -22,6 +24,8 @@ export function IssueRefreshFailed({
   const tree = useQuery({ ...query, enabled: false, select: () => null });
   const treeRead = usePageRead(query.queryKey, tree);
   const planSteps = usePlanSteps(plan, drawsTree);
+  const rowReads = useShownRowReads();
+  useReadAgainOnceBack(reads);
   const treeDrawn = plan === undefined ? drawsTree : planSteps.drawsTree;
   return (
     <RefreshFailed
@@ -30,6 +34,7 @@ export function IssueRefreshFailed({
         ...reads,
         ...(treeDrawn ? [treeRead] : []),
         ...(plan === undefined ? [] : [planSteps.blocksRead]),
+        ...rowReads,
       ]}
       what="this issue"
     />

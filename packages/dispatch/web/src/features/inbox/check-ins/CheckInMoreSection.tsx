@@ -182,7 +182,7 @@ export function CheckInMoreSection({
           onPress={() => press(createAct(threadId, newest.id, hours))}
           pending={pending}
         >
-          {pending && sent?.interval_hours === hours
+          {pending && bringsHere && sent?.interval_hours === hours
             ? `${scheduleWords(hours)}: saving…`
             : scheduleWords(hours)}
         </MenuRow>
