@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -17,6 +18,9 @@ import (
 func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error {
 	if !w.Plan.TaskForm() {
 		return w.readLegacyTaskPulls(ctx, q)
+	}
+	if err := w.readImportedReportPullIdentities(ctx, q); err != nil {
+		return err
 	}
 	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
 		return err
@@ -140,6 +144,116 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	rows.Close()
 	return w.readOtherPullObservations(ctx, q)
 }
+
+func (w *TaskWorkflow) readImportedReportPullIdentities(ctx context.Context, q store.Queryer) error {
+	var receipts []string
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		state := w.byAttempt[a.ID]
+		r := a.Report
+		if state.imported && state.pullRepositoryID == 0 && state.pullRequestID == 0 && r != nil &&
+			r.Status == report.Applied && (r.Verdict == "pass" || r.Verdict == "" && state.decision == report.TaskPass) &&
+			r.ReturnTo == nil && len(r.FailedTasks) == 0 &&
+			commitid.Valid(r.Commit) && !commitid.Zero(r.Commit) && w.TaskForAttempt(a).ProducesWork() {
+			receipts = append(receipts, r.ID)
+		}
+	}
+	if len(receipts) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, importedReportPullIdentities, w.Issue, w.Project, receipts)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var attempt string
+		var repositoryID, pullID int64
+		if err := rows.Scan(&attempt, &repositoryID, &pullID); err != nil {
+			return err
+		}
+		state := w.byAttempt[attempt]
+		state.pullRepositoryID, state.pullRequestID, state.identityChecked = repositoryID, pullID, true
+		w.byAttempt[attempt] = state
+	}
+	return rows.Err()
+}
+
+var importedReportPullIdentities = `
+	with reported as (
+		select r.run_id, r.commit_id, r.result_pull_request,
+		       lower(r.placement->>'repository') as repo, (r.placement->>'pull_request')::int as number,
+		       r.placement->>'place_key' as branch, least(held.at, (step.attributes->>'ended_at')::timestamptz) as at
+		from (
+			select r.*, l.session, l.binding_id, l.placement from workflow_run_reports r
+			join workflow_run_launches l using (issue_key, run_id, launch)
+			where r.issue_key = $1 and r.id = any($3::text[]::uuid[]) and l.kind = 'task'
+		) r
+		cross join lateral (
+			select least(i.imported_at, r.received_at) as at, i.imported_at, attempt.body
+			from workflow_task_imports i
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null')) attempt(body)
+			where i.issue_key = $1 and attempt.body->>'id' = r.run_id::text
+			union all
+			select r.received_at, null::timestamptz, c.contents->'attempt'
+			from workflow_task_import_continuations c where c.issue_key = $1 and c.run_id = r.run_id
+		) held
+		left join workflow_nodes step on step.kind = 'step' and step.id = r.run_id::text
+		  and step.attributes->>'issue' = $1 and step.made_by->>'kind' = 'session'
+		  and step.attributes->>'end_commit' = r.commit_id
+		where held.body->'launches' @> jsonb_build_array(jsonb_build_object(
+			'number', r.launch, 'session', r.session, 'binding_id', r.binding_id, 'placement', r.placement))
+		  and (held.body->'report' @> jsonb_build_object(
+			'launch', r.launch, 'session', r.session, 'commit', r.commit_id, 'status', 'applied', 'verdict', 'pass')
+		       and (held.body->'report'->>'id' = r.id::text
+		            or r.received_at < held.imported_at
+		               and nullif(held.body->'report'->>'handoff_id', '') is not distinct from r.handoff_id::text)
+		       or held.body->'report' is null and r.received_at < held.imported_at)
+		  and coalesce((r.placement->>'repository_id')::bigint, 0) = 0
+		  and coalesce((r.placement->>'pull_id')::bigint, 0) = 0
+		  and (r.placement->>'pull_request')::int > 0
+		  and r.placement->>'repository' <> '' and r.placement->>'place_key' <> ''
+		  and (r.result_pull_request is null or r.result_pull_request = 'null' or (
+			lower(r.result_pull_request->>'repository') = lower(r.placement->>'repository')
+			and r.result_pull_request->>'number' = r.placement->>'pull_request'))
+	), anchored as (
+		select r.*, coalesce(project.repository_id, original.repository_id) as repository_id
+		from reported r
+		left join project_repository_ids project on project.project = $2 and project.repo = r.repo
+			and project.recorded_at <= r.at
+		left join lateral (
+			select min(h.pull_repository_id) as repository_id
+			from pull_request_heads h
+			where lower(h.repo) = r.repo and h.number = r.number and h.event_at <= r.at
+			  and h.issue_key = $1 and h.attribution_complete and h.head_ref = r.branch and h.head_sha = r.commit_id
+			  and h.pull_repository_id > 0 and h.pull_request_id > 0
+			  and ` + importedPullRepositoryObservation + `
+			  and not ` + commitReadMarked("h") + `
+			having count(distinct (h.pull_repository_id, h.pull_request_id)) = 1
+		) original on project.repository_id is null
+	), candidates as (
+		select r.run_id, r.repository_id, min(h.pull_request_id) as pull_id
+		from anchored r
+		join pull_request_heads h on h.pull_repository_id = r.repository_id and h.number = r.number
+		where h.pull_request_id > 0
+		  and (r.result_pull_request->>'repository_id' is null or r.result_pull_request->>'repository_id' = '0'
+		       or r.result_pull_request->>'repository_id' = r.repository_id::text)
+		group by r.run_id, r.repository_id
+		having count(distinct h.pull_request_id) = 1
+		   and bool_or(h.issue_key = $1 and h.attribution_complete and h.head_ref = r.branch and h.head_sha = r.commit_id
+		       and ` + importedPullRepositoryObservation + ` and not ` + commitReadMarked("h") + `)
+		   and bool_and(coalesce(r.result_pull_request->>'pull_id', '0') in ('0', h.pull_request_id::text))
+	)
+	select candidate.run_id::text, candidate.repository_id, candidate.pull_id from candidates candidate
+	where not exists (
+		select from pull_request_heads conflict
+		where conflict.pull_request_id = candidate.pull_id
+		  and conflict.pull_repository_id > 0 and conflict.pull_repository_id <> candidate.repository_id)`
+
+const importedPullRepositoryObservation = `lower(h.verified_head_repository) = lower(h.repo)
+	and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+	and h.verified_repository_pull_repository_id = h.pull_repository_id
+	and h.verified_repository_pull_request_id = h.pull_request_id`
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that
 // readTaskPulls does not keep: a spelling of a pull's name without ids beside its latest one, or

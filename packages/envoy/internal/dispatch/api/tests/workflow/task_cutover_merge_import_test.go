@@ -7,11 +7,15 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -177,5 +181,147 @@ func TestImportedAttesterDoesNotOweDeliveryForItsReportedPull(t *testing.T) {
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
 		where issue_key = $1 and task_key = 'generated/merger/1/default/check'`, issue); count != 0 {
 		t.Fatalf("the imported attester has %d generated merger slots", count)
+	}
+}
+
+func TestImportedCompletedWorkUsesTheObservedOriginalPull(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, evidence                 string
+		beforeImport, adopted, renamed bool
+		wantDelivered                  bool
+	}{
+		{name: "already observed", beforeImport: true, wantDelivered: true},
+		{name: "historical observation arrives after import", wantDelivered: true},
+		{name: "standing receipt has checked but unknown IDs", adopted: true, wantDelivered: true},
+		{name: "renamed repository keeps its identity", renamed: true, wantDelivered: true},
+		{name: "merge follows an observed opening", evidence: "opening", wantDelivered: true},
+		{name: "different branch", evidence: "branch"},
+		{name: "different head", evidence: "head"},
+		{name: "different pull with the same branch and head", evidence: "number"},
+		{name: "lacks immutable IDs", evidence: "unknown"},
+		{name: "late replacement of the same name", evidence: "late"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			signed := startSignedPullIntake(t, rig)
+			issue, attempt, team := rig.Issue.Key, uuid.NewString(), uuid.NewString()
+			fixture := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: team}
+			importID, planID := uuid.NewString(), uuid.NewString()
+			repo, number, head := apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+			branch := "legion/" + issue
+			earlier := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			binding, session, handoff := uuid.NewString(), "finished-worker", ""
+			var standingID string
+			if tc.adopted {
+				worker := rig.Worker(t, session)
+				session = worker.Token
+				rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))))
+				apitest.WantStatus(t, "bind the still-positional launch",
+					rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
+						report.Binding{Session: session, Start: 1, BindingID: binding}), http.StatusOK)
+				facts := report.Facts{Summary: "Completed the original work", Commit: head, Body: "{}"}
+				saved := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the old report without IDs",
+					rig.Submit(t, attempt, binding, worker, facts), http.StatusOK))
+				handoff, standingID = saved.HandoffID, saved.ID
+			}
+			apitest.SeedExec(t, rig.Database, "record the protected base", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("b", 40))
+			placement := map[string]any{"workspace": "issue", "place_key": branch, "repository": repo, "pull_request": number}
+			body := map[string]any{
+				"import_id": importID, "team_run": team,
+				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+					{"id": "work", "role": "implementer", "merges": true},
+				}},
+				"attempts": []map[string]any{{
+					"id": attempt, "task": "work", "team_run": team, "current": true, "decision": "pass",
+					"launches": []map[string]any{{"number": 1, "session": session, "retired": true,
+						"binding_id": binding, "agent_key": "old-implementer", "placement": placement}},
+					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": attempt, "launch": 1,
+						"session": session, "status": "applied", "verdict": "pass", "commit": head, "handoff_id": handoff,
+						"pull_request": map[string]any{"repository": repo, "number": number}},
+				}},
+			}
+			observationRepo, observationNo, observationAt := repo, number, earlier
+			repositoryID, pullID := apitest.TestPullIDs(repo, number)
+			seenBranch, seenHead := branch, head
+			if tc.renamed {
+				observationRepo = "acme/renamed-settlement"
+				apitest.SeedExec(t, rig.Database, "record the renamed protected base", `
+					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`, observationRepo, strings.Repeat("b", 40))
+			}
+			switch tc.evidence {
+			case "branch":
+				seenBranch = "unassigned-work"
+			case "head":
+				seenHead = strings.Repeat("a", 40)
+			case "number":
+				observationNo++
+				_, pullID = apitest.TestPullIDs(repo, observationNo)
+			case "unknown":
+				repositoryID, pullID = 0, 0
+			case "late":
+				repositoryID++
+				pullID++
+				observationAt = time.Now().UTC().Add(time.Minute)
+			}
+			observe := func(action string) {
+				if tc.renamed || tc.evidence == "opening" {
+					observationAt = time.Now().UTC().Truncate(time.Second)
+				}
+				signed(observationRepo, observationNo, repositoryID, pullID, observationAt, action, "Dispatch: "+issue,
+					func(observed map[string]any) { observed["ref"], observed["sha"] = seenBranch, seenHead })
+			}
+			if tc.renamed || tc.evidence == "opening" {
+				signed(repo, number, repositoryID, pullID, earlier, "opened", "Dispatch: "+issue,
+					func(observed map[string]any) { observed["ref"] = branch })
+			}
+			if tc.beforeImport {
+				observe("closed")
+			}
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+			if !tc.beforeImport {
+				if got := apitest.TaskAttemptIn(t, fixture.Workflow(t), attempt); got.Delivered {
+					t.Fatal("work was delivered before its pull was observed")
+				}
+				observe("closed")
+			}
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
+			got := apitest.TaskAttemptIn(t, fixture.Workflow(t), attempt)
+			if got.Delivered != tc.wantDelivered {
+				t.Fatalf("completed imported work delivered = %t, want %t", got.Delivered, tc.wantDelivered)
+			}
+			if tc.adopted && (got.Report == nil || got.Report.ID != standingID) {
+				t.Fatalf("import did not retain the standing receipt %s: %+v", standingID, got.Report)
+			}
+			if tc.wantDelivered {
+				var revision int64
+				if err := rig.Database.Pool.QueryRow(t.Context(),
+					`select last_seq from issues where key = $1`, issue).Scan(&revision); err != nil {
+					t.Fatal(err)
+				}
+				close := map[string]any{"request_id": uuid.NewString(), "expected_revision": revision}
+				apitest.WantStatus(t, "close the delivered issue", rig.Call(t, http.MethodPost, "/close", rig.Daemon, close), http.StatusOK)
+				apitest.WantStatus(t, "replay Close without closing again", rig.Call(t, http.MethodPost, "/close", rig.Daemon, close), http.StatusOK)
+				apitest.EnablePlannedBlockerDelivery(t, rig.Database)
+				waiter := testserver.NewRule7Issue(t, rig, "Wait for the imported delivery")
+				apitest.SeedExec(t, rig.Database, "make the issue wait for the imported work",
+					`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiter, issue)
+				var waiting []string
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select `+store.IssueUnmetBlockersOf("$1"), waiter).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if len(waiting) != 0 {
+					t.Fatalf("verified Close still holds the dependent on %v", waiting)
+				}
+				if n := apitest.CountRows(t, rig.Database,
+					`select count(*) from events where issue_key = $1 and type = 'issue.closed'`, issue); n != 1 {
+					t.Fatalf("close left %d issue.closed events, want one", n)
+				}
+			}
+		})
 	}
 }
