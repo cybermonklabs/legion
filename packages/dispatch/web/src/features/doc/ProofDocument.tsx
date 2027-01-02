@@ -137,6 +137,7 @@ import { useFollowedHash } from "./followed-hash";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
+import { LostWords } from "./LostWords";
 import { cursorLeftIn, returnToTheCursor } from "./left-cursor";
 import {
   liveTextQueryOptions,
@@ -152,7 +153,6 @@ import {
   markPlacements,
   selectionBarKindFor,
 } from "./marks";
-import { LostWords } from "./LostWords";
 import { NameVersionDialog } from "./NameVersionDialog";
 import { createPendingWaiter } from "./pending-waiter";
 import { refocusWhenSettled } from "./refocus-when-settled";
