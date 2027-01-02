@@ -172,27 +172,31 @@ func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 	}
 }
 
-// TestBothRolesOfARequestReadTheQueueOfSearchItems sends what the check for near copies reads.
-func TestBothRolesOfARequestReadTheQueueOfSearchItems(t *testing.T) {
+// TestNoRequestUsesTheTablesOfTheSearchIndex: only the server's workers and the searches, as the tables' owner, use the
+// tables of the search index. Both roles of a request are refused a read and a delete of each of them. The control is the
+// tables' owner, who reads each of them with the same statement.
+func TestNoRequestUsesTheTablesOfTheSearchIndex(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	changeRow(t, database, `delete from search_items_queue`)
-	changeRow(t, database, `insert into search_items_queue (kind, item_id) values ('issue', 'QUEUED-1')`)
-	for _, role := range []string{RequestRole, OpenRole} {
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local role `+role); err != nil {
-				return err
+	for _, table := range []string{
+		"search_item_lengths", "search_items", "search_items_bm25_terms", "search_items_queue", "search_items_unwritten",
+		"search_word_counts", "search_word_projects",
+	} {
+		read, remove := "select count(*) from public."+table, "delete from public."+table
+		if _, err := database.Pool.Exec(t.Context(), read); err != nil {
+			t.Fatalf("control: the tables' owner cannot read %s: %v", table, err)
+		}
+		for _, role := range []string{RequestRole, OpenRole} {
+			for _, statement := range []string{read, remove} {
+				err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), "set local role "+role); err != nil {
+						t.Fatal(err)
+					}
+					_, err := tx.Exec(t.Context(), statement)
+					return err
+				})
+				wantInsufficientPrivilege(t, role+" sends "+statement, err)
 			}
-			var queued bool
-			if err := tx.QueryRow(t.Context(), `select exists (select 1 from search_items_queue q where q.kind = 'issue' and q.item_id = 'QUEUED-1')`).Scan(&queued); err != nil {
-				return err
-			}
-			if !queued {
-				t.Errorf("%s does not see the queued issue", role)
-			}
-			return nil
-		}); err != nil {
-			t.Errorf("%s cannot send what a handler sends: %v", role, err)
 		}
 	}
 }

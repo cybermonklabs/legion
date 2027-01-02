@@ -77,6 +77,7 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20270102055004_text_trees_legacy_closed.up.sql":       {"text_trees_legacy"},
 		"migrations/20270102055005_text_trees_closed.up.sql":              {"text_trees"},
 		"migrations/20270102055006_owed_tables_closed.up.sql":             {"artifact_version_pass_owed", "embedding_queue", "meaning_vectors_fill", "reference_excerpt_backoff"},
+		"migrations/20270102081630_search_items_closed.up.sql":            {"search_item_lengths", "search_items", "search_items_bm25_terms", "search_items_queue", "search_items_unwritten", "search_word_counts", "search_word_projects"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
