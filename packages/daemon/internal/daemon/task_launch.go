@@ -2500,6 +2500,13 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 
 func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
 	outside := isOutsideTaskLaunch(launch)
+	if client, ok := w.dispatch.(dispatch.TaskLaunchExecutionClient); ok && !outside && launch.EndedAt == nil {
+		now := time.Now().UTC()
+		if err := client.PutTaskLaunchExecution(ctx, launch.Issue, launch.Attempt, launch.Launch,
+			report.LaunchExecution{TeamRun: launch.TeamRun, BindingID: launch.BindingID, EndedAt: &now}); err != nil {
+			return err
+		}
+	}
 	if outside && outsideTaskNeverStarted(launch) {
 		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 	}
