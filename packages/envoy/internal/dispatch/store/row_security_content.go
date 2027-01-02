@@ -296,6 +296,7 @@ func init() {
 	placeDirectPosts(RowSecurityClasses)
 	closeUnplacedRows(RowSecurityClasses)
 	judgeReplyPreviews(RowSecurityClasses)
+	placeMessageRules(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A comment that takes the place of a message has the rule of that message for who may read it, and so has the event of an
+  answer in a conversation with an agent: it is for who reads the post that it answers.
+  No such comment is stored yet. This counts once row security is on.
+time: 2027-01-02T02:58:00Z
+custom:
+  Issue: INFRA-10019

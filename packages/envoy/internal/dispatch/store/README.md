@@ -52,6 +52,11 @@ A source that names an agent has to be written before the one of the issue, and 
 
 **The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
 The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
+In a conversation whose posts are comments, the event of an answer names the post that it answers and the first post of the thread, whose writer stands in `thread_logins`, so it takes the keys of both (`answeredComments`).
+
+**A comment that takes the place of a message keeps the rule of that message, and `TestACommentHasEveryRuleOfAMessage` compares both entries of the registry field by field.**
+The outbox writes two kinds of posts: a notice about undelivered events, whose id is made from those events, is for readers of every project, and an ordinary comment has a random id (`markCommentNotices`).
+Give a new comment of the outbox an id of the kind that its readers need.
 
 **A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A message that names no project takes the project of the agent only where its writer may see the agent.
