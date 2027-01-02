@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/tools"
 )
 
-type multipartFixture struct {
-	Fields []multipartFieldFixture
-	Files  []multipartFileFixture
-}
-
-type multipartFieldFixture struct {
-	Name, Value string
-}
-
-type multipartFileFixture struct {
-	Field, Name, ContentType string
-	Body                     []byte
-}
-
 func TestSendMultipart(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/upload"
@@ -53,9 +39,9 @@ func TestSendMultipart(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Options{BaseURL: server.URL, Doer: server.Client()})
-	form := multipartFixture{
-		Fields: []multipartFieldFixture{{Name: "caption", Value: "first"}, {Name: "caption", Value: "second"}},
-		Files: []multipartFileFixture{{
+	form := Multipart{
+		Fields: []FormField{{Name: "caption", Value: "first"}, {Name: "caption", Value: "second"}},
+		Files: []FormFile{{
 			Field: "upload", Name: `résumé "a".bin`, ContentType: "application/x-fixture", Body: []byte{0, '\r', '\n', 255},
 		}},
 	}
@@ -97,7 +83,7 @@ func TestSendMultipart(t *testing.T) {
 		t.Fatalf("end of parts = %v, want EOF", err)
 	}
 
-	req.Body = multipartFixture{Files: []multipartFileFixture{{Field: "undeclared", Name: "up.bin"}}}
+	req.Body = Multipart{Files: []FormFile{{Field: "undeclared", Name: "up.bin"}}}
 	_, err = client.Send(t.Context(), req, nil)
 	refusal := requireClientError(t, err, "SERVER_REFUSED_FLAG", NotApplied, false)
 	if !strings.Contains(refusal.Problem.Detail, `"undeclared"`) || writes.Load() != 2 {
@@ -113,7 +99,7 @@ func TestSendMultipartRejectsAnInjectedPartHeader(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	form := multipartFixture{Files: []multipartFileFixture{{
+	form := Multipart{Files: []FormFile{{
 		Field: "upload", Name: "up.bin", ContentType: "text/plain\r\nX-Injected: yes",
 	}}}
 	req := Request{Route: tools.Route{Method: http.MethodPost, Path: "/upload", Document: tools.Unlisted}, Body: form}

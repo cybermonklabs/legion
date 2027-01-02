@@ -8,6 +8,7 @@ go_library(
         "dispatchclient.go",
         "index.go",
         "keys.go",
+        "multipart.go",
         "openapi.go",
         "retry.go",
     ],
