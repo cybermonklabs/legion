@@ -135,9 +135,18 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	}}
 	if placed {
 		list.Filter.State = cmp.Or(list.Filter.State, asks.StateAll)
-		if list.Show.Held, err = h.Kit.RequirePlace(r, in.Issue, in.Artifact); err != nil {
+		place, err := h.Kit.RequirePlace(r, in.Issue, in.Artifact)
+		if err != nil {
 			return AskListV2{}, err
 		}
+		if place.Issue != nil {
+			if err := apiform.RefuseFormAtCut(r.Context(), true, "artifact="+in.Artifact,
+				"the asks of one document of an issue are read at the present only, and the list of the issue at a past time names the document of each"); err != nil {
+				return AskListV2{}, err
+			}
+			list.Filter.Issue, list.Filter.Artifact, list.Filter.Document = *place.Issue, "", in.Artifact
+		}
+		list.Show.Held = place.Held
 	}
 	if in.Source != "" {
 		source, err := h.source(r.Context(), caller, in.Source)
@@ -189,7 +198,7 @@ func refusePlace(in *askops.ListInput) error {
 	case in.Issue == "" && in.Artifact == "":
 		return nil
 	case in.Issue != "" && in.Artifact != "":
-		return apicode.Refuse(apicode.InvalidQuery, "issue, artifact: an ask stands on an issue or on a project's document; send one of them")
+		return apicode.Refuse(apicode.InvalidQuery, "issue, artifact: a list is of one issue or of one document; send one of them")
 	case in.Source != "":
 		return apicode.Refuse(apicode.InvalidQuery, "source: the questions of a document are read without issue and artifact; send source alone")
 	case strings.TrimPrefix(in.Sort, "-") == "priority":

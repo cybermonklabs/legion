@@ -22,10 +22,10 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Path:   "/asks",
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
-			"resolved or all. issue=<key> or artifact=<id> keeps the asks on that issue or on that project's document, the oldest first, in " +
-			"every state where no state is given, each state as the ask itself has it, so an open ask on a closed issue is open " +
-			"(404 ISSUE_NOT_FOUND and ARTIFACT_NOT_FOUND where the caller reads no such one; an issue's document is 400 ARTIFACT_LINKED, a file of an agent's " +
-			"conversation 400 ARTIFACT_AGENT_OWNED, and both filters in one request, or one of them with source or sort=priority, 400 INVALID_QUERY). project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
+			"resolved or all. issue=<key> keeps the asks on that issue, and artifact=<id> those on that document: of an issue's document, " +
+			"the asks of its blocks and quotes and the sources of the questions that it copied. Both are in every state where no state is given, each state " +
+			"as the ask itself has it, so an open ask on a closed issue is open (404 ISSUE_NOT_FOUND and ARTIFACT_NOT_FOUND where the caller reads no such one; " +
+			"a file of an agent's conversation is 400 ARTIFACT_AGENT_OWNED, and both filters in one request, or one of them with source or sort=priority, 400 INVALID_QUERY). project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED, and keeps no ask for a limited member), and waiting_on=none the asks no step names anybody for. " +
@@ -36,9 +36,9 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text " +
 			"names, of every state where no state is given; the document's id is beside the page as document, a source on " +
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
-			"INVALID_QUERY). " + RowText + " sort=priority (the default: the issue's priority, unset last, then whose " +
+			"INVALID_QUERY). " + RowText + " sort=priority (the issue's priority, unset last, then whose " +
 			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
-			"first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; " +
+			"first), each reversed after a -; without sort the list is in the order of priority, and under issue= or artifact= in that of created_at. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; " +
 			"{items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
@@ -60,7 +60,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 				"total, count, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. sort=created_at is the one order: " +
 				"every other sort, the default among them, is 400 " + contracts.DispatchAsOfNotServed + ", and so are waiting_on, source, from, to, a state other than open, " +
 				"and a request that names neither a project nor an agent, both, or more than one project. With issue= or artifact=, and neither a project nor an agent, the list holds the asks " +
-				"that stood there then, in each state, the oldest first; an issue or a document made after the cut is 404.",
+				"that stood there then, in each state, the oldest first; an issue or a document made after the cut is 404, and an issue's document is 400 " + contracts.DispatchAsOfNotServed + ".",
 		},
 		AbsentFields: absent.AskV2Fields("/items/*"),
 		Authorities: []routing.AuthorityRule{
@@ -79,7 +79,6 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound},
-			{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked},
 			{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned},
 		},
 	},

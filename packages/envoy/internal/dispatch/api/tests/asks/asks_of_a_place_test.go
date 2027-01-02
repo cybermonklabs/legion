@@ -17,8 +17,7 @@ import (
 
 // TestTheListOfAsksKeepsThoseOfAnIssueOrOfADocument reads the asks of a closed issue and of a project's
 // document by issue= and artifact=, and by their own lists. Both answer the same asks in the same order in
-// each state, to a full member, to one who sees that project only and to the token of a person who never
-// signed in. One who sees neither is answered as of a place that does not exist.
+// each state.
 func TestTheListOfAsksKeepsThoseOfAnIssueOrOfADocument(t *testing.T) {
 	t.Parallel()
 	const here, elsewhere, session = "PLHERE", "PLELSE", "ses_b8b8b8b8b8b8"

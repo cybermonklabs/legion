@@ -1,1 +1,1 @@
-GET /api/v2/asks?issue={key}&include=thread
+GET /api/v2/asks

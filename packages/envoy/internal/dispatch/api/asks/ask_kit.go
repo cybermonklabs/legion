@@ -126,16 +126,24 @@ func (k AskKit) RequireRead(r *http.Request, missing error) error {
 	return err
 }
 
-func (k AskKit) RequirePlace(r *http.Request, issue, artifact string) (asking.Held, error) {
+func (k AskKit) RequirePlace(r *http.Request, issue, artifact string) (askroutes.Place, error) {
 	placed := r.WithContext(r.Context())
 	if issue != "" {
 		placed.SetPathValue("key", issue)
 		_, err := k.RefuseHiddenRow(placed, core.IssueNotFoundV2(issue), routing.ProjectPathIssue)
-		return heldIssue(placed), err
+		return askroutes.Place{Held: heldIssue(placed)}, err
 	}
 	placed.SetPathValue("id", artifact)
-	_, err := k.RefuseHiddenRow(placed, core.ArtifactNotFound(), routing.ProjectPathArtifact)
-	return HeldDocument(placed), err
+	if _, err := k.RefuseHiddenRow(placed, core.ArtifactNotFound(), routing.ProjectPathArtifact); err != nil {
+		return askroutes.Place{}, err
+	}
+	document, err := core.LoadArtifactRowByID(r.Context(), k.Database(), artifact)
+	if err != nil || document.IssueKey == nil {
+		return askroutes.Place{Held: HeldDocument(placed)}, err
+	}
+	return askroutes.Place{Issue: document.IssueKey, Held: func(b *pgx.Batch, seen func(model.Viewer)) error {
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, placed, core.ArtifactNotFound(), seen)
+	}}, nil
 }
 
 func heldIssue(r *http.Request) asking.Held {
@@ -148,8 +156,7 @@ func heldIssue(r *http.Request) asking.Held {
 	}
 }
 
-// HeldDocument queues the refusals of the document in the path of r for a list of its asks: where it is not
-// there, where the caller may not see it, and where it is no document of a project.
+// HeldDocument queues the refusals of the document in the path of r for a list of its asks.
 func HeldDocument(r *http.Request) asking.Held {
 	return func(b *pgx.Batch, seen func(model.Viewer)) error {
 		if err := apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen); err != nil {

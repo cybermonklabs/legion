@@ -370,8 +370,11 @@ type Filter struct {
 	// Issue and Artifact are what the asks stand on. Under one of them State is that of the ask alone, so
 	// an open ask of a closed issue is open.
 	Issue, Artifact string
-	State           string
-	Projects        []string
+	// Document is a document of Issue, and narrows its asks to those of the document's blocks and quotes,
+	// with the sources of the questions that it copied.
+	Document string
+	State    string
+	Projects []string
 	// WaitsOn is a login that the asks wait on.
 	WaitsOn       *string
 	WaitsOnNobody bool
@@ -400,6 +403,12 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 		}
 		if filter.Artifact != "" {
 			s.where(`a.artifact_id = `+s.arg(filter.Artifact), rows.ArtifactID)
+		}
+		if filter.Document != "" {
+			held := s.arg(filter.Document)
+			s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.kind = 'doc')`)
+			s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)))`, rows.BlockArtifactID, rows.Anchor)
 		}
 		if len(filter.Projects) > 0 {
 			s.where(`a.project_key = any(`+s.arg(filter.Projects)+`::text[])`, rows.ProjectKey)

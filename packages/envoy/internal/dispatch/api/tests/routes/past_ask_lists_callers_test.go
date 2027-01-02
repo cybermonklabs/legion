@@ -206,3 +206,87 @@ func requireRowsOfTheOldList(t *testing.T, what string, was, is []map[string]any
 		apitest.RequireSameMembers(t, what+", ask "+id, was[index], is[index], apitest.AddedToAskRows)
 	}
 }
+
+// TestEachCallerReadsTheAsksOfADocumentOfAnIssueAsInTheOldList sends each kind of caller to artifact= of the
+// list of asks with an issue's document, and to document= of the issue's old list. Both answer the asks on
+// the document, or both refuse. At a past time artifact= refuses such a document by name.
+func TestEachCallerReadsTheAsksOfADocumentOfAnIssueAsInTheOldList(t *testing.T) {
+	t.Parallel()
+	for name, server := range map[string]callerfixture.CallerServer{"private projects": {}, "public projects": {Public: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+			type specAsked struct{ issue, document, ask string }
+			askedIn := func(project string) specAsked {
+				t.Helper()
+				made := apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+					"project": project, "title": "Asked about its spec", "spec": "The quick brown fox", "force": true,
+				}, "alice")
+				issue := apitest.DecodeBody[struct {
+					Key      string `json:"key"`
+					Document string `json:"primary_artifact_id"`
+				}](t, made)
+				ask := func(body map[string]any) string {
+					t.Helper()
+					return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", body, "alice")).ID
+				}
+				ask(map[string]any{"question": "Is it about the issue?", "asked_of": "alice"})
+				return specAsked{issue.Key, issue.Document, ask(map[string]any{
+					"question": "Is it about the spec?", "asked_of": "alice", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
+				})}
+			}
+			places := map[string]specAsked{replacedPresent: askedIn(apitest.DriveProject), replacedElsewhere: askedIn(callerfixture.CallerOtherProject)}
+			cut := apitest.DatabaseCut(t, w.Database)
+			w.Cut = cut.String()
+			apitest.AwaitDatabasePast(t, w.Database, cut.Time())
+			w.Privatize(t)
+			listed, hidden := map[string]int{}, 0
+			for _, caller := range callerfixture.CapturedCallers() {
+				if caller.Only != nil {
+					continue
+				}
+				for thing, asked := range places {
+					read := func(address string) *httptest.ResponseRecorder {
+						t.Helper()
+						return sendReplaced(t, w, caller, address, map[string]string{"issue": asked.issue, "document": asked.document}, "")
+					}
+					old, now := read("/api/v1/issues/$issue/asks?state=all&document=$document"), read("/api/v2/asks?artifact=$document")
+					past := read("/api/v2/asks?artifact=$document&as_of=" + w.Cut)
+					what := fmt.Sprintf("%s reads the asks of the spec of an issue, %s", caller.Id, thing)
+					wantNow, wantPast := old.Code, old.Code
+					if old.Code == http.StatusOK {
+						wantPast = http.StatusBadRequest
+						if caller.Id == "read-only-cut" {
+							wantNow = http.StatusBadRequest
+						}
+					}
+					if now.Code != wantNow || past.Code != wantPast {
+						t.Errorf("%s: the old list answers %d %s, artifact= %d %s, and at a past time %d %s, want %d and %d", what, old.Code,
+							apitest.CutBody(old.Body.String()), now.Code, apitest.CutBody(now.Body.String()), past.Code, apitest.CutBody(past.Body.String()), wantNow, wantPast)
+						continue
+					}
+					for _, refused := range []*httptest.ResponseRecorder{now, past} {
+						if refused.Code == http.StatusBadRequest {
+							apitest.RequireRefused(t, refused, http.StatusBadRequest, "AS_OF_NOT_SERVED", "artifact")
+						}
+					}
+					switch now.Code {
+					case http.StatusOK:
+						requireRowsOfTheOldList(t, what, pastAskRows(t, old), pastAskRows(t, now), []string{asked.ask})
+						listed[caller.Id]++
+					case http.StatusNotFound:
+						hidden++
+					}
+				}
+			}
+			for _, id := range []string{"cookie", "session-own", "read-only", restrictedMember} {
+				if listed[id] == 0 {
+					t.Errorf("%s is shown no ask of a spec, so its refusals prove nothing", id)
+				}
+			}
+			if hidden == 0 && !server.Public {
+				t.Error("no read was refused as of a document that does not exist, want some")
+			}
+		})
+	}
+}
