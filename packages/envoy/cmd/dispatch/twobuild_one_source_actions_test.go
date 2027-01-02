@@ -18,6 +18,9 @@ import (
 
 func commentSteps() []oneSourceStep {
 	comments := func(w *oneSourceWorld) string { return "/api/v1/issues/" + w.issue + "/comments" }
+	toTheCommenter := func(w *oneSourceWorld) string {
+		return "/api/v1/agents/" + w.session("commenter")["id"] + "/messages"
+	}
 	return []oneSourceStep{
 		{name: "write a comment", do: func(w *oneSourceWorld, p *dispatchProcess) error {
 			return w.create(p, "comment", "comment", w.person("asker"), comments(w),
@@ -32,8 +35,16 @@ func commentSteps() []oneSourceStep {
 				map[string]any{"body": "A person replies.", "reply_to": w.ids["comment"]})
 		}},
 		{name: "name a person in a message", do: func(w *oneSourceWorld, p *dispatchProcess) error {
-			return w.create(p, "message", "message", w.person("asker"), "/api/v1/issues/"+w.issue+"/messages",
+			return w.create(p, "comment", "message", w.person("asker"), "/api/v1/issues/"+w.issue+"/messages",
 				map[string]any{"body": "For " + w.link("reader") + "."})
+		}},
+		{name: "post to a session", do: func(w *oneSourceWorld, p *dispatchProcess) error {
+			return w.create(p, "comment", "session post", w.person("asker"), toTheCommenter(w),
+				map[string]any{"body": "For the agent alone.", "delivery": "steer"})
+		}},
+		{name: "reply in the conversation with the session", crosses: true, do: func(w *oneSourceWorld, p *dispatchProcess) error {
+			return w.create(p, "comment", "session reply", w.person("asker"), toTheCommenter(w),
+				map[string]any{"body": "One more line for the agent.", "delivery": "steer", "in_reply_to": w.ids["session post"]})
 		}},
 		{name: "comment on a quoted sentence", do: func(w *oneSourceWorld, p *dispatchProcess) error {
 			return w.create(p, "comment", "quoting comment", w.agent(), comments(w), map[string]any{

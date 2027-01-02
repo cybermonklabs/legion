@@ -321,6 +321,7 @@ type oneSourceComment struct {
 	ID         string           `json:"id"`
 	IssueKey   *string          `json:"issue_key"`
 	ArtifactID *string          `json:"artifact_id"`
+	SessionID  *string          `json:"direct_session_id"`
 	Author     oneSourceActor   `json:"author"`
 	Body       string           `json:"body"`
 	Anchor     *oneSourceAnchor `json:"anchor"`
@@ -459,6 +460,8 @@ func (w *oneSourceWorld) readItem(p *dispatchProcess, item oneSourceItem) (any, 
 		var run oneSourceQueuedRun
 		err = w.get(p, w.person("asker"), "/api/v2/going-runs/"+item.id, &run)
 		value, id = run, run.ID
+	default:
+		err = fmt.Errorf("no read shows a %s, the kind of the %s", item.kind, item.label)
 	}
 	if err == nil && id != item.id {
 		err = fmt.Errorf("the read of the %s %s shows the id %q", item.label, item.id, id)
