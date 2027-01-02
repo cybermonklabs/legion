@@ -223,17 +223,34 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	phase("issues and member")
 	var failingComments, failingDocuments, deletedComments, deletedDocuments, live []string
 	distances := map[string]int{}
-	for _, seed := range filteredSeeds() {
-		issue, login := threads[seed.project].backlog, filteredAuthor
-		switch seed.role {
-		case filteredFailing:
-			issue, login = threads[seed.project].triage, "alice"
-		case filteredHiddenRole:
-			login = "alice"
-		}
-		comment := apitest.SearchComment(t, handler, issue, login, filteredCommentText(seed.hamming, seed.similarity))
-		document := filteredUpload(t, handler, issue, login, filteredDocumentName(seed.project, seed.hamming, seed.similarity),
-			filteredDocumentText(seed.hamming, seed.similarity))
+	seeds := filteredSeeds()
+	comments, documents := make([]string, len(seeds)), make([]string, len(seeds))
+	next := make(chan int, len(seeds))
+	for at := range seeds {
+		next <- at
+	}
+	close(next)
+	var writers sync.WaitGroup
+	for range 8 {
+		writers.Go(func() {
+			for at := range next {
+				seed := seeds[at]
+				issue, login := threads[seed.project].backlog, filteredAuthor
+				switch seed.role {
+				case filteredFailing:
+					issue, login = threads[seed.project].triage, "alice"
+				case filteredHiddenRole:
+					login = "alice"
+				}
+				comments[at] = apitest.SearchComment(t, handler, issue, login, filteredCommentText(seed.hamming, seed.similarity))
+				documents[at] = filteredUpload(t, handler, issue, login, filteredDocumentName(seed.project, seed.hamming, seed.similarity),
+					filteredDocumentText(seed.hamming, seed.similarity))
+			}
+		})
+	}
+	writers.Wait()
+	for at, seed := range seeds {
+		comment, document := comments[at], documents[at]
 		switch {
 		case seed.deleted:
 			deletedComments, deletedDocuments = append(deletedComments, comment), append(deletedDocuments, document)
