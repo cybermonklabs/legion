@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -49,9 +50,7 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 			return rig.Serve(request)
 		}
 	}
-	seesPlain := func(name string) bool {
-		return name != "a restricted member on the list of a project" && name != "a restricted member on no list"
-	}
+	limited := []string{"a restricted member on the list of a project", "a restricted member on no list"}
 	answered := 0
 	for name, ask := range map[string]func(string) *httptest.ResponseRecorder{
 		"the owner": as(apitest.BrokerTestPerson), "a full member": as("mallory@example.com"), "nobody": as(""),
@@ -77,7 +76,9 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 				if now.Code != list.Code || apitest.GateRefusalOf(now).Code != apitest.GateRefusalOf(list).Code {
 					t.Errorf("%s reads the block of %s: %d %s, want the refusal of the list: %d %s", name, project, now.Code, now.Body.String(), list.Code, list.Body.String())
 				}
-			case !held && !(project == "PLAIN" && seesPlain(name)):
+			case slices.Contains(limited, name):
+				apitest.RequireRefused(t, now, http.StatusForbidden, apicode.RestrictedMember.Name())
+			case !held && project != "PLAIN":
 				apitest.RequireRefused(t, now, http.StatusNotFound, apicode.ProjectNotFound.Name())
 			case !held || project == "EMPTY":
 				apitest.RequireRefused(t, now, http.StatusNotFound, apicode.AdmissionBlockNotFound.Name())
@@ -89,8 +90,8 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 			}
 		}
 	}
-	if answered < 6 {
-		t.Errorf("%d blocks were compared, want those of the owner, of a full member and of a restricted one", answered)
+	if answered < 4 {
+		t.Errorf("%d blocks were compared, want the two of the owner and those of a full member", answered)
 	}
 	apitest.RequireRefused(t, as(apitest.BrokerTestPerson)("/api/internal/projects/NONE/admission-block"), http.StatusNotFound, apicode.ProjectNotFound.Name())
 }
