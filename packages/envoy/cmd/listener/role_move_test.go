@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -334,6 +336,31 @@ func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTheMetricsShowHowManyCallsWaitInAStopAndForHowLong(t *testing.T) {
+	t.Parallel()
+	clk, met := clocktest.New(time.Now()), metrics.New()
+	sides := &roleSides{clk: clk}
+	sides.registerSeries(met)
+	requireWaiting := func(when string, calls, longest float64) {
+		t.Helper()
+		gotCalls := seriesValue(t, met, "envoy_listener_role_calls_waiting")
+		gotLongest := seriesValue(t, met, "envoy_listener_role_call_longest_wait_seconds")
+		if gotCalls != calls || gotLongest != longest {
+			t.Errorf("%s, %v calls wait and the longest for %v s, want %v and %v s", when, gotCalls, gotLongest, calls, longest)
+		}
+	}
+	requireWaiting("before any call", 0, 0)
+	firstEnds := sides.keeps()
+	clk.Advance(3 * time.Second)
+	secondEnds := sides.keeps()
+	clk.Advance(time.Second)
+	requireWaiting("with two calls", 2, 4)
+	firstEnds()
+	requireWaiting("once the first has its answer", 1, 1)
+	secondEnds()
+	requireWaiting("once both have their answers", 0, 0)
 }
 
 func TestAClaimOnARevisionWhoseRoleMovesBeforeItsLookStandsOnlyWhereTheMoverCarriedItOver(t *testing.T) {
