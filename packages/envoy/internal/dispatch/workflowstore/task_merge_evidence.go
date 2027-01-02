@@ -662,7 +662,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		return decided, nil
 	}
-	contributors := w.MergeContributors(producer)
+	contributors := w.mergeDeliveryContributors(producer)
 	joinedHead := producer.Report.Commit
 	type checkHead struct {
 		commit string
@@ -734,35 +734,14 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	unproved := make(map[string]string)
 	unidentified := make(map[string]*TaskAttempt)
 	var missing []MissingEvidence
-	plannedChecks := w.MergePlanChecks(*w.Plan.TaskByKey(producer.TaskKey))
-	contributed := make(map[string]bool, len(contributors))
-	for _, task := range w.Plan.Tasks {
-		contributed[task.ID] = contributors[task.TaskKey()] != nil
-	}
-	for _, task := range w.Plan.Tasks {
-		if !task.Checking() {
-			continue
-		}
-		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled {
-			continue
-		}
-		a := w.TaskResultAttempt(slot)
+	for _, task := range w.mergeDeliveryChecks(*w.Plan.TaskByKey(producer.TaskKey), contributors, repo, number) {
+		a := w.TaskResultAttempt(w.Slot(task.TaskKey()))
 		if task.Role == RoleAcceptance {
-			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
-				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
-				!acceptanceNeedsMerge(w.Plan, task, contributed) {
-				continue
-			}
 			pass, err := carries(a, false)
 			if err != nil {
 				return MergeEvidence{}, err
 			}
 			accepted = accepted && pass
-			continue
-		}
-		if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
 			continue
 		}
 		component := w.checksJoinedComponents(a, producer, contributors, repo)
@@ -856,8 +835,50 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	return decided, nil
 }
 
-// checksJoinedComponents reports whether check attests only joined inputs of producer, each
-// at the commit that the check reported.
+// mergeDeliveryChecks selects the plan checks of the work this merge carries.
+// A review of an unchanged input alone is outside that merge.
+func (w *TaskWorkflow) mergeDeliveryChecks(source PlanTask, contributors map[string]*TaskAttempt, repo string, number int) []PlanTask {
+	plannedChecks := w.MergePlanChecks(source)
+	contributed := make(map[string]bool, len(contributors))
+	for _, task := range w.Plan.Tasks {
+		if contributors[task.TaskKey()] != nil {
+			contributed[task.ID] = true
+		}
+	}
+	var checks []PlanTask
+	for _, task := range w.Plan.Tasks {
+		if !task.Checking() {
+			continue
+		}
+		slot := w.Slot(task.TaskKey())
+		if slot == nil || slot.Cancelled {
+			continue
+		}
+		if task.Role == RoleAcceptance {
+			if w.Plan.Group != "owner-alone" && !acceptanceNeedsMerge(w.Plan, task, contributed) &&
+				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
+				!acceptanceReportsOnPull(w.TaskResultAttempt(slot), repo, number) {
+				continue
+			}
+		} else if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
+			continue
+		}
+		checks = append(checks, task)
+	}
+	return checks
+}
+
+func acceptanceReportsOnPull(attempt *TaskAttempt, repo string, number int) bool {
+	if attempt == nil || number <= 0 {
+		return false
+	}
+	launch := attempt.LatestLaunch()
+	return launch != nil && launch.Placement != nil && launch.Placement.PullRequest == number &&
+		strings.EqualFold(launch.Placement.Repository, repo)
+}
+
+// checksJoinedComponents reports whether each attestation that needs delivery
+// checks a joined input of producer at the commit the check reported.
 func (w *TaskWorkflow) checksJoinedComponents(check, producer *TaskAttempt, contributors map[string]*TaskAttempt, repo string) bool {
 	if reportLaunch(check, repo) == nil {
 		return false
@@ -868,6 +889,9 @@ func (w *TaskWorkflow) checksJoinedComponents(check, producer *TaskAttempt, cont
 			continue
 		}
 		source := w.Attempt(edge.Attempt)
+		if source != nil && contributors[source.TaskKey] == nil && w.unchangedContribution(source) {
+			continue
+		}
 		if source == nil || source == producer || contributors[source.TaskKey] != source ||
 			reportLaunch(source, repo) == nil || source.Report.Commit != check.Report.Commit {
 			return false

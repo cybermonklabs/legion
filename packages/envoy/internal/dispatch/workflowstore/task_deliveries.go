@@ -65,6 +65,62 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	return ""
 }
 
+// UnchangedTaskResult reports whether the standing result and its contributions
+// need no delivery. If the result itself changed nothing, the second return
+// value names any contributions that still need delivery.
+func (w *TaskWorkflow) UnchangedTaskResult(task PlanTask, attempt *TaskAttempt) (bool, []string) {
+	if attempt == nil || !attempt.PassStands || !unchangedTaskReport(task, attempt) {
+		return false, nil
+	}
+	if len(attempt.Inputs) == 0 {
+		return true, nil
+	}
+	var pending []string
+	for _, input := range w.mergeDeliveryContributors(attempt) {
+		if input != attempt {
+			pending = append(pending, w.mergeContributorTask(input).ID)
+		}
+	}
+	slices.Sort(pending)
+	return len(pending) == 0, pending
+}
+
+func unchangedTaskReport(task PlanTask, attempt *TaskAttempt) bool {
+	if attempt.Report == nil || task.PullRequest != 0 || attempt.Definition.PullRequest != 0 || ResultPullRequest(attempt) != nil {
+		return false
+	}
+	commit := attempt.Report.Commit
+	if commit == "" {
+		return true
+	}
+	launch := reportingTaskLaunch(attempt)
+	return launch != nil && commit == launch.ReviewBase && commitid.Valid(commit) && !commitid.Zero(commit)
+}
+
+// mergeDeliveryContributors keeps the source and the input reports whose work
+// still needs to be carried. Walk through unchanged inputs before removing
+// them so an unchanged joiner cannot hide a changed contribution.
+func (w *TaskWorkflow) mergeDeliveryContributors(source *TaskAttempt) map[string]*TaskAttempt {
+	contributors := w.MergeContributors(source)
+	for key, input := range contributors {
+		if input != source && w.unchangedContribution(input) {
+			delete(contributors, key)
+		}
+	}
+	return contributors
+}
+
+func (w *TaskWorkflow) unchangedContribution(input *TaskAttempt) bool {
+	return input != nil && input.PassStands && unchangedTaskReport(w.mergeContributorTask(input), input)
+}
+
+func (w *TaskWorkflow) mergeContributorTask(input *TaskAttempt) PlanTask {
+	if task := w.Plan.TaskByKey(input.TaskKey); task != nil {
+		return *task
+	}
+	return w.TaskForAttempt(input)
+}
+
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
@@ -185,6 +241,10 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 	for a, contributors := range joined {
 		pull := w.DeliveryPull(a)
 		for _, input := range contributors {
+			// This fold runs before PassStands is set on the snapshot.
+			if input != a && unchangedTaskReport(w.mergeContributorTask(input), input) && w.attemptPassStands(input) {
+				continue
+			}
 			if input != a && !w.pullHoldsJoinedInput(pull, input.Report) {
 				a.Delivered = false
 				break
@@ -222,7 +282,7 @@ func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) [
 		return nil
 	}
 	var proofs []JoinedInputProof
-	for _, input := range w.MergeContributors(source) {
+	for _, input := range w.mergeDeliveryContributors(source) {
 		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
 			continue
 		}

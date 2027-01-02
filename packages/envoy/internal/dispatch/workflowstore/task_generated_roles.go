@@ -356,6 +356,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if source.Delivered {
 		return inputs, duty.role == generatedRetro
 	}
+	if unchanged, _ := w.UnchangedTaskResult(*task, source); unchanged {
+		return nil, false
+	}
 	pull := w.ReportedPull(source)
 	if pull == nil && replayMerger {
 		pull = w.DeliveryPull(source)
@@ -371,20 +374,26 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
-	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
+	contributors := w.mergeDeliveryContributors(source)
+	if !w.reviewReadyForSuccessor(source) || pull != nil && w.needsJoinedCarry(source, pull, contributors) {
 		return nil, false
 	}
-	included, checks := mergePlanTasks(w.Plan, *task)
+	included, _ := mergePlanTasks(w.Plan, *task)
+	var repository string
+	var number int
+	if pull != nil {
+		repository, number = pull.Repository, pull.Number
+	}
+	checks := w.mergeDeliveryChecks(*task, contributors, repository, number)
 	independent := make(map[string]bool)
 	for _, key := range source.Independent {
 		independent[key] = true
 	}
 	for _, check := range checks {
-		slot := w.Slot(check.TaskKey())
-		if slot == nil || slot.Cancelled {
+		a := w.TaskResultAttempt(w.Slot(check.TaskKey()))
+		if a == source {
 			continue
 		}
-		a := w.TaskResultAttempt(slot)
 		if a == nil || !a.PassStands || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
@@ -399,10 +408,11 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		}
 	}
 	for _, contribution := range included {
-		attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey()))
+		key := contribution.TaskKey()
+		attempt := w.TaskResultAttempt(w.Slot(key))
 		needsPass := w.NeedsIndependentPass(contribution)
 		if attempt != nil {
-			needsPass = w.Plan.Group != "owner-alone" && w.suppliesPullOutput(attempt, pull)
+			needsPass = w.Plan.Group != "owner-alone" && contributors[key] != nil && w.suppliesPullOutput(attempt, pull)
 		}
 		if needsPass && !independent[contribution.TaskKey()] {
 			return nil, false
@@ -435,10 +445,14 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 }
 
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
+	return w.needsJoinedCarry(source, pull, w.mergeDeliveryContributors(source))
+}
+
+func (w *TaskWorkflow) needsJoinedCarry(source *TaskAttempt, pull *TaskPull, contributors map[string]*TaskAttempt) bool {
 	if source.Report != nil && w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
 		return true
 	}
-	for _, input := range w.MergeContributors(source) {
+	for _, input := range contributors {
 		if input != source && (!input.PassStands || !w.pullHoldsReport(pull, input.Report)) {
 			return true
 		}
@@ -454,7 +468,7 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 // setting goes off too: the gate then counts the result at the joined head and records the
 // approval.
 func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
-	if source.Report == nil || pull.Head == source.Report.Commit || len(w.MergeContributors(source)) < 2 {
+	if source.Report == nil || pull.Head == source.Report.Commit || len(w.mergeDeliveryContributors(source)) < 2 {
 		return false
 	}
 	facts := w.pullFacts(pull)

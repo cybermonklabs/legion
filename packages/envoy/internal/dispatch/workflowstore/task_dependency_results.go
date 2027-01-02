@@ -463,8 +463,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 			if attempt == nil || attempt.Report == nil {
 				return nil, nil
 			}
-			if attempt.PassStands && attempt.Report.Commit == "" &&
-				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
+			if unchanged, _ := workflow.UnchangedTaskResult(task, attempt); unchanged {
 				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 				if err != nil {
 					return nil, err
@@ -503,8 +502,7 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 		if attempt == nil || attempt.Report == nil {
 			continue
 		}
-		if attempt.PassStands && attempt.Report.Commit == "" &&
-			ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
+		if unchanged, _ := w.UnchangedTaskResult(task, attempt); unchanged {
 			stands, err := reader.attemptInputsStand(ctx, w, attempt)
 			if err != nil {
 				return err
@@ -645,19 +643,21 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
 	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {
-		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
-		if err != nil || pull == nil {
-			return nil, err
-		}
-		if !pull.Protected {
-			proof, err := r.protectedTaskFinalization(ctx, workflow, attempt)
-			if err != nil || proof == nil {
+		if unchanged, _ := workflow.UnchangedTaskResult(*task, attempt); !unchanged {
+			pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
+			if err != nil || pull == nil {
 				return nil, err
 			}
-			return &proof.result, nil
+			if !pull.Protected {
+				proof, err := r.protectedTaskFinalization(ctx, workflow, attempt)
+				if err != nil || proof == nil {
+					return nil, err
+				}
+				return &proof.result, nil
+			}
+			result.Repository, result.Revision = strings.ToLower(pull.Repository), workflow.DeliveryMerge(pull)
+			return result, nil
 		}
-		result.Repository, result.Revision = strings.ToLower(pull.Repository), workflow.DeliveryMerge(pull)
-		return result, nil
 	}
 	if !attempt.PassStands && !attempt.Delivered || !workflow.reviewReadyForSuccessor(attempt) {
 		return nil, nil

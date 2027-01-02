@@ -1804,6 +1804,141 @@ func TestPlanDependencyOnlyUnchangedWorkWaitsForTheVerifiedClose(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The fixture enables the qualified plan writer for the process.
+func TestConsumersOfAnUnchangedJoinerWaitForItsChangedInput(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newMergingProducer(t, tour, "main", "input", "join", "work")
+	join := apitest.GraphTask("join", "input")
+	join["role"], join["merges"] = "joiner", true
+	apitest.WantStatus(t, "select the joiner and its local consumer", tour.Serve(w.producer.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("input"), join, apitest.GraphTask("work", "join"))), http.StatusOK)
+	named := testserver.NewDependencyPlanIssue(t, tour, "work")
+	apitest.WantStatus(t, "select another issue's consumer of the join", tour.Serve(named.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("work", w.producer.Need("join")))), http.StatusOK)
+
+	head, merged, base := apitest.DeliveryHeadSHA(70), strings.Repeat("c", 40), strings.Repeat("b", 40)
+	w.report(t, "input", 70, head)
+	joinAttempt := w.reportUnchangedAtBase(t, "join", base, "{}")
+	consumers := []testserver.DependencyPlanIssue{w.producer, named}
+	for _, consumer := range consumers {
+		workflow := testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig)
+		if slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work"); slot.Ready || slot.Attempt != "" {
+			t.Errorf("%s was ready on the joiner's report while its changed input was undelivered: %+v", consumer.Issue.Key, slot)
+		}
+	}
+	w.land(t, 70, head, "main", merged, true)
+	w.requireOutcome(t, 70, true)
+	for _, consumer := range consumers {
+		workflow := testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig)
+		slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work")
+		if !slot.Ready {
+			t.Fatalf("%s still waits after the changed input delivered: %+v", consumer.Issue.Key, slot)
+		}
+		key := testserver.SelectedDependencyTaskPath(t, consumer, "work")
+		take := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the consumer after delivery",
+			consumer.Call(t, http.MethodPost, "/tasks/"+key+"/take", consumer.Daemon, take), http.StatusOK))
+		taken := testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig)
+		attempt := apitest.TaskAttemptIn(t, *taken.TaskWorkflow, grant.Attempt)
+		if consumer.Issue.Key == w.producer.Issue.Key {
+			if !slices.Equal(attempt.Inputs, []workflowstore.AttemptInput{{Attempt: joinAttempt}}) {
+				t.Fatalf("local consumer took inputs %+v, want join attempt %s", attempt.Inputs, joinAttempt)
+			}
+		} else if inputs := attempt.Definition.DependencyInputs; len(inputs) != 1 ||
+			inputs[0].Issue != w.producer.Issue.Key || inputs[0].Attempt != joinAttempt || inputs[0].Revision != base {
+			t.Fatalf("qualified consumer took inputs %+v, want join attempt %s at %s", inputs, joinAttempt, base)
+		}
+	}
+}
+
+//nolint:paralleltest // The fixture enables the qualified plan writer for the process.
+func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
+	for _, commit := range []struct{ name, revision string }{
+		{"no commit", ""},
+		{"recorded base", strings.Repeat("b", 40)},
+	} {
+		t.Run(commit.name, func(t *testing.T) {
+			requireCloseOnUnchangedWork(t, commit.revision)
+		})
+	}
+}
+
+func requireCloseOnUnchangedWork(t *testing.T, revision string) {
+	t.Helper()
+	tour := testserver.NewRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	writer := apitest.GraphTask("first")
+	writer["role"], writer["merges"] = "writer", true
+	apitest.WantStatus(t, "select one merging writer", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, writer)), http.StatusOK)
+	named := testserver.NewDependencyPlanIssue(t, tour, "work")
+	apitest.WantStatus(t, "select a task waiting on the writer's result", tour.Serve(named.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("work", w.producer.Need("first")))), http.StatusOK)
+	w.Check(t, named)
+	if revision == "" {
+		w.passWithoutCommit(t, "first")
+	} else {
+		w.reportUnchangedAtBase(t, "first", revision, "")
+	}
+	w.requireWaiting(t)
+	namedSlot := testserver.ReadDependencyWorkflow(t, named.TaskWorkflowRig).Tasks[0]
+	source := testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).Tasks[0]
+	if !namedSlot.Ready || len(namedSlot.DependencyInputs) != 1 || namedSlot.DependencyInputs[0].Issue != w.producer.Issue.Key ||
+		namedSlot.DependencyInputs[0].Attempt == "" || namedSlot.DependencyInputs[0].Attempt != source.Attempt ||
+		namedSlot.DependencyInputs[0].Revision != revision {
+		t.Errorf("named waiter = %+v before close, want the writer's result %s", namedSlot, source.Attempt)
+	}
+
+	close := testserver.CloseRig{RouteTour: tour, Issue: w.producer.Issue.Key, Daemon: w.producer.Daemon}
+	requestID := uuid.NewString()
+	testserver.WantClosed(t, close.Close(t, close.Daemon, requestID, close.Revision(t)), core.CloseOutcomeClosedForTest)
+	if state := close.CloseState(t, close.Daemon); state.Disposition == nil || *state.Disposition != "verified" {
+		t.Fatalf("close disposition = %v, want verified", state.Disposition)
+	}
+	var evidence string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `
+		select id::text from events
+		where issue_key = $1 and type = 'issue.closed' and payload->'close'->>'request_id' = $2`,
+		close.Issue, requestID).Scan(&evidence); err != nil {
+		t.Fatal(err)
+	}
+	for _, waiter := range []testserver.DependencyPlanIssue{w.whole, w.qualified} {
+		current := testserver.ReadDependencyWorkflow(t, waiter.TaskWorkflowRig)
+		slot := current.Tasks[0]
+		if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != close.Issue ||
+			slot.DependencyInputs[0].Evidence != evidence || slot.DependencyInputs[0].Revision != "" {
+			t.Fatalf("%s/%s after verified close = %+v, want ready on the close event %s", waiter.Issue.Key, slot.ID, slot, evidence)
+		}
+		if waiter.Issue.Key == w.whole.Issue.Key && (!current.Admission.Eligible || len(current.Admission.BlockedBy) != 0) {
+			t.Fatalf("%s admission = %+v after verified close, want eligible", waiter.Issue.Key, current.Admission)
+		}
+		key := testserver.SelectedDependencyTaskPath(t, waiter, "work")
+		take := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		apitest.WantStatus(t, "take the task waiting for the verified close", waiter.Call(t, http.MethodPost,
+			"/tasks/"+key+"/take", waiter.Daemon, take), http.StatusOK)
+	}
+}
+
+func (w protectedMergeWaiters) reportUnchangedAtBase(t *testing.T, task, revision, body string) string {
+	t.Helper()
+	key := testserver.SelectedDependencyTaskPath(t, w.producer, task)
+	taken := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task, w.producer.Call(t,
+		http.MethodPost, "/tasks/"+key+"/take", w.producer.Daemon,
+		apitest.TakeTaskBody(w.team, uuid.NewString(), w.producer.Revision(t, task))), http.StatusOK))
+	binding := uuid.NewString()
+	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+task+" at the protected base",
+		w.producer.Call(t, http.MethodPut, "/runs/"+taken.Attempt+"/launches/1"+apitest.DurableReportBind, w.producer.Daemon,
+			report.Binding{TeamRun: w.team, Session: w.worker.Token, AgentKey: w.worker.Token, BindingID: binding,
+				Repository: w.repo, Revision: revision, ReadinessRevision: w.producer.LaunchRevision(t, taken.Attempt)}), http.StatusOK))
+	if confirmation.ReviewBase != revision {
+		t.Fatalf("launch base = %q, want %s", confirmation.ReviewBase, revision)
+	}
+	apitest.WantStatus(t, "report the protected base", w.producer.Submit(t, taken.Attempt, binding, w.worker,
+		report.Facts{Summary: "The notes needed no change", Commit: revision, Body: body}), http.StatusOK)
+	return taken.Attempt
+}
+
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
