@@ -2016,9 +2016,13 @@ func someTotals() shimwire.Totals {
 }
 
 func readModelTotals(ctx context.Context, conn *Conn) (<-chan error, *runtime.LaunchTotals) {
+	return readModelTotalsUntil(ctx, func() context.Context { return ctx }, conn)
+}
+
+func readModelTotalsUntil(ctx context.Context, replyWait func() context.Context, conn *Conn) (<-chan error, *runtime.LaunchTotals) {
 	var got runtime.LaunchTotals
 	return async(func() (err error) {
-		got, err = conn.ModelTotals(ctx)
+		got, err = conn.ModelTotals(ctx, replyWait)
 		return err
 	}), &got
 }
@@ -2225,6 +2229,95 @@ func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
 		}
 		if read := string(first) + string(rest); strings.Contains(read, "\n") {
 			t.Fatalf("the shim read %q, a whole line, from a write that was cut", read)
+		}
+	})
+}
+
+var errReplyRanOut = errors.New("the read's reply bound ran out")
+
+func TestAModelTotalsReadThatStopsWaitingForItsAnswerKeepsItsWriteAndItsConnection(t *testing.T) {
+	t.Run("its write is blocked when it stops waiting", func(t *testing.T) {
+		conn, shimEnd := pipeConn(t, time.Hour)
+		asked := make(chan struct{})
+		ranOut, stop := context.WithCancelCause(context.Background())
+		stop(errReplyRanOut)
+		result, _ := readModelTotalsUntil(context.Background(), func() context.Context { close(asked); return ranOut }, conn)
+		first := make([]byte, 1)
+		if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
+			"the read's write did not begin"); err != nil {
+			t.Fatalf("read the frame's first byte: %v", err)
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("the read returned %v while its own write was blocked, want it to end its write first", err)
+		case <-asked:
+			t.Fatal("the read asked for its reply's wait while its own write was blocked, want the wait to start once the write ends")
+		case <-time.After(50 * time.Millisecond):
+		}
+		shim := bufio.NewReader(shimEnd)
+		var line string
+		if err := awaitReturn(t, async(func() (err error) { line, err = shim.ReadString('\n'); return err }),
+			"the rest of the read's line did not arrive"); err != nil {
+			t.Fatalf("the read's write was cut when it stopped waiting for its answer: %v", err)
+		}
+		frame, err := shimwire.Decode([]byte(string(first) + line))
+		if request, ok := frame.(shimwire.ModelTotals); err != nil || !ok || request.ID == "" {
+			t.Fatalf("the shim read %#v (%v), want a whole model_totals request", frame, err)
+		}
+		err = awaitReturn(t, result, "the read did not return once its write ended")
+		if !errors.Is(err, errReplyRanOut) || isClosed(err) {
+			t.Fatalf("ModelTotals that stopped waiting during its write = %v, want the reply bound's cause and no closed connection", err)
+		}
+		conn.mu.Lock()
+		closed := conn.closed
+		conn.mu.Unlock()
+		if closed {
+			t.Fatal("the connection closed when the read stopped waiting for its answer")
+		}
+		next, _ := readModelTotals(context.Background(), conn)
+		if err := awaitReturn(t, async(func() (err error) { line, err = shim.ReadString('\n'); return err }),
+			"the next read's line did not arrive"); err != nil {
+			t.Fatalf("read the next read's line: %v", err)
+		}
+		if frame, err := shimwire.Decode([]byte(line)); err != nil || frame.FrameType() != shimwire.TypeModelTotals {
+			t.Fatalf("the shim read %#v (%v) after the first read, want the next model_totals request", frame, err)
+		}
+		conn.nc.Close()
+		if err := awaitReturn(t, next, "the next read did not end with its connection"); !isClosed(err) {
+			t.Fatalf("the next read after its connection closed = %v, want ErrClosed", err)
+		}
+	})
+	t.Run("its answer comes after it stopped waiting", func(t *testing.T) {
+		h := startListener(t, harnessOptions{})
+		p := h.connectCounting()
+		conn := h.conn()
+		reply, stop := context.WithCancelCause(context.Background())
+		result, late := readModelTotalsUntil(context.Background(), func() context.Context { return reply }, conn)
+		request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+		stop(errReplyRanOut)
+		err := awaitReturn(t, result, "the read did not return once it stopped waiting for its answer")
+		if !errors.Is(err, errReplyRanOut) || isClosed(err) {
+			t.Fatalf("ModelTotals that stopped waiting for its answer = %v, want the reply bound's cause", err)
+		}
+		if !reflect.DeepEqual(*late, runtime.LaunchTotals{}) {
+			t.Fatalf("the read that stopped waiting gave totals %#v, want none", *late)
+		}
+		stale := shimwire.Totals{Read: 1, SetModel: "anthropic/claude-opus-5", Counts: []shimwire.ModelCount{{Model: "anthropic/claude-opus-5", Calls: 1}}}
+		p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &stale})
+		nextReply, stopNext := context.WithCancelCause(context.Background())
+		defer stopNext(nil)
+		result, got := readModelTotalsUntil(context.Background(), func() context.Context { return nextReply }, conn)
+		next := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+		if next.ID == request.ID {
+			t.Fatalf("the next read asked with id %q, the id of the read that stopped waiting", next.ID)
+		}
+		totals := someTotals()
+		p.send(shimwire.ModelTotalsResult{ID: next.ID, OK: true, Totals: &totals})
+		if err := awaitResult(t, result); err != nil {
+			t.Fatalf("the next ModelTotals after a late answer: %v", err)
+		}
+		if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: someTotals()}); !reflect.DeepEqual(*got, want) {
+			t.Fatalf("the next ModelTotals after a late answer = %#v, want its own answer %#v", *got, want)
 		}
 	})
 }

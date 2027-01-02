@@ -454,6 +454,8 @@ func TestTheReasonOfAReadThatGaveNoTotals(t *testing.T) {
 		{"a refusal", &stream.RefusedError{Command: "model_totals", Reason: "16 reads already wait for the harness"}, "refused: 16 reads already wait for the harness"},
 		{"a connection that closed", fmt.Errorf("%w: EOF", stream.ErrClosed), "no connection"},
 		{"the bound", errTotalsBound, "no answer within the bound"},
+		{"the reply bound", errTotalsReplyBound, "no answer within the reply bound"},
+		{"the reply bound in a written request", fmt.Errorf("worker-stream: model_totals: %w", errTotalsReplyBound), "no answer within the reply bound"},
 		{"a write the bound cut", cut(errTotalsBound), "no answer within the bound"},
 		{"a write the fact's context cut", cut(context.Canceled), "no answer within the bound"},
 		{"a write past the fact's deadline", cut(context.DeadlineExceeded), "no answer within the bound"},
@@ -580,6 +582,148 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 	})
 }
 
+func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
+	t.Parallel()
+	type result struct {
+		reads   workflow.FactReads
+		pending workflow.FactPendingFinals
+	}
+	readAsync := func(walk *totalsWalk) <-chan result {
+		done := make(chan result, 1)
+		go func() {
+			reads, pending := walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner})
+			done <- result{reads, pending}
+		}()
+		return done
+	}
+	held := func(started chan<- struct{}) func(context.Context, func() context.Context) (runtime.LaunchTotals, error) {
+		return func(write context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error) {
+			started <- struct{}{}
+			reply := replyWait()
+			<-reply.Done()
+			if write.Err() != nil {
+				return runtime.LaunchTotals{}, errors.New("the write's context ended with the wait for the answer")
+			}
+			return runtime.LaunchTotals{}, context.Cause(reply)
+		}
+	}
+	fireReply := func(t *testing.T, walk *totalsWalk) {
+		t.Helper()
+		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { live, _ := walk.clock.armed(totalsReplyBound); return live == 1 }) {
+			live, _ := walk.clock.armed(totalsReplyBound)
+			t.Fatalf("%d reply bounds armed while the read waits for its answer, want one", live)
+		}
+		walk.clock.advance(totalsReplyBound)
+		if fired := walk.clock.fire(totalsReplyBound); fired != 1 {
+			t.Fatalf("firing the reply bound ran %d timers, want one", fired)
+		}
+	}
+	t.Run("a read with no answer gives no totals at the reply bound and keeps its write's bound", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		started := make(chan struct{}, 1)
+		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: held(started)}}
+		done := readAsync(walk)
+		testwait.Receive(t, "the planner's read", started)
+		fireReply(t, walk)
+		got := testwait.Receive(t, "the fact's read once its reply bound fired", done)
+		if _, read, ok := readOf(got.reads, totalsPlanner); ok {
+			t.Fatalf("the read with no answer gave totals %+v, want none: an unanswered read is unknown, not zero", read)
+		}
+		if len(got.pending) != 0 {
+			t.Fatalf("the read with no answer marked %+v on the way, want nothing: no answer does not prove the harness exited", got.pending)
+		}
+		if line := walk.noTotals(t); line["reason"] != "no answer within the reply bound" || line["waited"] != float64(totalsReplyBound) {
+			t.Fatalf("the read the reply bound ended logged %v, want no answer within the reply bound after %s", line, totalsReplyBound)
+		}
+		if _, total := walk.clock.armed(streamDrainBound); total != 1 {
+			t.Fatalf("the fact armed %d of its bounds, want one", total)
+		}
+		walk.unbounded(t)
+	})
+	t.Run("the reply bound starts once the write ends, so an exit told after a slow write still marks the final totals", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		writing, written := make(chan struct{}), make(chan struct{})
+		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: func(write context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error) {
+			close(writing)
+			select {
+			case <-written:
+			case <-write.Done():
+				return runtime.LaunchTotals{}, context.Cause(write)
+			}
+			if reply := replyWait(); reply.Err() != nil {
+				return runtime.LaunchTotals{}, context.Cause(reply)
+			}
+			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
+		}}}
+		waiting := walk.waits()
+		done := readAsync(walk)
+		testwait.Receive(t, "the planner's write", writing)
+		if _, total := walk.clock.armed(totalsReplyBound); total != 0 {
+			t.Fatalf("%d reply bounds armed while the read's write is under way, want none before the write ends", total)
+		}
+		close(written)
+		testwait.Receive(t, "the fact's wait for the final totals the exit tells", waiting)
+		if live, total := walk.clock.armed(totalsReplyBound); live != 0 || total != 1 {
+			t.Fatalf("%d of %d reply bounds armed once the exit was told, want the one bound armed after the write and stopped", live, total)
+		}
+		walk.sup.finals.begin(liveFinalLaunch)()
+		got := testwait.Receive(t, "the fact's read once the final totals were kept", done)
+		if !got.pending[liveFinalLaunch] {
+			t.Fatalf("the exit told after a slow write did not mark the live launch's final totals on the way: %+v", got.pending)
+		}
+		walk.unbounded(t)
+	})
+	t.Run("an answer within the reply bound is kept", func(t *testing.T) {
+		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
+			return runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 3, SetModel: stepRecordsModel,
+				Counts: []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 2}}}}, nil
+		})
+		got := testwait.Receive(t, "the fact's read of an agent that answered", readAsync(walk))
+		key, read, ok := readOf(got.reads, totalsPlanner)
+		if !ok || key.Generation != 2 || read.Totals.Read != 3 || len(read.Totals.Counts) != 1 || read.Totals.Counts[0].Calls != 2 {
+			t.Fatalf("the answered read gave %+v at %+v (%t), want read 3 of generation 2 with two calls", read, key, ok)
+		}
+		if lines := linesOf(t, walk.logs, noTotalsLine); len(lines) != 0 {
+			t.Fatalf("the answered read logged %v, want nothing", lines)
+		}
+		if live, total := walk.clock.armed(totalsReplyBound); live != 0 || total != 1 {
+			t.Fatalf("%d of %d reply bounds stay armed after the answer, want the one bound stopped", live, total)
+		}
+		walk.unbounded(t)
+	})
+	t.Run("final totals under way still wait for the fact's bound", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		started := make(chan struct{}, 1)
+		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: held(started)}}
+		ended := record.LaunchKey{Claim: totalsPlanner, Generation: 1}
+		t.Cleanup(walk.sup.finals.begin(ended))
+		waiting := walk.waits()
+		done := readAsync(walk)
+		testwait.Receive(t, "the planner's read", started)
+		testwait.Receive(t, "the fact's wait for the final totals under way", waiting)
+		fireReply(t, walk)
+		select {
+		case got := <-done:
+			t.Fatalf("the fact went on at the reply bound with %+v, before the final totals under way were kept or its bound fired", got)
+		case <-time.After(50 * time.Millisecond):
+		}
+		walk.clock.advance(streamDrainBound - totalsReplyBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the fact's bound ran %d timers, want one", fired)
+		}
+		got := testwait.Receive(t, "the fact's read once its bound fired", done)
+		if !got.pending[ended] {
+			t.Fatalf("the final totals under way were not marked on the way: %+v", got.pending)
+		}
+		if lines := linesOf(t, walk.logs, finalsWaitLine); len(lines) != 1 || lines[0]["generation"] != float64(1) || lines[0]["waited"] != float64(streamDrainBound) {
+			t.Fatalf("the final totals the bound left under way logged %v, want one line of generation 1 that waited %s", lines, streamDrainBound)
+		}
+		if line := walk.noTotals(t); line["reason"] != "no answer within the reply bound" || line["waited"] != float64(totalsReplyBound) {
+			t.Fatalf("the read the reply bound ended logged %v, want no answer within the reply bound after %s", line, totalsReplyBound)
+		}
+	})
+}
+
 const totalsPlanner = claim.Token("planner")
 
 type totalsWalk struct {
@@ -661,10 +805,14 @@ func (c totalsConns) Conn(token claim.Token) (runtime.Conn, bool) {
 type totalsConn struct {
 	runtime.Conn
 	read func(context.Context) (runtime.LaunchTotals, error)
+	both func(write context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error)
 }
 
-func (c totalsConn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
-	return c.read(ctx)
+func (c totalsConn) ModelTotals(write context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error) {
+	if c.both != nil {
+		return c.both(write, replyWait)
+	}
+	return c.read(replyWait())
 }
 
 func implementAgain(r *stepRecordsRig) *stepClaimant {

@@ -384,12 +384,12 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
 }
 
-func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
+func (c *Conn) ModelTotals(ctx context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error) {
 	if !c.modelTotals {
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
 	}
 	id := rand.Text()
-	answer, err := c.request(ctx, shimwire.ModelTotals{ID: id}, id, "", 0)
+	answer, err := c.requestUntil(ctx, replyWait, shimwire.ModelTotals{ID: id}, id, "", 0)
 	if err != nil {
 		return runtime.LaunchTotals{}, err
 	}
@@ -442,6 +442,10 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 }
 
 func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
+	return c.requestUntil(ctx, nil, frame, id, deliveryID, bound)
+}
+
+func (c *Conn) requestUntil(ctx context.Context, replyWait func() context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, bound, runtime.ErrNoAnswer)
@@ -468,6 +472,10 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 	if err := c.writeWithin(ctx, frame); err != nil {
 		return nil, err
 	}
+	reply := context.Background()
+	if replyWait != nil {
+		reply = replyWait()
+	}
 	select {
 	case got := <-answer:
 		return got, nil
@@ -475,6 +483,8 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		return c.waitEnded(frame, id, deliveryID, answer, fmt.Errorf("%w before it was answered", ErrClosed))
 	case <-ctx.Done():
 		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(ctx))
+	case <-reply.Done():
+		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(reply))
 	}
 }
 

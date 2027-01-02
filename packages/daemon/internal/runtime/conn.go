@@ -63,7 +63,10 @@ type Conn interface {
 	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
-	ModelTotals(ctx context.Context) (LaunchTotals, error)
+	// ModelTotals asks the shim for its model totals. ctx bounds the write of the request and the wait for its answer.
+	// Once the request is written, ModelTotals calls replyWait for a context that bounds the wait for the answer alone,
+	// so a read that stops waiting for its answer never cuts its own write.
+	ModelTotals(ctx context.Context, replyWait func() context.Context) (LaunchTotals, error)
 	Sequence() uint64
 }
 

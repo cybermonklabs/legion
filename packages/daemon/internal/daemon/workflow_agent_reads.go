@@ -78,6 +78,10 @@ func storedClaimIn(ctx context.Context, tx pgx.Tx, claims *store.Store, project 
 
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
+const totalsReplyBound = 250 * time.Millisecond
+
+var errTotalsReplyBound = errors.New("the read of an agent's calls had no answer within its reply bound")
+
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
@@ -124,7 +128,17 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
-				launch.totals, launch.err = launch.conn.ModelTotals(bounded)
+				stopWait := func() {}
+				launch.totals, launch.err = launch.conn.ModelTotals(bounded, func() context.Context {
+					reply, cancelReply := context.WithCancelCause(bounded)
+					replyBound := clock.AfterFunc(totalsReplyBound, func() { cancelReply(errTotalsReplyBound) })
+					stopWait = func() {
+						replyBound.Stop()
+						cancelReply(nil)
+					}
+					return reply
+				})
+				stopWait()
 				launch.at = clock.Now()
 			})
 		}
@@ -226,6 +240,8 @@ func totalsFailure(err error) string {
 		return "the shim does not count"
 	case errors.As(err, &refused):
 		return "refused: " + refused.Reason
+	case errors.Is(err, errTotalsReplyBound):
+		return "no answer within the reply bound"
 	case errors.Is(err, errTotalsBound), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "no answer within the bound"
 	case errors.Is(err, stream.ErrClosed):
