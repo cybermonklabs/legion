@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,9 +35,10 @@ const OperatorStopsChannel = "dispatch_merge_bot_operator_stops"
 
 // OperatorStopsUnconfirmed reports a saved change whose stop could not be confirmed.
 // Changed tells, for each change, whether it changed its stop. Repos names the repositories
-// that had a stop after the change. Removed is true where another stop removed send records of
-// those repositories after this change committed, so this stop cannot tell whether those sends
-// returned.
+// that had a stop after the change. EarlierBuilds counts the registered server processes without
+// the stop protocol, the greater of the counts at the change's commit and at the stop's last read
+// of the registry. Removed is true where another stop removed send records of those repositories
+// after this change committed, so this stop cannot tell whether those sends returned.
 type OperatorStopsUnconfirmed struct {
 	Changed                                  []bool
 	Repos                                    []string
@@ -114,7 +116,7 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	}
 	committedAt := s.clock.Now()
 	if len(result.stopped) != 0 {
-		outcome := &OperatorStopsUnconfirmed{Changed: result.changed, Repos: result.stopped}
+		outcome := &OperatorStopsUnconfirmed{Changed: result.changed, Repos: result.stopped, EarlierBuilds: result.earlier}
 		s.confirmOperatorStops(ctx, committedAt, result.discarded, outcome)
 		if outcome.Pending != 0 || outcome.Unanswered != 0 || outcome.Gone != 0 || outcome.EarlierBuilds != 0 ||
 			outcome.Unread || outcome.Removed || outcome.Ended || outcome.Err != nil {
@@ -129,6 +131,7 @@ type operatorStopsChanged struct {
 	changed   []bool
 	stopped   []string
 	discarded int64
+	earlier   int
 }
 
 func changeOperatorStops(ctx context.Context, tx pgx.Tx, actor []byte, changes []OperatorStopChange, order []int) (operatorStopsChanged, error) {
@@ -185,6 +188,10 @@ func changeOperatorStops(ctx context.Context, tx pgx.Tx, actor []byte, changes [
 	if len(result.stopped) != 0 {
 		if err := tx.QueryRow(ctx, discardedOperatorStopSends, result.stopped).Scan(&result.discarded); err != nil {
 			return result, fmt.Errorf("read how many send records the stop fences of %v count as removed: %w", result.stopped, err)
+		}
+		var removals int64
+		if err := tx.QueryRow(ctx, earlierMergeBotBuilds, processes.MergeBotStopProtocol, result.stopped).Scan(&result.earlier, &removals); err != nil {
+			return result, fmt.Errorf("read the merge bot stop protocols of the registered processes: %w", err)
 		}
 	}
 	if slices.Contains(result.changed, true) {

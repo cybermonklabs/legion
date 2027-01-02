@@ -689,6 +689,13 @@ func (s *markKeptStore) MarkStackCall(ctx context.Context, id int64, call bool) 
 	return s.Store.MarkStackCall(ctx, id, call)
 }
 
+func (s *markKeptStore) SetDirectMergePending(ctx context.Context, id int64, pending bool) error {
+	if !pending && s.failing.Load() {
+		return errors.New("the journal's database is unreachable")
+	}
+	return s.Store.SetDirectMergePending(ctx, id, pending)
+}
+
 func (s *markKeptStore) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
 	if s.failing.Load() {
 		return mergebot.MergeAction{}, errors.New("the journal's database is unreachable")
@@ -770,6 +777,76 @@ func TestMergeBotTakesBackARefusedStackMergeWhoseMarkItCouldNotClear(t *testing.
 	}
 }
 
+// TestMergeBotTakesBackARefusedDirectMergeWhoseMarkItCouldNotClear commits the stop right before
+// the writer sends the direct merge of #2, so the gate refuses it, while the journal's database
+// refuses both the clear of the merge call's mark and the plan of the failure that takes back the
+// success on head-2. The mark stays and the success stands. Once the database answers again, the
+// bot's next step under the stop clears the mark and takes back the success with the stop's reason,
+// so the journal row is one whose call the stop kept back; after the resume the rest lands.
+//
+// Fails where a refused direct call whose mark stayed is not kept in memory, so the next step takes
+// the success back with the reason that the bot stopped before the merge and the journal does not
+// mark the row, or where the settle leaves the mark of that call.
+func TestMergeBotTakesBackARefusedDirectMergeWhoseMarkItCouldNotClear(t *testing.T) {
+	r, g := newLandingRig(t)
+	journal := &markKeptStore{Store: r.s}
+	r.b.Stagings = journal
+	waiting := make(chan struct{})
+	var once sync.Once
+	stopper := stopperOn(r, mergebotstore.OperatorStopSendsForTest{Waits: func([]string, int) { once.Do(func() { close(waiting) }) }})
+	var stopped <-chan error
+	g.mu.Lock()
+	g.beforeGate = func(number int, post *githubapp.CheckRunPost) {
+		if post != nil || number != 2 || stopped != nil {
+			return
+		}
+		stopped = setStopAside(t, stopper, "a bad change landed")
+		testwait.UntilBeforeAnswer(t, "the stop to commit and wait out the direct merge", "SetOperatorStop", stopped, func() (bool, bool) {
+			select {
+			case <-waiting:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+		journal.failing.Store(true)
+	}
+	g.mu.Unlock()
+	r.landSteps(t, g, 3)
+	if stopped == nil {
+		t.Fatalf("the landing never reached the direct merge of #2: calls=%v", g.calls)
+	}
+	if err := testwait.Receive(t, "the stop to answer once the refused direct merge returned", stopped); err != nil {
+		t.Fatalf("the stop committed before the direct merge's gate failed: %v", err)
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("a stop committed before the direct merge's gate let the bot merge %v, want only #1: calls=%v", got, g.calls)
+	}
+	if check := g.check("head-2"); check != "success" {
+		t.Fatalf("control: while the database refused the plan of the failure, the check on head-2 is %q, want the success standing: posts=%v", check, g.posts())
+	}
+	if a := journalRow(t, r, 2); !a.Layers[0].DirectPending {
+		t.Fatalf("control: while the database refused the clear, the journal holds %+v, want the direct call marked", a)
+	}
+	journal.failing.Store(false)
+	r.landSteps(t, g, 1)
+	if check := g.check("head-2"); check == "success" {
+		t.Fatalf("the success on head-2 of the refused direct merge stands after the database answered again: posts=%v logs=%s", g.posts(), r.logs.String())
+	}
+	if text := g.text("head-2"); !strings.Contains(text, "an operator stopped") {
+		t.Fatalf("the post on head-2 does not name the stop: %q", text)
+	}
+	if a := journalRow(t, r, 2); a.Layers[0].DirectPending || !a.StopRefusedCall() {
+		t.Fatalf("the journal row of the refused direct merge is %+v, want its mark cleared and the row marked as one whose call the stop kept back", a)
+	}
+	inFlight(t, r)
+	resumeLandings(t, r)
+	r.landSteps(t, g, 4)
+	if got := g.merges(); !slices.Equal(got, allFourMerges) || !landed(t, r) {
+		t.Fatalf("after the resume the bot merged %v, want %v: staging=%+v logs=%s", got, allFourMerges, r.first(t), r.logs.String())
+	}
+}
+
 func clearStopInPlace(t *testing.T, r *stagingRig) {
 	t.Helper()
 	if tag, err := r.p.Exec(t.Context(), `update merge_bot_operator_stops set cleared_by = '{"kind":"user","id":"octo"}',
@@ -834,6 +911,58 @@ func TestMergeBotResumeTakesItsNextStagingStepAtOnce(t *testing.T) {
 			} else {
 				t.Logf("the bot sent its merge %s after the resume; the staging step it claimed under the stop had %s of its interval %s still to run",
 					elapsed, mergebot.StagingInterval-claimedAgo, mergebot.StagingInterval)
+			}
+		})
+	}
+}
+
+// TestMergeBotStepThatMissesTheWindowLeaseLeavesTheStagingStepDue stops a repository's landings,
+// lets the bot's step under the stop claim the staging step, and resumes. During the bot's first
+// step after the resume a merge-window pass holds the window lease, so that step claims the staging
+// step and cannot land. The bot's next step lands at once. The control's lease is free during that
+// first step, which lands.
+//
+// Fails where a step whose landing did not get the window lease keeps its claim of the staging
+// step, so that the landings wait out the staging interval (two minutes) after the resume.
+func TestMergeBotStepThatMissesTheWindowLeaseLeavesTheStagingStepDue(t *testing.T) {
+	for _, busy := range []bool{true, false} {
+		name := "the lease is busy during the first step"
+		if !busy {
+			name = "control: the lease is free"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			r.b.Intervals = mergebot.Intervals{Step: time.Hour}
+			stopLandings(t, r, "main is red")
+			step := func() {
+				r.evaluate(t, r.b)
+				mergebot.SeenForTest(r.b, stagingRepo)
+				r.b.Step(t.Context())
+			}
+			step()
+			lease := r.b.WindowLease
+			var held atomic.Bool
+			var refused atomic.Int32
+			r.b.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+				if held.Load() {
+					refused.Add(1)
+					return false, nil
+				}
+				return lease(ctx, pass)
+			}
+			resumeLandings(t, r)
+			held.Store(busy)
+			step()
+			held.Store(false)
+			want := []string{"merge #1 head-1"}
+			if busy {
+				if got := g.merges(); len(got) != 0 || refused.Load() == 0 {
+					t.Fatalf("control: while a pass held the lease the step merged %v and the lease refused %d passes, want no merge and a refusal", got, refused.Load())
+				}
+				step()
+			}
+			if got := g.merges(); !slices.Equal(got, want) {
+				t.Fatalf("after the resume the bot merged %v, want %v: calls=%v logs=%s", got, want, g.calls, r.logs.String())
 			}
 		})
 	}

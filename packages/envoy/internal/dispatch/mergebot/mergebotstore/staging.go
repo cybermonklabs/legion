@@ -481,3 +481,7 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
 	return s.claimStep(ctx, repo, "staging", interval)
 }
+func (s *Store) ReleaseStagingStep(ctx context.Context, repo string) error {
+	_, err := s.pool.Exec(ctx, dueStagingStep, repo)
+	return err
+}

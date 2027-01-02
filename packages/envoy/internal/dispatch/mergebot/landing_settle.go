@@ -94,6 +94,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			}
 			a.StackCall = false
 		}
+		if refused && a.directPending() {
+			if err := store.SetDirectMergePending(ctx, a.ID, false); err != nil {
+				return settlement{}, err
+			}
+			a.Layers[0].DirectPending = false
+		}
 		if inDoubt(a) && len(unmerged) > 0 {
 			moved, err := topMoved(ctx, store, reads, repo, a)
 			if err != nil {

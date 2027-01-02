@@ -205,6 +205,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	})
 	if !pending || refused {
 		reason, err := unsentReason(err, "the merge bot stopped before sending the direct squash")
+		if refused && clearErr != nil {
+			l.b.noteRefusedCall(id, reason)
+		}
 		return false, "", l.revokeAfter(ctx, id, reason, errors.Join(err, clearErr))
 	}
 	if err != nil {

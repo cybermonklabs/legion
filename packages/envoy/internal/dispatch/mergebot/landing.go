@@ -40,13 +40,16 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
+	ran, err := b.WindowLease(ctx, func(ctx context.Context) error {
 		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
 		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
 	})
+	if err == nil && !ran {
+		err = store.ReleaseStagingStep(ctx, s.Repo)
+	}
 	return false, err
 }
 

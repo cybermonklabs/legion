@@ -71,8 +71,10 @@ const markOperatorStopSendUnanswered = `with settled as (
 // call. The context carries a check (sendgate) that reads the stop again right before each attempt
 // to send: a stop that stands then refuses the attempt, and SendUnlessStopped answers that stop. A
 // send whose check never allowed an attempt sent nothing, so its record goes whatever send answers;
-// each writer that send calls must run the check before each attempt. It records and sends nothing
-// where the store has no server process, or where the process registry does not hold the store's
+// each writer that send calls must run the check before each attempt. A send that answers success,
+// a *mergebot.MergeRefusal (GitHub's refusal) or a *mergebot.MergeNotSent (the call never reached
+// GitHub) has ended, so its record goes also after its bound. It records and sends nothing where
+// the store has no server process, or where the process registry does not hold the store's
 // process.
 func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
 	limit, _ := s.sends.bound()
@@ -135,8 +137,11 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 	began := attempted
 	mu.Unlock()
 	var refused *sendgate.Refused
-	if !began || err == nil || errors.As(err, &refused) || bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mergebot.ErrSendUnanswered) {
+	var answered *mergebot.MergeRefusal
+	var unsent *mergebot.MergeNotSent
+	if !began || err == nil || errors.As(err, &refused) || errors.As(err, &answered) || errors.As(err, &unsent) ||
+		bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
+			!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mergebot.ErrSendUnanswered) {
 		settle = deleteOperatorStopSend
 	}
 	return stop, err
@@ -268,9 +273,11 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 	}
 	terminal := s.waitForOperatorStopSends(ctx, committedAt, outcome)
 	registry, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
+	var earlier int
 	var removals int64
-	err := s.pool.QueryRow(registry, earlierMergeBotBuilds, processes.MergeBotStopProtocol, outcome.Repos).Scan(&outcome.EarlierBuilds, &removals)
+	err := s.pool.QueryRow(registry, earlierMergeBotBuilds, processes.MergeBotStopProtocol, outcome.Repos).Scan(&earlier, &removals)
 	finish()
+	outcome.EarlierBuilds = max(outcome.EarlierBuilds, earlier)
 	switch {
 	case err != nil:
 		outcome.Unread = true

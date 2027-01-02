@@ -573,18 +573,24 @@ func TestASendThatEndsBeforeItsCheckKeepsNoRecord(t *testing.T) {
 }
 
 // TestASendThatReturnsAnAnswerAfterItsBoundKeepsNoRecord lets a send that the stop's check allowed
-// return GitHub's answer after its time ran out. The control send returns the deadline instead.
+// return after its time ran out with an answer that settles it: GitHub's success, GitHub's refusal
+// of the merge (*mergebot.MergeRefusal), or the writer's word that the call never reached GitHub
+// (*mergebot.MergeNotSent). The control send returns the deadline instead.
 //
-// Fails where the store keeps the record of a send that returned an answer as unanswered, which a
-// later stop reports as a send that may have reached GitHub.
+// Fails where the store keeps the record of a send that returned such an answer as unanswered,
+// which a later stop reports as a send that may have reached GitHub and answers 503.
 func TestASendThatReturnsAnAnswerAfterItsBoundKeepsNoRecord(t *testing.T) {
 	t.Parallel()
-	for _, answered := range []bool{true, false} {
-		name := "returns_an_answer"
-		if !answered {
-			name = "control_returns_the_deadline"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		answer error
+	}{
+		{"returns_an_answer", nil},
+		{"returns_a_refusal", &mergebot.MergeRefusal{Reason: "405 Method Not Allowed: Pull Request is not mergeable"}},
+		{"returns_not_sent", &mergebot.MergeNotSent{Reason: "the proxy did not forward the request"}},
+		{"control_returns_the_deadline", context.DeadlineExceeded},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s, pool := openStore(t)
 			const repo = "acme/widgets"
@@ -599,10 +605,10 @@ func TestASendThatReturnsAnAnswerAfterItsBoundKeepsNoRecord(t *testing.T) {
 					}
 					close(entered)
 					<-ctx.Done()
-					if answered {
-						return nil
+					if row.answer == context.DeadlineExceeded {
+						return ctx.Err()
 					}
-					return ctx.Err()
+					return row.answer
 				})
 				sent <- err
 			}()
@@ -610,14 +616,13 @@ func TestASendThatReturnsAnAnswerAfterItsBoundKeepsNoRecord(t *testing.T) {
 			fake.Advance(time.Minute)
 			err := testwait.Receive(t, "the send to return after its deadline", sent)
 			want := 0
-			if answered && err != nil {
-				t.Fatalf("the send returned %v, want the answer", err)
-			}
-			if !answered {
+			if row.answer == context.DeadlineExceeded {
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("the send returned %v, want deadline exceeded", err)
 				}
 				want = 1
+			} else if err != row.answer {
+				t.Fatalf("the send returned %v, want its answer %v", err, row.answer)
 			}
 			var unanswered int
 			if err := pool.QueryRow(t.Context(), `select count(*) from merge_bot_operator_stop_sends where repo = $1 and unanswered`, repo).Scan(&unanswered); err != nil {
@@ -727,6 +732,61 @@ func TestAStopRequiresEveryBuildToRegisterItsProtocol(t *testing.T) {
 	repeat := setStopAside(t, stopper, repo, operator, "repeat reason")
 	if err := testwait.Receive(t, "the same stop to confirm after the process registers the protocol", repeat); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAStopCountsAnEarlierBuildThatLeavesTheRegistryDuringItsWait registers a process of an
+// earlier build, which neither records its sends nor reads the stop, when the stop commits, and
+// removes it from the registry right after the commit, before the stop's last read of the
+// registry. The stop answers 503 with that earlier build. The control runs the same stop with no
+// earlier build and confirms.
+//
+// Fails where the stop reads the builds of the registered processes only at its last read, so an
+// earlier build that left during the wait, whose unrecorded call can still be out, leaves a 200.
+func TestAStopCountsAnEarlierBuildThatLeavesTheRegistryDuringItsWait(t *testing.T) {
+	t.Parallel()
+	for _, earlier := range []bool{true, false} {
+		name := "an_earlier_build_leaves"
+		if !earlier {
+			name = "control_with_no_earlier_build"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, pool := openStore(t)
+			var instance string
+			if earlier {
+				if err := pool.QueryRow(t.Context(), `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
+					values (gen_random_uuid(), 'older', $1, 1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
+					t.Fatal(err)
+				}
+			}
+			left := make(chan error, 1)
+			stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+				Clock: clocktest.New(time.Time{}),
+				Committed: func([]string) {
+					if !earlier {
+						left <- nil
+						return
+					}
+					_, err := pool.Exec(context.WithoutCancel(t.Context()), `delete from server_processes where instance = $1::uuid`, instance)
+					left <- err
+				},
+			})
+			stopped := setStopAside(t, stopper, "acme/widgets", model.Actor{Kind: "user", ID: "octo"}, "a bad change landed")
+			if err := testwait.Receive(t, "the earlier build to leave the registry after the commit", left); err != nil {
+				t.Fatal(err)
+			}
+			err := testwait.Receive(t, "the stop to answer", stopped)
+			if !earlier {
+				if err != nil {
+					t.Fatalf("with no earlier build the stop answered %v, want it confirmed", err)
+				}
+				return
+			}
+			if failure := unconfirmedStop(t, err); failure.EarlierBuilds != 1 || failure.Unread || !slices.Equal(failure.Changed, []bool{true}) {
+				t.Fatalf("the stop reported %+v, want the earlier build registered at its commit and a saved change", failure)
+			}
+		})
 	}
 }
 
