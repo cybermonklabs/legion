@@ -14,12 +14,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_workflow_run_launches_read after update on workflow_run_launches
-  for each row when ((old.run_id, old.launch, old.session, old.retired, old.agent_key, old.end_result, old.readiness_revision,
-      old.execution_model, old.ended_at, old.scope_end, old.review_base, old.binding_id,
-      old.review_comparison, old.durable_reports)
-    is distinct from (new.run_id, new.launch, new.session, new.retired, new.agent_key, new.end_result, new.readiness_revision,
-      new.execution_model, new.ended_at, new.scope_end, new.review_base, new.binding_id,
-      new.review_comparison, new.durable_reports))
-  execute function verification_owe_on_workflow_run_launches();
