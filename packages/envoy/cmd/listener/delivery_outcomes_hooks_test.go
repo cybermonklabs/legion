@@ -17,19 +17,34 @@ import (
 
 // Another process can make the session's consumer again, under the same name and from an earlier
 // message, while a relay's restart keeps the one it read. The new consumer delivers a message again
-// that the relay had completed, and the relay counts no second receipt or completion of it: the
-// start names the floor of the consumer that stands, so the relay still knows the message as done.
+// that the relay had completed. Where the delivery ledger holds the session's answer, the relay acks
+// the message rather than hand it to the session again. Where the ledger has lost the answer, the
+// relay hands it again and counts no second receipt or completion of it: the start names the floor of
+// the consumer that stands, so the relay still knows the message as done.
 func TestAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T) {
 	t.Parallel()
+	for _, answered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the ledger holds the answer: %t", answered), func(t *testing.T) {
+			t.Parallel()
+			testAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t, answered)
+		})
+	}
+}
+
+func testAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T, answered bool) {
 	rig := startOutcomeRig(t)
-	const sessionID = "ses_outcome_made_again"
+	sessionID := fmt.Sprintf("ses_outcome_made_again_%t", answered)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
 	done, doneSeq := storeAs(t, rig.relayRig, sessionID, "done-")
-	requireFrames(t, standIn.receive(t, 1), done)
+	doneFrames := standIn.receive(t, 1)
+	requireFrames(t, doneFrames, done)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
 	awaitAckState(t, rig.consumers, sessionID, 0, doneSeq)
+	if !answered {
+		forgetAnswer(t, rig.relayRig, sessionID, doneFrames[0], doneSeq)
+	}
 	open, _ := storeAs(t, rig.relayRig, sessionID, "open-")
 	requireFrames(t, standIn.receive(t, 1), open)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
@@ -60,18 +75,38 @@ func TestAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T)
 	})
 	t.Cleanup(func() { consumers.SetRequeueHold(nil) })
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	requireFrames(t, standIn.receive(t, 2), done, open)
+	again, sent, redelivered := []contracts.Envelope{open}, 4.0, 1.0
+	if !answered {
+		again, sent, redelivered = []contracts.Envelope{done, open}, 5, 2
+	}
+	requireFrames(t, standIn.receive(t, len(again)), again...)
 	if !made.Load() {
 		t.Fatal("the plant did not take: the restart came to no second update of its consumer")
 	}
 	marker, _ := storeAs(t, rig.relayRig, sessionID, "done-")
 	requireFrames(t, standIn.receive(t, 1), marker)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 2})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent, outcomeSeries(outcomeRedelivered): redelivered})
 	awaitAckState(t, rig.consumers, sessionID, 1, doneSeq)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 3})
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeDone): 2, handoverReceiptsMetric: 0, openReceiptsTotalMetric: 0, openReceiptsMetric: 1,
 	})
+}
+
+func forgetAnswer(t *testing.T, rig *relayRig, sessionID string, frame relayedFrame, seq uint64) {
+	t.Helper()
+	ledger := rig.relays.answerLedger()
+	answerKey := relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), seq, frameStoredAt(t, frame))
+	state, err := openListenerState(t.Context(), rig.harness.client.Conn, 1, listenerStateRequestWait)
+	if err == nil {
+		err = state.Legacy().Delete(ledger.Key(answerKey, sessionID))
+	}
+	if err != nil {
+		t.Fatalf("remove from the delivery ledger %s's answer to message %d: %v", sessionID, seq, err)
+	}
+	if held, err := ledger.WasAnswered(answerKey, sessionID); held || err != nil {
+		t.Fatalf("the delivery ledger still holds %s's answer to message %d: %t, %v", sessionID, seq, held, err)
+	}
 }
 
 // A relay's first start takes its boundary from the stream's end as its create read it, so a message
