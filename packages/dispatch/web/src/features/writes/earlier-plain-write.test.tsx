@@ -5,9 +5,12 @@ import { closePage, keptBeforeReload, reload } from "../../__tests__/reloaded-wr
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
 
-type DocumentRoute = (id: string, body: unknown, bounds: WriteBounds) => Promise<unknown>;
+type EarlierRoute = (
+  ...args: [...ids: string[], body: unknown, bounds: WriteBounds]
+) => Promise<unknown>;
 
 interface EarlierWrite {
+  readonly ids: readonly string[];
   readonly label: string;
   readonly now: string;
   readonly request: WriteRequest;
@@ -15,11 +18,23 @@ interface EarlierWrite {
 
 const EARLIER: EarlierWrite[] = [
   {
+    ids: [],
+    label: "New issue “Name the port”",
+    now: "/api/v2/issues",
+    request: {
+      body: { project: "CORE", title: "Name the port" },
+      method: "POST",
+      path: "/api/v1/issues",
+    },
+  },
+  {
+    ids: ["artifact-1"],
     label: "Rebuild of spec.md",
     now: "/api/v2/artifacts/*/rebuilds",
     request: { body: {}, method: "POST", path: "/api/v1/artifacts/artifact-1/rebuild" },
   },
   {
+    ids: ["artifact-1"],
     label: "New version of spec.md",
     now: "/api/v2/artifacts/*/versions",
     request: {
@@ -32,13 +47,13 @@ const EARLIER: EarlierWrite[] = [
 
 afterEach(closePage);
 
-async function reloaded({ label, now, request }: EarlierWrite, answer: DocumentRoute) {
-  const before = answerRoute<DocumentRoute>("POST", request.path).mockImplementation(
+async function reloaded({ label, now, request }: EarlierWrite, answer: EarlierRoute) {
+  const before = answerRoute<EarlierRoute>("POST", request.path).mockImplementation(
     () => new Promise(() => {})
   );
   const { key, kept } = await keptBeforeReload({ label, request, subject: "artifact-1" });
   before.mockClear();
-  const after = answerRoute<DocumentRoute>("POST", now).mockImplementation(answer);
+  const after = answerRoute<EarlierRoute>("POST", now).mockImplementation(answer);
   reload(key, kept, 1_000);
   return { after, before, key };
 }
@@ -50,12 +65,11 @@ test.each(EARLIER)(
     const { after, before, key } = await reloaded(write, () => made.promise);
 
     await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
-    const [id, body, bounds] = after.mock.calls[0] ?? [];
-    expect({ body, id, key: bounds?.key }).toEqual({
-      body: "body" in write.request ? write.request.body : undefined,
-      id: "artifact-1",
-      key,
-    });
+    expect(after.mock.calls[0]).toEqual([
+      ...write.ids,
+      write.request.body,
+      expect.objectContaining({ key }),
+    ]);
     await act(async () => made.resolve({}));
 
     await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());

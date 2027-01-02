@@ -2698,7 +2698,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],

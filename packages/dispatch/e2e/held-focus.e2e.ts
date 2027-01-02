@@ -482,7 +482,7 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
       `Create issue ${label}`,
       /Creating/,
       "POST",
-      /\/api\/v1\/issues$/,
+      /\/api\/v2\/issues$/,
       field !== undefined
         ? { busyIn: button(dialog, "Creating…"), key: label === "Spec box" ? modEnter : "Enter" }
         : {

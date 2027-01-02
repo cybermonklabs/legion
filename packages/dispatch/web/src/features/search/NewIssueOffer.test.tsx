@@ -314,7 +314,7 @@ test.each(lateEndings)(
     const bar = openBar({ label: "from-the-bar", session: "sess-1" });
     try {
       bar.createIssue.mockRejectedValue(
-        new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"))
       );
       const row = await offerFor(user);
       jest.useFakeTimers();

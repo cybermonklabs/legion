@@ -79,7 +79,7 @@ async function copy(
           return json({});
         case "GET /api/v1/issues":
           return json([]);
-        case "POST /api/v1/issues":
+        case "POST /api/v2/issues":
           return json({ key: KEY });
         case `POST /api/v1/issues/${KEY}/asks`:
           if (String(body?.question).length > 1000) return json({ code: "CAP_EXCEEDED" }, 400);
