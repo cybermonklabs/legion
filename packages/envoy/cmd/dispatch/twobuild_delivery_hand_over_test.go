@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,11 +78,19 @@ func (r *deliveryRoll) awaitTheRight(t *testing.T, process *dispatchProcess) {
 
 func (r *deliveryRoll) passTheRight(t *testing.T, to *dispatchProcess) {
 	t.Helper()
-	if _, err := r.database.Pool.Exec(testwait.Context(t), `with ended as (delete from duty_holds where name = $1 returning name)
-		select pg_notify($2, name) from ended`, handOverHold, duty.HoldReleasedChannel); err != nil {
-		t.Fatalf("take the right to send from its holder: %v", err)
-	}
-	r.awaitTheRight(t, to)
+	taken := 0
+	untilWithin(t, rollWaitWithin, testwait.Poll, "the "+r.buildName(to)+" to take the right to send", func() (string, bool) {
+		if r.hasTheRight(t, to) {
+			return "", true
+		}
+		ended, err := r.database.Pool.Exec(testwait.Context(t), `with ended as (delete from duty_holds where name = $1 and token not like $2 returning name)
+			select pg_notify($3, name) from ended`, handOverHold, "%/"+strconv.Itoa(to.Cmd.Process.Pid), duty.HoldReleasedChannel)
+		if err != nil {
+			t.Fatalf("take the right to send from its holder: %v", err)
+		}
+		taken += int(ended.RowsAffected())
+		return fmt.Sprintf("taken %d times from the other build", taken), false
+	})
 }
 
 func (r *deliveryRoll) awaitSendsOf(t *testing.T, process *dispatchProcess, count int) {
