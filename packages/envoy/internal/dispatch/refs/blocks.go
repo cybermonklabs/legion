@@ -405,6 +405,9 @@ type BlockIndexing struct {
 	respelledIDs, respelledSums, respelledExcerpts []string
 	pairs                                          []blockPair
 	unchanged                                      []bool
+	// nameless is each pair whose surviving row names no node and can name one (namesSurvivingRows).
+	// To look up every pair instead takes over half a second on a document of 100,000 links.
+	nameless []blockPair
 	// scope, where it is not nil, is the rows of block_refs the reconcile may delete: those of
 	// its kinds held by its blocks, the typed-node pass's own ties (PlanDecisionNodes,
 	// PlanOpenedAskTies). Every other row of the document is left as it stands.

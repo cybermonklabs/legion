@@ -529,6 +529,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, true
+		b.nameless = append(b.nameless, pair)
 		tuples = append(tuples, b.assertedLink(*link, writer))
 	}
 	return tuples, links, nil
@@ -722,13 +723,13 @@ func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
 	b.queueChangedBlockRefs(batch)
 	b.queueCopied(batch)
 	b.queueRehomed(batch)
-	if !b.namesSurvivingRows {
+	if len(b.nameless) == 0 {
 		return
 	}
-	blockIDs, kinds, toKinds, toIDs := pairColumns(b.pairs)
-	nodeKinds := make([]*string, len(b.pairs))
-	nodeAddresses := make([]*string, len(b.pairs))
-	for i, pair := range b.pairs {
+	blockIDs, kinds, toKinds, toIDs := pairColumns(b.nameless)
+	nodeKinds := make([]*string, len(b.nameless))
+	nodeAddresses := make([]*string, len(b.nameless))
+	for i, pair := range b.nameless {
 		if pair.nodeKind != "" {
 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
 		}

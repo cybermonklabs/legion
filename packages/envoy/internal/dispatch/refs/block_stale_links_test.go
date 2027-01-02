@@ -328,14 +328,14 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 		t.Fatal(err)
 	}
 	position := int64(7)
-	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2, namesSurvivingRows: true}
+	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2}
 	for i := 1; i <= links; i++ {
 		link := indexedLink{blockPair: blockPair{
 			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
 		}, createdAt: time.Now(), sourceSeq: &position}
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 	}
-	indexing.copied = indexing.planned
+	indexing.nameless, indexing.copied = indexing.pairs, indexing.planned
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		t.Run(mode, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
