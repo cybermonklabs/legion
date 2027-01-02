@@ -423,6 +423,22 @@
     "/token"
   ],
   "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/comments": [
+    "/items/*/anchor/block_id",
+    "/items/*/anchor/orphaned",
+    "/items/*/body",
+    "/items/*/deliveries/*/attempts/*/agent",
+    "/items/*/deliveries/*/attempts/*/created_at",
+    "/items/*/deliveries/*/attempts/*/delivery",
+    "/items/*/deliveries/*/attempts/*/envelope_id",
+    "/items/*/deliveries/*/attempts/*/reply_id",
+    "/items/*/deliveries/*/attempts/*/resolve_error",
+    "/items/*/deliveries/*/attempts/*/state",
+    "/items/*/reply_block/removed",
+    "/items/*/reply_block/text",
+    "/items/*/reply_block/text_tree",
+    "/items/*/words_revision"
+  ],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",

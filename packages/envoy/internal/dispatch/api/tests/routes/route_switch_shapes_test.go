@@ -137,10 +137,10 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 	const edit = `{"ops":[{"op":"replace","block":"no-such-block","content":"Other words."}]}`
 	one := func(entry string) map[string]shapedCase { return map[string]shapedCase{"one": {entry: entry}} }
 	return []switchedShape{
-		{method: http.MethodGet, address: "/comments", by: core.CaseChoice{Sent: []string{"issue", "artifact"}}, cases: map[string]shapedCase{
+		{method: http.MethodGet, address: "/_test/made-up-comments", by: core.CaseChoice{Sent: []string{"issue", "artifact"}}, cases: map[string]shapedCase{
 			"issue":    {"GET /issues/{key}/comments", map[string]string{"key": "issue"}},
 			"artifact": {"GET /artifacts/{id}/comments", map[string]string{"id": "artifact"}},
-		}, old: shapedRequest{target: comments}, final: shapedRequest{target: "/api/v2/comments?issue=" + rig.issue}, status: http.StatusOK},
+		}, old: shapedRequest{target: comments}, final: shapedRequest{target: "/api/v2/_test/made-up-comments?issue=" + rig.issue}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/comments/{id}", cases: one("GET /comments/{id}"),
 			old: shapedRequest{target: "/api/v2/comments/" + kept}, final: shapedRequest{target: "/api/v2/comments/" + kept}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/artifacts/{id}", cases: one("GET /artifacts/{id}"),
