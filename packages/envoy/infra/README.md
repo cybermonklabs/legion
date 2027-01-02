@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -98,6 +99,13 @@ Use the `SecretVersion` resource's `secretArn` output if this update creates the
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
 For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
+Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
+The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
+Make its stores with the hub's `topology` input first, because the service is not ready without them.
+On a single-server hub, set `syncAlways`.
+Without it, a power loss can take a message that the service answered as stored.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
