@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -444,8 +445,8 @@ func (s *Server) ReleaseRole(role string) error {
 
 // EndSession stops sessionID as its plugin does when the agent stops: the relay subscription of each
 // stand-in Register made for it goes with its connection, and its registration leaves the session
-// bucket, so nothing answers the listener's probe of its relay subject and the listener reads the
-// session stopped. It waits until the listener's registry lookup no longer finds it among live or
+// bucket and its presence record goes, so nothing answers the listener's probe of its relay subject and
+// the listener reads the session stopped. It waits until the listener's registry lookup no longer finds it among live or
 // unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, sessionID string) {
 	t.Helper()
@@ -463,6 +464,7 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	if err := sessions.Delete(sessionID); err != nil {
 		t.Fatalf("end %s: %v", sessionID, err)
 	}
+	s.removePresence(t, sessionID)
 	path := "/v1/registry/" + url.PathEscape(sessionID) + "?include=" + string(session.Unresponsive)
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the listener to forget session %.16s", sessionID), func() (string, bool) {
@@ -475,9 +477,9 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 }
 
 // Crash stops stand as a process that died does: its relay subscription goes with its connection,
-// and its registration ages past the live window (session.LiveWindow) of the listener's clock, with
-// nothing else of it changed, so the listener still holds its consumer and a role's claim still
-// names it.
+// and its registration ages past the live window (session.LiveWindow) of the listener's clock, so the
+// listener still holds its consumer and a role's claim still names it. Its presence record goes: a record's
+// age is that of its write, so an aged one cannot be made.
 func (s *Server) Crash(t testing.TB, stand *Session) {
 	t.Helper()
 	stand.Close()
@@ -501,13 +503,42 @@ func (s *Server) Crash(t testing.TB, stand *Session) {
 	if _, err := sessions.Put(stand.ID, value); err != nil {
 		t.Fatalf("age %s's registration: %v", stand.ID, err)
 	}
+	s.removePresence(t, stand.ID)
 }
 
-// StoredForSession is how many of the messages the stream holds on sessionID's own agent subject
-// (contracts.LegacyAgentSubject), the one subject Register has its consumer follow, carry text.
+func (s *Server) removePresence(t testing.TB, sessionID string) {
+	t.Helper()
+	records, err := s.client.JS().KeyValue(native.PresenceBucket)
+	if errors.Is(err, natsgo.ErrBucketNotFound) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("open the presence bucket: %v", err)
+	}
+	keys, err := records.Keys()
+	if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+		t.Fatalf("list the presence records: %v", err)
+	}
+	for _, key := range keys {
+		stored, err := records.Get(key)
+		if err != nil {
+			t.Fatalf("read the presence record %s: %v", key, err)
+		}
+		var record native.Presence
+		if json.Unmarshal(stored.Value(), &record) != nil || record.SessionID != sessionID {
+			continue
+		}
+		if err := records.Delete(key); err != nil {
+			t.Fatalf("remove %s's presence record: %v", sessionID, err)
+		}
+	}
+}
+
+// StoredForSession is how many of the messages the stream holds for sessionID alone carry text: those on its
+// agent subject (contracts.LegacyAgentSubject) and those that Dispatch stores for it, in every project.
 func (s *Server) StoredForSession(t testing.TB, sessionID, text string) int {
 	t.Helper()
-	return s.storedWith(t, contracts.LegacyAgentSubject(sessionID), text)
+	return s.storedWith(t, contracts.LegacyAgentSubject(sessionID), text) + s.storedWith(t, native.DispatchAgentPrefix+"*."+sessionID, text)
 }
 
 // StoredForRole is how many of the messages the stream holds on role's kept lane

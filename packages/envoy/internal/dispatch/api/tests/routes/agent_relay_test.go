@@ -34,10 +34,12 @@ func TestTheServerDialsASessionOverTheRelayOnlyWhenItAnswersACP(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			listener := apitest.ItemRowSessionListener(t, row.capability)
 			var mu sync.Mutex
 			var dialed []string
 			deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
-				EnvoyURL:        apitest.ItemRowSessionListener(t, row.capability).URL,
+				EnvoyURL:        listener.URL,
+				EnvoyDirectory:  listener.Directory(nil),
 				AgentsDepsInput: access.AgentsDepsInput{AgentStream: agentstream.NewMemory()},
 				AgentRelay: func(_ context.Context, sessionID string) (io.ReadWriteCloser, error) {
 					mu.Lock()

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -51,6 +52,7 @@ const (
 	roleServiceAccount = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount    = "system:serviceaccount:example-ns:example-listener"
 	dispatchAccount    = "system:serviceaccount:example-ns:example-dispatch"
+	besideAccount      = "system:serviceaccount:example-ns:example-dispatch-listener"
 
 	listenerMachine = "example-hub"
 	dispatchMachine = "example-dispatch"
@@ -95,6 +97,7 @@ func startOncePrograms(t *testing.T) *oncePrograms {
 	p.listPrivateProjects(t)
 	p.startRoleService(t)
 	p.startListener(t)
+	p.startListenerBesideDispatch(t)
 	return p
 }
 
@@ -154,6 +157,7 @@ func (p *oncePrograms) startAuthService(t *testing.T, keys testnats.CalloutKeys)
 			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchMachine + "/*=" + dispatchAccount,
+			"dispatch-listener/" + dispatchMachine + "/*=" + besideAccount,
 		}, " "),
 		"BROKER_NATS_LEGION_PROJECTS=" + onceProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchMachine,
@@ -208,12 +212,31 @@ func (p *oncePrograms) startListener(t *testing.T) {
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
-			"ENVOY_DISPATCH_ENDPOINTS=on",
 		},
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)
 	p.listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
 	p.awaitReady(t, "the listener", p.listener.URL)
+}
+
+// startListenerBesideDispatch starts the listener that answers Dispatch's questions about sessions. No session
+// registers there, as its grant holds no call on a session's consumer.
+func (p *oncePrograms) startListenerBesideDispatch(t *testing.T) {
+	t.Helper()
+	beside := listenertest.Start(t, listenertest.Options{
+		Binary: onceProgram(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: dispatchMachine, Unprovisioned: true,
+		Env: []string{
+			natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, besideAccount, hubAudience, ""),
+			bus.NoSessionConsumerGrantEnvVar + "=true",
+			"ENVOY_OIDC_ISSUER=" + p.issuer.URL(),
+			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
+			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
+			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
+			"ENVOY_DISPATCH_ENDPOINTS=on",
+		},
+	})
+	showWhenFailed(t, "the listener beside Dispatch", beside.Process)
+	beside.WaitForOutput(t, "listener serves its endpoints for Dispatch")
 }
 
 func (p *oncePrograms) awaitReady(t *testing.T, name, base string) {

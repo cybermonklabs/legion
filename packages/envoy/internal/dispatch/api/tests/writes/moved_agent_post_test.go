@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -158,7 +159,7 @@ func TestAPostThatTheAgentsPresentLoginDoesNotGetFails(t *testing.T) {
 	if listed, err := rig.private.AwaitListed(testwait.Context(t), "MOVED"); err != nil {
 		t.Fatalf("the listener's list of private projects holds MOVED as %s: %v", listed, err)
 	}
-	full := rig.requirePost(t, rigHuman, issue, agents["ses_left"], fromFull, listenerwire.NoLoginForPost)
+	full := rig.requirePost(t, rigHuman, issue, agents["ses_left"], fromFull, dispatchenvoy.ErrOutsideProjects.Error())
 	rig.requirePost(t, rigHuman, issue, agents["ses_stayed"], "A full member to the agent that stayed, once MOVED is private", "")
 	agents["ses_left"].Close()
 	returned := rig.server.RegisterAs(t, rig.present(t, rig.tokenFor("ses_left", "MOVED")), "ses_left", "ses_left", "btw")

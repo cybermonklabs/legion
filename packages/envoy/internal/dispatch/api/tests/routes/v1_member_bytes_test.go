@@ -37,7 +37,10 @@ const (
 	v1MemberSession     = "v1-member-session"
 )
 
-var v1MemberSearchDuration = regexp.MustCompile(`"took_ms":[0-9]+`)
+var (
+	v1MemberSearchDuration = regexp.MustCompile(`"took_ms":[0-9]+`)
+	v1MemberEnvelope       = regexp.MustCompile(`"envelope_id":"[0-9a-f]{32}"`)
+)
 
 type v1MemberCut struct{ start, end int }
 
@@ -887,6 +890,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 		} else {
 			body = norm.normalize(body)
 		}
+		body = v1MemberEnvelope.ReplaceAll(body, []byte(`"envelope_id":"<ENVELOPE>"`))
 		if captured.operation == "GET /api/v1/search" || captured.operation == "GET /api/v1/search/results" {
 			body = v1MemberSearchDuration.ReplaceAll(body, []byte(`"took_ms":<ELAPSED_MS>`))
 		}

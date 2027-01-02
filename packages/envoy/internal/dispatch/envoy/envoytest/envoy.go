@@ -443,6 +443,9 @@ func (e *Envoy) Calls(ask, session string) int {
 }
 
 func (e *Envoy) begin(ctx context.Context, call Call) error {
+	if err := ctx.Err(); err != nil {
+		return ended(ctx, call, err)
+	}
 	e.mu.Lock()
 	e.calls = append(e.calls, call)
 	hooks := slices.Clone(e.before)

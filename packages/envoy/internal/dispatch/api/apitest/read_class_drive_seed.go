@@ -35,7 +35,7 @@ const (
 
 // DriveSessionNamed is the drive's session as the session id.
 func DriveSessionNamed(id string) envoytest.Session {
-	session := envoytest.Live(id, "The drive's session", "aside", "btw", "steer")
+	session := envoytest.Live(id, "The drive's session", "aside", "btw", "steer").SeenAt(time.Now())
 	session.Roles = []string{"implementer"}
 	return session
 }
