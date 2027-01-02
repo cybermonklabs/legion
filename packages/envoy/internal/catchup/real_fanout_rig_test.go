@@ -439,6 +439,13 @@ type heard struct {
 	untold []native.SessionMailCopy
 }
 
+func (told heard) requireLoss(t *testing.T, session string, lost time.Time) {
+	t.Helper()
+	require.True(t, slices.ContainsFunc(told.gaps, func(gap native.SessionMailPageGap) bool {
+		return gap.Kind == native.SessionMailGapKindLost && gap.Session == session && gap.Since <= uint64(lost.UnixMilli())
+	}), "%+v", told.gaps)
+}
+
 func (h *fullHub) hears(session string) heard {
 	h.t.Helper()
 	program := h.session(session)
@@ -528,6 +535,13 @@ func (h *fullHub) writes(session string) (text string) {
 	p.payload = "text " + newRequestID()
 	h.logs(p)
 	return p.payload
+}
+
+func (h *fullHub) tells(issue string) (text string) {
+	h.t.Helper()
+	text = "text " + newRequestID()
+	h.logs(eventOf("ALPHA", issue, `{"title":"`+text+`"}`))
+	return text
 }
 
 var textOfMail = regexp.MustCompile("text [0-9a-f]{32}")

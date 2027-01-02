@@ -23,6 +23,7 @@
   `FILE` is `agent-stop-texts/work.md`: its two implementers start the two writers themselves, in the roots of their working copies.
   The script waits until two implementers run the program `NAME`, and finds the two files by the processes that write them.
   `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person.
+  On a copy of the system, which `STAGING_RUN_TARGET=scratch` names, the script does that itself and needs no such command.
   In a pod, the end of an agent program ends everything in its namespaces, so the control of the tmux runtime cannot fail there.
   So in the case `control` the script first starts a third writer in the pod's container `roles`, outside the agents' namespaces, with the issue and a role in its environment, where the stop cannot reach it.
   The check must then fail on that writer with `job wrote N seconds after the stop`, and only then the case holds.

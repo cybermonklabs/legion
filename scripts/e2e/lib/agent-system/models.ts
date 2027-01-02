@@ -39,7 +39,7 @@ export function modelSettings({ url, name }: Model, configMap: string, secret: s
       },
     },
   };
-  const roles = ["default", "smol", "slow", "vision", "plan", "commit", "tiny", "task", "review"];
+  const roles = ["default", "smol", "slow", "vision", "plan", "commit", "tiny", "task", "review", "deep", "oracle"];
   const settings = {
     modelRoles: Object.fromEntries(roles.map((role) => [role, `anthropic/${name}`])),
     defaultThinkingLevel: "low",

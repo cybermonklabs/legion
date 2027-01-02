@@ -1,9 +1,4 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-
-import { api } from "../../api/client";
 import type {
   AskRead,
   AskWithTrees,
@@ -13,7 +8,11 @@ import type {
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { api } from "../../api/client";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
