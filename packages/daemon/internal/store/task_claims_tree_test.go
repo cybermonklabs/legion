@@ -56,10 +56,12 @@ func TestTheBootPutsAChildsTaskWorkerIntoItsIssuesTree(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			const row = `select tree, tree_epoch, (to_jsonb(c) - 'tree' - 'tree_epoch')::text from claims c where token = $1`
-			var before, after, tree string
+			const row = `select tree, tree_epoch, ((to_jsonb(c) - 'tree' - 'tree_epoch') ||
+				case when $2 then '{"tree_left":false,"operator_tree":false}'::jsonb else '{}'::jsonb end)::text
+				from claims c where token = $1`
+			var wantRow, gotRow, tree string
 			var epoch, wantEpoch int
-			if err := st.Pool().QueryRow(ctx, row, working.Token).Scan(&tree, &epoch, &before); err != nil {
+			if err := st.Pool().QueryRow(ctx, row, working.Token, tc.want != child).Scan(&tree, &epoch, &wantRow); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
@@ -67,15 +69,15 @@ func TestTheBootPutsAChildsTaskWorkerIntoItsIssuesTree(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := st.Pool().QueryRow(ctx, row, working.Token).Scan(&tree, &epoch, &after); err != nil {
+			if err := st.Pool().QueryRow(ctx, row, working.Token, false).Scan(&tree, &epoch, &gotRow); err != nil {
 				t.Fatal(err)
 			}
 			if tc.want == child {
 				wantEpoch = 4
 			}
-			if tree != tc.want || epoch != wantEpoch || after != before {
-				t.Fatalf("the working claim after the boot is in tree %s at epoch %d, want %s at %d; the rest of its row before and after:\n%s\n%s",
-					tree, epoch, tc.want, wantEpoch, before, after)
+			if tree != tc.want || epoch != wantEpoch || gotRow != wantRow {
+				t.Fatalf("the working claim after the boot is in tree %s at epoch %d, want %s at %d; the rest of the row:\ngot  %s\nwant %s",
+					tree, epoch, tc.want, wantEpoch, gotRow, wantRow)
 			}
 			for named, holds := range map[string]bool{child: true, root: tc.want == root, "LEGION-300": false} {
 				if _, found, err := st.GrantClaim(ctx, "legion", child, named, working.Session); err != nil || found != holds {

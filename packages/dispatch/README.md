@@ -85,10 +85,10 @@ socket connects through it.
 To compare a slow write with the real service, sign in on that page and post
 `{"method": "POST", "path": "/api/v1/issues/<key>/comments", "delay_ms": 3000}` to
 `/api/v1/writes/_test/slow` from it. The local Dispatch is a test build, so it holds each keyed
-write on that path for the delay after it claims the key, as a rule of the fake does;
-`"delay_ms": 0` removes the hold. A refusal to compare is one Dispatch makes itself, such as 400
-`DECISION_BLOCK_IN_BODY` for a reply that holds an ask block; give the fake that status, code and
-message in a rule.
+write on that path for the delay after it claims the key, as a rule of the fake does.
+`"delay_ms": 0` removes the hold.
+To compare a refusal, put an ask block in a reply.
+Both the fake and the real service return 400 `DECISION_BLOCK_IN_BODY`.
 
 `bun run build:web` produces `web/dist` for the Dispatch server. `bun run test:web <file>` runs one
 unit test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads

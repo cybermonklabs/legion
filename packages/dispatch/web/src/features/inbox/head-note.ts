@@ -1,6 +1,45 @@
 import { type RefObject, useLayoutEffect } from "react";
 
 const HEAD_PARTS = ["[data-ask-head-issue]", "[data-ask-head-controls]", "[data-ask-more]"];
+const CARD = "[data-ask-card], [data-inbox-thread-card], [data-inbox-row]";
+const CONTROLS = "a[href], button, input, select, textarea, [role='button']";
+
+function controlsUnder(card: Element, note: HTMLElement): Element[] {
+  const box = note.getBoundingClientRect();
+  return [...card.querySelectorAll(CONTROLS)].filter((control) => {
+    if (control.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) return false;
+    const rect = control.getBoundingClientRect();
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.left < box.right &&
+      box.left < rect.right &&
+      rect.top < box.bottom &&
+      box.top < rect.bottom
+    );
+  });
+}
+
+function clearControls(card: Element, note: HTMLElement, gap: number): void {
+  const covered = controlsUnder(card, note);
+  if (covered.length === 0) return;
+  const kept = note.style.width;
+  const { left, right } = note.getBoundingClientRect();
+  const widths = new Set(
+    covered
+      .map((control) => control.getBoundingClientRect().left - gap - left)
+      .filter((width) => width > 0 && width < right - left)
+  );
+  let best = { covers: covered.length, width: kept };
+  for (const width of [...widths].sort((a, b) => b - a)) {
+    note.style.width = `${width}px`;
+    if (note.scrollWidth > note.clientWidth) continue;
+    const under = controlsUnder(card, note);
+    if (under.some((control) => !covered.includes(control))) continue;
+    if (under.length < best.covers) best = { covers: under.length, width: note.style.width };
+  }
+  note.style.width = best.width;
+}
 
 function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
   const frame = band.getBoundingClientRect();
@@ -25,7 +64,8 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
       : onLine(controls)
         ? issue.right - left
         : end;
-  const card = band.closest("[data-ask-card], [data-inbox-row]")?.getBoundingClientRect();
+  const cardFrame = band.closest(CARD);
+  const card = cardFrame?.getBoundingClientRect();
   const lowest = [issue, controls, more].reduce(
     (bottom, part) =>
       part !== undefined && part.width > 0 ? Math.max(bottom, part.bottom) : bottom,
@@ -41,6 +81,7 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
   if (hangs) note.style.width = `${Math.max(0, end - start)}px`;
   note.style.top = `${top - frame.top - band.clientTop}px`;
   note.style.maxHeight = card === undefined ? "" : `${Math.max(line.height, card.bottom - top)}px`;
+  if (hangs && cardFrame !== null) clearControls(cardFrame, note, gap);
   return parts.filter((part) => part !== null);
 }
 

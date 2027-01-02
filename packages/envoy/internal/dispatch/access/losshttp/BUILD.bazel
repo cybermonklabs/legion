@@ -8,21 +8,36 @@ go_test(
         "loss_http_test.go",
         "main_test.go",
     ],
-    data = ["//packages/envoy/cmd/listener:listener_test_loss_http"],  # keep
+    data = [
+        "//packages/envoy/cmd/dispatch-loss-test",
+        "//packages/envoy/cmd/listener:listener_test_loss_http",
+    ],  # keep
     deadline = 60,  # keep
     env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [
-                    "-tags",
-                    "envoy_observation_test",
-                    "-ldflags",
-                    "-X main.relayLifecycleBuild=controlled -X main.brokerTokenGiveUpBuild=none -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s",
-                ],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_loss_http)",
-            }],
-        }),
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-listener",
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        "envoy_observation_test",
+                        "-ldflags",
+                        "-X main.relayLifecycleBuild=controlled -X main.brokerTokenGiveUpBuild=none -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_loss_http)",
+                }],
+            },
+            {
+                "command": "dispatch-loss-test",
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        "testhooks",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
+                }],
+            },
+        ]),
     },  # keep
     services = ["postgres_dispatch"],  # keep
     deps = [
@@ -33,7 +48,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/lossdispatchtest",
         "//packages/envoy/internal/testnats",

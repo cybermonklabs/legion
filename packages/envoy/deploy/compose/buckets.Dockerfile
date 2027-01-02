@@ -8,6 +8,7 @@ RUN apk add --no-cache bash
 WORKDIR /src/packages/envoy/infra
 COPY bazel/go/nats_server_stamp.bzl /src/bazel/go/
 COPY packages/envoy /src/packages/envoy
+COPY dispatch /src/dispatch/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath $(../scripts/nats-server-stamp.sh) -o /out/envoy-infra ./cmd/envoy-infra
 

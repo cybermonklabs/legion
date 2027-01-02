@@ -94,8 +94,8 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if readinessCoverageRenewed(t, r, seeded) {
-				t.Fatalf("%s renewed the completed sweep's clock: %v", mode, s.GitHubReadinessCompleteAt)
+			if renewed, want := readinessCoverageRenewed(t, r, seeded), mode != "canceled continuation"; renewed != want {
+				t.Fatalf("%s left the completion clock at %v, renewed=%t; want it renewed only where the read ended its full read", mode, s.GitHubReadinessCompleteAt, renewed)
 			}
 		})
 	}
