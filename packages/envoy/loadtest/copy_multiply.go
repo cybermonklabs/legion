@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -693,15 +694,24 @@ type copyMultiplier struct {
 	deferred map[string][]string
 
 	writeWorkers  int
+	writers       chan struct{}
 	serverCommit  string
 	imageMigrated bool
 	boundaries    []string
 }
 
-type copyStopper struct{ left int }
+type copyStopper struct {
+	mu   sync.Mutex
+	left int
+}
 
 func (s *copyStopper) step() error {
-	if s == nil || s.left <= 0 {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.left <= 0 {
 		return nil
 	}
 	s.left--
@@ -712,7 +722,11 @@ func (s *copyStopper) step() error {
 }
 
 func copyReplicaEndCheck(logger *log.Logger, r int, took time.Duration, left int, indexAllowance time.Duration, now, endBy time.Time) error {
-	need := time.Duration(left)*took + indexAllowance
+	return copyEndCheck(logger, r, took, left, time.Duration(left)*took, indexAllowance, now, endBy)
+}
+
+func copyEndCheck(logger *log.Logger, r int, took time.Duration, left int, leftNeed, indexAllowance time.Duration, now, endBy time.Time) error {
+	need := leftNeed + indexAllowance
 	end := now.Add(need)
 	rest, forecast := fmt.Sprintf("the %d replicas left", left), "the index builds are not in that forecast"
 	if indexAllowance > 0 {
@@ -819,32 +833,8 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return err
 		}
 	}
-	for r := 1; r < mp.rec.Multiple; r++ {
-		began := time.Now()
-		if rec.carriesKeys() {
-			if err := mp.replicateSessions(ctx, r); err != nil {
-				return fmt.Errorf("replicate agent_sessions replica %d: %w", r, err)
-			}
-		}
-		for _, table := range tables {
-			if err := mp.replicate(ctx, logger, table, r); err != nil {
-				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
-			}
-		}
-		for _, table := range tables {
-			if err := mp.writeDeferred(ctx, table, r); err != nil {
-				return fmt.Errorf("deferred columns of %s replica %d: %w", table, r, err)
-			}
-		}
-		if err := mp.writeBulk(ctx, logger, r); err != nil {
-			return fmt.Errorf("replica %d: %w", r, err)
-		}
-		if err := mp.rooms(ctx, logger, r); err != nil {
-			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
-		}
-		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, indexAllowance, time.Now(), opts.EndBy); err != nil {
-			return err
-		}
+	if err := mp.writeSets(ctx, logger, opts, tables, indexAllowance); err != nil {
+		return err
 	}
 	if mp.rec.Multiple > 1 {
 		if err := mp.hashIssueTexts(ctx); err != nil {
@@ -989,7 +979,7 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 	})
 }
 
-func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) ([]byte, error)) (bool, error) {
+func (mp *copyMultiplier) writeRecordedStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) ([]byte, error)) (bool, error) {
 	done, err := mp.progress.done(ctx, step, table, replica)
 	if err != nil || done {
 		return false, err

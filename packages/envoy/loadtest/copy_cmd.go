@@ -84,6 +84,7 @@ type copyOptions struct {
 	EndBy             time.Time
 	IndexAllowance    time.Duration
 	WriteWorkers      int
+	SetsAtOnce        int
 	ServerCommit      string
 	BuiltFrom         string
 
@@ -972,6 +973,7 @@ type copyCLIConfig struct {
 	endBy             string
 	indexAllowance    time.Duration
 	writeWorkers      int
+	setsAtOnce        int
 	serverCommit      string
 	tupleIndexMemory  int
 	tupleIndexWorkers int
@@ -1024,7 +1026,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    definitions the drop recorded; the copy refuses to end where one differs or is not
                    valid. Log each
                    replica's time and each index build's; with -end-by, stop before the next
-                   replica once the replicas left, each as long as the last, and
+                   replica once the replicas left, each as long as the last or, with
+                   -sets-at-once above 1, at the pace of all that is written, and
                    -index-allowance would end the multiply after that time, and log before each
                    index build when the builds left, judged by their sizes, end. After the
                    last replica, rebuild each key that holds a row's number, write the display tree
@@ -1140,10 +1143,11 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
-	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later; before each index build, the copy only logs when the builds left end, each forecast from its index's size at the slowest pace of this run and at most as long as the longest (default: no bound)")
+	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later; with -sets-at-once above 1 the replicas left are forecast from the pace of all that this run has written of them, and those under way stop there too; before each index build, the copy only logs when the builds left end, each forecast from its index's size at the slowest pace of this run and at most as long as the longest (default: no bound)")
 	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the work after the last replica, the rebuild of the keys that hold a row's number, the index builds of embeddings, meaning_vectors and graph_tuples, the display trees, the write of search_items with its indexes and the vacuum of the large tables, may take together, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
 	fs.IntVar(&cfg.tupleIndexMemory, "tuple-index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds graph_tuples' secondary indexes, which a build's workers share; 1 to 2047")
-	fs.IntVar(&cfg.writeWorkers, "write-connections", copyWriteWorkers, "how many connections write one table's shards at once, 1 to "+strconv.Itoa(copyWriteWorkers))
+	fs.IntVar(&cfg.writeWorkers, "write-connections", copyWriteWorkers, "how many connections write at once the shards of one table, or with -sets-at-once above 1 all that is written of those sets, 1 to "+strconv.Itoa(copyWriteWorkers))
+	fs.IntVar(&cfg.setsAtOnce, "sets-at-once", 1, "how many replicas to write at once, each table of one only once the same table of the replica before is written; 1 to "+strconv.Itoa(copyWriteWorkers))
 	fs.StringVar(&cfg.serverCommit, "server-commit", "", "full commit id of the server the copy is for, which the Legion facts then name as the build that computed them; without it, a server of another build than the clone's reads every project whole again (default: the clone's)")
 	fs.IntVar(&cfg.tupleIndexWorkers, "tuple-index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
 	fs.IntVar(&cfg.vectorIndexMemory, "vector-index-memory-gib", copyDefaultVectorIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the HNSW indexes of embeddings and of the partitions of meaning_vectors, one that holds the largest index whole; that session takes no parallel worker, whose memory would come from /dev/shm; 1 to 2047")
@@ -1403,6 +1407,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		n, least, most int
 	}{
 		{"-write-connections", cfg.writeWorkers, 1, copyWriteWorkers},
+		{"-sets-at-once", cfg.setsAtOnce, 1, copyWriteWorkers},
 		{"-tuple-index-memory-gib", cfg.tupleIndexMemory, 1, 2047},
 		{"-tuple-index-workers", cfg.tupleIndexWorkers, 0, 1024},
 		{"-vector-index-memory-gib", cfg.vectorIndexMemory, 1, 2047},
@@ -1412,7 +1417,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 			return nil, copyOptions{}, fmt.Errorf("%s must be %d to %d, got %d", b.flag, b.least, b.most, b.n)
 		}
 	}
-	opts.WriteWorkers = cfg.writeWorkers
+	opts.WriteWorkers, opts.SetsAtOnce = cfg.writeWorkers, cfg.setsAtOnce
 	opts.TupleIndexMemoryGiB, opts.TupleIndexWorkers, opts.VectorIndexMemoryGiB = cfg.tupleIndexMemory, cfg.tupleIndexWorkers, cfg.vectorIndexMemory
 	if cfg.indexBuilds > 1 && cfg.instanceTier == "" {
 		return nil, copyOptions{}, fmt.Errorf("-index-builds %d needs -instance-tier, the Cloud SQL tier of the database's instance", cfg.indexBuilds)

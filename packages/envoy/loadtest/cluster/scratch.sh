@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier money-stop money-rate money-hours first-runs-by copy-check-sql copy-check-sha256 copy-check-percent graph-reads graph-reads-sha256 tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds fill-workers scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first fill-graphs expect-keyword-option" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier money-stop money-rate money-hours first-runs-by copy-check-sql copy-check-sha256 copy-check-percent graph-reads graph-reads-sha256 tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds sets-at-once fill-workers scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first fill-graphs expect-keyword-option" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -751,6 +751,11 @@ cmd_prepare() {
     valid duration "${OPT[index-allowance]}" ||
       die "prepare: --index-allowance '${OPT[index-allowance]}' is not a whole number of s, m or h: what the multiply's steps after its last replica may take"
     COPY_MULTIPLY_FLAGS+=" -index-allowance ${OPT[index-allowance]}"
+  fi
+  if [ -n "${OPT[sets-at-once]+given}" ]; then
+    [[ ${OPT[sets-at-once]} =~ ^([1-9]|1[0-9]|2[0-4])$ ]] ||
+      die "prepare: --sets-at-once '${OPT[sets-at-once]}' is not a whole number from 1 to 24: how many replicas the multiply writes at once"
+    COPY_MULTIPLY_FLAGS+=" -sets-at-once ${OPT[sets-at-once]}"
   fi
   prepare_money_opts
   PREPARE_INDEX_BUILDS=${OPT[index-builds]-1}
