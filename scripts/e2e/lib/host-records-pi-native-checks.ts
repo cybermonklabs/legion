@@ -10,7 +10,7 @@ import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
 import { piEntries, piRecords } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { cleanEnvironment, type Json, jsonl, Process, Refusal, text, until } from "./host-records-runtime";
+import { cleanEnvironment, type Json, jsonl, present, Process, Refusal, text, until } from "./host-records-runtime";
 
 const ENDS_MS = 60_000;
 /** The stand-in model can hold a turn for a whole move, and Oh My Pi must not give it up. */
@@ -167,11 +167,13 @@ async function prints(host: PiHost, words: string, slowMs: number): Promise<Json
     cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify({ ...launch, environment, print: words, extensionsAfter: [join(host.rig.root, SLOW_START)] }), HOST_RECORDS_RUN: host.run })
   );
   const ended = await Promise.race([agent.exited.then(() => true), Bun.sleep(PRINTS_MS).then(() => false)]);
-  if (!ended) process.kill(-agent.child.pid!, "SIGKILL");
+  if (!ended) {
+    process.kill(-agent.child.pid!, "SIGKILL");
+    await agent.exited;
+  }
   const ran = agent.rows.find((row) => row.printed === true);
   if (ended && ran === undefined) throw new Refusal(`The print run told nothing: ${JSON.stringify(agent.observed()).slice(0, 900)}`);
-  const slow = jsonl(readFileSync(join(host.root, "proof", "slow-start.jsonl"), "utf8")).at(-1);
-  const said = { ...(ran ?? { exited: null, out: "", err: "" }), slow };
+  const said = { ...(ran ?? { exited: null, out: "", err: "" }), steps: jsonl(present(join(host.root, "proof", "slow-start.jsonl"))) };
   writeFileSync(join(host.dir, "print-run.json"), JSON.stringify(said), { mode: 0o600 });
   return { ...said, out: String(said.out).slice(-600), err: String(said.err).slice(-1_200) };
 }

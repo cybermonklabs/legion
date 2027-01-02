@@ -122,7 +122,8 @@ export async function wakesOnce(session: NativeSession, model: Model, onRelay: b
   assert.equal(frames > 0, onRelay, onRelay ? "The relay carried no message" : "The relay carried a message");
 }
 
-const SLOW_START_MS = 5_000;
+/** Longer than a wake that only waits some seconds more. */
+const SLOW_START_MS = 12_000;
 
 /**
  * A message waits behind a running turn while the program is stopped in order. Then `omp --print` resumes the conversation, and its start takes long.
@@ -151,18 +152,24 @@ export async function printsWithUnreadMail(session: NativeSession, prints: (word
   const atTheStop = { rows: await rowsWith(session, id, unread), requests: session.requests(unread), wakes: (await wakes()).length };
   if (atTheStop.rows !== 1 || atTheStop.requests !== 0) throw new Refusal(`The program did not save the message unread as it stopped: ${JSON.stringify(atTheStop)}`);
   const ran = await prints(asked, SLOW_START_MS);
-  if (!(ran.slow?.to - ran.slow?.from >= 3_000)) throw new Refusal(`The start of the run was not long: ${JSON.stringify(ran.slow ?? null)}`);
+  const steps = ran.steps as readonly { readonly step: string; readonly at: number }[];
+  const startedAt = steps.find(({ step }) => step === "from")?.at;
+  if (startedAt === undefined) throw new Refusal(`The start of the run was not made long: ${JSON.stringify(ran)}`);
+  const agentAfterMs = steps.filter(({ step }) => step === "agent").map(({ at }) => at - startedAt);
   const inTheRun = { asked: session.requests(asked), unread: session.requests(unread), wakes: (await wakes()).slice(atTheStop.wakes) };
   await session.capture("after-the-print-run");
   await session.resume();
   await Bun.sleep(STAYS_QUIET_MS);
   const ofOneMoreStart = { unread: session.requests(unread), wakes: (await wakes()).slice(atTheStop.wakes) };
   await session.capture("final-native");
+  const frames = relayFrames(session, [id], [first, unread]);
   const rows = await Promise.all([first, unread, asked].map((each) => rowsWith(session, id, each)));
-  judged(session, "print-verdict.jsonl", "native-prints-with-unread-mail", { stopped, atTheStop, ran, inTheRun, ofOneMoreStart, rows, frames: relayFrames(session, [id], [first, unread]) });
+  judged(session, "print-verdict.jsonl", "native-prints-with-unread-mail", { stopped, atTheStop, ran, agentAfterMs, inTheRun, ofOneMoreStart, rows, frames });
   assert.equal(ran.exited, 0, "The run does not end without an error");
   assert.ok(String(ran.out).includes("HOST-RECORDS-MODEL-ACK"), "The run does not print the answer to its prompt");
   assert.deepEqual(inTheRun, { asked: 1, unread: 1, wakes: [] }, "The run does not have one turn, of its prompt, in which the agent reads the message");
+  if (!((agentAfterMs[0] ?? 0) > 3_000)) throw new Refusal(`The prompt did not wait for the long start, so no wake had time to come first: ${JSON.stringify(steps)}`);
   assert.deepEqual(rows, [1, 1, 1], "A message does not show once");
   assert.deepEqual(ofOneMoreStart, { unread: 1, wakes: [] }, "One more start wakes the agent for a message that it has read");
+  assert.equal(frames, 0, "The relay carried a message");
 }

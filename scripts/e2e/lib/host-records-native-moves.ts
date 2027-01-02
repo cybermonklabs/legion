@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
-import { ANY_LOSS, arrives, asks, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { A_LOSS, ANY_LOSS, arrives, asks, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { attempt, LATE_COPY_MS, LONGEST_MOVE_MS, marker, type Ran, ran, rolesTo, type Services, servicesOf } from "./host-records-pi-real-native";
 import { dispatchView, losesProject } from "./host-records-pi-way-back";
 import { claimedRole, type Role } from "./host-records-role";
@@ -128,6 +128,16 @@ async function liveView(session: NativeSession, side: "relay" | "native", path: 
   }
 }
 
+/** How often a role's mailbox holds the words. The servers of their own path have no such stream, since the role service takes one set. */
+const inARoleMailbox = (stores: Awaited<ReturnType<typeof storesOf>>, words: string): Promise<number> =>
+  stores.entries("ENVOY_ROLE_MAILBOXES", words).then(
+    (found) => found.length,
+    (error: unknown) => {
+      if (/stream not found/i.test(String(error))) return 0;
+      throw error;
+    }
+  );
+
 /** The relay alone brings the message. */
 async function comesByTheRelay(session: NativeSession, words: string): Promise<void> {
   const afterMs = await shows(session, words, AFTER_A_MOVE_MS);
@@ -135,7 +145,7 @@ async function comesByTheRelay(session: NativeSession, words: string): Promise<v
   const isSettled = await session.relay.settled(session.id(), words).then(() => true, () => false);
   // Another session that follows the same topic has a copy of its own, and the services' own check leaves such a one.
   const stores = await storesOf(session);
-  const copies = (await stores.copies(words)).length + (await stores.entries("ENVOY_ROLE_MAILBOXES", words)).length;
+  const copies = (await stores.copies(words)).length + (await inARoleMailbox(stores, words));
   note(session, "native-relay-arrival", { words, afterMs, relayFrames: frames, isSettled, copies });
   assert(frames > 0 && isSettled, `The session did not take ${words} from the relay: ${frames} frames, answered: ${isSettled}`);
   assert.equal(copies, 0, `A mailbox of native also holds ${words}`);
@@ -146,7 +156,7 @@ async function comesByTheMailbox(session: NativeSession, words: string): Promise
   const afterMs = await shows(session, words, AFTER_A_MOVE_MS);
   const stores = await storesOf(session);
   const own = (await stores.copies(words)).length;
-  const ofTheRole = (await stores.entries("ENVOY_ROLE_MAILBOXES", words)).length;
+  const ofTheRole = await inARoleMailbox(stores, words);
   const copies = own + ofTheRole;
   const frames = relayFrames(session, [session.id()], [words]);
   note(session, "native-mailbox-arrival", { words, afterMs, copies, ofTheRole, relayFrames: frames });
@@ -210,6 +220,8 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
   if (hasRoles) await rolesTo(services, "service");
   await Bun.sleep(REACHES_MS);
   await movesWithOneWaiting(session, services, "native", role, sent, refused);
+  const stores = await storesOf(session);
+  record(join(session.dir, "mailbox-after-the-move.jsonl"), { at: Date.now(), own: await stores.copies(""), lists: await stores.lists() });
   await eachKind(session, issue, role, "on-native", comesByTheMailbox, sent);
   await liveView(session, "native", "native", !hasRoles);
 
@@ -223,13 +235,14 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
   await session.capture("final-native");
   const countsOf = async (all: readonly string[]): Promise<Record<string, number>> => Object.fromEntries(await Promise.all(all.map(async (words) => [words, await rowsWith(session, session.id(), words)] as const)));
   const said = await told(session);
-  const found = { hasRoles, counts: await countsOf(sent), refused: await countsOf(refused), unread: sent.filter((words) => session.requests(words) === 0), told: said };
+  const found = { hasRoles, counts: await countsOf(sent), refused: await countsOf(refused), unread: sent.filter((words) => session.requests(words) === 0), told: said, losses: lossesIn(A_LOSS, said), ofTheOutage: lossesIn(ANY_LOSS, said).length };
   note(session, "native-there-and-back", found);
   if (relay.failure) throw relay.failure;
   assert.deepEqual(Object.entries(found.counts).filter(([, count]) => count !== 1), [], "A message does not show once over the two moves");
   assert.deepEqual(Object.values(found.refused).filter((count) => count > 1), [], "A message that Envoy refused shows more than once");
   assert.deepEqual(found.unread, [], "No request to the model holds a message that the conversation shows");
-  assert.deepEqual(lossesIn(ANY_LOSS, said), [], "The agent is told of a loss although nothing was lost");
+  // A move takes longer than the two minutes after which the host says that no messages come, which is true.
+  assert.deepEqual(found.losses, [], "The agent is told of a loss although nothing was lost");
 }
 
 /** A private project is taken from the agent while one of its messages waits behind a running turn. The message never shows, also not after a start. */
