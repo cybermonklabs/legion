@@ -487,8 +487,12 @@ export function createService(settings, deps = {}) {
   //   waits.
   // - explicit: the other explicit builds, a head asked for by its commit too among them, the one asked for most
   //   recently first.
-  // - default: the other catch-up builds. One starts only while no explicit build waits, where its repository runs no
-  //   default build; it may take the last free slot.
+  // - default: the other catch-up builds (at most one per repository: a newer head drops the older, queue). One starts
+  //   only while no explicit build waits, where its repository runs no default build inside its hold; it may take the
+  //   last free slot. Those that can start at t come first, in queue order, then those held back, in queue order.
+  // Starting any of these changes no other's class or place, and the stalled builds' lost slots (usableSlots) stay
+  // lost, so the lists joined are the order in which successive free slots at t take the builds, ending with the
+  // held-back catch-ups, which no slot takes before their hold ends.
   function plan(t) {
     const slots = usableSlots(t);
     let room =
@@ -502,20 +506,25 @@ export function createService(settings, deps = {}) {
         room--;
       }
     const later = (p) => !first.includes(p);
+    const catchUps = queue.filter((p) => !p.explicit && later(p));
     return {
       first,
       explicit: explicitQueue().filter(later),
-      default: queue.filter((p) => !p.explicit && later(p)),
+      default: [
+        ...catchUps.filter((p) => canStartDefault(p, t)),
+        ...catchUps.filter((p) => !canStartDefault(p, t)),
+      ],
     };
   }
 
-  // The next build a free slot goes to at time t, with whether it is a default build (plan).
+  // The next build a free slot goes to at time t, with whether it is a default build: the first that plan lists, if it
+  // can start.
   function nextBuild(t) {
     const next = plan(t);
     if (next.first.length) return { prep: next.first[0], asDefault: true };
     if (next.explicit.length) return { prep: next.explicit[0], asDefault: false };
-    const catchUp = next.default.find((p) => canStartDefault(p, t));
-    return catchUp ? { prep: catchUp, asDefault: true } : null;
+    const catchUp = next.default[0];
+    return catchUp && canStartDefault(catchUp, t) ? { prep: catchUp, asDefault: true } : null;
   }
 
   // Before every pump: a queued explicit build that no request asked for in the last explicitAskTtlMs (0: never),
@@ -1513,10 +1522,11 @@ export function createService(settings, deps = {}) {
         running: [...builds.values()].filter((b) => mine(b.prep)).length,
         max: settings.maxBuilds,
         queued: queued.length,
-        // Each queue in start order, the classes of plan: defaultFirst (the default branch's head that a default request
-        // asked for, asked for explicitly too or not, where a default build can start, while the default builds hold
-        // fewer than max − 1 slots), then explicit (the one asked for most recently, lastAskedAt, first), then default
-        // (the other catch-up builds, each while no explicit build waits and its repository runs no default build).
+        // The queues joined are the order in which successive free slots take the queued builds now (plan):
+        // defaultFirst (the default branch's head that a default request asked for, asked for explicitly too or not,
+        // where a default build can start, while the default builds inside their hold hold fewer than the usable slots
+        // − 1), then explicit (the one asked for most recently, lastAskedAt, first), then default (the other catch-up
+        // builds, each while no explicit build waits: those that can start now first, then those held back).
         queues: {
           defaultFirst: order.first.filter(mine).map(queueEntry),
           explicit: order.explicit

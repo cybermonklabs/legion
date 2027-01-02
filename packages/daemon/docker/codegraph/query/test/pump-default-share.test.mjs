@@ -11,7 +11,7 @@ import zlib from "node:zlib";
 import { jobName } from "../src/kube.mjs";
 import { call, fakeGitHub, git, tmpdir, upstream } from "./helpers.mjs";
 import { askQueued, askStarted, end, started, stateOf } from "./pump-setup.mjs";
-import { quickService, TOKEN, waitFor } from "./quick-service.mjs";
+import { ID, quickService, TOKEN, waitFor } from "./quick-service.mjs";
 
 const INFRA = "github.com/theorem-labs/agent-infra";
 const INFRA_ID = 1418087578;
@@ -163,4 +163,45 @@ test("with one build slot, an ancestor answer puts its head after the explicit b
   assert.ok(!started(q, c3), "the default head, never told preparing, went first");
   end(q, c1);
   await waitFor("the default head once no explicit build waits", () => started(q, c3));
+});
+
+test("under the cap, status lists the queued default heads in the order free slots take them", async (t) => {
+  const q = await quickService({ shared, settings: { maxBuilds: 2 } });
+  t.after(() => q.stop());
+  const { c1, c2, c3, pr } = q.up.commits;
+  installInfra(q, c1, "db-infra-c1");
+  git(infra.bare, "update-ref", "refs/heads/main", c1);
+  assert.equal((await askInfra(q, "")).status, 200, "agent-infra's c1, ready, is seen as the head");
+  git(infra.bare, "update-ref", "refs/heads/main", c3);
+
+  // legion's default build of c2 runs, inside its hold (the initial estimate, 15 min), and the pull request holds the
+  // other slot: the default builds hold max − 1 slots already, so no head goes first.
+  q.setMain(c2);
+  await askStarted(q, "", c2);
+  await askStarted(q, "pr:1", pr);
+  q.setMain(c3);
+  await askQueued(q, "", c3);
+  const infraAsk = await askInfra(q, "");
+  assert.equal(infraAsk.status, 200, JSON.stringify(infraAsk.body));
+  assert.equal(infraAsk.body.commit, c1, "agent-infra answers from its ready ancestor c1");
+  await waitFor("agent-infra's head c3 to be queued", () => stateOf(q, c3, INFRA_ID) === "queued");
+
+  // legion's head c3 reached the queue first, but c2's build holds it back; agent-infra's head can start.
+  const res = await call(`${q.base}/v1/status`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.equal(res.status, 200);
+  const { queues } = JSON.parse(res.body.toString("utf8")).builds;
+  const shown = [...queues.defaultFirst, ...queues.explicit, ...queues.default].map(
+    (p) =>
+      `${p.repositoryId === INFRA_ID ? "agent-infra" : "legion"} ${p.commit === c3 ? "c3" : p.commit}`
+  );
+  assert.deepEqual(shown, ["agent-infra c3", "legion c3"], "status order is not the start order");
+
+  end(q, pr);
+  await waitFor(
+    "a default head at the free slot",
+    () => started(q, c3) || started(q, c3, INFRA_ID)
+  );
+  assert.ok(started(q, c3, INFRA_ID), "agent-infra's head, listed first, took the free slot");
+  assert.ok(!started(q, c3), "legion's head started inside c2's hold");
+  assert.equal(stateOf(q, c3, ID), "queued");
 });
