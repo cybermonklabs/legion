@@ -26,7 +26,7 @@ import (
 // open while A's protected merge delivers A. In the second, an attested change with its own commit and
 // no merge task starts no merger, opens no pull request, leaves the default branch where it was and
 // delivers nothing, so verified close names the missing delivery alone; an added checker keeps the
-// original attempt, report and pass, and a separately verified outside merge then delivers the change.
+// original attempt, report and pass, and its own pass delivers nothing either.
 func TestAContextReviewHoldsNoMergeAndAnUnmergedChangeDeliversNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("separate merges beside a standalone and a context-only review", func(t *testing.T) {
@@ -280,16 +280,14 @@ Review the change.
 	again := extra.submit(t, client, report.Facts{Summary: "The change passes a second review.", Commit: head, Verdict: "pass", Body: "{}"})
 	extra.worker.endTurn()
 
-	provider, pull := attestationPull(r, branch, head, base)
-	merged := deliveryProtectedMerge(r, client, provider, branch, pull, head)
-	t.Run("a separately verified outside merge delivers the change", func(t *testing.T) {
-		delivered := view()
-		if !attestationAttempt(t, delivered, work.start.Run).Delivered || !attestationAttempt(t, delivered, again.Run).PassStands ||
-			r.repo.Head(t, "main") != merged || taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 {
-			t.Errorf("the outside merge %s of pull request #%d did not deliver the change: %+v", merged, pull, attestationAttempt(t, delivered, work.start.Run))
+	t.Run("the second pass delivers nothing either", func(t *testing.T) {
+		checked := view()
+		if attempt := attestationAttempt(t, checked, work.start.Run); attempt.Delivered || !attestationAttempt(t, checked, again.Run).PassStands ||
+			r.repo.Head(t, "main") != base || len(r.repo.PullRequests()) != 0 || taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 {
+			t.Errorf("the second pass %s changed the unmerged change's delivery: %+v", again.ID, attempt)
 		}
-		if closed, err := deliveryRequestClose(t, client, r.key); err != nil || closed.Outcome != "closed" {
-			t.Errorf("the verified close after the outside merge answered %+v (%v), want closed", closed, err)
+		if _, err := deliveryRequestClose(t, client, r.key); !errors.As(err, new(*dispatch.Error)) || !strings.Contains(err.Error(), "CLOSE_DELIVERY_MISSING") {
+			t.Errorf("the verified close after the second pass answered %v, want CLOSE_DELIVERY_MISSING", err)
 		}
 	})
 }
