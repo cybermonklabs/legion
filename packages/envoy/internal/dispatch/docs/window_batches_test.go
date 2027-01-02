@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -198,7 +199,9 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 		{
 			name: "the same step on another server",
 			make: func(t *testing.T, database *store.Store, _ *Service, document string) error {
-				_, err := blockIndexProcess(t, database, "").windowDocument(t.Context(), document)
+				other := blockIndexProcess(t, database, "")
+				storetest.StandInLineAtOnce(other.store)
+				_, err := other.windowDocument(t.Context(), document)
 				return err
 			},
 			goesOn: true,
@@ -243,6 +246,7 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
+			storetest.StandInLineAtOnce(service.store)
 			document := documentOfManyWindows(t, database, service)
 			changed := make(chan error, 1)
 			startChange := sync.OnceFunc(func() {
@@ -252,6 +256,7 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 					if err := database.Pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting); err != nil {
 						t.Fatalf("count the waiting backends: %v", err)
 					}
+					waiting += service.store.Pool.WritersInMemoryForTest()
 					return waiting, waiting > 0
 				})
 			})

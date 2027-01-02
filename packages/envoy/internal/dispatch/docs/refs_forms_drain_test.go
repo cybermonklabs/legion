@@ -240,7 +240,7 @@ func indexWhileTheFormsPassWaits(t *testing.T, database *store.Store, service *S
 	letCommit := sync.OnceFunc(func() { close(commit) })
 	defer letCommit()
 	reached := sync.OnceFunc(func() { close(written) })
-	service.afterBlockIndexWrite = func(string, int) error {
+	service.afterBlockIndexWrite = func(string, int, bool) error {
 		reached()
 		<-commit
 		return nil

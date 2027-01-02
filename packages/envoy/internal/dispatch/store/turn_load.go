@@ -25,8 +25,10 @@ type TurnLoad struct {
 //
 // Writes that load or claim one Key (ClaimDocument) go one at a time, in their order, from the start of
 // the load to the end of the turn. While one loads, neither it nor one that waits for it holds up a
-// later write of the owner that needs none of their documents. A load is no wait: no limit ends it, and
-// it counts toward none. Its error ends the write.
+// later write of the owner that needs none of their documents. A later step of the server
+// (InBackground) waits for both, since it can keep the owner for seconds, and while it waits for them
+// it holds up no write. So load waits for nothing that a step does in its turn. A load is no wait: no
+// limit ends it, and it counts toward none. Its error ends the write.
 func (p *Pool) BeginInTurnLoading(ctx context.Context, load TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	return p.beginInTurn(ctx, turnWriter{load: &load, opening: func(ctx context.Context, tx pgx.Tx) error {
 		if err := ClaimDocument(tx, load.Owner, load.Key); err != nil {

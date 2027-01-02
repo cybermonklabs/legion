@@ -1288,11 +1288,14 @@ Two series show how document writes leave their block index to the background pa
 The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes or moves more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
 `envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
 
-Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
+Five series tell of the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
-The first count has the step `settlement` for the settlement of a document, which has limits of its own: for one that is stopped three times in a row, the server's log names the document in an error.
+The settlement of a document has the step `settlement` and limits of its own, one of them for the time before it has its lock: each stop at one of them counts as such an end, and from the third in a row on the server's log names the document in an error.
 `envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
-The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+The steps `deploy-fan-out`, `stale-excerpts` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+The step `block-index` tries a document again in smaller batches after each stop, and only the end of the whole document ends the row, so its third stop can also be that of a large document whose index gets on.
+`envoy_dispatch_background_last_hold_ended_again_timestamp_seconds` is a gauge of when that last happened, in Unix seconds, or 0 when it has not since the server started.
+Alert on the gauge, not on the growth of the count: a collector that drops the first sample of a counter never shows a stop that came before it.
 `envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.

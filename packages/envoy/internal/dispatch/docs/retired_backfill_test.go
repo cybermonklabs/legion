@@ -172,6 +172,7 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	ctx := t.Context()
 	application := "retirement-" + document
 	call := storetest.SingleConnectionNamed(t, database, application)
+	storetest.StandInLineAtOnce(call)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)

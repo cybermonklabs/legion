@@ -529,6 +529,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, true
+		b.nameless = append(b.nameless, pair)
 		tuples = append(tuples, b.assertedLink(*link, writer))
 	}
 	return tuples, links, nil
@@ -722,25 +723,25 @@ func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
 	b.queueChangedBlockRefs(batch)
 	b.queueCopied(batch)
 	b.queueRehomed(batch)
-	if !b.namesSurvivingRows {
+	if len(b.nameless) == 0 {
 		return
 	}
-	blockIDs, kinds, toKinds, toIDs := pairColumns(b.pairs)
-	nodeKinds := make([]*string, len(b.pairs))
-	nodeAddresses := make([]*string, len(b.pairs))
-	for i, pair := range b.pairs {
+	blockIDs, kinds, toKinds, toIDs := pairColumns(b.nameless)
+	nodeKinds := make([]*string, len(b.nameless))
+	nodeAddresses := make([]*string, len(b.nameless))
+	for i, pair := range b.nameless {
 		if pair.nodeKind != "" {
 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
 		}
 	}
-	batch.QueueList(len(b.pairs), fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+	batch.QueueList(len(b.nameless), fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
 		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
 		from p
 		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
-		  and octet_length(r.to_id) <= $8`+store.EndListPlan(len(b.pairs))+`
+		  and octet_length(r.to_id) <= $8`+store.EndListPlan(len(b.nameless))+`
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
 }
 

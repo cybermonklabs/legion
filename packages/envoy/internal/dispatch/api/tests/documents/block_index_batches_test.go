@@ -616,11 +616,10 @@ func (r *mentionReader) requireEveryLinkGiven(target string) []string {
 
 func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 	t.Parallel()
-	commits := &blockCommits{}
 	// The bound leaves to the pass each document of more than one block, so that a short version of a
 	// long document is the pass's too.
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Settle: time.Hour, Clock: clocktest.Held(), Tracer: commits, DeferBlockIndexBlocks: 1, BlockIndexBatch: rowsOfABatch,
+		Settle: time.Hour, Clock: clocktest.Held(), DeferBlockIndexBlocks: 1, BlockIndexBatch: rowsOfABatch,
 	})
 	service := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
@@ -635,14 +634,17 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 	passUntilIndexed := func(t *testing.T, document string, newest func() int, onCommit func()) {
 		t.Helper()
 		written, early := 0, 0
-		commits.watch(document, func() {
+		service.AfterBlockBatchForTest(func(indexed string) {
+			if indexed != document {
+				return
+			}
 			written++
 			if apitest.BlockIndexVersion(t, database, document) == nil {
 				early++
 			}
 			onCommit()
 		})
-		defer commits.watch("", nil)
+		defer service.AfterBlockBatchForTest(func(string) {})
 		for passes := 1; ; passes++ {
 			if _, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil); err != nil {
 				t.Fatalf("pass %d, after %d commits: %v", passes, written, err)

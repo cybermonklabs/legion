@@ -103,9 +103,9 @@ func (v batchedVersion) earlyBatch(t *testing.T, prepared VersionBlocks, size in
 		if err != nil {
 			return err
 		}
-		indexing, planned, err := PlanBlockBatch(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, prepared,
+		indexing, next, err := PlanBlockBatch(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, prepared,
 			BlockBatch{Size: size, Most: size, Newest: newest})
-		if err != nil || !planned {
+		if err != nil || next != EarlyBatch {
 			return err
 		}
 		due = true
@@ -679,6 +679,64 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	}
 }
 
+func TestAPassNamesOnlyTheLinksWithoutANode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	document := newParentDocument(t, parentDatabase(t), "UNNAMED", "spec")
+	version := document.writeBatched(t, 1, citingPart("first", "paragraph", "CORE-2"),
+		citingPart("second", "paragraph", "CORE-3"), citingPart("third", "paragraph", "CORE-4"))
+	version.index(t, 100, 0)
+	for _, nameless := range [][]string{{"second"}, nil} {
+		for _, change := range []struct {
+			statement string
+			arguments []any
+		}{
+			{`update block_refs set node_kind = null, node_address = null where artifact_id = $1::uuid and block_id = any($2::text[])`,
+				[]any{document.artifact, nameless}},
+			{`update document_block_versions set store_owed_at = now() where artifact_id = $1::uuid`, []any{document.artifact}},
+		} {
+			if _, err := document.database.Pool.Exec(ctx, change.statement, change.arguments...); err != nil {
+				t.Fatalf("leave the rows as another release does: %v", err)
+			}
+		}
+		prepared := version.prepare(t)
+		var sent []string
+		document.inTransaction(t, "plan the pass", func(ctx context.Context, tx pgx.Tx) error {
+			index, now, _, err := batchState(ctx, tx, document.artifact)
+			if err != nil {
+				return err
+			}
+			indexing, err := PlanBlocks(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, prepared)
+			if err != nil {
+				return err
+			}
+			if !indexing.namesSurvivingRows || len(indexing.pairs) != 3 {
+				return fmt.Errorf("the pass names nodes: %t, and holds %d links; want true and 3: this test proves nothing",
+					indexing.namesSurvivingRows, len(indexing.pairs))
+			}
+			for _, statement := range sentBy(t, ctx, indexing.queueBlockRefs) {
+				if strings.Contains(statement.SQL, "set node_kind = coalesce(") {
+					sent = append(sent, statement.Args[1].([]string)...)
+				}
+			}
+			return nil
+		})
+		if !slices.Equal(sent, nameless) {
+			t.Errorf("with the links of blocks %v naming no node, the pass sends those of %v to be named", nameless, sent)
+		}
+		version.lastBatch(t, prepared)
+		var named int
+		if err := document.database.Pool.QueryRow(ctx, `
+			select count(*) from block_refs where artifact_id = $1::uuid and node_kind = 'block' and node_address = from_node
+		`, document.artifact).Scan(&named); err != nil {
+			t.Fatalf("count the links that name their node: %v", err)
+		}
+		if named != 3 {
+			t.Errorf("after the pass over links of which %v named no node, %d name theirs, want 3", nameless, named)
+		}
+	}
+}
+
 func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -923,7 +981,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			indexing := BlockIndexing{artifactID: document.artifact, refKey: document.refKey, version: 2, namesSurvivingRows: true}
+			indexing := BlockIndexing{artifactID: document.artifact, refKey: document.refKey, version: 2}
 			for n := 1; n <= shape.count; n++ {
 				indexing.pairs = append(indexing.pairs, shape.pair(n))
 			}
@@ -940,7 +998,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 			}
 			dropped := BlockIndexing{artifactID: document.artifact, version: 2, dropped: indexing.pairs}
 			naming := indexing
-			naming.copied, naming.rehomed = nil, nil
+			naming.nameless, naming.copied, naming.rehomed = indexing.pairs, nil, nil
 			check := func(tb testing.TB, plan []byte) {
 				tb.Helper()
 				nodes := explaintest.Nodes(tb, plan)

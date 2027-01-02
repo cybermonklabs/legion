@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -739,6 +741,20 @@ func (s stepStore) requireCounts(t *testing.T, ended, again, passed int) {
 	}
 }
 
+// lastEndedAgain is the time at which the third end in a row, or a later one, was last served.
+func (s stepStore) lastEndedAgain(t *testing.T) time.Time {
+	t.Helper()
+	const metric = "envoy_dispatch_background_last_hold_ended_again_timestamp_seconds"
+	served := string(s.registry.Text(metric))
+	_, value, found := strings.Cut(served, metric+"{step=\"stored-attribution\"} ")
+	value, _, _ = strings.Cut(value, "\n")
+	seconds, err := strconv.ParseFloat(value, 64)
+	if !found || err != nil {
+		t.Fatalf("the metrics lack the time of the last end of the step (%v):\n%s", err, served)
+	}
+	return time.UnixMilli(int64(math.Round(seconds * 1000)))
+}
+
 func untilItsLimit(ctx context.Context, _ pgx.Tx) error {
 	<-ctx.Done()
 	return ctx.Err()
@@ -748,6 +764,10 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 	t.Parallel()
 	s := newStepStore(t, "step-hold")
 	s.requireCounts(t, 0, 0, 0)
+	if at := s.lastEndedAgain(t); at.Unix() != 0 {
+		t.Errorf("before any end, the last third end in a row is served as %s, want 0", at)
+	}
+	started := time.Now().Truncate(time.Millisecond)
 	for try := range 3 {
 		err := s.process.pool.InBackground(turnBackground(t), s.step("held", 50*time.Millisecond, untilItsLimit))
 		var ended *HoldEndedError
@@ -756,6 +776,10 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 		}
 	}
 	s.requireCounts(t, 3, 1, 0)
+	third := s.lastEndedAgain(t)
+	if third.Before(started) || third.After(time.Now()) {
+		t.Errorf("the third end in a row is served at %s, want a time since %s", third, started)
+	}
 	if err := s.process.pool.InBackground(turnBackground(t), s.step("held", time.Minute, noWork)); err != nil {
 		t.Fatalf("the step with more time: %v", err)
 	}
@@ -764,6 +788,9 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 	}
 	_ = s.process.pool.InBackground(turnBackground(t), s.step("held", 50*time.Millisecond, untilItsLimit))
 	s.requireCounts(t, 4, 1, 0)
+	if at := s.lastEndedAgain(t); !at.Equal(third) {
+		t.Errorf("a first end after a good run moved the time of the last third end from %s to %s", third, at)
+	}
 	for what, end := range map[string]func(pgx.Tx) error{
 		"late":            func(pgx.Tx) error { return nil },
 		"commits it late": func(tx pgx.Tx) error { return tx.Commit(context.Background()) },
@@ -777,6 +804,76 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 			t.Errorf("%s, a step whose work ends after its limit: %v with %d rows, want a HoldEndedError that proves nothing is stored, and none", what, err, s.stored(t, what))
 		}
 	}
+	s.process.requireNobodyLeft()
+}
+
+func TestAStepThatIsNotDoneWithItsSubjectKeepsItsEndsInARow(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-part")
+	end := func() {
+		t.Helper()
+		var ended *HoldEndedError
+		if err := s.process.pool.InBackground(turnBackground(t), s.step("part", 50*time.Millisecond, untilItsLimit)); !errors.As(err, &ended) {
+			t.Fatalf("a step past its limit: %v, want a HoldEndedError", err)
+		}
+	}
+	run := func(done bool) {
+		t.Helper()
+		part := s.step("part", time.Minute, noWork)
+		part.Completes = func() bool { return done }
+		if err := s.process.pool.InBackground(turnBackground(t), part); err != nil {
+			t.Fatalf("a run within its limit: %v", err)
+		}
+	}
+	end()
+	end()
+	run(false)
+	end()
+	s.requireCounts(t, 3, 1, 0)
+	run(true)
+	end()
+	s.requireCounts(t, 4, 1, 0)
+}
+
+func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-lift")
+	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
+	sleeps := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_sleep(0.2)`)
+		return err
+	}
+	lifts := s.step("lifts", 0, func(ctx context.Context, tx pgx.Tx) error {
+		if err := LiftHold(tx); err != nil {
+			return err
+		}
+		return sleeps(ctx, tx)
+	})
+	if err := s.process.pool.InBackground(turnBackground(t), lifts); err != nil {
+		t.Errorf("a step that lifted its limit: %v", err)
+	}
+	if rows := s.stored(t, "lifts"); rows != 1 {
+		t.Errorf("a step that lifted its limit stored %d rows, want 1", rows)
+	}
+	s.requireCounts(t, 0, 0, 1)
+
+	changed := false
+	tooLate := s.step("too late", 0, func(ctx context.Context, tx pgx.Tx) error {
+		<-ctx.Done()
+		if err := LiftHold(tx); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	var ended *HoldEndedError
+	if err := s.process.pool.InBackground(turnBackground(t), tooLate); !errors.As(err, &ended) {
+		t.Errorf("a step that states no limit and lifts the usual one too late: %v, want a HoldEndedError", err)
+	}
+	if changed {
+		t.Error("LiftHold answered nil after the limit had ended the step")
+	}
+	s.requireCounts(t, 1, 0, notRead)
 	s.process.requireNobodyLeft()
 }
 
@@ -868,7 +965,7 @@ func TestAStepThatLocksNothingRunsWithoutBeingStopped(t *testing.T) {
 	s.process.requireNobodyLeft()
 }
 
-func TestASubjectThatNeverSucceedsIsForgottenAfterAnHour(t *testing.T) {
+func TestTheEndsOfASubjectStayInARowUntilADayWithoutATry(t *testing.T) {
 	t.Parallel()
 	s := newStepStore(t, "step-forgets")
 	queue := s.process.pool.turns
@@ -879,18 +976,27 @@ func TestASubjectThatNeverSucceedsIsForgottenAfterAnHour(t *testing.T) {
 			t.Fatalf("the step of %s: %v, want a HoldEndedError", what, err)
 		}
 	}
-	end("removed")
-	queue.mu.Lock()
-	for key, ends := range queue.holdsEnded {
-		ends.last = ends.last.Add(-2 * holdEndsKept)
-		queue.holdsEnded[key] = ends
+	leaveAlone := func(since time.Duration) {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		for key, ends := range queue.holdsEnded {
+			ends.last = ends.last.Add(-since)
+			queue.holdsEnded[key] = ends
+		}
 	}
-	queue.mu.Unlock()
+	const longestWait = 6 * time.Hour
+	end("owed")
+	leaveAlone(longestWait)
+	end("owed")
+	leaveAlone(longestWait)
+	end("owed")
+	s.requireCounts(t, 3, 1, 0)
+	leaveAlone(2 * holdEndsKept)
 	end("another")
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
 	if len(queue.holdsEnded) != 1 {
-		t.Errorf("%d subjects are kept after one was left alone for two hours, want the other alone: %v", len(queue.holdsEnded), queue.holdsEnded)
+		t.Errorf("%d subjects are kept after one was left alone for two days, want the other alone: %v", len(queue.holdsEnded), queue.holdsEnded)
 	}
 }
 

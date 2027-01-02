@@ -1086,8 +1086,8 @@ func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
 	migrateRefuseWrite(t, db, "issues", "update", "new.key = 'REL-1'")
-	if out := releaseResult(t, env, 1, "parent-status-repair", "migrate"); !strings.Contains(out, "test refused the write") {
-		t.Errorf("migrate failed the repair for another cause than the refused update of REL-1:\n%s", out)
+	if out := releaseResult(t, env, 1, "parent-status-repair", "migrate"); !strings.Contains(out, "test refused the write") || !strings.Contains(out, "could not reopen REL-1;") {
+		t.Errorf("migrate failed the repair for another cause than the refused update of REL-1, or does not name the issue:\n%s", out)
 	}
 	if got := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'parent-status-repair'`); got != 0 {
 		t.Errorf("parent status repair receipts = %d after a migrate whose reopen failed, want none", got)
@@ -1095,6 +1095,37 @@ func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
 	if got := migrateRead[string](t, db, `select status from issues where key = 'REL-1'`); got != "done" {
 		t.Errorf("REL-1 is %s after a migrate whose reopen failed, want it still done", got)
 	}
+}
+
+func TestMigrateReopensAParentWhoseRowWasHeldPastTheLimitOfTheStep(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	listRepairProject(t, db, env)
+	migrateSQL(t, db, repairPlant)
+	ctx := testwait.Context(t)
+	hold, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	if _, err := hold.Exec(ctx, `select from issues where key = 'REL-1' for no key update`); err != nil {
+		t.Fatalf("hold REL-1's row: %v", err)
+	}
+	migrate := startReleaseCommand(t, env, "migrate")
+	testwait.Eventually(t, "the repair to be stopped while the test holds REL-1's row", func() bool {
+		select {
+		case <-migrate.Exited:
+			t.Fatalf("migrate ended while the test held REL-1's row:\n%s", migrate.Output.String())
+		default:
+		}
+		return strings.Contains(migrate.Output.String(), "a step kept its locks for as long as it may and was stopped")
+	})
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	releaseProcessExit(t, migrate, 0)
+	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
 }
 
 func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
@@ -1109,31 +1140,22 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = hold.Rollback(ctx) }()
-	var holder int32
-	if err := hold.QueryRow(ctx, `select pg_backend_pid() from issues where key = 'REL-1' for no key update`).Scan(&holder); err != nil {
-		t.Fatalf("hold REL-1's row: %v", err)
+	if err := store.LockOwner(ctx, hold, store.IssueOwner("REL-1")); err != nil {
+		t.Fatalf("hold REL-1's owner lock: %v", err)
 	}
 	first := startReleaseCommand(t, env, "migrate")
 	second := startReleaseCommand(t, env, "migrate")
-	testwait.Eventually(t, "one run's reopen to wait on REL-1's row and the other's on its owner lock", func() bool {
+	testwait.Eventually(t, "the repairs of both runs to stand in line for REL-1", func() bool {
 		for _, p := range []*cmdtest.Process{first, second} {
 			select {
 			case <-p.Exited:
-				t.Fatalf("%v exited while the test held REL-1's row:\n%s", p.Cmd.Args, p.Output.String())
+				t.Fatalf("%v exited while the test held REL-1's owner lock:\n%s", p.Cmd.Args, p.Output.String())
 			default:
 			}
 		}
 		return migrateRead[bool](t, db, `
-			with row_wait as (
-				select pid from pg_stat_activity
-				where datname = current_database() and $1 = any(pg_blocking_pids(pid))
-				  and `+lockwaittest.WaitingOn("transactionid")+`
-			)
-			select exists (select from row_wait) and exists (
-				select from pg_stat_activity
-				where datname = current_database()
-				  and exists (select from row_wait w where w.pid = any(pg_blocking_pids(pg_stat_activity.pid)))
-				  and `+lockwaittest.WaitingOn("advisory")+`)`, holder)
+			select count(*) = 2 from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory"))
 	})
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)

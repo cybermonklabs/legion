@@ -37,13 +37,22 @@ func (s *Service) runWokenPasses(ctx context.Context, leases duty.Leases, passes
 }
 
 type blockIndexSeams struct {
-	afterBlockIndexWrite func(artifactID string, writes int) error
+	afterBlockIndexWrite func(artifactID string, writes int, last bool) error
 	afterBlockBatch      func(artifactID string, last bool) error
+}
+
+// AfterBlockBatchForTest runs after behind the commit of each batch of a block index, where the step has freed the
+// document's owner, so that after can write to the document.
+func (s *Service) AfterBlockBatchForTest(after func(artifactID string)) {
+	s.afterBlockBatch = func(artifactID string, _ bool) error {
+		after(artifactID)
+		return nil
+	}
 }
 
 func (seams *blockIndexSeams) afterWrite(artifactID string, result batchResult, err error) (batchResult, error) {
 	if seams.afterBlockIndexWrite != nil && err == nil && result.wrote() {
-		if err := seams.afterBlockIndexWrite(artifactID, result.writes); err != nil {
+		if err := seams.afterBlockIndexWrite(artifactID, result.writes, result.outcome == batchLast); err != nil {
 			return batchResult{}, err
 		}
 	}

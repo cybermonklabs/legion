@@ -30,7 +30,21 @@ type BlockBatch struct {
 	Size   int // the full size, from which the tenth that lets a pass end is counted
 	Most   int // the most that this batch may write, at most Size
 	Newest int // the document's newest version, read under the owner's lock
+	// Alone keeps the last batch back until nothing that an early one may write is left. Where the pass
+	// is Edited, a tenth of Size may be left: edits add as much again before each later try.
+	Alone, Edited bool
 }
+
+// NextBatch is the batch that a pass writes next.
+type NextBatch int
+
+const (
+	// LastBatch also takes what is left for an early batch. Of an older version it is none at all.
+	LastBatch NextBatch = iota
+	// LastBatchAlone has only what no early batch may write, so no later try has less to write.
+	LastBatchAlone
+	EarlyBatch
+)
 
 // blockChoice is what one early batch writes: the rows of the blocks in rows, the links in pairs,
 // and the deletion of the blocks in deleted and of the links in dropped. nodes are those of the
@@ -71,23 +85,23 @@ func (c *blockChoice) drops(link blockPairKey) bool {
 	return chosen
 }
 
-// PlanBlockBatch plans the next early batch of a pass over version, and answers false where none is
-// due. For the newest version the caller then plans the rest with PlanBlocks. A pass over an older
-// one was overtaken: it only adds blocks that the index lacks, since a later version can hold what
-// it dropped, and false then says to prepare the newest version.
+// PlanBlockBatch plans the next early batch of a pass over version, and answers a plan for an
+// EarlyBatch alone. Where the last batch of the newest version is next, the caller plans the rest with
+// PlanBlocks. A pass over an older version was overtaken: it only adds blocks that the index lacks,
+// since a later version can hold what it dropped, and LastBatch then says to prepare the newest one.
 //
 // An early batch records neither the version the blocks stand at nor the version as indexed, so to
 // every reader the index stays owed until the last batch commits.
-func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, index BlockIndex, rule int, now time.Time, version VersionBlocks, batch BlockBatch) (BlockIndexing, bool, error) {
+func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, index BlockIndex, rule int, now time.Time, version VersionBlocks, batch BlockBatch) (BlockIndexing, NextBatch, error) {
 	older := version.Number < batch.Newest
 	// Each new version clears the version the blocks stand at, and the fence then admits any.
 	indexedLater := index.stand.latestIndexed != nil && *index.stand.latestIndexed > version.Number
 	if !index.stand.admits(version.Number, rule) || older && indexedLater {
-		return BlockIndexing{}, false, nil
+		return BlockIndexing{}, LastBatch, nil
 	}
 	cited, err := documentRefs(ctx, q, version.ArtifactID)
 	if err != nil {
-		return BlockIndexing{}, false, err
+		return BlockIndexing{}, LastBatch, err
 	}
 	var recorded map[string]int
 	if older {
@@ -99,19 +113,19 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 			}
 		}
 		if recorded, err = newestRecordedTexts(ctx, q, version.ArtifactID, missing); err != nil {
-			return BlockIndexing{}, false, err
+			return BlockIndexing{}, LastBatch, err
 		}
 		typed, err := liveTypedBlocks(ctx, q, version.Record.RefKey, missing)
 		if err != nil {
-			return BlockIndexing{}, false, err
+			return BlockIndexing{}, LastBatch, err
 		}
 		for _, id := range typed {
 			recorded[id] = batch.Newest
 		}
 	}
-	choice, due := chooseBatch(index, version, cited, recorded, batch)
-	if !due {
-		return BlockIndexing{}, false, nil
+	choice, next := chooseBatch(index, version, cited, recorded, batch)
+	if next != EarlyBatch {
+		return BlockIndexing{}, next, nil
 	}
 
 	indexing := BlockIndexing{
@@ -121,7 +135,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	}
 	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, now)
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
-		return BlockIndexing{}, false, err
+		return BlockIndexing{}, LastBatch, err
 	}
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
 	// What the typed-node pass read and what the caller states beside the pass are of blocks that
@@ -129,26 +143,26 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	alone := version
 	alone.Typed, alone.Beside = TypedFacts{}, graphstore.Uncaused{}
 	if _, _, err := indexing.planBlockNodes(ctx, q, false, choice.nodes, texts, alone, now); err != nil {
-		return BlockIndexing{}, false, err
+		return BlockIndexing{}, LastBatch, err
 	}
 	writer := version.Record.Writer
 	parents, placed, err := indexing.planBlockParents(ctx, q, index, choice.nodes, version.Typed.askParents, choice.rows, writer)
 	if err != nil {
-		return BlockIndexing{}, false, err
+		return BlockIndexing{}, LastBatch, err
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
 	indexing.pairs = choice.pairs
 	links, err := indexing.planLinks(ctx, q, index, nil, texts.changed, writer)
 	if err != nil {
-		return BlockIndexing{}, false, err
+		return BlockIndexing{}, LastBatch, err
 	}
 	indexing.numberHeld(texts.held)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: links, stand: index.stand, placed: placed}
-	return indexing, true, nil
+	return indexing, EarlyBatch, nil
 }
 
-// chooseBatch chooses what the next early batch of version writes, and answers false where none is
-// due. It reads nothing. cited is what refs holds of the document's targets (documentRefs), and
+// chooseBatch chooses what the next early batch of version writes, and answers which batch is next. It
+// reads nothing. cited is what refs holds of the document's targets (documentRefs), and
 // recorded the newest version that states each missing block, by its text or by its node, for a version
 // older than the newest.
 //
@@ -160,7 +174,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 //     gives both one event;
 //   - one old link to each target that only a waiting link will hold. Without it, the new link would
 //     take the target's old position in refs, and a reader who asks for later links would miss it.
-func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]citedRef, recorded map[string]int, batch BlockBatch) (blockChoice, bool) {
+func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]citedRef, recorded map[string]int, batch BlockBatch) (blockChoice, NextBatch) {
 	refKey, older := version.Record.RefKey, version.Number < batch.Newest
 	nodes := version.nodes()
 	choice := blockChoice{
@@ -211,7 +225,10 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 		room -= taken
 	}
 	if older {
-		return choice, len(choice.rows) > 0
+		if len(choice.rows) > 0 {
+			return choice, EarlyBatch
+		}
+		return choice, LastBatch
 	}
 
 	added := early == len(choice.rows)+len(choice.pairs)
@@ -239,7 +256,14 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 			room--
 		}
 	}
-	return choice, all > batch.Most && early > batch.Size/10
+	few := early <= batch.Size/10
+	switch {
+	case early == 0:
+		return choice, LastBatchAlone
+	case batch.Alone && !(batch.Edited && few) || all > batch.Most && !few:
+		return choice, EarlyBatch
+	}
+	return choice, LastBatch
 }
 
 // differs says that a pass writes the row of node: the index lacks it, its text or its parent is

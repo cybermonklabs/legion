@@ -33,6 +33,13 @@ type KindBackfill struct {
 	Remaining                    int64
 }
 
+func (k *KindBackfill) add(written KindBackfill) {
+	k.Rows += written.Rows
+	k.Nodes += written.Nodes
+	k.Tuples += written.Tuples
+	k.Skipped += written.Skipped
+}
+
 type BackfillReport struct {
 	Kinds []KindBackfill
 }

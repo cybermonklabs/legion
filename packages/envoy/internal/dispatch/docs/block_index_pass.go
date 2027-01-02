@@ -1,9 +1,11 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,11 +30,17 @@ const (
 	defaultBlockPassRun = 30 * time.Second
 	// overtakenReadsBeforeLock is how many reads of a document a newer version may overtake, also after they
 	// gave some batches, before the pass reads it under the owner's lock, where no version can come in between.
+	// Each such read takes one off, until a batch without one is at least half full: beside a quick writer the
+	// other reads write less than the edits add, and the pass would not end.
 	overtakenReadsBeforeLock = 3
-	// defaultLockedReadBound is the time of that read, and lockedBatchTime what it and the batch
-	// after it are to take together.
-	defaultLockedReadBound = 2 * time.Second
-	lockedBatchTime        = 2500 * time.Millisecond
+	// lockedBatchTime is what that read and the batch after it are to take together.
+	lockedBatchTime = 2500 * time.Millisecond
+	// manyTimesOvertaken is after how many overtaken reads, and after as many again each time, the log names a pass.
+	manyTimesOvertaken = 20
+	// manyListedBlocks is how many blocks of refs.IssueTreeBlockTypes a document may hold before a pass
+	// logs it. The last batch writes all that changed of them in one hold of the owner's lock, which
+	// 1,600 of them fill.
+	manyListedBlocks = 1200
 	// blockPassStateIdle is when the state of a pass goes that no run came back to: no pass sees that
 	// a document was retired, or that another process finished its index.
 	blockPassStateIdle = time.Hour
@@ -42,14 +50,12 @@ const (
 // committed stand, and the next run goes on from them.
 var errPassUnfinished = errors.New("the block index pass of the document is not finished")
 
-var errLockedReadOver = errors.New("the read of the document under its owner's lock reached its bound")
-
 // passText is how the text that a pass read stands to the text of the version it indexes.
 type passText int
 
 const (
 	textSame passText = iota
-	// textStored is the document of the version itself, read from the stored edits.
+	// textStored is the document of the version itself, from the stored edits or from its own text.
 	textStored
 	// textAhead is a later text, which no version holds yet.
 	textAhead
@@ -73,7 +79,10 @@ type preparedPass struct {
 	// cursor is the place of the version in the stored edits.
 	cursor int64
 	// read is where the stored document stood before the page was read.
-	read     DocumentStamp
+	read DocumentStamp
+	// late says that the page came from a load that another reader began before that, so it can be older
+	// than the version.
+	late     bool
 	markdown string
 	blocks   []pmdoc.BlockOffset
 	tree     *pmdoc.Node
@@ -105,11 +114,14 @@ type batchResult struct {
 	// overtaken says that a version newer than the one the pass read stands.
 	overtaken bool
 	writes    int
-	event     model.Event // to publish after the commit; its ID is 0 where the batch needs none
+	held      time.Duration // from the lock to the end of the commit
+	event     model.Event   // to publish after the commit; its ID is 0 where the batch needs none
 	// owedSince is since when the index was owed, for the last batch of a document that a version left
 	// unindexed, or of a large one.
 	owedSince time.Time
 	large     bool
+	// listed is how many blocks of refs.IssueTreeBlockTypes the version of the last batch holds.
+	listed int
 }
 
 func (r batchResult) wrote() bool { return r.outcome == batchWritten || r.outcome == batchLast }
@@ -123,9 +135,19 @@ type blockPasses struct {
 
 type blockPassState struct {
 	overtaken int
-	batches   int
-	ages      refs.TextAges
-	used      time.Time
+	// lockedReads is how many reads under the lock wrote a batch since one without such a read was at
+	// least half full.
+	lockedReads int
+	batches     int
+	// timesOvertaken is how many reads of this pass a newer version overtook.
+	timesOvertaken int
+	// size is that of a batch, where one ended at the limit of its lock or one under the lock was short.
+	size int
+	// stopped says that a batch ended at the limit of its lock, and lastTried that since then a last
+	// batch had a try within it.
+	stopped, lastTried bool
+	ages               refs.TextAges
+	used               time.Time
 }
 
 func (p *blockPasses) update(artifactID string, change func(*blockPassState)) {
@@ -223,27 +245,28 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 	var pass preparedPass
 	var result batchResult
 	var err error
-	if state.overtaken < overtakenReadsBeforeLock {
+	if state.overtaken+state.lockedReads < overtakenReadsBeforeLock {
 		var found bool
 		pass, found, err = s.preparePass(ctx, s.store.Pool, artifactID, state.ages)
 		if err != nil || !found {
 			return batchResult{outcome: batchGone}, err
 		}
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(pass.ages) })
-		result, err = s.commitBlockBatch(ctx, artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error) {
-			return s.writeBlockBatch(ctx, tx, owner, &pass, s.blockBatchSize, s.blockBatchSize, settle)
-		})
+		result, err = s.writeNextBatch(ctx, &pass, settle)
 	} else {
 		pass, result, err = s.batchFromLockedRead(ctx, artifactID, settle, state.ages)
 	}
 	counted := false
 	for {
-		if err != nil {
+		switch {
+		case stoppedAtLimit(err):
+			return batchResult{}, errPassUnfinished
+		case err != nil:
 			return batchResult{}, err
 		}
 		if (result.overtaken || result.outcome == batchOvertaken) && !counted {
 			counted = true
-			s.blockPasses.update(artifactID, func(state *blockPassState) { state.overtaken++ })
+			s.noteOvertaken(artifactID)
 		}
 		if result.outcome == batchGone {
 			s.blockPasses.forget(artifactID)
@@ -254,41 +277,97 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 		if over() {
 			return batchResult{}, errPassUnfinished
 		}
-		result, err = s.commitBlockBatch(ctx, artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error) {
-			return s.writeBlockBatch(ctx, tx, owner, &pass, s.blockBatchSize, s.blockBatchSize, settle)
-		})
+		result, err = s.writeNextBatch(ctx, &pass, settle)
 	}
 }
 
-// batchFromLockedRead prepares the pass under the owner's lock and writes its next batch there. The
-// read has a bound of its own, and the batch the share of its size that the read left.
+func (s *Service) writeNextBatch(ctx context.Context, pass *preparedPass, settle *refs.Owed) (batchResult, error) {
+	result, err := s.commitBlockBatch(ctx, pass.artifactID, func(_, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error) {
+		return s.writeBlockBatch(queued, tx, owner, pass, size, size, settle)
+	})
+	switch {
+	case stoppedAtLimit(err):
+		s.halveBatches(pass.artifactID)
+	case result.outcome == batchWritten && 2*result.writes >= s.batchSize(pass.artifactID):
+		s.blockPasses.update(pass.artifactID, func(state *blockPassState) { state.lockedReads = 0 })
+	}
+	return result, err
+}
+
+// batchFromLockedRead prepares the pass under the owner's lock and writes its next batch there, of
+// the share of its size that the read left.
 func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, settle *refs.Owed, ages refs.TextAges) (pass preparedPass, result batchResult, err error) {
-	result, err = s.commitBlockBatch(ctx, artifactID, func(queued context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error) {
+	reading := false
+	result, err = s.commitBlockBatch(ctx, artifactID, func(ctx, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error) {
+		reading = true
 		began := time.Now()
-		// The document is read through the rooms' own connections, outside the transaction.
-		read, stop := context.WithTimeout(WithoutRecoveryWait(ctx), s.lockedReadBound)
-		defer stop()
 		var found bool
-		pass, found, err = s.preparePass(read, tx, artifactID, ages)
-		switch {
-		case err != nil && read.Err() != nil && ctx.Err() == nil:
-			return batchResult{}, errLockedReadOver
-		case err != nil || !found:
+		var err error
+		// The document is read through the rooms' own connections, outside the transaction.
+		pass, found, err = s.preparePass(WithoutRecoveryWait(ctx), tx, artifactID, ages)
+		if err != nil || !found {
 			return batchResult{outcome: batchGone}, err
 		}
-		return s.writeBlockBatch(queued, tx, owner, &pass, s.blockBatchSize, lockedBatchShare(s.blockBatchSize, time.Since(began)), settle)
+		reading = false
+		return s.writeBlockBatch(queued, tx, owner, &pass, size, lockedBatchShare(size, time.Since(began)), settle)
 	})
-	// The count starts again after an error too: what fails under the lock can succeed without it.
+	tooLarge := stoppedAtLimit(err) && !reading
 	s.blockPasses.update(artifactID, func(state *blockPassState) {
-		state.overtaken = 0
 		state.keepAges(pass.ages)
+		switch {
+		case tooLarge:
+		case err != nil:
+			// What fails or takes too long under the lock can succeed without it.
+			state.overtaken, state.lockedReads = 0, 0
+		default:
+			state.overtaken = 0
+			if result.outcome == batchWritten {
+				state.lockedReads++
+				state.size = s.sizeAfterLockedBatch(state.size, result)
+			}
+		}
 	})
-	if errors.Is(err, errLockedReadOver) {
-		s.log().Warn("dispatch: block index could not read the document in time under its owner's lock; a later pass goes on from what stands",
-			"artifact", artifactID, "bound", s.lockedReadBound)
-		return pass, batchResult{}, errPassUnfinished
+	if tooLarge {
+		s.halveBatches(artifactID)
 	}
 	return pass, result, err
+}
+
+func stoppedAtLimit(err error) bool {
+	var ended *store.HoldEndedError
+	return errors.As(err, &ended)
+}
+
+func (s *Service) batchSize(artifactID string) int {
+	return cmp.Or(s.blockPasses.of(artifactID).size, s.blockBatchSize)
+}
+
+func (s *Service) halveBatches(artifactID string) {
+	size := max(1, s.batchSize(artifactID)/2)
+	s.blockPasses.update(artifactID, func(state *blockPassState) { state.size, state.stopped = size, true })
+}
+
+// sizeAfterLockedBatch doubles a batch that was short and at least half full. Edits that overtake a pass make
+// new work between two of its batches, and where that is as much as a batch writes, the pass would never end.
+func (s *Service) sizeAfterLockedBatch(size int, batch batchResult) int {
+	now := cmp.Or(size, s.blockBatchSize)
+	if batch.held >= lockedBatchTime/4 || 2*batch.writes < now {
+		return size
+	}
+	return 2 * now
+}
+
+func (s *Service) noteOvertaken(artifactID string) {
+	var now blockPassState
+	s.blockPasses.update(artifactID, func(state *blockPassState) {
+		state.overtaken++
+		state.timesOvertaken++
+		now = *state
+	})
+	if now.timesOvertaken%manyTimesOvertaken == 0 {
+		s.log().Warn("dispatch: edits keep overtaking the block index of a document", "artifact", artifactID,
+			"times", now.timesOvertaken, "batches", now.batches, "batch_size", cmp.Or(now.size, s.blockBatchSize))
+	}
 }
 
 // lockedBatchShare is the most that a batch writes after a read under the lock that took read.
@@ -298,31 +377,52 @@ func lockedBatchShare(size int, read time.Duration) int {
 }
 
 // commitBlockBatch runs write in a transaction that holds the lock of the document's owner, and
-// commits what it wrote.
-func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write func(ctx context.Context, tx pgx.Tx, owner artifactOwner) (batchResult, error)) (batchResult, error) {
-	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
+// commits what it wrote. write gets the size of a batch, and beside its context the one that queues the
+// writes of the transaction.
+func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write func(ctx, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error)) (result batchResult, err error) {
+	var fenced pgx.Tx
+	var ledger *Ledger
+	var owner artifactOwner
+	var gone bool
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "block-index", Subject: artifactID,
+		Settings: store.StatementTimeoutSetting(wholeVersionStatementTimeout),
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			fenced = FenceTransactionSchema(ctx, tx)
+			ctx, ledger = queueWrites(ctx, fenced)
+			owner, _, err = lockArtifactOwner(ctx, fenced, artifactID)
+			if gone = errors.Is(err, pgx.ErrNoRows) || err == nil && owner.Retired; gone {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, _ pgx.Tx) (err error) {
+			if gone {
+				result = batchResult{outcome: batchGone}
+				return fenced.Rollback(ctx)
+			}
+			began := time.Now()
+			result, err = write(ctx, withLedger(withWholeVersionBound(ctx), ledger), fenced, owner, s.batchSize(artifactID))
+			result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
+			if err != nil {
+				return err
+			}
+			if !result.wrote() {
+				return fenced.Rollback(ctx)
+			}
+			err = fenced.Commit(ctx)
+			result.held = time.Since(began)
+			return err
+		},
+		// An early batch or an overtaken read between two ends at the limit does not say that the
+		// rest of the index fits in it.
+		Completes: func() bool { return result.outcome == batchLast || result.outcome == batchGone },
+	})
 	if err != nil {
 		return batchResult{}, err
 	}
-	defer tx.Rollback(ctx)
-	tx = FenceTransactionSchema(ctx, tx)
-	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
-	owner, _, err := lockArtifactOwner(queued, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return batchResult{outcome: batchGone}, nil
-	case err != nil:
-		return batchResult{}, err
-	case owner.Retired:
-		return batchResult{outcome: batchGone}, nil
-	}
-	result, err := write(queued, tx, owner)
-	result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
-	if err != nil || !result.wrote() {
-		return result, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return batchResult{}, err
+	if !result.wrote() {
+		return result, nil
 	}
 	if result.event.ID != 0 {
 		s.events.Publish(result.event)
@@ -334,6 +434,10 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 		s.log().Info("dispatch: block index ended the pass of a large document", "artifact", artifactID,
 			"batches", s.blockPasses.of(artifactID).batches+1, "writes", result.writes,
 			"owed_since", result.owedSince, "owed_seconds", time.Since(result.owedSince).Seconds())
+	}
+	if result.listed > manyListedBlocks {
+		s.log().Warn("dispatch: a document holds so many blocks that the issue tree lists that a change of all of them would hold up writes",
+			"artifact", artifactID, "listed_blocks", result.listed)
 	}
 	if result.outcome == batchLast {
 		s.blockPasses.forget(artifactID)
@@ -421,14 +525,19 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	if err != nil {
 		return batchResult{}, err
 	}
-	indexing, due, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{Size: size, Most: most, Newest: newest})
+	state := s.blockPasses.of(artifactID)
+	indexing, next, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{
+		// A stop halves the batches, and not what edits add between two of them.
+		Size: max(size, s.blockBatchSize), Most: most, Newest: newest,
+		Alone: state.stopped, Edited: state.timesOvertaken >= overtakenReadsBeforeLock,
+	})
 	switch {
 	case errors.Is(err, refs.ErrTextAgesMoved):
 		result.outcome = batchOvertaken
 		return result, nil
 	case err != nil:
 		return batchResult{}, err
-	case due:
+	case next == refs.EarlyBatch:
 		result.writes = indexing.Writes()
 		result.event, err = s.writeEarlyBatch(ctx, tx, pass, indexing)
 		return result, err
@@ -441,7 +550,19 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 		result.owedSince = since
 	}
 	rendered.planned = &planned
+	if next == refs.LastBatchAlone || state.lastTried {
+		if err := store.LiftHold(tx); err != nil {
+			return batchResult{}, err
+		}
+	} else if state.stopped {
+		s.blockPasses.update(artifactID, func(state *blockPassState) { state.lastTried = true })
+	}
 	result.outcome = batchLast
+	for _, block := range pass.blocks {
+		if slices.Contains(refs.IssueTreeBlockTypes, block.Type) {
+			result.listed++
+		}
+	}
 	result.event, result.writes, err = s.indexPreparedPass(ctx, tx, pass, rendered, unindexed)
 	if errors.Is(err, refs.ErrTextAgesMoved) {
 		return batchResult{outcome: batchOvertaken}, nil
@@ -449,22 +570,22 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	return result, err
 }
 
-func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, bool, error) {
+func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, refs.NextBatch, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
-		return refs.BlockIndexing{}, false, err
+		return refs.BlockIndexing{}, refs.LastBatch, err
 	}
 	// The last batch plans against the same read.
 	recordBlockIndex(ctx, tx, version.ArtifactID, index)
 	now, err := transactionNow(ctx, tx)
 	if err != nil {
-		return refs.BlockIndexing{}, false, err
+		return refs.BlockIndexing{}, refs.LastBatch, err
 	}
-	indexing, due, err := refs.PlanBlockBatch(ctx, tx, versions.HeadForm, index, rule, now, version, batch)
-	if err != nil || !due {
-		return refs.BlockIndexing{}, false, err
+	indexing, next, err := refs.PlanBlockBatch(ctx, tx, versions.HeadForm, index, rule, now, version, batch)
+	if err != nil || next != refs.EarlyBatch {
+		return refs.BlockIndexing{}, next, err
 	}
-	return indexing, true, indexing.KeepRespelled(ctx, tx)
+	return indexing, next, indexing.KeepRespelled(ctx, tx)
 }
 
 // writeEarlyBatch writes a part of the version's blocks and links. The references of the document
@@ -510,7 +631,7 @@ var blockIndexOwedSince = `coalesce(
 var indexedVersionRead = `
 	select v.number, ` + versions.TextOf("v") + `, v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0),
 	       ` + versions.SchemaDigestOf("v") + `, v.doc_update_version, v.created_at, a.issue_key,
-	       exists (` + firstEditPastVersionSQL + `)
+	       exists (` + firstEditPastVersionSQL + `), ` + settlementComes + `
 	from artifact_versions v join artifacts a on a.id = v.artifact_id
 	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
 	order by v.number desc limit 1
@@ -534,13 +655,14 @@ func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
 //
 // Where no stored edit after the version changed the text, the open page holds the version, and it is
 // often in memory. Else the stored edits up to the version's end give its document while somebody
-// types on.
+// types on. Where neither holds it and no settlement will write another version, the version's own
+// text gives it.
 func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifactID string, earlier refs.TextAges) (pass preparedPass, found bool, err error) {
 	pass.artifactID = artifactID
 	var stored versionRendering
-	var changed bool
+	var changed, settles bool
 	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.markdown, &stored.stamp, &stored.declared, &stored.digest,
-		&pass.cursor, &pass.versionAt, &pass.issueKey, &changed)
+		&pass.cursor, &pass.versionAt, &pass.issueKey, &changed, &settles)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return preparedPass{}, false, nil
@@ -548,16 +670,21 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 		return preparedPass{}, false, fmt.Errorf("read the newest version of %s for its block index: %w", artifactID, err)
 	}
 	if !changed {
-		if err := s.readPage(ctx, q, &pass, stored); err != nil {
+		if err := s.readPage(ctx, q, &pass, stored, changed); err != nil {
 			return preparedPass{}, false, err
 		}
 	}
 	if changed || pass.text == textAhead {
 		fromEdits, err := s.readStoredEdits(ctx, q, &pass)
 		if err == nil && !fromEdits && changed {
-			err = s.readPage(ctx, q, &pass, stored)
+			err = s.readPage(ctx, q, &pass, stored, changed)
 		}
 		if err != nil {
+			return preparedPass{}, false, err
+		}
+	}
+	if pass.text == textAhead && !settles && !pass.late {
+		if err := s.readStoredVersion(ctx, q, &pass, stored); err != nil {
 			return preparedPass{}, false, err
 		}
 	}
@@ -580,11 +707,12 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 	return pass, true, nil
 }
 
-// readPage takes the document as the open page or its stored edits hold it now.
-func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+// readPage takes the document as the open page or its stored edits hold it now. changed says that a
+// stored edit after the version changed the text, so no older build's spelling explains a difference.
+func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering, changed bool) error {
 	schema := pmdoc.ServedSchema()
 	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
-	pass.read = read
+	pass.read, pass.late = read, rendered.loaded.Version != 0 && rendered.loaded.Version < read.Version
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -598,7 +726,7 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		pass.text = textUnreadable
 	case stored.holds(schema, rendered.markdown):
 		pass.text = textSame
-	case olderRendering(stored, pass.cursor, rendered.loaded):
+	case !changed && olderRendering(stored, pass.cursor, rendered.loaded):
 		pass.text = textOlder
 	default:
 		pass.text = textAhead
@@ -637,4 +765,25 @@ func (s *Service) readStoredEdits(ctx context.Context, q store.Queryer, pass *pr
 	}
 	pass.text, pass.markdown, pass.blocks = textStored, document.markdown, document.blocks
 	return true, nil
+}
+
+// readStoredVersion takes the document of the newest version from the version's own text, with the
+// ids that the document read or the index holds for the same words. It leaves pass as it is where
+// this build cannot read that text: an index with no blocks would take away the rows that stand.
+func (s *Service) readStoredVersion(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+	indexed, err := indexedBlocks(ctx, q, pass.artifactID)
+	if err != nil {
+		return err
+	}
+	markdown, blocks := "", []pmdoc.BlockOffset(nil)
+	if err = pmdoc.AdmitDeclared(stored.declared, stored.markdown); err == nil {
+		markdown, blocks, _, err = closedVersionBlocks(stored.markdown, pass.markdown, pass.blocks, indexed)
+	}
+	if err != nil {
+		s.log().Warn("dispatch: block index cannot read back the text of the document's latest version",
+			"artifact", pass.artifactID, "version", pass.version, "error", LoggedError(err))
+		return nil
+	}
+	pass.text, pass.markdown, pass.blocks = textStored, markdown, blocks
+	return nil
 }

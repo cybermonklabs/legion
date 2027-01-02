@@ -176,6 +176,7 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 		t.Fatalf("write the created document's row: %v", err)
 	}
 	sweeper := storetest.SingleConnection(t, database)
+	storetest.StandInLineAtOnce(sweeper)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the sweep's backend: %v", err)
@@ -205,6 +206,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
 	ref, removal := seedOrphan(t, database, "notes-md")
 	sweeper := storetest.SingleConnection(t, database)
+	storetest.StandInLineAtOnce(sweeper)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the sweep's backend: %v", err)

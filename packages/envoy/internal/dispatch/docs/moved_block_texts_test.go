@@ -211,48 +211,68 @@ func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:parallelt
 	}
 }
 
-// TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld covers one held owner and four holders,
-// none of which holds the drain for the whole of its lock bound. The writer on the first owner ends
-// before the last holder lets go (storetest.ReleaseInTurn), and the drain records every queued post.
+// copiedPostsOfIssues copies count queued posts, each of an issue of its own.
+func copiedPostsOfIssues(t *testing.T, count int) (*store.Store, []string) {
+	t.Helper()
+	database := openMovedPostsBase(t)
+	var posts []string
+	for index := range count {
+		issue := fmt.Sprintf("MOVED-%d", index+1)
+		if index > 0 {
+			movedExec(t, database.Pool, `
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ($1, 'MOVED', $2, 'More moved posts', '{"kind":"user","id":"alice"}', $3)`,
+				issue, index+1, fmt.Sprintf("U%04d", index+1))
+		}
+		post := movedID(91 + index)
+		posts = append(posts, post)
+		movedExec(t, database.Pool, `
+			insert into messages (id, issue_key, author, body)
+			values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, post, issue, twoSections)
+		indexBaseMessage(t, database, post, true)
+	}
+	migrateMovedPosts(t, database)
+	return database, posts
+}
+
+func requireDrained(t *testing.T, database *store.Store, posts []string, revisions int, err error) {
+	t.Helper()
+	if err != nil || revisions != len(posts) {
+		t.Errorf("the drain answered %d revisions (%v), want %d", revisions, err, len(posts))
+	}
+	for _, post := range posts {
+		if recorded := recordedTexts(t, database.Pool, post, 1); recorded != 4 {
+			t.Errorf("the drain recorded %d texts of %s, want 4", recorded, post)
+		}
+	}
+}
+
+// TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld covers one held owner and four holders. A
+// writer on the free owner of the batch ends while each of them still holds its own, and the drain
+// records every queued post once they let go, each when the drain waits for it.
 func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
-			database := openMovedPostsBase(t)
-			var posts []string
-			for index := range count + 1 {
-				issue := fmt.Sprintf("MOVED-%d", index+1)
-				if index > 0 {
-					movedExec(t, database.Pool, `
-						insert into issues (key, project_key, number, title, created_by, rank)
-						values ($1, 'MOVED', $2, 'More moved posts', '{"kind":"user","id":"alice"}', $3)`,
-						issue, index+1, fmt.Sprintf("U%04d", index+1))
-				}
-				post := movedID(91 + index)
-				posts = append(posts, post)
-				movedExec(t, database.Pool, `
-					insert into messages (id, issue_key, author, body)
-					values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, post, issue, twoSections)
-				indexBaseMessage(t, database, post, true)
-			}
-			migrateMovedPosts(t, database)
+			database, posts := copiedPostsOfIssues(t, count+1)
 			var order []string
 			if err := database.Pool.QueryRow(ctx, `
 				select array_agg(key order by hashtext('issue:' || key)) from issues where project_key = 'MOVED'`).Scan(&order); err != nil {
 				t.Fatal(err)
 			}
-			holders := make([]pgx.Tx, count)
-			for index := range holders {
+			var held []pgx.Tx
+			for _, issue := range order[1:] {
 				holder, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer func() { _ = holder.Rollback(ctx) }()
-				if err := store.LockOwner(ctx, holder, store.IssueOwner(order[index+1])); err != nil {
+				if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 					t.Fatal(err)
 				}
-				holders[index] = holder
+				held = append(held, holder)
 			}
 			type drain struct {
 				revisions int
@@ -263,24 +283,55 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				revisions, err := DrainCopiedBlockTexts(ctx, database.Pool)
 				drained <- drain{revisions, err}
 			}()
-			storetest.WaitForLockWaiters(t, holders[0], 1)
-			writer := make(chan error, 1)
-			go func() {
-				writer <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					return store.LockOwner(ctx, tx, store.IssueOwner(order[0]))
+			for first := true; len(held) > 0; first = false {
+				waited := testwait.Until(t, "the drain to wait for an owner that is held", func() (int, bool) {
+					for index, holder := range held {
+						waiting, err := storetest.LockWaiters(ctx, holder)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if waiting > 0 {
+							return index, true
+						}
+					}
+					return 0, false
 				})
-			}()
-			storetest.ReleaseInTurn(t, holders, store.MovedPostsLockBound*3/4, writer)
-			if got := testwait.Receive(t, "the drain to end", drained); got.err != nil || got.revisions != len(posts) {
-				t.Errorf("the drain answered %d revisions (%v), want %d", got.revisions, got.err, len(posts))
-			}
-			for _, post := range posts {
-				if recorded := recordedTexts(t, database.Pool, post, 1); recorded != 4 {
-					t.Errorf("the drain recorded %d texts of %s, want 4", recorded, post)
+				if first {
+					if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+						return store.LockOwner(ctx, tx, store.IssueOwner(order[0]))
+					}); err != nil {
+						t.Errorf("the writer on the free owner: %v", err)
+					}
 				}
+				if err := held[waited].Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				held = slices.Delete(held, waited, waited+1)
 			}
+			got := testwait.Receive(t, "the drain to end", drained)
+			requireDrained(t, database, posts, got.revisions, got.err)
 		})
 	}
+}
+
+// TestTheDrainTakesFewerPostsAfterABatchThatWasStopped makes each text cost so much that five posts do
+// not fit in the time that a step may keep its locks, and one does. A server with no migrate step of its
+// own does not start where the drain gives up.
+func TestTheDrainTakesFewerPostsAfterABatchThatWasStopped(t *testing.T) {
+	t.Parallel()
+	database, posts := copiedPostsOfIssues(t, 5)
+	movedExec(t, database.Pool, `
+		create function slow_text() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(0.04);
+			return new;
+		end $$;
+		create trigger slow_text before insert on comment_block_texts for each row execute function slow_text()`)
+	limits := database.Pool.TurnLimits()
+	limits.Hold = quickHold
+	database.Pool.SetTurnLimitsForTest(limits)
+	revisions, err := DrainCopiedBlockTexts(testwait.Context(t), database.Pool)
+	requireDrained(t, database, posts, revisions, err)
 }
 
 // TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease records every period of the

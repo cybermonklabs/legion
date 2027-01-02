@@ -1062,11 +1062,14 @@ The six share one module, which pins their dependency versions, and one image; t
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
   Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+  The closes of deleted documents' rooms have a line of their own (`closeLines`), with eight places for each issue: a close is a step of the server, and the order of the process's writes, in which each step that waits stands, is worked out again at each turn.
+  With one place, the times that the closes give way to other writes would add up.
 
 - A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
   Until its first change of the open document or its last write, it has 60 s, which grow with the document, and 5 s from the time it got the lock.
   A stop there changes nothing, so the document stays open and the stop counts as no failure.
   The row in `doc_settlements_pending` holds the number of stops and the time of the next try, a minute later, so that each process gives that try twice the time, and edits neither bring it forward nor hold it off.
+  Each stop counts with those of the server's other steps (`Pool.NoteStopped`), so the third in a row raises their alert.
   After its first change it has 30 s, and its last write has a limit of its own, which grows with the document.
   Only a database that does not answer reaches these two, and the document then closes and loads again, because the open document holds a change that is not stored.
   The settlement before an accept, before the close of an issue, before a page's first edit and in a shutdown does not wait for the next try.
@@ -1412,6 +1415,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
   While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
+  A later step of the server waits for them all the same, since it can keep the issue for seconds, and while it does it holds up no write either.
   A write that waits for one document and needs another keeps its place at both, so a later edit of either waits behind it.
   Each other write that changes the document waits for the load too, such as an upload, a removal, a comment that quotes the document or a reply in its thread.
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
@@ -3396,15 +3400,25 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It holds the project, once, and no issue.
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
   The write of a head's CI records (`ci-head-records`) may keep the head of its pull request for 70 s: 10 s to check it, and a minute to send one record after another to NATS.
-  A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
+  A step that states no limit has 5 s, and its loop tries again: the block index, the marking of stale excerpts and the record of the copied posts' texts then do half as much at a time.
+  One step lifts the limit at its end (`store.LiftHold`): the last batch of a document's block index, once it has only what no earlier batch may write, such as the blocks that the issue tree lists, since no later try has less to write.
+  Where edits keep overtaking a pass that was stopped, its last batch also takes up to a tenth of a full one, since the edits add that much again before each later try: the limit holds for its first try, and is lifted for the next one.
+  The close of an open document that has begun goes on past the limit without that, because the ygo library ends a close although its context has ended.
+  A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
+
+- A pass that runs one step of `store.Pool.InBackground` after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
+  A step that goes on with the item of the step before it, such as the next batch of a document's index, has those 5 s anew, so the writes that waited for one batch go before the next one.
+  A step that held its locks for 0.5 s or longer gives its pass as much of those 5 s back, so those writes also go before the next step of another item.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
   The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
   The write of a repository's default branch (`repository-branch`) may keep its locks for 15 s, since one batch corrects up to 500 finished pull requests.
   A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
   A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
+  It goes once it has found the lock free two times in a row, because the lock is free for a moment between two writes of the other process.
   That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
   When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+  When a step ends, the steps that wait behind it for one of its locks take their places anew, behind the writes that wait then, so such a write waits for no second step of this process.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
@@ -5815,10 +5829,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
+  A last batch that still has writes of an earlier one stays under the time limit, and once a batch of the document was stopped there, earlier batches take all that they may before the last one comes.
+  Edits that keep overtaking a pass can make as much work between two batches as one batch writes, so a batch after a read under the lock writes twice as much as the one before while that kept the lock for less than 0.6 s.
   A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
   A batch commits only while the block schema that its pass began to read under is still served; after an install the document stays owed, and the next pass writes again each block that the new schema spells otherwise.
+  A document can hold another text than its newest version with no settlement due, since an earlier release took the words of an answer out of it or its renderer wrote a backslash twice.
+  The pass then indexes the version's own text (`readStoredVersion`), and a block whose words neither the document nor the index holds has no row until the next version.
   A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
   An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
   An edit does so where an index of over 2,000 blocks is still owed, where its own changes take over 500 rows and links, and where it gives over 5,000 stored blocks another number; else the blocks that it adds can be named at once.

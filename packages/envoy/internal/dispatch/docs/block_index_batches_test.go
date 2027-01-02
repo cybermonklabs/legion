@@ -1145,7 +1145,7 @@ func TestAPassReadsWithoutTheLockAgainAfterItFailedUnderIt(t *testing.T) {
 	d.watch(passing)
 	passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
 	failed := errors.New("the batch fails once")
-	passing.afterBlockIndexWrite = func(string, int) error { return failed }
+	passing.afterBlockIndexWrite = func(string, int, bool) error { return failed }
 	if _, err := d.run(ctx, time.Minute); !errors.Is(err, failed) {
 		t.Fatalf("the run under the lock answered %v, want %v", err, failed)
 	}
@@ -1157,6 +1157,56 @@ func TestAPassReadsWithoutTheLockAgainAfterItFailedUnderIt(t *testing.T) {
 		t.Fatalf("the two runs read the document %d times under the lock, want the failed run's read alone", documents)
 	}
 	d.requireIndexed(t, "after the failed run")
+}
+
+func TestABatchUnderTheLockGrowsWhileItIsShort(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "grows", strings.Repeat("A paragraph.\n\n", 200))
+	passing, _, _, logs := passingService(t, database)
+	d.watch(passing)
+	passing.blockBatchSize = 8
+	var held time.Duration
+	written := 0
+	passing.afterBlockIndexWrite = func(_ string, writes int, _ bool) error {
+		written = writes
+		time.Sleep(held)
+		return nil
+	}
+	lockedBatch := func(most int) {
+		t.Helper()
+		passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+		if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) {
+			t.Fatalf("the run of one batch answered %v, want more to do", err)
+		}
+		if written > most || 2*written <= most {
+			t.Fatalf("a batch of %d wrote %d rows and links, want more than half of that and no more", most, written)
+		}
+	}
+	lockedBatch(8)
+	lockedBatch(16)
+	held = lockedBatchTime / 4
+	lockedBatch(32)
+	lockedBatch(32)
+	if state := passing.blockPasses.of(d.id); state.stopped {
+		t.Fatal("a batch that grew counts as one that was stopped at the limit: the last batch would have none")
+	}
+	if size := passing.sizeAfterLockedBatch(32, batchResult{writes: 15}); size != 32 {
+		t.Fatalf("a batch of 32 that wrote 15 rows is followed by one of %d, want 32: its size did not limit it", size)
+	}
+	passing.halveBatches(d.id)
+	held = 0
+	lockedBatch(16)
+
+	for range manyTimesOvertaken {
+		passing.noteOvertaken(d.id)
+	}
+	if named := linesHolding(logs.String(), "edits keep overtaking the block index"); strings.Count(named, d.id) != 1 || !strings.Contains(named, "batches=5") {
+		t.Fatalf("after %d overtaken reads the log names the pass in %q, want one line with its 5 batches", manyTimesOvertaken, named)
+	}
+	passing.blockPasses.forget(d.id)
+	d.requirePass(ctx, t, "after the batches")
 }
 
 func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
@@ -1177,7 +1227,7 @@ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 		}
 	}
 	addVersions(versions - since)
-	passing, _, statements, logs := passingService(t, database)
+	passing, _, statements, _ := passingService(t, database)
 	d.watch(passing)
 	pass, found, err := passing.preparePass(ctx, passing.store.Pool, d.id, refs.TextAges{})
 	if err != nil || !found || pass.ages == nil {
@@ -1190,19 +1240,16 @@ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	}
 
 	passing.blockPasses.update(d.id, overtaken)
-	bound := passing.lockedReadBound
-	passing.lockedReadBound = time.Nanosecond
+	limits := passing.store.Pool.TurnLimits()
+	limitSteps(passing, time.Nanosecond)
 	if _, err := d.run(ctx, time.Minute); !errors.Is(err, errPassUnfinished) || d.batches != 0 {
-		t.Fatalf("a read under the lock past its bound answered %v after %d batches, want the run to end with nothing written", err, d.batches)
-	}
-	if warned := linesHolding(logs.String(), "could not read the document in time"); !strings.Contains(warned, d.id) {
-		t.Fatalf("the log does not name the document whose read reached its bound: %s", logs.String())
+		t.Fatalf("a read under the lock past its limit answered %v after %d batches, want the run to end with nothing written", err, d.batches)
 	}
 	if state := passing.blockPasses.of(d.id); state.overtaken != 0 || state.ages.Version != versions-since {
-		t.Fatalf("after the bound the state is %d overtaken reads and ages to version %d, want 0 and %d", state.overtaken, state.ages.Version, versions-since)
+		t.Fatalf("after the limit the state is %d overtaken reads and ages to version %d, want 0 and %d", state.overtaken, state.ages.Version, versions-since)
 	}
 
-	passing.lockedReadBound = bound
+	passing.store.Pool.SetTurnLimitsForTest(limits)
 	passing.blockPasses.update(d.id, overtaken)
 	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
 		t.Fatalf("the read under the lock answered indexed=%t (%v)", indexed, err)
@@ -1215,12 +1262,12 @@ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	}
 }
 
-func TestAPreparationUnderTheLockEndsAtItsTime(t *testing.T) {
+func TestAReadUnderTheLockThatEndsAtTheLimitIsCounted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database, writer := batchService(t)
 	d := newBatchedDocument(t, database, writer, "no-connection", strings.Repeat("A paragraph.\n\n", 12))
-	passing, _, _, logs := passingService(t, database)
+	passing, _, _, _ := passingService(t, database)
 	d.watch(passing)
 	passing.blockBatchSize = 5
 	if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) || d.batches != 1 {
@@ -1246,7 +1293,8 @@ func TestAPreparationUnderTheLockEndsAtItsTime(t *testing.T) {
 	}
 	defer release()
 	passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
-	passing.lockedReadBound = 200 * time.Millisecond
+	limits := passing.store.Pool.TurnLimits()
+	counts := limitSteps(passing, quickHold)
 	if _, err := d.run(ctx, time.Minute); !errors.Is(err, errPassUnfinished) {
 		t.Fatalf("with no connection for its read the pass answered %v, want the run to end", err)
 	}
@@ -1261,13 +1309,15 @@ func TestAPreparationUnderTheLockEndsAtItsTime(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("give the owner's lock back: %v", err)
 	}
-	if warned := linesHolding(logs.String(), "could not read the document in time"); !strings.Contains(warned, d.id) {
-		t.Fatalf("the log does not name the document whose read reached its bound: %s", logs.String())
+	requireHoldEnds(t, counts, "block-index", 1, 0)
+	if size := passing.batchSize(d.id); size != 5 {
+		t.Fatalf("after a read that ended at the limit a batch has %d writes, want the 5 of before", size)
 	}
 	if blocks := countRows(t, database, "document_blocks", d.id); blocks != standing {
 		t.Fatalf("the run that ended left %d blocks, want the %d of the batch before", blocks, standing)
 	}
 	release()
+	passing.store.Pool.SetTurnLimitsForTest(limits)
 	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
 		t.Fatalf("the next run answered indexed=%t (%v)", indexed, err)
 	}

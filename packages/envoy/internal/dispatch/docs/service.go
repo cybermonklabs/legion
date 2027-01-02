@@ -173,8 +173,8 @@ type Service struct {
 	markingRule         int
 	blockIndexBound     int
 	blockBatchSize      int
+	excerptBatchSize    int
 	blockPassRun        time.Duration
-	lockedReadBound     time.Duration
 	blockPasses         blockPasses
 	formsDutyIdle       time.Duration
 	horizonOnce         sync.Once
@@ -200,7 +200,8 @@ type Service struct {
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
 	timers              map[uint64]clock.Timer
-	settleLines         settleLines
+	settleLines         *settleLines
+	closeLines          *settleLines
 	settleIssueWait     time.Duration
 	serving             context.Context
 	leave               context.CancelFunc
@@ -321,6 +322,46 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	return owner, open, nil
 }
 
+// documentWork says how far a step under a document's lock got (underDocumentLock).
+type documentWork int
+
+const (
+	// documentLeft: nothing of the step is stored.
+	documentLeft documentWork = iota
+	// documentPart: the step is stored, and another one has more to do.
+	documentPart
+	// documentDone: the step is stored, and the document needs no other.
+	documentDone
+)
+
+// underDocumentLock runs work as one background step that holds the lock of the document's owner,
+// and commits unless work answers documentLeft. A document that is gone has no work.
+func (s *Service) underDocumentLock(ctx context.Context, step, artifactID string, work func(ctx context.Context, tx pgx.Tx, owner artifactOwner, open bool) (documentWork, error)) error {
+	var owner artifactOwner
+	var open, gone bool
+	var got documentWork
+	return s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: step, Subject: artifactID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if gone = errors.Is(err, pgx.ErrNoRows); gone {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if gone {
+				return tx.Rollback(ctx)
+			}
+			if got, err = work(ctx, tx, owner, open); err != nil || got != documentLeft {
+				return err
+			}
+			return tx.Rollback(ctx)
+		},
+		Completes: func() bool { return gone || got == documentDone },
+	})
+}
+
 //carry:part suppress_slot.go
 
 func New(deps Deps) *Service {
@@ -387,8 +428,8 @@ func New(deps Deps) *Service {
 		origins:           deps.Origins,
 		settle:            settle,
 		blockBatchSize:    blockBatchSize,
+		excerptBatchSize:  referenceExcerptWrites,
 		blockPassRun:      defaultBlockPassRun,
-		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		writerWait:        coldReadTimeout + publishedLossTimeout,
@@ -396,7 +437,8 @@ func New(deps Deps) *Service {
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
-		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		settleLines:       newSettleLines(1),
+		closeLines:        newSettleLines(deletedRoomClosePlaces),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,

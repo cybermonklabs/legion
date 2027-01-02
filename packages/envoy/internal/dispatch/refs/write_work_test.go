@@ -251,8 +251,8 @@ func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaint
 	position := int64(7)
 	indexing := BlockIndexing{
 		artifactID: w.document, refKey: w.refKey, version: 2, versionAt: w.at, form: versions.HeadForm,
-		won: true, part: true, namesSurvivingRows: true,
-		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links),
+		won: true, part: true,
+		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links), nameless: listedPairs(half+1, half+w.links),
 	}
 	var candidates []respellCandidate
 	for index, pair := range indexing.pairs {
