@@ -15,6 +15,7 @@ import (
 
 const (
 	readRunbook        = ".github/workflows/runbook.yaml"
+	readRunbookRepoID  = "4" // The repository_id in actionsRun.
 	readRunbookService = "example-runbook-reader"
 	readRunbookSession = "example-runbook-read"
 )
@@ -25,7 +26,7 @@ func newReadWorkflowFixture(t *testing.T) *exchangeFixture {
 	t.Helper()
 	return newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		id.readWorkflows = []github.ReadEntry{{
-			Repository: repository, Workflow: readRunbook, Ref: ref, Event: "workflow_dispatch",
+			Repository: repository, RepositoryID: readRunbookRepoID, Workflow: readRunbook, Ref: ref, Event: "workflow_dispatch",
 			Service: readRunbookService, Session: readRunbookSession,
 		}}
 	})
@@ -118,6 +119,8 @@ func TestAReadEntryRefusesEveryOtherRun(t *testing.T) {
 		{name: "a push run on the branch", says: "this run's event_name is 'push'", form: f.readRun(t, "55", set("event_name", "push"))},
 		{name: "a repository no entry lists", says: "no entry lists", form: f.readRun(t, "56",
 			set("repository", "other-org/other-repo", "workflow_ref", "other-org/other-repo/"+readRunbook+"@"+ref, "job_workflow_ref", "other-org/other-repo/"+readRunbook+"@"+ref))},
+		{name: "the same repository name with a different ID", says: "repository_id does not match", form: f.readRun(t, "61", set("repository_id", "5"))},
+		{name: "no repository ID", says: "carries no repository_id claim", form: f.readRun(t, "62", func(claims map[string]any) { delete(claims, "repository_id") })},
 		{name: "a job written in a reusable workflow", says: "job is written in", form: f.readRun(t, "57", set("job_workflow_ref", repository+"/.github/workflows/reused.yaml@"+ref))},
 		{name: "a run naming a project", says: "names no project", form: func() url.Values {
 			form := f.readRun(t, "58", nil)

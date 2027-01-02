@@ -70,17 +70,26 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	return claims, nil
 }
 
-// deployRun checks the remaining identity claims before resolving the caller's fixed grant.
-func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef, session string, projects []string) (exchange.Claims, error) {
+// matchRepositoryID compares the run's signed repository_id with the ID an entry lists: a
+// repository deleted and made again under the same name has the same repository claim and another ID.
+func matchRepositoryID(token map[string]any, want, entry string) error {
 	id, err := exchange.ClaimString(token, "repository_id")
 	if err != nil {
-		return exchange.Claims{}, err
+		return err
 	}
-	if id != entry.RepositoryID {
+	if id != want {
 		if !repositoryIDPattern.MatchString(id) {
-			return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id claim is not a canonical positive decimal string", exchange.ErrClaimMissing)
+			return fmt.Errorf("%w: the subject token's repository_id claim is not a canonical positive decimal string", exchange.ErrClaimMissing)
 		}
-		return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id does not match the deploy entry", exchange.ErrNoEntry)
+		return fmt.Errorf("%w: the subject token's repository_id does not match the %s", exchange.ErrNoEntry, entry)
+	}
+	return nil
+}
+
+// deployRun checks the remaining identity claims before resolving the caller's fixed grant.
+func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef, session string, projects []string) (exchange.Claims, error) {
+	if err := matchRepositoryID(token, entry.RepositoryID, "deploy entry"); err != nil {
+		return exchange.Claims{}, err
 	}
 	if recorder, ok := oauthwire.WorkflowPath(jobRef, key.repository, key.ref); !ok || recorder != entry.Recorder {
 		return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s requires job_workflow_ref %s",
