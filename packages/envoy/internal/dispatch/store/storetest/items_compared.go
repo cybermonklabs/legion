@@ -27,12 +27,16 @@ const fillUnwritten = `
 // rows what the program left out.
 func RequireItemsFollowTheGraph(t testing.TB, database *store.Store) {
 	t.Helper()
+	comparison, err := store.MigrationText(itemsCompared)
+	if err != nil {
+		t.Fatal(err)
+	}
 	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatalf("connect to compare the items with the graph: %v", err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(t.Context())) }()
-	if _, err := conn.Exec(t.Context(), "begin;"+fillUnwritten+migrationText(t, itemsCompared)+";rollback"); err != nil {
+	if _, err := conn.Exec(t.Context(), "begin;"+fillUnwritten+comparison+";rollback"); err != nil {
 		t.Errorf("the comparison of the items with the graph stopped: %.2000v", err)
 	}
 }

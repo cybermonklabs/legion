@@ -435,6 +435,21 @@ func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
 	return slices.Clone(set), err
 }
 
+func MigrationText(version int) (string, error) {
+	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
+	if err != nil {
+		return "", fmt.Errorf("find migration %d: %w", version, err)
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
+	}
+	text, err := migrationFiles.ReadFile(names[0])
+	if err != nil {
+		return "", fmt.Errorf("read migration %d: %w", version, err)
+	}
+	return string(text), nil
+}
+
 func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
 	embedded, err := embeddedMigrations()
 	if err != nil {
