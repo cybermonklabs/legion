@@ -41,27 +41,36 @@ func assertAnswersItsOwnRecordAlone(t *testing.T, method, pattern string) {
 	t.Helper()
 	tour := testserver.NewRouteTour(t)
 	route := tour.RequireMounted(t, method, pattern)
-	approve := func(t *testing.T, record string) (int, string) {
+	approve := func(t *testing.T, record string) (status int, code, body string) {
 		t.Helper()
 		tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+"/approve", http.StatusOK,
 			map[string]any{"credential_id": "tour-credential", "state": "approved"})
 		response := tour.Send(t, route, testserver.TourRequest{
 			Path: map[string]string{"id": record}, Body: map[string]any{"state": "approved", "code": "ABCD-1234"}, As: testserver.TourPerson("alice"),
 		}, "")
-		code, _ := testserver.RefusalOf(t, response)
-		return response.Code, code
+		code, _ = testserver.RefusalOf(t, response)
+		return response.Code, code, response.Body.String()
 	}
 
 	t.Run("a code that reads another record", func(t *testing.T) {
-		tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, apitest.TourLoginRecord("tour-record-"+uuid.NewString(), "pending"))
-		if status, code := approve(t, "tour-record-"+uuid.NewString()); status != http.StatusInternalServerError || code != "INTERNAL" {
+		own, other := "tour-record-"+uuid.NewString(), "tour-record-"+uuid.NewString()
+		tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, apitest.TourLoginRecord(other, "pending"))
+		status, code, body := approve(t, own)
+		if method == http.MethodPatch {
+			// It answers from the decision, which names no record, so the other one can't be in it.
+			if status != http.StatusOK || !strings.Contains(body, own) || strings.Contains(body, other) {
+				t.Fatalf("an approval whose code reads another record answered %d %s, want 200 with its own record alone", status, body)
+			}
+			return
+		}
+		if status != http.StatusInternalServerError || code != "INTERNAL" {
 			t.Fatalf("an approval whose code reads another record answered %d %s, want 500 INTERNAL", status, code)
 		}
 	})
 
 	t.Run("a lookup Dispatch cannot read", func(t *testing.T) {
 		tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, []string{"no record"})
-		if status, code := approve(t, "tour-record-"+uuid.NewString()); status != http.StatusInternalServerError || code != "INTERNAL" {
+		if status, code, _ := approve(t, "tour-record-"+uuid.NewString()); status != http.StatusInternalServerError || code != "INTERNAL" {
 			t.Fatalf("an approval whose lookup answered no record Dispatch reads answered %d %s, want 500 INTERNAL", status, code)
 		}
 	})
