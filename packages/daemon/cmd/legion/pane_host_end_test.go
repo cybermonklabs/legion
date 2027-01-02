@@ -277,7 +277,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
 	}
 	testwait.Until(t, "the processes the act started to be continued, killed where they did not exit, and reaped (the last read lists those still there)", func() (string, bool) {
-		left := childrenOfThisProcess(t, "worker-shim")
+		left := childrenOfThisProcess(t, "pane-host")
 		return strings.Join(left, "; "), len(left) == 0
 	})
 }
