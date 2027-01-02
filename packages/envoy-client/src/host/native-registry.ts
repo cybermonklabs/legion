@@ -9,8 +9,8 @@ import type { NativeClock } from "../native/clock";
 import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
-import { savedFollows } from "./saved-follows";
-import { notAtEnvoy, unlistedWishes } from "./session-mail-news";
+import { formsOf, savedFollows } from "./saved-follows";
+import { lackedByEnvoy, unlistedWishes } from "./session-mail-news";
 import { roleKey } from "./session-outage";
 import type { RegistrationAnswer, SessionRegistry } from "./session-registry";
 import type { NativeSession, RoleName } from "./session-transport";
@@ -30,15 +30,19 @@ export interface NativeRegistryOptions {
   readonly wasNative: (sessionID: string) => boolean;
   readonly isSubagentAddress?: (topic: string) => boolean;
   readonly clock: NativeClock;
-  readonly began: (topics: readonly string[], times: ReadonlyMap<string, number>) => void;
+  readonly began: (topics: readonly string[]) => void;
   readonly ended: (topics: readonly string[]) => void;
   readonly roleMoved: (isHeld: boolean) => void;
   readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
 }
 
 export interface NativeRegistry extends SessionRegistry {
-  sync(view?: RecordView, knownTopics?: readonly string[]): Promise<void>;
-  follow(topics: readonly string[], view?: RecordView): Promise<RegistrationAnswer>;
+  sync(view?: RecordView, knownTopics?: readonly string[]): Promise<ReadonlySet<string>>;
+  follow(
+    topics: readonly string[],
+    view?: RecordView,
+    knownAtPick?: ReadonlySet<string>
+  ): Promise<RegistrationAnswer & { readonly isCut: boolean }>;
   roleAnswered(role: RoleName, isHeld: boolean): void;
   roles(): readonly RoleName[];
   claimUnderWay(role: string): string | undefined;
@@ -113,18 +117,29 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const ended = [...before].filter((topic) => !saved.has(topic));
       const began = [...saved].filter((topic) => !before.has(topic));
       if (ended.length > 0) options.ended(ended);
-      if (began.length > 0) options.began(began, savedFollows(view).addedAt);
+      if (began.length > 0) options.began(began);
+      return saved;
     },
-    async follow(topics, given) {
+    async follow(topics, given, knownAtPick = known) {
       const view = given ?? (await options.view());
       const atEnvoy = new Set(followsIn(view));
-      for (const topic of notAtEnvoy(view)) atEnvoy.delete(topic);
+      const saved = new Set([...atEnvoy, ...(knownAtPick ?? [])]);
+      for (const topic of lackedByEnvoy(view)) atEnvoy.delete(topic);
       const wanted = topics.filter((topic) => !atEnvoy.has(topic) && isFollow(topic));
+      let isCut = false;
       if (wanted.length > 0) {
-        await native.change(wanted.map((topic) => ({ topic, kind: "follow" })));
-        for (const topic of wanted) known?.add(topic);
+        const wasSaved = (topic: string) => formsOf(topic).some((form) => saved.has(form));
+        const made = await native.change(
+          wanted.map((topic) => ({ topic, kind: "follow", wasSaved: wasSaved(topic) })),
+          "unless-asked"
+        );
+        const leftOut = new Set(made.takenOff);
+        isCut = leftOut.size > 0;
+        const hasEnded = (topic: string) =>
+          leftOut.has(topic) && knownAtPick?.has(topic) === true && known?.has(topic) !== true;
+        for (const topic of wanted) if (!hasEnded(topic)) known?.add(topic);
       }
-      return { ...interest(topics), subagentDirect: true };
+      return { ...interest(topics), subagentDirect: true, isCut };
     },
     async unsubscribe(input) {
       if (input.sessionID !== sessionID) {
