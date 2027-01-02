@@ -362,15 +362,19 @@ var sendsARow, sendsNothing = []string{}, []string{}
 
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
+	"GET /api/internal/projects/{key}/repositories",
 	"GET /api/v2/agents/{session_id}/check-ins",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/issues: a later page by its page_token",
 	"GET /api/v2/legion/admission-blocks",
 	"GET /api/v2/projects/{key}/exclusion-roster",
+	"GET /api/internal/projects/{key}/exclusion-roster",
 	"GET /api/v2/projects/{key}/issues: a later page by its page_token",
 	"GET /api/v2/projects/{key}/membership",
+	"GET /api/internal/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/privacy-state",
+	"GET /api/internal/projects/{key}/privacy",
 }
 
 func hiddenTargetTests() map[string][]func(*testing.T) {
