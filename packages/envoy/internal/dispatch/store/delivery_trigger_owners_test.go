@@ -117,11 +117,11 @@ func TestAWriteKeepsTheDeliveryStateOfAnEventItsWriterDoesNotSee(t *testing.T) {
 	}
 }
 
-func TestTheDeliveryTriggerOwnersMigrationTakesTheThreeLooks(t *testing.T) {
+func TestTheTriggerOwnersMigrationsTakeTheThreeLooks(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	named := regexp.MustCompile(`p\.proname in \([^)]*\)`)
-	looks := func(file string) string {
+	looks := func(t *testing.T, file string) string {
+		t.Helper()
 		_, rest, begins := strings.Cut(readMigrationText(t, file), "do $bindings$")
 		block, _, ends := strings.Cut(rest, "$bindings$;")
 		if !begins || !ends || len(named.FindAllString(block, -1)) != 1 {
@@ -129,27 +129,54 @@ func TestTheDeliveryTriggerOwnersMigrationTakesTheThreeLooks(t *testing.T) {
 		}
 		return named.ReplaceAllString(block, "")
 	}
-	const searchUpkeepOwnersUp = "20261230112931_search_upkeep_function_owners.up.sql"
-	if looks(deliveryTriggerOwnersUp) != looks(searchUpkeepOwnersUp) {
-		t.Errorf("%s takes other looks than %s", deliveryTriggerOwnersUp, searchUpkeepOwnersUp)
-	}
+	const (
+		searchUpkeepOwnersUp      = "20261230112931_search_upkeep_function_owners.up.sql"
+		workflowStepOwnersUp      = "20270101200000_workflow_step_owner_functions.up.sql"
+		workflowStepOwnersVersion = 20270101200000
+	)
+	for _, migration := range []struct {
+		up              string
+		version, before int
+		closedBefore    bool
+	}{
+		{up: deliveryTriggerOwnersUp, version: deliveryTriggerOwnersVersion, before: deliveryTriggersClosedVersion},
+		{up: workflowStepOwnersUp, version: workflowStepOwnersVersion, before: workflowStepOwnersVersion, closedBefore: true},
+	} {
+		t.Run(migration.up, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			if looks(t, migration.up) != looks(t, searchUpkeepOwnersUp) {
+				t.Errorf("%s takes other looks than %s", migration.up, searchUpkeepOwnersUp)
+			}
 
-	text := readMigrationText(t, deliveryTriggerOwnersUp)
-	raised := regexp.MustCompile(`(?m)^alter function (public\.\w+\(\)) security definer`).FindAllStringSubmatch(text, -1)
-	if len(raised) == 0 {
-		t.Fatalf("%s gives no function to its owner", deliveryTriggerOwnersUp)
-	}
-	database := openMigratedTestStore(t, migrationBefore(t, deliveryTriggersClosedVersion))
-	err := runScript(ctx, database, text)
-	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Fatalf("the migration beside functions that are open to PUBLIC answers %v, want it refused", err)
-	}
-	for _, function := range raised {
-		if !strings.Contains(err.Error(), "PUBLIC may execute "+function[1]) {
-			t.Errorf("the refusal does not name %s, which is still open to PUBLIC: %v", function[1], err)
-		}
-	}
-	if err := database.MigrateThrough(ctx, deliveryTriggerOwnersVersion); err != nil {
-		t.Errorf("the migration once the functions are closed: %v", err)
+			text := readMigrationText(t, migration.up)
+			var raised []string
+			for _, function := range regexp.MustCompile(`(?m)^alter function (public\.\w+\(\)) security definer`).FindAllStringSubmatch(text, -1) {
+				raised = append(raised, function[1])
+			}
+			if len(raised) == 0 {
+				t.Fatalf("%s gives no function to its owner", migration.up)
+			}
+			database := openMigratedTestStore(t, migrationBefore(t, migration.before))
+			functions := strings.Join(raised, ", ")
+			if migration.closedBefore {
+				execFixture(t, ctx, database, "open the functions to PUBLIC", "grant execute on function "+functions+" to public")
+			}
+			err := runScript(ctx, database, text)
+			if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+				t.Fatalf("the migration beside functions that are open to PUBLIC answers %v, want it refused", err)
+			}
+			for _, function := range raised {
+				if !strings.Contains(err.Error(), "PUBLIC may execute "+function) {
+					t.Errorf("the refusal does not name %s, which is still open to PUBLIC: %v", function, err)
+				}
+			}
+			if migration.closedBefore {
+				execFixture(t, ctx, database, "close the functions to PUBLIC", "revoke execute on function "+functions+" from public")
+			}
+			if err := database.MigrateThrough(ctx, migration.version); err != nil {
+				t.Errorf("the migration once the functions are closed: %v", err)
+			}
+		})
 	}
 }

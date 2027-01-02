@@ -56,6 +56,8 @@ type requestTable struct {
 
 type rowsReached struct{ Read, Updated, Deleted, Inserted int64 }
 
+const onlyReadByRequests = "workflow_step_order"
+
 func (table requestTable) reachedBy(ctx context.Context, tx pgx.Tx, viewer store.Viewer) (rowsReached, error) {
 	name, columns := publicTable(table.Name), strings.Join(table.Columns, ", ")
 	var reached rowsReached
@@ -136,6 +138,16 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 	if err != nil {
 		t.Fatalf("read the tables that a request reads: %v", err)
 	}
+	onlyRead := slices.IndexFunc(listed, func(table requestTable) bool { return table.Name == onlyReadByRequests })
+	if onlyRead < 0 {
+		t.Fatalf("the catalog names no policy by which a request reads %s", onlyReadByRequests)
+	}
+	var writes bool
+	if err := tx.QueryRow(ctx, `select has_any_column_privilege($1::name, $2::text, 'insert, update') or has_table_privilege($1::name, $2::text, 'delete')`,
+		store.RequestRole, publicTable(onlyReadByRequests)).Scan(&writes); err != nil || writes {
+		t.Errorf("%s may write %s: %t (%v), want a table that a request only reads", store.RequestRole, onlyReadByRequests, writes, err)
+	}
+	listed[onlyRead].Inserts, listed[onlyRead].Updates, listed[onlyRead].Deletes = false, false, false
 	var tables []requestTable
 	for _, table := range listed {
 		held := catalog.protected[table.Name]
