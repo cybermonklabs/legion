@@ -54,8 +54,8 @@ type Message struct {
 	DaemonLane    string
 }
 
-// CopyRecord is what the mailbox keeps of a message beside its text. Every later decision about the message
-// rests on it and never on the text. The ids of the notice of its end are fixed before there is a notice, so
+// CopyRecord is what the mailbox keeps of a message beside its text, and what its sender is told of its end rests
+// on. Who may read the message is judged by this and by the text. The ids of the notice of its end are fixed before there is a notice, so
 // a notice that is sent twice is dropped once. NoticeTo is empty if there is nobody to tell.
 type CopyRecord struct {
 	Origin string

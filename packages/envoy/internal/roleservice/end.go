@@ -52,7 +52,7 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 	if err != nil {
 		return rolemailbox.End{}, err
 	}
-	item, _ := storedText(c.Body)
+	eventID, words := identityOf(e.role, c.Body)
 	for range writeTries {
 		before, revision, err := e.outcomeOf(ctx, c.ID)
 		if err != nil {
@@ -73,8 +73,8 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 		}
 		how.Sequence, how.At = c.Sequence, time.UnixMilli(e.now().UnixMilli()).UTC()
 		landed, err := e.writeOutcome(ctx, string(c.ID), rolelease.EndOutcome(before, rolelease.Outcome{
-			Answer: rolelease.SendAnswer{EventID: item.EventID}, Mailbox: identity, Ended: reasonOf(how), Sequence: how.Sequence, EndedAt: how.At,
-			Words: wordsOf(e.role, c.Body),
+			Answer: rolelease.SendAnswer{EventID: eventID}, Mailbox: identity, Ended: reasonOf(how), Sequence: how.Sequence, EndedAt: how.At,
+			Words: words,
 		}), revision)
 		if err != nil {
 			return rolemailbox.End{}, err

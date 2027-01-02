@@ -118,15 +118,17 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
-	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) {
+	if unreadable(err) {
 		err = fmt.Errorf("%w: %w", rolelease.ErrUnreadable, err)
 	}
 	return record, err
 }
 
-func nobodyKnows(err error) bool {
-	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
+func unreadable(err error) bool {
+	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject)
 }
+
+func nobodyKnows(err error) bool { return unreadable(err) || errors.Is(err, errOlder) }
 
 func (b *Bucket) ours(key string, value []byte) bool {
 	if key == wakeKey && b.kv.Bucket() == bus.RoleSuccessionBucket {
