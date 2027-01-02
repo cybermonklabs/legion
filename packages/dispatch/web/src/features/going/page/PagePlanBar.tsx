@@ -83,7 +83,6 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
           </Button>
         );
   }
-  // The buttons keep together: a narrow bar puts them all on the next line, never Conversation alone.
   return (
     <section
       aria-label="Planned changes"

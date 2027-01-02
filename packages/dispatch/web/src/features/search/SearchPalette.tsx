@@ -702,9 +702,6 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const { actions } = openedAt;
-  // A conversation the bar hands to the panel takes the focus with it: the bar gives none back to
-  // where the page held it before Ctrl-K, and the panel's box takes it, so the person's next words
-  // go on in the conversation and not into a field of the page.
   const toSide = useRef(false);
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: inputRef,
