@@ -2,6 +2,7 @@ package routes
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -186,8 +187,9 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	})
 	logged := captureAccessLog(t)
+	ctx := t.Context()
 	send := func(method, address, body string, proxied bool) {
-		request := httptest.NewRequest(method, "http://dispatch.test"+address, strings.NewReader(body))
+		request := httptest.NewRequestWithContext(ctx, method, "http://dispatch.test"+address, strings.NewReader(body))
 		if proxied {
 			request.RemoteAddr = "127.0.0.1:40000"
 			request.Header.Set("X-Forwarded-For", "198.51.100.8")
@@ -208,7 +210,8 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 	slugs := 0
 	for _, route := range api.DeclaredRoutes() {
 		served := strings.HasPrefix(route.Pattern, "/api/") || strings.HasPrefix(route.Pattern, "/ws/")
-		if testHook := strings.Contains(route.Pattern, "/_test/"); !served || testHook {
+		_, ended := EndedV2Routes[route.Method+" "+route.Pattern]
+		if testHook := strings.Contains(route.Pattern, "/_test/"); !served || testHook || ended {
 			continue
 		}
 		address, held := fill(route.Pattern)
@@ -251,6 +254,7 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		carries(t, want.lines[0], want.path)
 	}
 	named := 0
+	ctx = context.WithValue(ctx, http.ServerContextKey, &http.Server{})
 	for _, route := range slices.Sorted(maps.Keys(EndedV2Routes)) {
 		method, pattern, _ := strings.Cut(route, " ")
 		address, held := fill(pattern)
@@ -262,7 +266,11 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		if lines := routeLines(logged, unmatchedRoute)[before:]; len(lines) != 1 {
 			t.Errorf("%s %s, which ended, wrote %d lines, want 1", method, address, len(lines))
 		} else {
-			carries(t, lines[0], "path="+strings.ReplaceAll(address, planted, "{name}"))
+			path := strings.ReplaceAll(address, planted, "{name}")
+			if shown, beyond, hidden := strings.Cut(path, "/{name}/{name}"); hidden {
+				path = shown + "/{name}/{name}" + strings.Repeat("/{name}", strings.Count(beyond, "/"))
+			}
+			carries(t, lines[0], "path="+path)
 		}
 	}
 	if named == 0 {

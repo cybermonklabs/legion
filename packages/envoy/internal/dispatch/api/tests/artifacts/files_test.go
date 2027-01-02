@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -468,7 +469,7 @@ func TestATamperedObjectIsNotDeliveredWhole(t *testing.T) {
 
 	server := httptest.NewServer(handler)
 	defer server.Close()
-	request, err := http.NewRequest(http.MethodGet, server.URL+"/api/v2/artifacts/"+version.Artifact.ID+"/versions/1", nil)
+	request, err := testcall.NewRequest(http.MethodGet, server.URL+"/api/v2/artifacts/"+version.Artifact.ID+"/versions/1", nil)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}

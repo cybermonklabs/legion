@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -92,7 +93,7 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 		lines.Close(time.Minute)
 	})
 	send := func(ctx context.Context, method, path, body string) (status int, err error) {
-		request, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
+		request, err := testcall.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
 		if err != nil {
 			return 0, err
 		}

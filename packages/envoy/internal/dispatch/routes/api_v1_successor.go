@@ -51,6 +51,9 @@ func (r *router) servesEach(successor string) bool {
 
 func (r *router) servedPattern(req *http.Request) string {
 	_, pattern := r.served.Handler(req)
+	if _, ended := r.ctx.endedV2.successors[pattern]; ended {
+		return ""
+	}
 	return pattern
 }
 

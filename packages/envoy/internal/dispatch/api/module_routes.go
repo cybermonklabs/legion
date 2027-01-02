@@ -115,7 +115,7 @@ func composedRows(composed []core.Route, table []core.ApiRoute) (rows []core.Api
 // /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the docs site's API
 // reference is generated from that output.
 func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
-	composed := composedRoutes(routes, nil)
+	composed := requestkit.Announced(composedRoutes(routes, nil))
 	switch core.ApiVersion(version) {
 	case core.ApiV1:
 		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))

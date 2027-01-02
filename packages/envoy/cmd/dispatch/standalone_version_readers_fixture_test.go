@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -310,7 +311,7 @@ func (fixture *standaloneReaderFixture) uploadData(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/api/v1/issues/" + fixture.specs[3].issue + "/artifacts"
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, fixture.process.url(path), &body)
+	request, err := testcall.NewRequestWithContext(testwait.Context(t), http.MethodPost, fixture.process.url(path), &body)
 	if err != nil {
 		t.Fatal(err)
 	}

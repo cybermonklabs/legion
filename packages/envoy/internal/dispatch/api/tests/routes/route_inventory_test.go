@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func composed(t *testing.T, options ...apptest.Option) []core.Route {
@@ -25,14 +26,18 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 func composedWithMadeUpCases() []core.Route { return apptest.Composed(true) }
 
 // TestEachV1RouteNamesAServedSuccessor holds each route that the Link of an /api/v1 answer can name to
-// the routes that a deployment of this build serves.
+// the routes that a deployment of this build serves. A row that has ended at /api/v2 alone names the
+// index of /api/v2 in its place.
 func TestEachV1RouteNamesAServedSuccessor(t *testing.T) {
 	t.Parallel()
 	mounted, served := apptest.Table(false), map[string]bool{}
 	for _, route := range mounted {
-		served[route.Method+" "+route.Pattern] = true
+		served[route.Method+" "+route.Pattern] = !route.HasEnded()
 	}
 	for _, route := range mounted {
+		if route.Ended&routing.EndedV2 != 0 {
+			continue
+		}
 		for _, pattern := range []string{route.Successor.Pattern, route.Successor.None, route.Successor.Threads} {
 			if name := route.Successor.Method + " /api/v2" + pattern; pattern != "" && !served[name] {
 				t.Errorf("the Successor of %s %s is %s, which this build does not serve: name the route that took its place", route.Method, route.Pattern, name)

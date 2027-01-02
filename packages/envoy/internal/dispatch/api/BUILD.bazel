@@ -120,6 +120,7 @@ go_library(
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/testcall",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/versions",

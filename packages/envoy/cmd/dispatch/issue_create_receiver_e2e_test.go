@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -325,7 +326,7 @@ func receiverSignIn(t *testing.T, origin string, issuer *oidctest.Issuer, secret
 	issuer.SignInAs(map[string]any{"sub": "receiver-person", "cognito:username": "ExampleIdP_" + cookiePerson, "cognito:groups": []string{cookieGroup}, "identities": []map[string]any{{"providerName": "ExampleIdP"}}})
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	get := func(target string, cookie *http.Cookie) *http.Response {
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+		request, err := testcall.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
 		if err != nil {
 			t.Fatal("real sign-in: construct request (URL withheld)")
 		}

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 )
 
 const (
@@ -96,7 +97,7 @@ func readOpenAPILive(t *testing.T, client *http.Client, method, target, host str
 	if body != "" {
 		content = strings.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), method, target, content)
+	req, err := testcall.NewRequestWithContext(t.Context(), method, target, content)
 	if err != nil {
 		t.Fatal(err)
 	}

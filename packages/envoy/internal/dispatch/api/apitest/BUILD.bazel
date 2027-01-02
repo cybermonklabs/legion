@@ -759,6 +759,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/testcall",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/texttrees",

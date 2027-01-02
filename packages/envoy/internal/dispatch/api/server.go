@@ -705,11 +705,12 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
 	s.operations = operationsByName(routes)
-	s.ResultsRefusal = resultsOnlyRefusal(routes)
-	s.DeploysRefusal = deploysOnlyRefusal(routes)
-	s.ApproveRefusal = requestkit.ApproveOnlyRefusalFor(routes)
-	s.ReadOnlyRefusal = readOnlyRefusalFor(routes)
-	s.PublisherRefusal = legionPublisherRefusalFor(routes)
+	announced := requestkit.Announced(routes)
+	s.ResultsRefusal = resultsOnlyRefusal(announced)
+	s.DeploysRefusal = deploysOnlyRefusal(announced)
+	s.ApproveRefusal = requestkit.ApproveOnlyRefusalFor(announced)
+	s.ReadOnlyRefusal = readOnlyRefusalFor(announced)
+	s.PublisherRefusal = legionPublisherRefusalFor(announced)
 	checked := slices.Concat(routes, []core.ApiRoute{platform.SourceMapRoute(s.Server)})
 	if refused := apiusecases.CallerRuleRefusals(core.RoutesAndEntries(checked), core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
@@ -737,12 +738,12 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	}
 	servedV1, servedV2 := requestkit.ServedAt(core.ApiV1, routes), requestkit.ServedAt(core.ApiV2, routes)
 	apigoing2.RegisterGoingState(s.Server, slices.Concat(servedV1, servedV2))
-	s.RouteIndex = routeIndexEntries(servedV1)
-	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(servedV2)
+	s.RouteIndex = routeIndexEntries(requestkit.Announced(servedV1))
+	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(requestkit.Announced(servedV2))
 	s.V2Routes = servedV2
 	s.openAPI = ServedOpenAPI{
 		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument, join: s.Deps.JoinOpenAPI,
-		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
+		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, requestkit.Announced(table))), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
 		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
@@ -751,7 +752,10 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the server does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
-	served := servedMux{RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server)}
+	served := servedMux{
+		RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server),
+		ended: endedRoutes(routes), unserved: s.Deps.Unserved,
+	}
 	s.mux = served
 	for _, route := range rows {
 		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))

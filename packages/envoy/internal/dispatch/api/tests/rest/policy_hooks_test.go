@@ -37,7 +37,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"TargetsPathIssue": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"TargetsPathIssue": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true, "Ended": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -143,7 +143,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 func routeFromPolicy(method, pattern string, p routing.Policy, query any, body routing.RequestBody, out reflect.Type) core.ApiRoute {
 	row := core.RouteRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, Ended: p.Ended, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List, Orders: p.Orders, OwnPage: p.OwnPage,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach, FullMembersOnly: p.FullMembersOnly, OnRequestPool: p.OnRequestPool,

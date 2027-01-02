@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -183,7 +184,7 @@ func TestShutdownStopsAdmissionAtTheDrainBoundAndClosesThePoolOnceTheJoinReturns
 }
 
 func joinRequest(method, target, body, key string) *http.Request {
-	request, _ := http.NewRequest(method, target, strings.NewReader(body))
+	request, _ := testcall.NewRequest(method, target, strings.NewReader(body))
 	if strings.HasPrefix(target, "/") {
 		request = httptest.NewRequest(method, target, strings.NewReader(body))
 	}

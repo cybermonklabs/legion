@@ -28,6 +28,8 @@ type RouteDecl struct {
 
 	Successor Successor
 
+	Ended routing.Ended
+
 	TestHook TestHookMark
 
 	WriteClass routing.WriteScope

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -164,7 +165,7 @@ func (s *oneSourceServers) follow(p *dispatchProcess, header http.Header, id str
 }
 
 func (stream *oneSourceStream) copy(ctx context.Context, address string, header http.Header) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	request, err := testcall.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return err
 	}
