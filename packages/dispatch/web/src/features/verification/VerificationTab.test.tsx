@@ -19,8 +19,11 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
+import { NEW_FRAME } from "../issue-page/NewIssueFrame";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
+
+const ONE_PAGE = NEW_FRAME.Verification ?? VerificationTab;
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -120,7 +123,8 @@ function renderTab(
   artifact: Artifact | undefined,
   checks: CheckBlock[],
   history: CheckBlock[] = [],
-  firstRefusal?: ApiError
+  firstRefusal?: ApiError,
+  Tab: typeof VerificationTab = VerificationTab
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
@@ -134,7 +138,7 @@ function renderTab(
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
+        <Tab active={active} artifact={artifact} issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1020,11 +1024,14 @@ test("an issue with no Verification document shows the command that makes one", 
   expect(getIssueResults).not.toHaveBeenCalled();
 });
 
-test("a read of the checks that fails after they were drawn keeps them drawn, with Retry", async () => {
-  const { client, getIssueResults, view } = renderTab(verification, [
-    check("c1", [result()]),
-    check("c2", []),
-  ]);
+test("a read of the checks that fails after they were drawn keeps them drawn on the one page and says it could not refresh them, with Retry", async () => {
+  const { client, getIssueResults, view } = renderTab(
+    verification,
+    [check("c1", [result()]), check("c2", [])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
@@ -1043,17 +1050,18 @@ test("a read of the checks that fails after they were drawn keeps them drawn, wi
       .map((row) => row.textContent?.includes("Check c")),
     "the failed read took the drawn checks away"
   ).toEqual([true, true]);
-  expect(within(line).getByRole("button", { name: "Retry" })).toBeTruthy();
   expect(within(line).getByText("Could not refresh the checks.")).toBeTruthy();
+  expect(within(line).getByRole("button", { name: "Retry" })).toBeTruthy();
 });
 
-test("a first read of the checks that was refused offers Retry, which the keyboard presses to read again and land on the first check", async () => {
+test("a first read of the checks that was refused offers Retry on the one page, which the keyboard presses to read again and land on the first check", async () => {
   const drawn = [check("c1", [result()]), check("c2", [])];
   const { client, getIssueResults, view } = renderTab(
     verification,
     drawn,
     [],
-    new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
+    ONE_PAGE
   );
   restore = () => {
     disarm();
@@ -1091,25 +1099,31 @@ test("a first read of the checks that was refused offers Retry, which the keyboa
   );
 });
 
-test("a check's command has a control that copies it whole, and a check CI proves has none", async () => {
+test("a check's command on the one page has a control that copies it whole, and a check CI proves has none", async () => {
   const user = userEvent.setup();
   const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
   const clipboard = navigator.clipboard;
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  const { client, getIssueResults, view } = renderTab(verification, [
-    check("c1", [result()]),
-    ciCheck(
-      "c-ci",
-      {
-        case: "success",
-        detail: `CI run contracts concluded success at ${commit}, the head of acme/widgets#7.`,
-        line: `- Check c-ci (before_merge): pass at ${commit}, from CI run contracts. Check c-ci`,
-        run: "contracts",
-        state: "pass",
-      },
-      [ciResult()]
-    ),
-  ]);
+  const { client, getIssueResults, view } = renderTab(
+    verification,
+    [
+      check("c1", [result()]),
+      ciCheck(
+        "c-ci",
+        {
+          case: "success",
+          detail: `CI run contracts concluded success at ${commit}, the head of acme/widgets#7.`,
+          line: `- Check c-ci (before_merge): pass at ${commit}, from CI run contracts. Check c-ci`,
+          run: "contracts",
+          state: "pass",
+        },
+        [ciResult()]
+      ),
+    ],
+    [],
+    undefined,
+    ONE_PAGE
+  );
   restore = () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
     getIssueResults.mockRestore();
@@ -1130,11 +1144,14 @@ test("a check's command has a control that copies it whole, and a check CI prove
   expect(within(ci).getByTestId("verification-check-run").textContent).toBe("—");
 });
 
-test("the tab opened with the focus nowhere lands it on the first check once the checks are read, and a second showing moves nothing", async () => {
-  const { client, getIssueResults, show, view } = renderTab(verification, [
-    check("c1", [result()]),
-    check("c2", []),
-  ]);
+test("the one page's tab opened with the focus nowhere lands it on the first check once the checks are read, and a second showing moves nothing", async () => {
+  const { client, getIssueResults, show, view } = renderTab(
+    verification,
+    [check("c1", [result()]), check("c2", [])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
@@ -1152,16 +1169,19 @@ test("the tab opened with the focus nowhere lands it on the first check once the
   );
 });
 
-test("the tab shown again lands the focus on the first check from a panel that hid, and leaves it on a control that stands", async () => {
+test("the one page's tab shown again lands the focus on the first check from a panel that hid, and leaves it on a control that stands", async () => {
   const stands = document.createElement("button");
   const panel = document.createElement("div");
   const inPanel = document.createElement("button");
   panel.append(inPanel);
   document.body.append(stands, panel);
-  const { client, getIssueResults, show, view } = renderTab(verification, [
-    check("c1", [result()]),
-    check("c2", []),
-  ]);
+  const { client, getIssueResults, show, view } = renderTab(
+    verification,
+    [check("c1", [result()]), check("c2", [])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
@@ -1209,9 +1229,9 @@ function childCheck(issue: string, blockId: string, text: string): CheckBlock {
   });
 }
 
-test("a parent draws each child's checks after its own, under a line that links the child, in its children's order, and a child with no checks draws no line", async () => {
+test("a parent on the one page draws each child's checks after its own, under a line that links the child, in its children's order, and a child with no checks draws no line", async () => {
   const own = [check("c1", [result()])];
-  const { client, getIssueResults, view } = renderTab(verification, own);
+  const { client, getIssueResults, view } = renderTab(verification, own, [], undefined, ONE_PAGE);
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
@@ -1262,8 +1282,8 @@ test("a parent draws each child's checks after its own, under a line that links 
   expect(getIssueResults.mock.calls.map(([issue]) => issue)).toContain("CORE-4");
 });
 
-test("a parent with no Verification document draws its children's checks under its empty state, and a child's failed read its line with Retry", async () => {
-  const { client, getIssueResults, view } = renderTab(undefined, []);
+test("a parent on the one page with no Verification document draws its children's checks under its empty state, and a child's failed read its line with Retry", async () => {
+  const { client, getIssueResults, view } = renderTab(undefined, [], [], undefined, ONE_PAGE);
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();

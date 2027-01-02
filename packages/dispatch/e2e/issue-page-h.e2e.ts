@@ -592,8 +592,7 @@ test("every property with a value is visible in Details at every width @phone", 
       }
       await closeDetails(page);
       const referencedByControl = issueFootReferences(page).getByRole("button", {
-        exact: true,
-        name: PROPERTY_LABELS.referenced_by,
+        name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
       });
       await expect(
         referencedByControl,

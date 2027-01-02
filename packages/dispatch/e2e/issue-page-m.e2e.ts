@@ -3,10 +3,6 @@
  *  listener's subscriptions and the issue's role holders, and every row signs in for real with
  *  the new page turned on, by that login's stored preference or by the issue's own address */
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import {
   type DispatchEvent,
   HANDOFF_BODIES_MAX_IDS,
@@ -15,7 +11,6 @@ import {
 } from "@legion/contracts";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -29,7 +24,6 @@ import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels"
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
 import {
-  agentRow,
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
   getUnsubscribeCalls,
@@ -47,7 +41,6 @@ import {
 import {
   answerAsk,
   claimIssue,
-  createArtifactAsk,
   createAsk,
   createComment,
   createHandoff,
@@ -55,13 +48,11 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
-  createProjectDocument,
   deleteMessage,
   editArtifact,
   editAsk,
   editComment,
   followAsk,
-  getAsk,
   getIssue,
   getIssueCoverage,
   getIssueEvents,
@@ -85,8 +76,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
-import { runDispatch } from "./dispatch-cli";
-import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
+import { holdFirstRequest } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
@@ -96,7 +86,6 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo, handOnPerson } from "./hand-on";
 import { holdRequests } from "./held-press";
 import {
   historyScrollRange,
@@ -105,9 +94,8 @@ import {
   scrollHistoryBy,
   scrollHistoryTo,
 } from "./history-scroll";
-import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { replyRowId } from "./inbox-threads";
 import { issueFootReferences } from "./issue-details";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
@@ -121,7 +109,6 @@ import {
   marginShell,
   openDetails,
   phase,
-  presetToggle,
 } from "./issue-page";
 import {
   blockNode,
@@ -156,7 +143,6 @@ import {
   sendFromComposer,
 } from "./issue-page-l";
 import {
-  askFacts,
   bandPlaces,
   daemonOf,
   drawnInstant,
@@ -196,7 +182,6 @@ import {
   stepTask,
   taskRuns,
   watchStepsReads,
-  whollyInHistoryView,
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu, approvalChip, viewportAt } from "./issue-page-p";
@@ -209,7 +194,6 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -224,6 +208,7 @@ import {
   test,
 } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
+import { ask as placedAsk } from "./tree-arrivals";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -364,228 +349,238 @@ async function threadsUnder(page: Page, section: "Agents" | "All"): Promise<void
 
 test("the issue's threads are in Threads and the history is in the panel", async ({ browser }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedHistoryThreads, async (page, seeded) => {
-    const settling = await watchLoad(page);
-    await expectNothingLater(page, settling, async () => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation?conversation=tree`);
-    });
-    const turns = [
-      ...seeded.comments.threads,
-      ...seeded.comments.replies,
-      seeded.messages.root,
-      seeded.messages.reply,
-      seeded.messages.replyToReply,
-      seeded.daemonMessage,
-      seeded.note,
-      seeded.betweenAgents.root,
-      seeded.betweenAgents.reply,
-    ];
-    await openThreadsTab(page, seeded.key);
-    for (const id of [
-      ...seeded.comments.threads,
-      seeded.messages.root,
-      seeded.daemonMessage,
-      seeded.note,
-    ]) {
-      await expect(threadRow(page, id), `${id} is not one row of Threads under All`).toHaveCount(1);
-    }
-    for (const id of [seeded.betweenAgents.root, seeded.daemonThread.root]) {
-      await expect(threadRow(page, id), `${id} is a row of Threads under All`).toHaveCount(0);
-    }
-    const repliesOf = new Map<string, string[]>([
-      [seeded.messages.root, [seeded.messages.reply, seeded.messages.replyToReply]],
-    ]);
-    for (const [index, reply] of seeded.comments.replies.entries()) {
-      const root = seeded.comments.threads[index % seeded.comments.threads.length] ?? "";
-      repliesOf.set(root, [...(repliesOf.get(root) ?? []), reply]);
-    }
-    for (const [root, replies] of repliesOf) {
-      await threadRow(page, root).locator("time").first().click();
-      await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/threads/${root}(\\?|$)`));
-      for (const id of replies) {
-        await expect(
-          threadPane(page).locator(`[data-inbox-thread-turn="${id}"]`),
-          `${id} is not one turn of its thread in Threads`
-        ).toHaveCount(1);
-      }
-    }
-    await threadsUnder(page, "Agents");
-    await expect(
-      threadRow(page, seeded.betweenAgents.root),
-      "the agents' message thread is not a row of Threads under Agents"
-    ).toHaveCount(1);
-    await expect(
-      threadRow(page, seeded.daemonThread.root),
-      "the daemon's thread is a row of Threads under Agents"
-    ).toHaveCount(0);
-    await threadsUnder(page, "All");
-    await expect(page.locator("[data-conversation-state], [data-turn]")).toHaveCount(0);
-    for (const name of ["Words", "Questions", "Pinned", "Everything"]) {
-      await expect(page.getByRole("tab", { exact: true, name })).toHaveCount(0);
-      await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
-    }
-    await openWholeHistory(page);
-    await newestHistoryEntry(page);
-    await expect(
-      historyPanel(page).locator(`[data-history-entry="thread:${seeded.daemonThread.root}"]`),
-      "Details does not draw the daemon's thread in the history"
-    ).toHaveCount(1);
-    await expect(
-      marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
-      "Details draws a comment a person took part in, which is Threads'"
-    ).toHaveCount(0);
-
-    await editArtifact(seeded.specArtifactId, {
-      ops: [{ find: requirementText(1), op: "replace", with: `${requirementText(1)} Saved.` }],
-    });
-    const asked = await createAsk(
-      seeded.key,
-      { question: "Is a resolved question left out of the history?" },
-      asPlanner
-    );
-    await resolveAsk(asked.id, { kind: "resolved", reason: "It is." }, asPlanner);
-
-    await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await expect(
-      historyPanel(page),
-      "/activity does not open the panel at its history"
-    ).toBeVisible();
-    await newestHistoryEntry(page);
-    const events = await allEvents(seeded.key);
-    await readHistoryDown(page, seeded.key, events.length, (control) => control.click(), "gone");
-    for (const id of turns) {
-      await expect(historyItem(page, id), `${id} is drawn in the history too`).toHaveCount(0);
-    }
-
-    const seqs = (
-      await historyEntries(page).evaluateAll((items) =>
-        items.map((item) => Number(item.getAttribute("data-event-seq")))
-      )
-    ).filter((seq) => seq > 0);
-    expect(seqs, "the history is not newest first").toEqual([...seqs].sort((a, b) => b - a));
-    const drawn = new Set(seqs);
-    const outlined = new Set(turns);
-    const newestAnswers = new Map<string, number>();
-    for (const event of events) {
-      if (event.type === "ask.answered" && event.payload.kind === "question") {
-        newestAnswers.set(
-          event.payload.id,
-          Math.max(newestAnswers.get(event.payload.id) ?? 0, event.seq)
+  await phase(
+    browser,
+    seedHistoryThreads,
+    async (page, seeded) => {
+      const settling = await watchLoad(page);
+      await expectNothingLater(page, settling, async () => {
+        await gotoIssue(page, `/issues/${seeded.key}/conversation?conversation=tree`);
+      });
+      const turns = [
+        ...seeded.comments.threads,
+        ...seeded.comments.replies,
+        seeded.messages.root,
+        seeded.messages.reply,
+        seeded.messages.replyToReply,
+        seeded.daemonMessage,
+        seeded.note,
+        seeded.betweenAgents.root,
+        seeded.betweenAgents.reply,
+      ];
+      await openThreadsTab(page, seeded.key);
+      for (const id of [
+        ...seeded.comments.threads,
+        seeded.messages.root,
+        seeded.daemonMessage,
+        seeded.note,
+      ]) {
+        await expect(threadRow(page, id), `${id} is not one row of Threads under All`).toHaveCount(
+          1
         );
       }
-    }
-    const ofNodes = events.filter(
-      (event) =>
-        (event.type === "ask.opened" && event.payload.kind === "question") ||
-        (event.type === "ask.answered" &&
-          event.payload.kind === "question" &&
-          newestAnswers.get(event.payload.id) === event.seq) ||
-        ((event.type === "comment.created" || event.type === "message.created") &&
-          outlined.has(event.payload.id))
-    );
-    expect(
-      ofNodes.some((event) => event.type === "ask.opened"),
-      "the seed recorded no question asked"
-    ).toBe(true);
-    expect(
-      ofNodes.filter((event) => drawn.has(event.seq)).map((event) => event.type),
-      "the history draws a question asked, its newest answer or a post of the outline"
-    ).toEqual([]);
-    for (const type of ["ask.resolved", "result.recorded", "artifact.version"]) {
-      const listed = events.filter(
-        (event) =>
-          event.type === type &&
-          (event.type !== "artifact.version" || event.payload.artifact_id === seeded.specArtifactId)
+      for (const id of [seeded.betweenAgents.root, seeded.daemonThread.root]) {
+        await expect(threadRow(page, id), `${id} is a row of Threads under All`).toHaveCount(0);
+      }
+      const repliesOf = new Map<string, string[]>([
+        [seeded.messages.root, [seeded.messages.reply, seeded.messages.replyToReply]],
+      ]);
+      for (const [index, reply] of seeded.comments.replies.entries()) {
+        const root = seeded.comments.threads[index % seeded.comments.threads.length] ?? "";
+        repliesOf.set(root, [...(repliesOf.get(root) ?? []), reply]);
+      }
+      for (const [root, replies] of repliesOf) {
+        await threadRow(page, root).locator("time").first().click();
+        await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/threads/${root}(\\?|$)`));
+        for (const id of replies) {
+          await expect(
+            threadPane(page).locator(`[data-inbox-thread-turn="${id}"]`),
+            `${id} is not one turn of its thread in Threads`
+          ).toHaveCount(1);
+        }
+      }
+      await threadsUnder(page, "Agents");
+      await expect(
+        threadRow(page, seeded.betweenAgents.root),
+        "the agents' message thread is not a row of Threads under Agents"
+      ).toHaveCount(1);
+      await expect(
+        threadRow(page, seeded.daemonThread.root),
+        "the daemon's thread is a row of Threads under Agents"
+      ).toHaveCount(0);
+      await threadsUnder(page, "All");
+      await expect(page.locator("[data-conversation-state], [data-turn]")).toHaveCount(0);
+      for (const name of ["Words", "Questions", "Pinned", "Everything"]) {
+        await expect(page.getByRole("tab", { exact: true, name })).toHaveCount(0);
+        await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
+      }
+      await openWholeHistory(page);
+      await newestHistoryEntry(page);
+      await expect(
+        historyPanel(page).locator(`[data-history-entry="thread:${seeded.daemonThread.root}"]`),
+        "Details does not draw the daemon's thread in the history"
+      ).toHaveCount(1);
+      await expect(
+        marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
+        "Details draws a comment a person took part in, which is Threads'"
+      ).toHaveCount(0);
+
+      await editArtifact(seeded.specArtifactId, {
+        ops: [{ find: requirementText(1), op: "replace", with: `${requirementText(1)} Saved.` }],
+      });
+      const asked = await createAsk(
+        seeded.key,
+        { question: "Is a resolved question left out of the history?" },
+        asPlanner
       );
-      expect(listed.length, `the seed recorded no ${type}`).toBeGreaterThan(0);
+      await resolveAsk(asked.id, { kind: "resolved", reason: "It is." }, asPlanner);
+
+      await gotoIssue(page, `/issues/${seeded.key}/activity`);
+      await expect(
+        historyPanel(page),
+        "/activity does not open the panel at its history"
+      ).toBeVisible();
+      await newestHistoryEntry(page);
+      const events = await allEvents(seeded.key);
+      await readHistoryDown(page, seeded.key, events.length, (control) => control.click(), "gone");
+      for (const id of turns) {
+        await expect(historyItem(page, id), `${id} is drawn in the history too`).toHaveCount(0);
+      }
+
+      const seqs = (
+        await historyEntries(page).evaluateAll((items) =>
+          items.map((item) => Number(item.getAttribute("data-event-seq")))
+        )
+      ).filter((seq) => seq > 0);
+      expect(seqs, "the history is not newest first").toEqual([...seqs].sort((a, b) => b - a));
+      const drawn = new Set(seqs);
+      const outlined = new Set(turns);
+      const newestAnswers = new Map<string, number>();
+      for (const event of events) {
+        if (event.type === "ask.answered" && event.payload.kind === "question") {
+          newestAnswers.set(
+            event.payload.id,
+            Math.max(newestAnswers.get(event.payload.id) ?? 0, event.seq)
+          );
+        }
+      }
+      const ofNodes = events.filter(
+        (event) =>
+          (event.type === "ask.opened" && event.payload.kind === "question") ||
+          (event.type === "ask.answered" &&
+            event.payload.kind === "question" &&
+            newestAnswers.get(event.payload.id) === event.seq) ||
+          ((event.type === "comment.created" || event.type === "message.created") &&
+            outlined.has(event.payload.id))
+      );
       expect(
-        listed.filter((event) => !drawn.has(event.seq)).map((event) => event.seq),
-        `the history does not list each ${type}, as Activity does`
+        ofNodes.some((event) => event.type === "ask.opened"),
+        "the seed recorded no question asked"
+      ).toBe(true);
+      expect(
+        ofNodes.filter((event) => drawn.has(event.seq)).map((event) => event.type),
+        "the history draws a question asked, its newest answer or a post of the outline"
       ).toEqual([]);
-    }
+      for (const type of ["ask.resolved", "result.recorded", "artifact.version"]) {
+        const listed = events.filter(
+          (event) =>
+            event.type === type &&
+            (event.type !== "artifact.version" ||
+              event.payload.artifact_id === seeded.specArtifactId)
+        );
+        expect(listed.length, `the seed recorded no ${type}`).toBeGreaterThan(0);
+        expect(
+          listed.filter((event) => !drawn.has(event.seq)).map((event) => event.seq),
+          `the history does not list each ${type}, as Activity does`
+        ).toEqual([]);
+      }
 
-    const once = async (seq: number | undefined, what: string) => {
-      expect(seq, `the seed recorded no ${what}`).toBeDefined();
-      await expect(historyPanel(page).locator(`[data-event-seq="${seq}"]`), what).toHaveCount(1);
-    };
-    const status = events.filter(
-      (event) => event.type === "issue.updated" && event.payload.status === "in_progress"
-    );
-    await once(status.at(-1)?.seq, "the status change");
-    await once(events.find((event) => event.type === "issue.claimed")?.seq, "the claim");
-    const handoffs = events.filter((event) => event.type === "handoff.recorded");
-    expect(handoffs, "the seed recorded both handoffs").toHaveLength(2);
-    for (const handoff of handoffs) await once(handoff.seq, `handoff ${handoff.seq}`);
-    for (const [id, words] of [
-      [seeded.daemonThread.root, "The daemon moved the planner's claim"],
-      [seeded.daemonThread.reply, "The new planner session holds the claim"],
-      [seeded.statusNote, "Status: the plan is drafted"],
-      [seeded.agentComments.root, "the plan's third task needs a second look"],
-      [seeded.agentComments.reply, "the third task stands as written"],
-    ] as const) {
-      await expect(historyItem(page, id), `${words} is not drawn once`).toHaveCount(1);
-      await expect(historyItem(page, id)).toContainText(words);
-      await expect(historyPanel(page).locator(`[data-history-reply="${id}"]`)).toHaveCount(1);
-    }
-    const daemonThread = historyPanel(page).locator(
-      `[data-history-entry="thread:${seeded.daemonThread.root}"]`
-    );
-    await expect(
-      daemonThread.locator(`[data-history-item="${seeded.daemonThread.reply}"]`),
-      "the agent's reply is not a turn of the daemon's thread"
-    ).toHaveCount(1);
-    const uploads = historyPanel(page).locator('[data-history-uploads="3"]');
-    await expect(uploads, "the three uploads are not one entry").toHaveCount(1);
-    for (const name of seeded.uploads) {
-      await expect(uploads.getByRole("link", { exact: true, name })).toHaveCount(1);
-    }
+      const once = async (seq: number | undefined, what: string) => {
+        expect(seq, `the seed recorded no ${what}`).toBeDefined();
+        await expect(historyPanel(page).locator(`[data-event-seq="${seq}"]`), what).toHaveCount(1);
+      };
+      const status = events.filter(
+        (event) => event.type === "issue.updated" && event.payload.status === "in_progress"
+      );
+      await once(status.at(-1)?.seq, "the status change");
+      await once(events.find((event) => event.type === "issue.claimed")?.seq, "the claim");
+      const handoffs = events.filter((event) => event.type === "handoff.recorded");
+      expect(handoffs, "the seed recorded both handoffs").toHaveLength(2);
+      for (const handoff of handoffs) await once(handoff.seq, `handoff ${handoff.seq}`);
+      for (const [id, words] of [
+        [seeded.daemonThread.root, "The daemon moved the planner's claim"],
+        [seeded.daemonThread.reply, "The new planner session holds the claim"],
+        [seeded.statusNote, "Status: the plan is drafted"],
+        [seeded.agentComments.root, "the plan's third task needs a second look"],
+        [seeded.agentComments.reply, "the third task stands as written"],
+      ] as const) {
+        await expect(historyItem(page, id), `${words} is not drawn once`).toHaveCount(1);
+        await expect(historyItem(page, id)).toContainText(words);
+        await expect(historyPanel(page).locator(`[data-history-reply="${id}"]`)).toHaveCount(1);
+      }
+      const daemonThread = historyPanel(page).locator(
+        `[data-history-entry="thread:${seeded.daemonThread.root}"]`
+      );
+      await expect(
+        daemonThread.locator(`[data-history-item="${seeded.daemonThread.reply}"]`),
+        "the agent's reply is not a turn of the daemon's thread"
+      ).toHaveCount(1);
+      const uploads = historyPanel(page).locator('[data-history-uploads="3"]');
+      await expect(uploads, "the three uploads are not one entry").toHaveCount(1);
+      for (const name of seeded.uploads) {
+        await expect(uploads.getByRole("link", { exact: true, name })).toHaveCount(1);
+      }
 
-    const messagesRead = page.waitForResponse(
-      async (response) =>
-        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/messages` &&
-        (await response.text()).includes(PERSON_IN_DAEMON_THREAD)
-    );
-    const person = await createMessage(
-      seeded.key,
-      { body: PERSON_IN_DAEMON_THREAD, in_reply_to: seeded.daemonThread.root },
-      { login: "alice" }
-    );
-    await messagesRead;
-    await nextFrames(page);
-    await expect(
-      historyItem(page, seeded.daemonThread.root),
-      "the daemon thread left the history when a person replied"
-    ).toHaveCount(1);
-    await expect(
-      daemonThread.locator(`[data-history-item="${person.id}"]`),
-      "the person's reply is not among the daemon thread's turns"
-    ).toContainText(PERSON_IN_DAEMON_THREAD);
-    await expect(
-      daemonThread.locator(`[data-history-item="${seeded.daemonThread.reply}"]`)
-    ).toHaveCount(1);
+      const messagesRead = page.waitForResponse(
+        async (response) =>
+          new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/messages` &&
+          (await response.text()).includes(PERSON_IN_DAEMON_THREAD)
+      );
+      const person = await createMessage(
+        seeded.key,
+        { body: PERSON_IN_DAEMON_THREAD, in_reply_to: seeded.daemonThread.root },
+        { login: "alice" }
+      );
+      await messagesRead;
+      await nextFrames(page);
+      await expect(
+        historyItem(page, seeded.daemonThread.root),
+        "the daemon thread left the history when a person replied"
+      ).toHaveCount(1);
+      await expect(
+        daemonThread.locator(`[data-history-item="${person.id}"]`),
+        "the person's reply is not among the daemon thread's turns"
+      ).toContainText(PERSON_IN_DAEMON_THREAD);
+      await expect(
+        daemonThread.locator(`[data-history-item="${seeded.daemonThread.reply}"]`)
+      ).toHaveCount(1);
 
-    await historyPanel(page).locator(`[data-history-reply="${seeded.agentComments.root}"]`).click();
-    await createComment(
-      seeded.key,
-      { body: "A person joins the agents' thread.", reply_to: seeded.agentComments.root },
-      { login: "alice" }
-    );
-    await expect(
-      historyItem(page, seeded.agentComments.root),
-      "the agents' thread stayed in the history once a person wrote in it"
-    ).toHaveCount(0);
-    await expect(historyItem(page, seeded.daemonThread.root)).toHaveCount(1);
-    await openThreadsTab(page, seeded.key);
-    await threadsUnder(page, "All");
-    await expect(
-      threadRow(page, seeded.agentComments.root),
-      "the agents' thread a person wrote in is not a row of Threads under All"
-    ).toHaveCount(1);
-    await expect(
-      threadRow(page, seeded.daemonThread.root),
-      "the daemon's thread is a row of Threads once a person replied in it"
-    ).toHaveCount(0);
-  });
+      await historyPanel(page)
+        .locator(`[data-history-reply="${seeded.agentComments.root}"]`)
+        .click();
+      await createComment(
+        seeded.key,
+        { body: "A person joins the agents' thread.", reply_to: seeded.agentComments.root },
+        { login: "alice" }
+      );
+      await expect(
+        historyItem(page, seeded.agentComments.root),
+        "the agents' thread stayed in the history once a person wrote in it"
+      ).toHaveCount(0);
+      await expect(historyItem(page, seeded.daemonThread.root)).toHaveCount(1);
+      await openThreadsTab(page, seeded.key);
+      await threadsUnder(page, "All");
+      await expect(
+        threadRow(page, seeded.agentComments.root),
+        "the agents' thread a person wrote in is not a row of Threads under All"
+      ).toHaveCount(1);
+      await expect(
+        threadRow(page, seeded.daemonThread.root),
+        "the daemon's thread is a row of Threads once a person replied in it"
+      ).toHaveCount(0);
+    },
+    { conversation: "rule" }
+  );
 });
 
 const activityAgent = {
@@ -593,7 +588,7 @@ const activityAgent = {
   as: "agent" as const,
 };
 
-test("the history lists the events and the agents' threads the outline does not draw", async ({
+test("the history lists the events and the agents' threads the conversation tree does not draw", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -602,12 +597,8 @@ test("the history lists the events and the agents' threads the outline does not 
     spec: "Review this specification.",
     title: "One card per conversation",
   });
-  const answered = await createAsk(
-    issue.key,
-    { options: [{ label: "Ship" }], question: "Ship it?" },
-    activityAgent
-  );
-  await answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"] }, { login: "bob" });
+  const answered = await placedAsk(issue.key, `dispatch://${issue.key}`, "Ship it?");
+  await answerAsk(answered, { expected_edited_at: null, selected: ["Yes"] }, { login: "bob" });
   const retracted = await createAsk(issue.key, { question: "Withdrawn question?" }, activityAgent);
   await resolveAsk(retracted.id, { kind: "retracted", reason: "Superseded." }, activityAgent);
   const resolved = await createComment(issue.key, { body: "A resolved thread." }, activityAgent);
@@ -651,19 +642,29 @@ test("the history lists the events and the agents' threads the outline does not 
       await seededHistoryEntry(page, historyItem(page, thread.id), thread.created_at);
       await expect(historyItem(page, thread.id)).toHaveCount(1);
       await expect(history.locator(`[data-history-reply="${thread.id}"]`)).toHaveCount(1);
-      await expect(nodeRow(page, thread.id)).toHaveCount(0);
     }
     await expect(historyItem(page, open.id)).toContainText("An open thread.");
-    await unfoldEveryBranch(page);
-    for (const ask of [answered, retracted]) await expect(nodeRow(page, ask.id)).not.toHaveCount(0);
     await expect(history).not.toContainText("Ship it?");
     await expect(history).not.toContainText("Withdrawn question?");
-    await expect(tree(page)).not.toContainText("An open thread.");
     await expect(page.getByRole("list", { name: "Conversation turns" })).toHaveCount(0);
     await page.screenshot({
       fullPage: true,
       path: testInfo.outputPath(`activity-rows-${testInfo.project.name}.png`),
     });
+
+    await gotoIssue(page, `/issues/${issue.key}/conversation?conversation=tree`);
+    const conversation = page.getByTestId("tree-tab");
+    await expect(
+      conversation.locator(`[data-tree-row="ask/${answered}"]`),
+      "the tree draws no row of the answered question placed under the issue"
+    ).toHaveCount(1);
+    for (const thread of [resolved, open, message]) {
+      await expect(
+        conversation.locator(`[data-tree-row$="/${thread.id}"]`),
+        "the tree draws a thread only the history holds"
+      ).toHaveCount(0);
+    }
+    await expect(conversation).not.toContainText("An open thread.");
   } finally {
     await alice.close();
   }
@@ -2977,382 +2978,12 @@ test("the panel lists the issue's Legion agents while the Envoy listener is unre
   }
 });
 
-const asker = {
-  actor: {
-    id: "e2e-asked-of-asker",
-    kind: "session" as const,
-    origin: { session_title: "Planner" },
-  },
-  as: "agent" as const,
-};
-
-function handOnControl(scope: Locator | Page, askId: string): Locator {
-  return scope
-    .locator(`[data-ask-hand-on="${askId}"]`)
-    .getByRole("button", { name: "Hand this question to" });
-}
-
-function cardHandOn(card: Locator): Locator {
-  return card.locator("[data-ask-menu-button]");
-}
-
-async function handTo(control: Locator, login: string): Promise<void> {
-  await control.click();
-  const person = handOnPerson(
-    control.page().getByRole("listbox", { name: "Hand this question to options" }),
-    login
-  );
-  await expect(person).toHaveCount(1);
-  await expect(person).toHaveAttribute("aria-selected", "false");
-  await person.click();
-}
-
-function bandHeadings(page: Page): Locator {
-  return inboxList(page).locator("h2 button");
-}
-
 async function handsOff(page: Page): Promise<void> {
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   await page.mouse.move(2, 2);
 }
-
-// SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two
-test("a person hands an ask to another person and it moves between the two Inboxes", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  await setLiveSessions([{ session_id: asker.actor.id, title: "Planner" }]);
-  await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
-
-  const hers = await createIssue({ project: "CORE", title: "Alice's rollout" }, { login: "alice" });
-  expect(hers.assignee).toBe("alice");
-  const moved = await createAsk(hers.key, { question: "Which rollout flag?" }, asker);
-  const stays = await createAsk(hers.key, { question: "Which region goes first?" }, asker);
-  const his = await createIssue({ project: "CORE", title: "Bob's migration" }, { login: "bob" });
-  expect(his.assignee).toBe("bob");
-  await createAsk(his.key, { question: "Drop the legacy column?" }, asker);
-
-  const runbook = await createProjectDocument(
-    "CORE",
-    { content: "# Runbook\n\nRestart, reseed, reopen.\n", name: "Runbook" },
-    asker
-  );
-  const docAsk = await createArtifactAsk(
-    runbook.artifact.id,
-    { question: "Keep the runbook in the repository?" },
-    asker
-  );
-  const blocked = await createIssue(
-    {
-      project: "CORE",
-      spec: ':::ask{#rollout-decision urgency="med" multiple="false"}\nShip on Friday?\n\n- Ship\n- Hold\n:::\n',
-      title: "Blocked decision",
-    },
-    asker
-  );
-  expect(blocked.assignee).toBe("carol");
-  const blockAsk = await indexedBlockAsk(blocked.key, "rollout-decision");
-
-  let alice: BrowserContext | undefined;
-  let bob: BrowserContext | undefined;
-  let aliceNew: BrowserContext | undefined;
-  let bobNew: BrowserContext | undefined;
-  try {
-    alice = await asUser(browser, "alice");
-    bob = await asUser(browser, "bob");
-    aliceNew = await reader(browser, "alice");
-    bobNew = await reader(browser, "bob");
-    const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
-    const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
-    const aliceIssue = await aliceNew.newPage();
-    await aliceIssue.setViewportSize(DESKTOP);
-    const aliceAgents = await alice.newPage();
-    const bobAgents = await bob.newPage();
-
-    await alicePage.goto("/?group=waiting-on");
-    await bobPage.goto("/?group=waiting-on");
-    const aliceCard = await askFacts(aliceIssue, hers.key, moved.id);
-    await aliceAgents.goto("/agents");
-    await bobAgents.goto("/agents");
-
-    await expect(inboxRow(alicePage, moved.id)).toBeVisible();
-    await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
-    await expect(
-      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
-    ).toBeVisible();
-
-    await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
-    await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
-    await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (1)"]);
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
-    await expect(
-      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
-    ).toBeVisible();
-
-    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
-    await selectRow(alicePage, moved.id);
-    const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
-    await expect(cardHandOn(rowCard)).toHaveCount(1);
-    await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
-    await handCardTo(rowCard, "bob");
-    await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
-    await backToList(alicePage);
-    await handsOff(alicePage);
-    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
-
-    await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
-    await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
-    await expect(
-      agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
-    ).toBeVisible();
-
-    await expect(inboxRow(bobPage, moved.id)).toBeVisible();
-    await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(2);
-    await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (2)"]);
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
-    await expect(
-      agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
-    ).toBeVisible();
-
-    for (const [who, page] of [
-      ["alice", alicePage],
-      ["bob", bobPage],
-    ] as const) {
-      const shot = testInfo.outputPath(`asked-of-inbox-${who}-${testInfo.project.name}.png`);
-      await page.screenshot({ path: shot, fullPage: true });
-      await testInfo.attach(`${who}'s Inbox after the hand-on (${testInfo.project.name})`, {
-        contentType: "image/png",
-        path: shot,
-      });
-    }
-
-    const handedOn = (await getAsk(moved.id, { login: "alice" })).ask;
-    expect(handedOn.asked_of).toBe("bob");
-    expect(handedOn.asked_of_by).toBe("alice");
-    expect(handedOn.waiting_on_person).toBe("bob");
-    await expect(aliceCard).toBeVisible();
-    await expect(aliceCard).toContainText("Asked of bob");
-    await expect(aliceCard).toContainText("handed on by alice");
-    await expect(aliceCard.locator(`time[datetime="${handedOn.asked_of_at}"]`)).toHaveCount(1);
-
-    const bobIssue = await bobNew.newPage();
-    await bobIssue.setViewportSize(DESKTOP);
-    const bobIssueCard = await askFacts(bobIssue, hers.key, moved.id);
-    await expect(bobIssueCard).toBeVisible();
-    await expect(bobIssueCard).toContainText("Asked of bob");
-    await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
-    await bobIssue.close();
-
-    await selectRow(bobPage, moved.id);
-    const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
-    await expect(cardHandOn(paneCard)).toHaveCount(1);
-    await expect(paneCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
-    await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
-
-    const docPage = await alice.newPage();
-    await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
-    const marginCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
-    await expect(marginCard).toBeVisible();
-    await expect(cardHandOn(marginCard)).toHaveCount(1);
-    await docPage.goto(`/issues/${blocked.key}`);
-    const block = documentEditor(docPage).locator('[data-dispatch-ask-block="rollout-decision"]');
-    const blockCard = block.locator(`article[data-testid="ask-${blockAsk.id}"]`);
-    await expect(blockCard).toBeVisible();
-    await expect(cardHandOn(blockCard)).toHaveCount(1);
-    await docPage.close();
-
-    await createComment(hers.key, { ask_id: moved.id, body: "Which flag do you mean?" });
-    await createComment(hers.key, { ask_id: moved.id, body: "The rollout one." }, asker);
-    await createComment(
-      hers.key,
-      { ask_id: moved.id, body: "I will take this one." },
-      { login: "bob" }
-    );
-    await createComment(hers.key, { ask_id: moved.id, body: "Over to you, then." }, asker);
-
-    const aliceReplies = await alice.newPage();
-    const bobReplies = await bob.newPage();
-    await aliceReplies.goto("/?type=question");
-    await bobReplies.goto("/?type=question");
-    await expect(inboxRow(aliceReplies, replyRowId(moved.id))).toBeVisible();
-    await expect(inboxRow(bobReplies, replyRowId(moved.id))).toHaveCount(0);
-
-    await handCardTo(paneCard, "alice");
-    await handsOff(bobPage);
-    await expect
-      .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
-      .toBeNull();
-    expect((await getAsk(moved.id, { login: "alice" })).ask.waiting_on_person).toBe("alice");
-    await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
-    await expect(inboxRow(alicePage, moved.id)).toBeVisible();
-    await expect(inboxRow(bobReplies, replyRowId(moved.id))).toBeVisible();
-    await expect(inboxRow(aliceReplies, replyRowId(moved.id))).toHaveCount(0);
-    await aliceReplies.close();
-    await bobReplies.close();
-
-    const issueControl = handOnControl(aliceCard, moved.id);
-    await handTo(issueControl, "bob");
-    await expect(inboxRow(bobPage, moved.id)).toBeVisible();
-    await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
-    await handTo(issueControl, "alice");
-    await expect
-      .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
-      .toBeNull();
-    await expect(inboxRow(alicePage, moved.id)).toBeVisible();
-    await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
-
-    await handTo(issueControl, "bob");
-    await expect(inboxRow(bobPage, moved.id)).toBeVisible();
-    await selectRow(bobPage, moved.id);
-    const bobCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
-    await bobCard.getByLabel("Your answer").fill("Read DISPATCH_ROLLOUT_FLAG.");
-    await bobCard.getByRole("button", { name: "Answer", exact: true }).click();
-    await handsOff(bobPage);
-    await expect
-      .poll(async () => (await getAsk(moved.id, { login: "bob" })).ask.state)
-      .toBe("answered");
-    await expect(aliceCard).toHaveAttribute("data-focused-node", moved.id);
-    await expect(
-      handOnControl(aliceCard, moved.id),
-      "the hand-on control stayed on an answered question"
-    ).toHaveCount(0);
-    await expect
-      .poll(async () => {
-        await unfoldEveryBranch(aliceIssue);
-        return (await nodeRow(aliceIssue, moved.id).first().textContent()) ?? "";
-      }, "the ask's row never drew its answer with its branch open")
-      .toContain("Read DISPATCH_ROLLOUT_FLAG.");
-    await expect(nodeRow(aliceIssue, moved.id).first()).toContainText("bob");
-    await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
-    await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
-  } finally {
-    await alice?.close();
-    await bob?.close();
-    await aliceNew?.close();
-    await bobNew?.close();
-  }
-});
-
-function printedRows(stdout: string): string[] {
-  return stdout.split("\n").filter((line) => line.startsWith("- "));
-}
-
-function rowFor(stdout: string, askId: string): string {
-  const rows = printedRows(stdout);
-  const row = rows.find((line) => (line.split(" · ").at(-1) ?? "").includes(askId));
-  expect(row, `no open-asks row names ${askId}: ${rows.join(" | ")}`).toBeDefined();
-  return row ?? "";
-}
-
-function printedCounts(stdout: string): { agent: number; human: number; total: number } {
-  const number = (pattern: RegExp): number => {
-    const found = pattern.exec(stdout);
-    expect(found, `${pattern.source} is not in: ${stdout}`).not.toBeNull();
-    return Number(found?.[1] ?? -1);
-  };
-  return {
-    agent: number(/^Waiting on agent \((\d+)\):$/m),
-    human: number(/^Waiting on human \((\d+)\):$/m),
-    total: number(/^(\d+) unanswered asks? (?:you authored|on the [A-Z][A-Z0-9]* project's)/m),
-  };
-}
-
-function askedId(stdout: string): string {
-  const id = /^Asked ([0-9a-f-]{36}) on /m.exec(stdout)?.[1];
-  expect(id, `dispatch ask printed no ask id: ${stdout}`).toBeDefined();
-  return id ?? "";
-}
-
-// SLOW(>=2s): five cold `bun` starts of the real `dispatch` command, each its own process,
-test("open-asks names the person each ask waits on, before and after a hand-on", async ({
-  browser,
-}, testInfo) => {
-  test.skip(testInfo.project.name !== "chromium", "the command runs outside the browser");
-  test.setTimeout(240_000);
-  await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
-  const issue = await createIssue(
-    { project: "CORE", title: "Ship the rollout flag" },
-    { login: "alice" }
-  );
-  expect(issue.assignee).toBe("alice");
-  const runbook = await createProjectDocument("CORE", {
-    content: "# Runbook\n\nRestart, reseed, reopen.\n",
-    name: "Runbook",
-  });
-
-  const home = mkdtempSync(join(tmpdir(), "dispatch-asked-of-open-asks-"));
-  const bob = await reader(browser, "bob");
-  try {
-    const opened = await runDispatch(
-      [
-        "ask",
-        "--issue",
-        issue.key,
-        "--question",
-        "The rollout reads one flag name and the runbook names another. Which one ships?",
-      ],
-      home
-    );
-    expect(opened.code, `${opened.stdout}${opened.stderr}`).toBe(0);
-    const issueAsk = askedId(opened.stdout);
-
-    const onDocument = await runDispatch(
-      [
-        "ask",
-        "--project",
-        "CORE",
-        "--artifact",
-        runbook.artifact.slug,
-        "--question",
-        "The runbook is the only copy of the restart steps. Keep it in the repository?",
-      ],
-      home
-    );
-    expect(onDocument.code, `${onDocument.stdout}${onDocument.stderr}`).toBe(0);
-    const documentAsk = askedId(onDocument.stdout);
-
-    const own = await runDispatch(["open-asks"], home);
-    expect(own.code, `${own.stdout}${own.stderr}`).toBe(0);
-    expect(rowFor(own.stdout, issueAsk)).toContain(" · asked of alice · ");
-    expect(rowFor(own.stdout, documentAsk)).toContain(" · asked of carol · ");
-    expect(printedCounts(own.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
-
-    const project = await runDispatch(["open-asks", "--project", "CORE"], home);
-    expect(project.code, `${project.stdout}${project.stderr}`).toBe(0);
-    expect(rowFor(project.stdout, issueAsk)).toContain(" · asked of alice · ");
-    expect(rowFor(project.stdout, documentAsk)).toContain(" · asked of carol · ");
-    expect(printedCounts(project.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
-
-    const page = await bob.newPage();
-    await page.setViewportSize(DESKTOP);
-    const card = await askFacts(page, issue.key, issueAsk);
-    await expect(card, "the focused question's facts name nobody it is asked of").toContainText(
-      "Asked of alice"
-    );
-    await handTo(handOnControl(card, issueAsk), "bob");
-    await expect(card).toContainText("Asked of bob");
-    await expect
-      .poll(async () => (await getAsk(issueAsk, { login: "bob" })).ask.asked_of)
-      .toBe("bob");
-
-    const after = await runDispatch(["open-asks"], home);
-    expect(after.code, `${after.stdout}${after.stderr}`).toBe(0);
-    expect(rowFor(after.stdout, issueAsk)).toContain(" · asked of bob · ");
-    expect(rowFor(after.stdout, documentAsk)).toContain(" · asked of carol · ");
-    expect(printedCounts(after.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
-  } finally {
-    await bob.close();
-    rmSync(home, { force: true, recursive: true });
-  }
-});
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
@@ -3864,76 +3495,6 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(marginShell(page), "the comment's link did not open Details").toBeVisible();
     await expect(arrival).toHaveAttribute("aria-current", "true");
     await expect(arrival).toBeInViewport();
-  });
-});
-
-async function seedPinnedAgentsTurn(): Promise<{
-  comment: string;
-  key: string;
-  message: string;
-}> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "An agents' turn a pin names" });
-  const comment = await createComment(issue.key, {
-    body: "A person's comment, the outline's one row.",
-  });
-  const message = await createMessage(
-    issue.key,
-    { body: "The agents' turn the reader pinned." },
-    asDaemon
-  );
-  return { comment: comment.id, key: issue.key, message: message.id };
-}
-
-test("a pin's link to an agents' turn lands the outline on its nearest drawn ancestor with the note and opens Details at the turn marked", async ({
-  browser,
-}) => {
-  await phase(browser, seedPinnedAgentsTurn, async (page, seeded) => {
-    const tabs = await asUser(browser, "alice");
-    try {
-      const today = await tabs.newPage();
-      await today.goto(`/issues/${seeded.key}/conversation`);
-      const card = today.locator(`[data-turn="message:${seeded.message}"]`);
-      const stored = today.waitForResponse(
-        (response) =>
-          response.request().method() === "PUT" &&
-          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state`
-      );
-      await card.getByRole("button", { exact: true, name: "Pin" }).click();
-      expect((await stored).ok(), "today's page did not store the pin").toBe(true);
-      await expect(card.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
-    } finally {
-      await tabs.close();
-    }
-
-    const address = `/issues/${seeded.key}/messages/${seeded.message}`;
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(tree(page)).toBeVisible();
-    await openDetails(page);
-    const link = pinsList(page).locator(`[data-pin="message:${seeded.message}"]`).getByRole("link");
-    await expect(link, "Pinned does not link the agents' turn's address").toHaveAttribute(
-      "href",
-      address
-    );
-    await link.click();
-    await expect(page).toHaveURL(new RegExp(`${address}$`));
-
-    await expect
-      .poll(() => focusedNodeId(page), "the pin's link landed the outline on no row")
-      .toBe(seeded.comment);
-    await expect(
-      nodeRow(page, seeded.comment).first().locator("[data-row-report]"),
-      "the outline's landing did not say at its row that the thread is in the history"
-    ).toHaveText(KEY_REPORTS.agents_thread);
-    await expect(nodeRow(page, seeded.message), "the outline drew the agents' turn").toHaveCount(0);
-
-    await expect(marginShell(page), "the pin's link closed Details").toBeVisible();
-    const turn = historyItem(page, seeded.message);
-    await expect(turn, "the pin's link did not mark the agents' turn").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(turn).toBeInViewport();
   });
 });
 
@@ -4903,7 +4464,9 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
   expect(sideways, sideways.join("; ")).toEqual([]);
 });
 
-test("on a phone a link of the history and Reply close Details", async ({ browser }) => {
+test("on a phone a file link of the history closes Details and a turn's time keeps it open", async ({
+  browser,
+}) => {
   await phase(
     browser,
     async () => {
@@ -4969,12 +4532,6 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
       await file.click();
       await page.mouse.move(0, 0);
       await expect(marginShell(page), "the history's link left Details over the page").toBeHidden();
-
-      await gotoIssue(page, `/issues/${seeded.key}/activity`);
-      await expect(marginShell(page)).toBeVisible();
-      await seededHistoryEntry(page, historyItem(page, seeded.message), seeded.messageAt);
-      await historyPanel(page).locator(`[data-history-reply="${seeded.message}"]`).click();
-      await expect(marginShell(page), "Reply left Details over the page").toBeHidden();
     }
   );
 });
@@ -7812,39 +7369,6 @@ test("the Legion block and the history follow a change with no reload", async ({
   }
 });
 
-// SLOW(>=2s): an issue and a comment written, a sign-in, and one load of the issue waited out
-test("a row's chip whose target is gone wraps inside the page at 390 px", async ({ browser }) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "A chip whose target is gone" });
-      const block = "4f4f7706-5e2f-4f98-ba08-ba9afa843985";
-      const address = `dispatch://${issue.key}/artifact/release-notes-md#b-${block}`;
-      const comment = await createComment(
-        issue.key,
-        { body: `Bob reads ${address} before the release.` },
-        { login: "bob" }
-      );
-      return { address, comment: comment.id, key: issue.key };
-    },
-    async (page, seeded) => {
-      await page.setViewportSize(PHONE);
-      const settling = await watchLoad(page);
-      await expectNothingLater(page, settling, async () => {
-        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-        await expectIssuePageDrawn(page);
-      });
-      const chip = rowWords(nodeRow(page, seeded.comment)).locator("a[data-row-chip]");
-      await expect(chip, "the comment's row draws no chip in its words").toHaveCount(1);
-      await expect(chip, "the chip does not draw its target's whole address").toHaveText(
-        seeded.address
-      );
-      await assertPageFits(page);
-    }
-  );
-});
-
 async function openReferencedBy(page: Page): Promise<{ control: Locator; panel: Locator }> {
   const control = issueFootReferences(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
@@ -8232,74 +7756,3 @@ for (const address of ["collaborators", "activity"] as const) {
     );
   });
 }
-
-// SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
-test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CBC", name: "Cached collaborators" });
-      const other = await createIssue({ project: "CBC", title: "The other issue" });
-      const target = await createIssue({
-        parent: other.key,
-        project: "CBC",
-        title: "The cached collaborators issue",
-      });
-      const back = await createComment(other.key, {
-        body: `[Return to cached collaborators](/issues/${target.key}/collaborators)`,
-      });
-      return { back: back.id, key: target.key, other: other.key };
-    },
-    async (page, seeded) => {
-      await page.setViewportSize(DESKTOP);
-      await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-      const collaborators = marginShell(page).getByRole("button", {
-        exact: true,
-        name: PROPERTY_LABELS.collaborators,
-      });
-      await expect(collaborators, "the first visit did not reach Collaborators").toBeFocused();
-      await nextFrames(page);
-      await page.evaluate(() => {
-        window.__stayed = true;
-      });
-      const parent = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-        exact: true,
-        name: seeded.other,
-      });
-      await expect(parent).toHaveCount(1);
-      await parent.click();
-      await expect(page).toHaveURL(`/issues/${seeded.other}`);
-      await expect(page.locator("[data-dashboard]")).toBeVisible();
-      await presetToggle(page, "conversation").click();
-      await expect(page).toHaveURL(`/issues/${seeded.other}/conversation`);
-      await expectIssuePageDrawn(page);
-      const back = nodeRow(page, seeded.back).locator(
-        `a[href$="/issues/${seeded.key}/collaborators"]`
-      );
-      await expect(back, "the API-seeded return link was not drawn").toHaveCount(1);
-      await expect(back).toBeVisible();
-      expect(
-        await page.evaluate(() => window.__stayed === true),
-        "leaving B reloaded the page"
-      ).toBe(true);
-      await back.click();
-      await expect(page).toHaveURL(`/issues/${seeded.key}/collaborators`);
-      expect(
-        await page.evaluate(() => window.__stayed === true),
-        "returning to B lost its cache"
-      ).toBe(true);
-      await nextFrames(page);
-      await expect(
-        collaborators,
-        "the cached in-app collaborators address lost its own focus"
-      ).toBeFocused();
-      await expect
-        .poll(() => whollyInHistoryView(collaborators), {
-          message: "the cached collaborators control was not wholly in Details' view",
-        })
-        .toBe(true);
-    }
-  );
-});

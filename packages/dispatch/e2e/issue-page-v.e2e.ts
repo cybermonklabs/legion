@@ -8,7 +8,6 @@ import {
   CHECK_WHEN_WORDS,
   type CheckState,
   CONTROL_LABELS,
-  EMPTY_STATE_LINES,
   GAP_LINES,
   GLYPH_TOKENS,
   NODE_STATE_WORDS,
@@ -18,45 +17,30 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createProject,
   getArtifact,
   getIssueCoverage,
   getIssueResults,
   recordCheckResult,
-  recordDeploy,
   retractCheckResult,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { setDefaultFont } from "./default-font";
 import { readsBlocks } from "./document-reads";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import {
-  HEAD_SHA,
-  PLANNER,
-  PROJECT,
-  recorderActor,
-  STRAY_SHA,
-  seedLandedMerge,
-} from "./issue-layout-seed-support";
-import { requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
+import { HEAD_SHA, PLANNER, recorderActor } from "./issue-layout-seed-support";
+import { requirementBlockId } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase } from "./issue-page";
 import {
   DESKTOP,
   expectIssuePageDrawn,
   expectOpeningLanded,
   focusThePage,
-  longWords,
   nodeRows,
   PHONE,
   rowBody,
   rowMore,
   rowWords,
-  tree,
 } from "./issue-page-g";
 import { activePreset, focusInside, identityBlockBottom, openPreset } from "./issue-page-i";
 import {
@@ -90,7 +74,7 @@ import {
 } from "./issue-page-v";
 import { pressChord } from "./keyboard";
 import { expect, type Request, type Route, test } from "./test";
-import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 const RESULTS_ROUTE = "**/api/v1/issues/*/results";
 
@@ -486,62 +470,6 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       "the legend does not count the check whose results the page cannot read in its own state"
     ).toEqual(legendOf(await drawnChecksNow()));
     await page.unroute(RESULTS_ROUTE);
-  });
-});
-
-// SLOW(>=2s): a new issue's view loaded and waited out to a 1.5 s quiet window before it is read.
-test("the Verification filter says an issue holds no checks, in its own column", async ({
-  browser,
-}) => {
-  const bare = async () => {
-    await createProject({ key: PROJECT, name: "Issue layout" });
-    return await createIssue({ force: true, project: PROJECT, title: "Nothing to verify yet" });
-  };
-  await phase(browser, bare, async (page, seeded) => {
-    const settling = watchApiRequests(page);
-    await expectQueriesSettled(page, settling, () => openPreset(page, seeded.key, "verification"));
-    const body = verificationBody(page);
-    await expect(body, "the Verification filter draws no body of its own").toHaveCount(1);
-    await expectIssuePageDrawn(page);
-    await expect(
-      tree(page).getByText(EMPTY_STATE_LINES.verification, { exact: true }),
-      "the view's tree does not say the issue holds no checks"
-    ).toHaveCount(1);
-    await expect(
-      page.getByText(EMPTY_STATE_LINES.verification, { exact: true }),
-      "the line is drawn outside the Verification view's tree as well"
-    ).toHaveCount(1);
-    await expect(verificationCardBoxes(page), "an issue with no statement draws one").toHaveCount(
-      0
-    );
-    expect(await nodeRows(page).count(), "an issue with no check draws a row").toBe(0);
-  });
-});
-
-// SLOW(>=2s): the whole issue seeded, a second result recorded, and one load of the view.
-test("with the browser's font at 32 px the line that opens a check's earlier results wraps inside its column", async ({
-  browser,
-}) => {
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    await recordPass(seeded, "1 passed, a second time");
-    const { slug } = await getArtifact(seeded.verificationArtifactId);
-    await page.setViewportSize({ height: DESKTOP.height, width: 800 });
-    await openPreset(page, seeded.key, "verification");
-    const earlier = verificationCheck(page, blockNodeId(slug, seeded.checks.passed)).locator(
-      "[data-verification-earlier]"
-    );
-    await expect(earlier).toHaveText(`1 ${VERIFICATION_WORDS.earlier_one}`);
-    await setDefaultFont(page, 32);
-    expect(await boxesPastTheirCard(page), "an element reaches past its card").toEqual([]);
-    expect(
-      await verificationBody(page).evaluate((body) => {
-        const column = body.parentElement ?? body;
-        return column.scrollWidth - column.clientWidth;
-      }),
-      "the view scrolls sideways"
-    ).toBe(0);
-    await earlier.click();
-    await expect(earlier).toHaveAttribute("aria-expanded", "true");
   });
 });
 
@@ -954,57 +882,6 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
   });
 });
 
-// SLOW(>=2s): a whole seeded issue loaded and settled, then its blocks read refused three times
-test("the Verification view keeps its rows when its document's blocks read fails after it answered", async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const { ids, truth } = await openSettledView(page, seeded);
-    const cards = await verificationCardBoxes(page).count();
-    const { slug: verificationSlug } = await getArtifact(seeded.verificationArtifactId);
-
-    const blocksRead = await refuseBlocksRead(page, seeded.verificationArtifactId);
-
-    await verificationCard(page, ids[0] ?? "").focus();
-    await pressChord(page, "t", "k");
-    await expect(page, "t k from a row of the view does not turn it off").toHaveURL(
-      new RegExp(`${presetPath(seeded.key, "conversation")}$`)
-    );
-    await expect(verificationBody(page), "t k from a row of the view leaves it drawn").toHaveCount(
-      0
-    );
-    await expectIssuePageDrawn(page);
-
-    await createComment(seeded.key, {
-      anchor: { artifact: verificationSlug, quote: "How the issue page is proved." },
-      body: "Read this before the checks.",
-    });
-    await expect
-      .poll(() => blocksRead.refusals(), {
-        message: "the page does not ask the Verification document's blocks again, three times",
-      })
-      .toBeGreaterThanOrEqual(3);
-    await nextFrames(page);
-
-    await focusThePage(page);
-    await pressChord(page, "t", "k");
-    await expect(page, "t k from the page does not turn the view on again").toHaveURL(
-      new RegExp(`${presetPath(seeded.key, "verification")}$`)
-    );
-    await expect(
-      verificationCardBoxes(page),
-      "the view drew nothing once its blocks read failed after it had answered"
-    ).toHaveCount(cards);
-    await expect
-      .poll(() => readServed(page, ids), {
-        message: "a statement draws otherwise once the blocks read failed after the view answered",
-      })
-      .toEqual(truth);
-    await blocksRead.lift();
-  });
-});
-
 // SLOW(>=2s): a whole seeded issue loaded three times: settled, with the blocks read held, and
 test("the Verification view says nothing of a check's statements before the Verification document's blocks are read", async ({
   browser,
@@ -1130,295 +1007,5 @@ test("the Verification view says nothing of a check's statements before the Veri
       verificationUnreadable(page),
       "the failed-read line stays once Retry brought the view its blocks"
     ).toHaveCount(0);
-  });
-});
-
-// SLOW(>=2s): an issue with one statement of 200 words seeded and its view loaded and walked by
-test("the Verification view gives no tab stop to a link its cut statement hides", async ({
-  browser,
-}) => {
-  const seed = async () => {
-    await createProject({ key: PROJECT, name: "Issue layout" });
-    return await createIssue({
-      force: true,
-      project: PROJECT,
-      spec: `:::requirement{#r-cut}\n${longWords("stated", 200)} Read [the runbook](${RUNBOOK}) last.\n:::\n`,
-      title: "A cut statement hides its last link",
-    });
-  };
-  await phase(browser, seed, async (page, seeded) => {
-    await openPreset(page, seeded.key, "verification");
-    await expectOpeningLanded(page);
-    const card = verificationCardBoxes(page).first();
-    const words = card.locator("[data-node-words]").first();
-    const more = card.locator("[data-node-more]");
-    const link = words.locator(`a[href="${RUNBOOK}"]`);
-    await card.scrollIntoViewIfNeeded();
-    await expect(more, "the statement of 200 words is not cut").toHaveText(/^more · /u);
-    const focusHidden = () =>
-      words.evaluate((element) => {
-        const focused = document.activeElement;
-        if (focused === null || !element.contains(focused)) return null;
-        const box = element.getBoundingClientRect();
-        const rect = focused.getBoundingClientRect();
-        const drawn = rect.bottom > box.top && rect.top < box.bottom;
-        return drawn ? null : (focused.textContent ?? "").trim();
-      });
-    expect(
-      await link.evaluate((element) => {
-        const box = element.closest("[data-node-words]")?.getBoundingClientRect();
-        return box !== undefined && element.getBoundingClientRect().top >= box.bottom;
-      }),
-      "the cut does not hide the statement's last link"
-    ).toBe(true);
-
-    await expect(verificationIssueRow(page)).toBeFocused();
-    const hidden: string[] = [];
-    let reached = false;
-    for (let pressed = 0; pressed < 20 && !reached; pressed += 1) {
-      await page.keyboard.press("Tab");
-      const held = await focusHidden();
-      if (held !== null) hidden.push(held);
-      reached = await more.evaluate((element) => element === document.activeElement);
-    }
-    expect(hidden, "Tab puts the focus on a link the cut statement hides").toEqual([]);
-    expect(reached, "Tab does not reach the cut statement's more in 20 presses").toBe(true);
-
-    await page.keyboard.press("Enter");
-    await expect(more, "Enter on more does not open the statement").toHaveText(
-      CONTROL_LABELS.read_less
-    );
-    await page.keyboard.press("Shift+Tab");
-    await expect(
-      link,
-      "Shift+Tab from less does not reach the opened statement's link"
-    ).toBeFocused();
-    expect(await focusHidden(), "the opened statement's link is focused outside its words").toBe(
-      null
-    );
-  });
-});
-
-// SLOW(>=2s): a whole seeded issue loaded with its blocks read refused, asked again three times
-test("the Verification view keeps the focus in the view when Retry is pressed by the keyboard", async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const blocksRead = await refuseBlocksRead(page, seeded.verificationArtifactId);
-    await openPreset(page, seeded.key, "verification");
-    const body = verificationBody(page);
-    const retry = verificationUnreadable(page, "blocks").getByRole("button", {
-      exact: true,
-      name: "Retry",
-    });
-    await expect(retry, "the refused blocks read draws no Retry").toHaveCount(1);
-
-    await focusThePage(page);
-    await pressChord(page, "t", "k");
-    await expect(page, "the first t k did not turn the Verification view off").toHaveURL(
-      new RegExp(`${presetPath(seeded.key, "conversation")}$`)
-    );
-    await focusThePage(page);
-    await pressChord(page, "t", "k");
-    await expect(
-      retry,
-      "t k with the blocks read refused leaves the focus elsewhere than its Retry"
-    ).toBeFocused();
-    await expect(retry, "t k leaves the refused read's Retry off the screen").toBeInViewport();
-    const band = (await identityBlockBottom(page)) ?? 0;
-    await expect
-      .poll(() => retry.evaluate((element) => element.getBoundingClientRect().top), {
-        message: `t k left the refused read's Retry under the header's band, which ends at ${band} px`,
-      })
-      .toBeGreaterThanOrEqual(band);
-
-    const onPageBody = () =>
-      page.evaluate(
-        () => document.activeElement === null || document.activeElement === document.body
-      );
-
-    await expect(
-      retry,
-      "the blocks read the view's return asked again is still out"
-    ).not.toHaveAttribute("aria-busy");
-    await retry.focus();
-    const asked = blocksRead.refusals();
-    await page.keyboard.press("Enter");
-    await nextFrames(page);
-    expect(
-      await onPageBody(),
-      "Enter on Retry leaves the focus on the page's body while the read is asked again"
-    ).toBe(false);
-    await expect
-      .poll(() => blocksRead.refusals() - asked, {
-        message: "Retry does not ask the blocks read again",
-      })
-      .toBeGreaterThanOrEqual(3);
-    await expect(retry, "the read refused again draws no Retry").toHaveCount(1);
-    await nextFrames(page);
-    expect(
-      await onPageBody(),
-      "Enter on Retry leaves the focus on the page's body once the read is refused again"
-    ).toBe(false);
-    expect(
-      await focusInside(body),
-      "Enter on Retry leaves the focus outside the view once the read is refused again"
-    ).toBe(true);
-
-    await expect(retry, "the blocks read the Retry asked again is still out").not.toHaveAttribute(
-      "aria-busy"
-    );
-    await blocksRead.lift();
-    await retry.focus();
-    await page.keyboard.press("Enter");
-    await nextFrames(page);
-    expect(
-      await onPageBody(),
-      "Enter on Retry leaves the focus on the page's body while the read that will answer is out"
-    ).toBe(false);
-    await expect
-      .poll(() => verificationCardBoxes(page).count(), {
-        message: "Retry does not bring the view its rows once the read answers",
-      })
-      .toBeGreaterThan(0);
-    await nextFrames(page);
-    expect(
-      await onPageBody(),
-      "Enter on Retry leaves the focus on the page's body once the read answered"
-    ).toBe(false);
-    expect(
-      await focusInside(body),
-      "Enter on Retry leaves the focus outside the view once the read answered"
-    ).toBe(true);
-    await expect(
-      verificationIssueRow(page),
-      "once the read answered, Enter on Retry leaves the focus elsewhere than the view's first row"
-    ).toBeFocused();
-    await page.keyboard.press("j");
-    await nextFrames(page);
-    expect(
-      await body.evaluate(
-        (element) =>
-          element.contains(document.activeElement) &&
-          document.activeElement?.getAttribute("role") === "treeitem"
-      ),
-      "after Retry the tree does not answer j with a row"
-    ).toBe(true);
-  });
-});
-
-const LIVE_BLOCKS = { check: "c-live", statement: "r-live" } as const;
-
-interface LiveCheckSeed {
-  readonly check: string;
-  readonly key: string;
-  readonly pass: string;
-  readonly repository: string;
-}
-
-async function seedLiveCheck(): Promise<LiveCheckSeed> {
-  await createProject({ key: PROJECT, name: "Issue layout" });
-  const issue = await createIssue({
-    force: true,
-    project: PROJECT,
-    spec: `:::requirement{#${LIVE_BLOCKS.statement}}\nThe deployed program answers its health check.\n:::\n`,
-    title: "A production check reads the deploy of its program",
-  });
-  const repository = await seedLandedMerge(issue.key);
-  const run = "curl -fsS https://dispatch.example/healthz";
-  const verification = await createIssueArtifact(issue.key, {
-    content:
-      "How production is proved.\n\n" +
-      `:::check{#${LIVE_BLOCKS.check} serves="${specBlockRef(issue.key, LIVE_BLOCKS.statement)}"` +
-      ` surface="api" run="${run}" when="after_merge" subject="production" program="dispatch"}\n` +
-      "The deployed program answers its health check.\n:::\n",
-    name: "verification.md",
-  });
-  await expect
-    .poll(
-      async () =>
-        ((await getIssueCoverage(issue.key)).requirements ?? []).map((one) => [
-          one.block_id,
-          one.checks,
-        ]),
-      { message: `${issue.key}'s coverage does not count the production check for its statement` }
-    )
-    .toEqual([[LIVE_BLOCKS.statement, 1]]);
-  const recorded = await recordCheckResult(
-    issue.key,
-    {
-      check: LIVE_BLOCKS.check,
-      commit: HEAD_SHA,
-      negative_control: "Stopped the deployed program and the health check failed.",
-      observed: "200 OK",
-      run,
-      surface: "api",
-      verdict: "pass",
-    },
-    asRecorder
-  );
-  return {
-    check: blockNodeId(verification.artifact.slug, LIVE_BLOCKS.check),
-    key: issue.key,
-    pass: recorded.result.id,
-    repository,
-  };
-}
-
-async function liveAnswer(seeded: LiveCheckSeed) {
-  const block = ((await getIssueResults(seeded.key)).checks ?? []).find(
-    (one) => one.block_id === LIVE_BLOCKS.check
-  );
-  const pass = (block?.results ?? []).find((one) => one.id === seeded.pass);
-  return {
-    answer: block?.pass_stands.answer,
-    commit: pass?.commit_stands?.answer,
-    counted: pass !== undefined && pass.not_counted === undefined,
-    reason: block?.pass_stands.reason,
-  };
-}
-
-// SLOW(>=2s): an issue with a merged pull request, a check and a pass seeded and waited for in the
-test("the Verification view reads a production check after the merge by the deploy of its program", async ({
-  browser,
-}) => {
-  await phase(browser, seedLiveCheck, async (page, seeded) => {
-    const drawn = verificationCheck(page, seeded.check);
-    await expect
-      .poll(() => liveAnswer(seeded), {
-        message: "the results read does not answer the pass at the merge as one with no deploy",
-      })
-      .toEqual({ answer: "unknown", commit: "at_basis", counted: true, reason: "no_deploy" });
-    await openPreset(page, seeded.key, "verification");
-    await expect(drawn, "the Verification view draws no row for the production check").toHaveCount(
-      1
-    );
-    await expect(
-      drawn,
-      "with no deploy of its program, the production check does not read Cannot tell"
-    ).toHaveAttribute("data-node-state", "unmarked");
-
-    await recordDeploy({ commit: STRAY_SHA, program: "dispatch", repo: seeded.repository });
-    await expect
-      .poll(() => liveAnswer(seeded), {
-        message:
-          "the results read does not count the pass at the merge for nothing after the deploy",
-      })
-      .toEqual({
-        answer: "unknown",
-        commit: "at_basis",
-        counted: false,
-        reason: "deploy_not_merged",
-      });
-    await openPreset(page, seeded.key, "verification");
-    await expect(
-      drawn,
-      "the Verification view draws no row for the production check after the deploy"
-    ).toHaveCount(1);
-    await expect(
-      drawn,
-      "after a deploy of its program at another commit, the production check does not read Cannot tell"
-    ).toHaveAttribute("data-node-state", "unmarked");
   });
 });

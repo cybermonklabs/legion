@@ -7,6 +7,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
@@ -20,6 +21,7 @@ import "./NewIssueFrame";
 import "../margin/Margin";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
+import { holdUnseenWindow } from "./details-drawer-fixture";
 import { KeepNewIssuePage } from "./new-page-parameter";
 import { CONTROL_LABELS } from "./page-words";
 import { stubReads } from "./slots/stage-fixtures";
@@ -177,6 +179,29 @@ test("a load of /collaborators leaves the focus with a reader who moved it befor
   }
   expect(moves, "the late address moved the reader's focus").toEqual([]);
   expect(document.activeElement).toBe(reader);
+});
+
+test.each([
+  ["just after a load of /collaborators opened Details by itself keeps Details open", true],
+  ["once that open was seen shuts Details", false],
+] as const)("at 1024 px Shift+M pressed %s", async (when, open) => {
+  const user = userEvent.setup();
+  const unseenWindow = holdUnseenWindow();
+  restores.push(unseenWindow);
+  const read = Promise.withResolvers<typeof ISSUE>();
+  drawAt(1024, `/issues/${KEY}/collaborators${NEW}`, read.promise);
+  await waitFor(() =>
+    expect(details(), "Details was open before the read").toHaveAttribute("hidden")
+  );
+  await act(async () => read.resolve(ISSUE));
+  await waitFor(() =>
+    expect(details(), "the load left Details shut").not.toHaveAttribute("hidden")
+  );
+  expect(unseenWindow.armed(), "the windows the load's open started").toBe(1);
+  if (!open) unseenWindow.end();
+  await user.keyboard("{Shift>}M{/Shift}");
+  for (let frame = 0; frame < 4; frame += 1) await act(() => nextFrame());
+  expect(details().hidden, `Shift+M pressed ${when}`).toBe(!open);
 });
 
 test.each([

@@ -305,6 +305,7 @@
           "^packages/dispatch/web/src/features/issue/IssueLabels\\.tsx$",
           "^packages/dispatch/web/src/features/issue/IssuePage\\.tsx$",
           "^packages/dispatch/web/src/features/issue/ItemMatchList\\.tsx$",
+          "^packages/dispatch/web/src/features/issue/OnePageVerification\\.tsx$",
           "^packages/dispatch/web/src/features/issue/OutlineControl\\.tsx$",
           "^packages/dispatch/web/src/features/issue/ProgressChips\\.tsx$",
           "^packages/dispatch/web/src/features/issue/RepoControl\\.tsx$",

@@ -66,6 +66,7 @@ import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
 import {
   type MarginDrawer,
   MarginSlotProvider,
+  pressOpens,
   useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
 import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
@@ -725,7 +726,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
+          run: () => detailsDrawer.setOpen(pressOpens(detailsDrawer), "reader"),
         },
   ]);
   const login = user.login;

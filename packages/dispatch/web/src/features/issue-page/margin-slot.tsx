@@ -4,11 +4,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { READER_ACTS } from "../../components/reader-acts";
 import { useUserPreference } from "../../hooks/userPreference";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { useMediaQuery } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
@@ -26,9 +29,14 @@ export type MarginDrawerCause = "reader" | "automatic" | "refusal";
 
 export const DOCKED_DRAWER_QUERY = "(min-width: 1280px)";
 
+export const OPEN_UNSEEN_MS = 350;
+
+export const DETAILS_CONTROL = `button[${DETAILS_ATTRIBUTE}]`;
+
 export interface MarginDrawer {
   readonly closedByReader: () => boolean;
   readonly open: boolean;
+  readonly openUnseen?: () => boolean;
   readonly openedByCall?: boolean;
   readonly page?: MarginDrawerPage;
   readonly setOpen: (open: boolean, cause: MarginDrawerCause) => void;
@@ -50,8 +58,29 @@ export interface MarginDrawerPage {
 
 interface HeldOpen {
   readonly open: boolean;
+  readonly openedUnseen?: symbol;
   readonly owner: string | undefined;
   readonly wide: boolean;
+}
+
+function watchUnseenOpen(): AbortController {
+  const unseen = new AbortController();
+  const seen = () => unseen.abort();
+  const acted = (event: Event) => {
+    if (event instanceof KeyboardEvent && MODIFIER_KEYS[event.key] === true) return;
+    if (event.target instanceof Element && event.target.closest(DETAILS_CONTROL) !== null) return;
+    window.setTimeout(seen);
+  };
+  for (const type of READER_ACTS) {
+    window.addEventListener(type, acted, { capture: true, signal: unseen.signal });
+  }
+  const timer = window.setTimeout(seen, OPEN_UNSEEN_MS);
+  unseen.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  return unseen;
+}
+
+export function pressOpens(drawer: MarginDrawer): boolean {
+  return !drawer.open || drawer.openUnseen?.() === true;
 }
 
 const SHUT = "shut";
@@ -71,6 +100,14 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
   const [held, setHeld] = useState<HeldOpen | undefined>(undefined);
   const current =
     held !== undefined && held.owner === owner && held.wide === wide ? held : undefined;
+  const openedUnseen = current?.openedUnseen;
+  const unseen = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (openedUnseen === undefined) return;
+    const watching = watchUnseenOpen();
+    unseen.current = watching;
+    return () => watching.abort();
+  }, [openedUnseen]);
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
   const readerClose = useRef<{
     closed: boolean;
@@ -91,6 +128,8 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
     () => ({
       closedByReader: () => visit.following === following && visit.closed,
       open,
+      openUnseen: () =>
+        open && openedUnseen !== undefined && unseen.current?.signal.aborted === false,
       openedByCall: current?.open === true,
       page,
       setOpen: (next: boolean, cause: MarginDrawerCause) => {
@@ -98,11 +137,24 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
         if (cause === "automatic" && next && visit.closed) return;
         if (cause === "reader") visit.closed = !next;
         if (cause === "reader" && wide) setShutWhenWide(!next);
-        setHeld({ open: next, owner, wide });
+        setHeld((before) => {
+          const kept =
+            before !== undefined && before.owner === owner && before.wide === wide
+              ? before
+              : undefined;
+          const wasOpen = kept?.open ?? open;
+          const openedUnseen =
+            cause !== "automatic" || !next
+              ? undefined
+              : wasOpen
+                ? kept?.openedUnseen
+                : Symbol(owner);
+          return { open: next, openedUnseen, owner, wide };
+        });
       },
       setPage,
     }),
-    [current, following, open, owner, page, setShutWhenWide, visit, wide]
+    [current, following, open, openedUnseen, owner, page, setShutWhenWide, visit, wide]
   );
 }
 

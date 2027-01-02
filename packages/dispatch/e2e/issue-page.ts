@@ -13,9 +13,10 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
+import type { ConversationChoice } from "./conversation-option";
 import { openDetailsDrawer, withDetailsShut, withIssuePage } from "./issue-page-option";
 import { resetDatabase } from "./reset";
-import { asUser } from "./users";
+import { signIn } from "./users";
 
 const DESKTOP = { height: 900, width: 1440 } as const;
 
@@ -29,7 +30,7 @@ export async function phase<T>(
   browser: Browser,
   seed: () => Promise<T>,
   body: (page: Page, seeded: T) => Promise<void>,
-  options: { readonly details?: "shut" } = {}
+  options: { readonly conversation?: ConversationChoice; readonly details?: "shut" } = {}
 ): Promise<void> {
   const row = test.info();
   if (phasedRows.has(row)) {
@@ -37,7 +38,8 @@ export async function phase<T>(
   }
   phasedRows.add(row);
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
+  const context = await browser.newContext();
+  await signIn(context, "alice", { conversation: options.conversation ?? "today" });
   try {
     await withIssuePage(context, "alice");
     if (options.details === "shut") await withDetailsShut(context, "alice");

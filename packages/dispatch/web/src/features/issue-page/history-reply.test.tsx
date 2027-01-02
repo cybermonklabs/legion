@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import type { Comment, IssueDetails, Message, MessageRead } from "@legion/contracts";
+import type { Comment, DispatchEvent, IssueDetails, Message, MessageRead } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
@@ -15,6 +16,7 @@ import { conversationPage, treeNode } from "../conversation-tree/tree-fixtures";
 import { TreeReplyProvider, useTreeReplyPending } from "../conversation-tree/tree-reply";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { landingTurnOf } from "../inbox/turn-landing";
+import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useHandoffFold } from "./HistoryHandoff";
@@ -35,7 +37,6 @@ beforeEach(() => {
   reads = [
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
 });
@@ -136,6 +137,16 @@ function Details({
   return <MarginSlotProvider drawer={drawer}>{children}</MarginSlotProvider>;
 }
 
+function KeptDetails({ children }: { readonly children: ReactNode }): ReactNode {
+  const box = useRef<HTMLElement | null>(null);
+  useDetailsFocusKeeper(box, true);
+  return (
+    <aside aria-label="Details" ref={box}>
+      {children}
+    </aside>
+  );
+}
+
 function History(): ReactNode {
   const issue = { artifacts: [], key: KEY, last_seq: 100 } as unknown as IssueDetails;
   return (
@@ -155,6 +166,8 @@ function History(): ReactNode {
 function drawHistory({
   comments = [],
   details,
+  events = [],
+  kept = false,
   messages = () => [],
   page = {},
   placed = [],
@@ -162,12 +175,17 @@ function drawHistory({
 }: {
   comments?: readonly Comment[];
   details: HeldDetails;
+  events?: readonly DispatchEvent[];
+  kept?: boolean;
   messages?: () => readonly MessageRead[];
   page?: HeldPage;
   placed?: readonly string[];
   show?: () => void;
 }): () => void {
   const listed = [
+    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+      options?.after === undefined ? [...events] : []
+    ),
     spyOn(api, "listComments").mockImplementation(async () => [...comments]),
     spyOn(api, "listIssueMessages").mockImplementation(async () => [...messages()]),
   ];
@@ -188,7 +206,13 @@ function drawHistory({
         <Details held={details}>
           <TreeReplyProvider show={show} threads writes>
             <PageProbe held={page} />
-            <History />
+            {kept ? (
+              <KeptDetails>
+                <History />
+              </KeptDetails>
+            ) : (
+              <History />
+            )}
           </TreeReplyProvider>
         </Details>
       </QueryClientProvider>
@@ -197,6 +221,34 @@ function drawHistory({
   return () => {
     view.unmount();
     for (const read of listed) read.mockRestore();
+  };
+}
+
+function scrolledPastTurn(turn: string): () => void {
+  const rectOf = (element: Element): DOMRect | null => {
+    if (!element.isConnected || element.closest("[hidden]") !== null) return null;
+    const order = [...document.querySelectorAll("*")];
+    if (element.tagName !== "ASIDE") return new DOMRect(0, order.indexOf(element), 300, 1);
+    const drawn = document.querySelector(`[data-history-item="${turn}"]`);
+    const last = drawn === null ? null : ([...drawn.querySelectorAll("*")].at(-1) ?? drawn);
+    return new DOMRect(0, last === null ? 0 : order.indexOf(last) + 1, 300, order.length);
+  };
+  const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return rectOf(this) ?? new DOMRect();
+  });
+  const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+    this: Element
+  ) {
+    const rect = rectOf(this);
+    return (rect === null ? [] : [rect]) as unknown as DOMRectList;
+  });
+  const restoreFocus = emulateChromiumFocusFixup();
+  return () => {
+    restoreFocus();
+    rects.mockRestore();
+    bounds.mockRestore();
   };
 }
 
@@ -433,6 +485,87 @@ test("a reader who moves to another field before their reply to a turn of the da
   } finally {
     unmount();
     elsewhere.remove();
+    createMessage.mockRestore();
+    restoreViewport();
+  }
+});
+
+test("with the turn of the daemon's thread scrolled above Details' view, the reply sent from the history's box under that thread takes the focus when it is drawn, though Details keeps its focus in sight when the box shuts", async () => {
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const user = userEvent.setup();
+  let sent: Message | undefined;
+  let drawn = false;
+  const createMessage = spyOn(api, "createMessage").mockImplementation(async (_key, input) => {
+    sent = message("m-reply", 0, {
+      author: { id: "alice", kind: "user" },
+      body: input.body,
+      in_reply_to: "m-root",
+    });
+    return sent;
+  });
+  const page: HeldPage = {};
+  const claimed = {
+    actor: { id: "planner", kind: "session" },
+    created_at: new Date(Date.now() - 600_000).toISOString(),
+    id: 1,
+    issue_key: KEY,
+    notify: false,
+    payload: {},
+    seq: 1,
+    type: "issue.claimed",
+  } as DispatchEvent;
+  const unmount = drawHistory({
+    details: {},
+    events: [claimed],
+    kept: true,
+    messages: () => [{ message: ROOT, replies: drawn && sent !== undefined ? [sent] : [] }],
+    page,
+  });
+  const restoreLayout = scrolledPastTurn("m-root");
+  try {
+    const root = await turnOf("m-root");
+    const below = await waitFor(() => {
+      const entry = document.querySelector<HTMLElement>('[data-event-seq="1"]');
+      if (entry === null) throw new Error("the history draws no entry below the daemon's thread");
+      return entry;
+    });
+    await user.click(await replyOf(root, "m-root"));
+    const box = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-history-reply-box="m-root"]');
+      if (found === null) throw new Error("Reply opened no box under the thread");
+      return found;
+    });
+    const field = within(box).getByRole("textbox");
+    await waitFor(() => expect(document.activeElement, "the box took no caret").toBe(field));
+    await user.type(field, "A reply to the daemon's turn.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.querySelector("[data-history-reply-box]")).toBeNull());
+    await act(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 30);
+      return promise;
+    });
+
+    expect(
+      document.querySelector('[data-history-item="m-reply"]'),
+      "the reply was drawn before Details kept its focus, so the case proves nothing"
+    ).toBeNull();
+    const client = page.client;
+    if (client === undefined) throw new Error("the page holds no query client");
+    drawn = true;
+    await act(() => client.invalidateQueries({ queryKey: issueMessagesQuery(KEY).queryKey }));
+    const landed = await turnOf("m-reply");
+
+    await waitFor(() =>
+      expect(
+        landed.contains(document.activeElement),
+        `the reply took no focus; it stands on ${below.contains(document.activeElement) ? "the entry below the thread" : (document.activeElement?.outerHTML.slice(0, 80) ?? "nothing")}`
+      ).toBe(true)
+    );
+  } finally {
+    restoreLayout();
+    unmount();
     createMessage.mockRestore();
     restoreViewport();
   }

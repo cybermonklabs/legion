@@ -187,6 +187,7 @@ test("t v and t o open Details at the history and at the collaborators from the 
   await expect(page, "t o did not open the collaborators").toHaveURL(
     new RegExp(`/issues/${seeded.key}/collaborators$`)
   );
+  await expect(marginShell(page), "t o shut Details again").toBeVisible();
   await expect(people, "t o left People closed").toHaveAttribute("aria-expanded", "true");
   await expect(collaborators).toHaveAttribute("aria-expanded", "true");
   await expect(collaborators, "t o did not focus the Collaborators control").toBeFocused();

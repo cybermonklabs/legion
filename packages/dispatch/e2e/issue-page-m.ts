@@ -193,10 +193,6 @@ export async function focusedRowFacts(page: Page, id: string): Promise<Locator> 
   return facts;
 }
 
-export function askFacts(page: Page, issueKey: string, askId: string): Promise<Locator> {
-  return rowFacts(page, issueKey, askId);
-}
-
 export async function primarySpec(key: string): Promise<ArtifactWithTrees> {
   const spec = ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary);
   if (spec === undefined) throw new Error(`${key} holds no spec`);

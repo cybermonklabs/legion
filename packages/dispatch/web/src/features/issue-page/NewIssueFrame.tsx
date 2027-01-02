@@ -6,6 +6,7 @@ import { issueQuery } from "../../api/queries";
 import { useKeptElement } from "../../components/useKeptElement";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import type { IssueFrameProps, PageFrame } from "../issue/issue-frame";
+import { OnePageVerification } from "../issue/OnePageVerification";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { DecisionsPartsPanel } from "./DecisionsPartsPanel";
@@ -51,6 +52,7 @@ export const NEW_FRAME: PageFrame = {
   Loading: IssuePageFrame,
   OverPanels: ChildrenSection,
   TabRow: NewIssueTabs,
+  Verification: OnePageVerification,
   body: {
     attributes: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
     // biome-ignore lint/plugin: the end room the shell gives every other page
