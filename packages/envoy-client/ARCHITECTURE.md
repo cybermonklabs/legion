@@ -522,6 +522,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where a list, a registration or a waiting follow of the session names a topic that Envoy lacks and that has such a follow, the host hands on that same change, and saves nothing new.
   A registration and a waiting follow say so with `unless-asked` (`change` in `session-mail-host.ts`).
   Without it a follow is a new change each time, with an answer of its own.
+  Each spelling of a topic has its own such follow, and one in the other spelling counts only where the topic has none of its own (`unansweredAskOf`).
+  Two topics can therefore name one follow, and it goes to the library once.
   It does so once, so neither a list nor a registration repeats the ask in this process, also where the listener's answer has closed it.
   Of two live processes each asks once, and Envoy's list holds the topic once, since a call names topics to add and no ids.
   This is about follows only: an unfollow that a process saved and did not send is given to Envoy by the next start.

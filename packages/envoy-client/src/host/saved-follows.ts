@@ -13,7 +13,7 @@ import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
 import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
-import { newsOf } from "./records-native";
+import { newsOf, type TopicChange } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -23,6 +23,8 @@ type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
   readonly rowTaken: boolean;
 };
 
+type FollowAsk = Pick<TopicChange, "id" | "topic">;
+
 export interface SavedFollows {
   readonly state: LedgerState | undefined;
   readonly asked: readonly string[];
@@ -31,7 +33,7 @@ export interface SavedFollows {
   readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
   readonly leftSinceListed: ReadonlySet<string>;
-  readonly unansweredAsk: ReadonlyMap<string, string>;
+  readonly unansweredAsk: ReadonlyMap<string, FollowAsk>;
   readonly leftSinceAsked: ReadonlyMap<string, string | undefined>;
 }
 
@@ -113,6 +115,14 @@ function leaveTime(change: FollowPayload, topic: string, savedAt: number): numbe
   return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
 }
 
+export function unansweredAskOf(
+  { unansweredAsk }: Pick<SavedFollows, "unansweredAsk">,
+  topic: string
+): FollowAsk | undefined {
+  const asks = formsOf(topic).map((form) => unansweredAsk.get(form));
+  return asks.find((ask) => ask !== undefined);
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
@@ -122,14 +132,15 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const leftSinceListed = new Set<string>();
-  const unansweredAsk = new Map<string, string>();
+  const unansweredAsk = new Map<string, FollowAsk>();
   const leftSinceAsked = new Map<string, string | undefined>();
   const leave = (forms: readonly string[]): void => {
     if (forms.some((form) => sets?.topics.has(form) === true)) return;
     for (const form of forms) {
-      leftSinceAsked.set(form, unansweredAsk.get(form) ?? leftSinceAsked.get(form));
-      unansweredAsk.delete(form);
+      const ask = unansweredAskOf({ unansweredAsk }, form);
+      leftSinceAsked.set(form, ask?.id ?? leftSinceAsked.get(form));
     }
+    for (const form of forms) unansweredAsk.delete(form);
   };
   const takenFrom = new Set<string>();
   for (const { record } of records) {
@@ -184,18 +195,17 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     }
     const news = record && newsOf(record);
     if (news?.list !== undefined)
-      for (const [form, id] of unansweredAsk) {
+      for (const [topic, { id }] of unansweredAsk) {
         if (news.answered?.includes(id) !== true) continue;
-        unansweredAsk.delete(form);
-        leftSinceListed.delete(form);
+        unansweredAsk.delete(topic);
+        for (const form of formsOf(topic))
+          if (!unansweredAsk.has(form)) leftSinceListed.delete(form);
       }
     for (const { id, topic, kind } of news?.changes ?? []) {
       const forms = formsOf(topic);
       if (kind === "follow") {
-        for (const form of forms) {
-          unansweredAsk.set(form, id);
-          leftSinceAsked.delete(form);
-        }
+        unansweredAsk.set(normalizeSubscriptionTopic(topic), { id, topic });
+        for (const form of forms) leftSinceAsked.delete(form);
       } else if (!forms.some((form) => sets?.topics.has(form) === true)) {
         for (const form of forms) leftSinceListed.add(form);
         leave(forms);

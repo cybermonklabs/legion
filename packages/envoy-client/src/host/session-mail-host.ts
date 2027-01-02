@@ -91,8 +91,8 @@ import {
   changeOfNames,
   lostProjectsNotice,
   type NativeStep,
-  openAsksOf,
   savedListOf,
+  splitByAsk,
   stepOfNews,
   stepOfWishes,
   topicOrder,
@@ -792,10 +792,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
   const atLibrary = new Set<string>();
   const handOnce = (changes: readonly TopicChange[], handOn = setup.handOn): void => {
-    const unsent = changes.filter(({ id }) => !atLibrary.has(id));
-    if (unsent.length === 0) return;
-    for (const { id } of unsent) atLibrary.add(id);
-    handOn(unsent);
+    const unsent = changes.filter(({ id }) => {
+      const isSent = atLibrary.has(id);
+      atLibrary.add(id);
+      return !isSent;
+    });
+    if (unsent.length > 0) handOn(unsent);
   };
 
   const open = new Set<OpenMail>();
@@ -2215,12 +2217,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
       const current = await view();
-      const open = when === "unless-asked" ? openAsksOf(current, wishes) : [];
-      const isOpen = new Set(open.map(({ topic }) => topic));
-      const toMake = wishes.filter(({ topic }) => !isOpen.has(topic));
+      const { open, unasked } =
+        when === "unless-asked" ? splitByAsk(current, wishes) : { open: [], unasked: wishes };
       handOnce(open, handOn);
-      if (toMake.length === 0) return { refused };
-      const { step, changes } = stepOfWishes(current, toMake, newId);
+      if (unasked.length === 0) return { refused };
+      const { step, changes } = stepOfWishes(current, unasked, newId);
       await keep(step);
       handOnce(changes, handOn);
       return { refused };

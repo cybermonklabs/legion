@@ -18,7 +18,7 @@ import {
   type NativeSessionPayload,
   type Notice,
 } from "./records-native";
-import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
+import { followChange, type SavedFollows, savedFollows, unansweredAskOf } from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
   addedBackWords,
@@ -324,10 +324,10 @@ export function stepOfNews(
   const listsNow = heard.list === undefined ? [ofLibrary, native.list] : [heard.list];
   const mayBeListed = listsNow.map((list) => list && normalized(list.topics));
   const isAskOver = (topic: string): boolean => {
-    const ask = savedBefore.unansweredAsk.get(topic);
+    const ask = unansweredAskOf(savedBefore, topic);
     return (
       ask !== undefined &&
-      heard.answered.includes(ask) &&
+      heard.answered.includes(ask.id) &&
       mayBeListed.every((topics) => topics?.has(normalizeSubscriptionTopic(topic)) === false)
     );
   };
@@ -420,7 +420,7 @@ export function stepOfNews(
           (topic) => next?.has(topic) === true && !topic.startsWith(ROLE_TOPIC_PREFIX)
         );
   const openAsk = (topic: string): TopicChange | undefined =>
-    waiting.get(topic) ?? unansweredFollow(view, savedBefore, topic);
+    waiting.get(topic) ?? openAskOf(view, savedBefore, topic);
   const newAsks = lacked
     .filter((topic) => openAsk(topic) === undefined)
     .map(
@@ -484,26 +484,28 @@ export function stepOfWishes(
   };
 }
 
-export function openAsksOf(
+export function splitByAsk<Wish extends Pick<TopicChange, "topic" | "kind">>(
   view: RecordView,
-  wanted: readonly Pick<TopicChange, "topic" | "kind">[]
-): readonly TopicChange[] {
+  wanted: readonly Wish[]
+): { readonly open: readonly TopicChange[]; readonly unasked: readonly Wish[] } {
   const saved = savedFollows(view);
-  return wanted.flatMap(({ topic, kind }) =>
-    kind === "follow" && saved.state?.topics.includes(topic) === true
-      ? (unansweredFollow(view, saved, topic) ?? [])
-      : []
-  );
+  const open: TopicChange[] = [];
+  const unasked = wanted.filter(({ topic, kind }) => {
+    const isSaved = kind === "follow" && saved.state?.topics.includes(topic) === true;
+    const ask = isSaved ? openAskOf(view, saved, topic) : undefined;
+    if (ask !== undefined) open.push(ask);
+    return ask === undefined;
+  });
+  return { open, unasked };
 }
 
-function unansweredFollow(
+function openAskOf(
   { native }: RecordView,
-  { unansweredAsk }: SavedFollows,
+  saved: SavedFollows,
   topic: string
 ): TopicChange | undefined {
-  const id = unansweredAsk.get(topic);
-  if (id === undefined) return undefined;
-  return native.changes.get(id) ?? { id, topic, kind: "follow", wasFollowed: true };
+  const ask = unansweredAskOf(saved, topic);
+  return ask && (native.changes.get(ask.id) ?? { ...ask, kind: "follow", wasFollowed: true });
 }
 
 const isLeftSinceAsked = (

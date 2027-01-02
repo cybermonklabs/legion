@@ -5115,6 +5115,58 @@ describe("what a start gives back", () => {
       }
     );
 
+    describe("in both spellings", () => {
+      const BOTH = SPELLINGS.map((topic) => ({ topic, kind: "follow" }) as const);
+      const ASKED = SPELLINGS.map((topic) => `follow ${topic}`);
+
+      async function bothAskedBy(ask: "a list" | "the agent") {
+        const topics = ask === "a list" ? SPELLINGS : [];
+        const opened = await twoProcesses(follows("alerts", ...topics));
+        await opened.mail.host.save(news({ list: list("alerts") }));
+        if (ask === "the agent") opened.handed.push(...(await handedOn(opened.mail, BOTH)));
+        return opened;
+      }
+
+      test.each(["a list", "the agent"] as const)(
+        "is asked for once in each by %s, however often the session registers before Envoy answers, and another process gives each to Envoy once",
+        async (ask) => {
+          const { world, handed, mail, other } = await bothAskedBy(ask);
+          for (const _ of [1, 2, 3]) {
+            await registryOf(world, mail, handed).follow(await topicsOf(world));
+            await registryOf(world, other).follow(await topicsOf(world));
+          }
+          await mail.host.save(news({ list: later(1n, "alerts") }));
+          expect({
+            here: named(handed),
+            there: named(world.handed),
+            open: named([...(await world.view()).native.changes.values()]),
+          }).toEqual({ here: ASKED, there: ASKED, open: ASKED });
+        }
+      );
+
+      test("goes to Envoy once from another process, where only one of them was asked for", async () => {
+        const { world, mail, other } = await twoProcesses(follows("alerts"));
+        await mail.host.save(news({ list: list("alerts") }));
+        await world.relayRecords().saveFollows({ topics: ["alerts", OLDER] });
+        await handedOn(mail, [{ topic: NEWEST, kind: "follow" }]);
+        await registryOf(world, other).follow(await topicsOf(world));
+        expect(named(world.handed)).toEqual([`follow ${NEWEST}`]);
+      });
+
+      test("stays ended in each, where both were left and Envoy answers the two follows one after the other", async () => {
+        const { world, handed, mail } = await bothAskedBy("the agent");
+        const [older = "", newest = ""] = idsOf(handed.splice(0));
+        await world.relayRecords().followsAnswered(["alerts", ...SPELLINGS]);
+        await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await mail.host.save(news({ list: later(1n, "alerts", OLDER), answered: [older] }));
+        await mail.host.save(news({ list: later(2n, "alerts", ...SPELLINGS), answered: [newest] }));
+        expect({ saved: await topicsOf(world), sent: named(handed) }).toEqual({
+          saved: ["alerts"],
+          sent: SPELLINGS.map((topic) => `unfollow ${topic}`),
+        });
+      });
+    });
+
     test("is not ended where the agent follows it again while the unfollow for it is being saved", async () => {
       const { world, handed, mail, other, asked } = await askedBy("the agent");
       await world.relayRecords().saveFollows({ topics: ["alerts"] });
