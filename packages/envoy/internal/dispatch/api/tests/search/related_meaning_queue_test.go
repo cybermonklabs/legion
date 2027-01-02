@@ -78,7 +78,7 @@ func failTheReachRead(t *testing.T, database *store.Store) {
 func loseTheFillRecord(t *testing.T, database *store.Store, served *api.ServerForTest) (restore func()) {
 	t.Helper()
 	forget := func() {
-		core.FillRecordReadLastForTest(&served.MeaningVectorsFill).Store(int32(core.FillNotDoneForTest))
+		core.FillRecordReadLastForTest(&served.MeaningVectorsFill).Store(int32(core.FillNotDone))
 		core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	}
 	apitest.SeedExec(t, database, "take the fill's record away", `alter table public.meaning_vectors_fill rename to meaning_vectors_fill_away`)

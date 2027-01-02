@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, FIELD_STACK } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
@@ -160,15 +160,13 @@ export function CreateIssueDialog({
         <form
           aria-label="Create issue"
           aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto max-h-[calc(100dvh-var(--dialog-foot,0px))] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-5rem-max(1rem,var(--dialog-foot,0px)))] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
           onSubmit={handleSubmit}
           ref={dialog.containerRef}
           role="dialog"
         >
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
-          <div
-            className={`flex min-w-0 flex-col gap-1 text-sm font-medium ${textSecondaryOnSurface}`}
-          >
+          <div className={`${FIELD_STACK} text-sm font-medium ${textSecondaryOnSurface}`}>
             <span aria-hidden="true">Project</span>
             <MultiSelect
               disabled={mutation.isPending}

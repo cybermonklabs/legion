@@ -7,7 +7,6 @@ export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_S
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
-export const skeletonBg = surfaceMutedBg;
 export const textPrimaryOnCanvas = "text-ink-primary";
 export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";
@@ -55,7 +54,6 @@ export const stalledDotBorder = "border-dot-warning";
 export const offlineDotBorder = "border-ink-disabled";
 export const unknownDotBorder = "border-dot-unknown";
 export const primaryButtonBg = "bg-primary text-on-accent";
-export const primaryButtonHoverBg = "hover:bg-primary-hover";
 export const primaryButtonEnabledHoverBg = "not-refused:hover:bg-primary-hover";
 export const secondaryButtonText = "text-ink-secondary";
 export const secondaryButtonBorder = "border-line-strong";
@@ -95,6 +93,5 @@ export const pageSegmentDoneBg = "bg-page-passed";
 export const backdrop50 = "bg-backdrop/50";
 export const borderTransparent = "border-transparent";
 export const textareaBorderTransparent = "[&_textarea]:border-transparent";
-export const textTransparent = "text-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";

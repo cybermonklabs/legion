@@ -8,6 +8,7 @@ import {
   AlertDialog,
   AlertDialogTrigger,
   Button,
+  ButtonLink,
   Checkbox,
   ChoiceMark,
   Combobox,
@@ -31,6 +32,7 @@ import {
   DialogTrigger,
   DisclosureButton,
   EarlyDialogPopup,
+  EarlyPopoverPopup,
   Field,
   GrowingTextarea,
   IconButton,
@@ -70,6 +72,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Skeleton,
   Switch,
   Tab,
   TabList,
@@ -96,6 +99,14 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     </span>,
   ],
   ["IconButton", <IconButton icon="copy" key="icon" label="Copy" />],
+  [
+    "ButtonLink",
+    <ButtonLink href="/start" key="link" variant="secondary">
+      Sign in
+    </ButtonLink>,
+  ],
+  ["Skeleton", <Skeleton key="skeleton" />],
+  ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
   [
     "Field",
     <Field description="One line" error="Too long" key="field" label="Title">
@@ -198,7 +209,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ComboboxChip>
       </ComboboxChips>
       <ComboboxInput aria-label="People" />
-      <ComboboxTrigger>People</ComboboxTrigger>
+      <ComboboxTrigger render={<PickerTrigger>People</PickerTrigger>} />
       <ComboboxClear>Clear</ComboboxClear>
       <ComboboxPopup>
         <ComboboxStatus>Two people</ComboboxStatus>

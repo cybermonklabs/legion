@@ -20,7 +20,7 @@ describe("dispatch issue-update --clear-parent", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1", "PATCH /api/v2/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v2/issues/DSP-1", "PATCH /api/v2/issues/DSP-1"]);
     const body = patchBody();
     expect(Object.keys(body).sort()).toEqual(["actor", "parent"]);
     expect(body["parent"]).toBeNull();
@@ -37,7 +37,7 @@ describe("dispatch issue-update --clear-parent", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(kept.calls()).toEqual(["GET /api/v1/issues/DSP-1", "PATCH /api/v2/issues/DSP-1"]);
+    expect(kept.calls()).toEqual(["GET /api/v2/issues/DSP-1", "PATCH /api/v2/issues/DSP-1"]);
     expect(kept.patchBody()["parent"]).toBeNull();
     expect(stdout).toContain("DSP-1: parent -> DSP-9");
     expect(stdout).not.toContain("parent cleared");
