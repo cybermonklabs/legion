@@ -1868,7 +1868,8 @@ The post comes before the attempt because a Stop of a session locks its posts fi
   It writes the access keys and, for an error from before `error_author`, the author of the error, and a write of `attempts` decides none of them (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
   The triggers pass none of these columns on, so the fill of an attempt writes neither `delivery_intents` nor `kept_delivery_expiries` (`TestTheKeysOfAnAttemptWriteNoOldTable`).
 
-- A write that takes several attempts locks them all first, and then writes each in a statement of its own.
+- A write that takes several attempts locks them all first.
+  It then writes the attempts of one post in one statement, and attempts of several posts each in a statement of its own.
   At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
   So a write that changes such columns of attempts of several issues also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
   A write of the `send_*` columns alone writes no such row.

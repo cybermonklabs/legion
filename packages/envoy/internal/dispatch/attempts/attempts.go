@@ -11,8 +11,9 @@
 //  4. the right to send (duty_holds)
 //
 // The caller takes the first two before it calls this package, and the last one right before its commit. Each write
-// locks its attempts first, in a statement of its own, so that it reads what the holder before it left. A write of
-// several attempts is one statement for each, since at the commit an attempt's write also writes its issue's row of
+// locks its attempts first, in a statement of its own, so that it reads what the holder before it left. Only Renew locks
+// by its own update. A write of several attempts locks them all and then writes those of one post in one statement, and
+// those of several posts each in its own: at the commit an attempt's write also writes its issue's row of
 // comment_watermarks, and one statement over two issues can wait in a circle with another.
 //
 // The columns whose names start with send_ are the queue's. An attempt is in the queue once send_key is set, and waits
