@@ -215,13 +215,73 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 	rounds(2)
 	lines(map[string]int{"cannot be read or applied": 1, "is read again": 1})
 
+	lines(map[string]int{signInListCounts: 2})
+
 	service.Rewind(1)
 	rounds(3)
-	lines(map[string]int{"does not go on": 1, "has lost entries": 1})
+	lines(map[string]int{signInListBroken: 2, "unknown_entry": 1, "has lost entries": 1})
 	service.Restore("h2")
 	rounds(2)
-	lines(map[string]int{"is read again": 2, signInListCounts: 2})
-	r.requireListSeries(t, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "1"})
+	lines(map[string]int{"is read again": 1, signInListCounts: 3, "level=ERROR": 5})
+	r.requireListSeries(t, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
+}
+
+// overtaken is a service that has another copy apply the whole list before each of its answers.
+type overtaken struct {
+	signinends.Client
+	before func()
+}
+
+func (o overtaken) Changes(ctx context.Context, after signinends.Position) (signinends.Changes, error) {
+	o.before()
+	return o.Client.Changes(ctx, after)
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestAFaultAtAPositionThatAnotherCopyHasLeftRaisesNoAlarm(t *testing.T) {
+	for name, fault := range map[string]func(*signinendstest.Service){
+		"a-restart":          func(s *signinendstest.Service) { s.Forget(1) },
+		"a-malformed-answer": func(s *signinendstest.Service) { s.Fail(signinends.ErrMalformed) },
+		"an-unknown-kind":    func(s *signinendstest.Service) { s.End(signinendstest.UnknownKind, "room-2") },
+		"no-answer":          func(s *signinendstest.Service) { s.Fail(errors.New("the service is away")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			service := signinendstest.New("h1")
+			r := newSignInRig(t, service)
+			list, store := r.cut.list, r.cut.list.store
+			list.begun = func(context.Context) error { return nil }
+			for range 2 {
+				if _, err := list.read(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list.reader.Client = overtaken{service, func() {
+				service.End("token", "token-1")
+				start, _, err := store.Start(t.Context())
+				if err == nil {
+					_, err = signinends.Reader{Client: service}.Read(t.Context(), start, store.Apply)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				fault(service)
+			}}
+			_, err := list.read(t.Context())
+			if !errors.Is(err, signinlist.ErrSuperseded) {
+				t.Errorf("the read ended with %v, want %v", err, signinlist.ErrSuperseded)
+			}
+			list.log(err)
+			if strings.Contains(logged.String(), "level=ERROR") {
+				t.Errorf("the copy raised an alarm:\n%s", logged.String())
+			}
+			r.requireListSeries(t, "after the fault", map[string]string{"unknown_ends_total": "0", "breaks_total": "0"})
+			if got, _, err := store.Start(t.Context()); err != nil || got.Broken {
+				t.Errorf("the list is stopped: %v (%v)", got.Broken, err)
+			}
+		})
+	}
 }
 
 func TestAReleaseWithoutAClientTakesNoSignInList(t *testing.T) {

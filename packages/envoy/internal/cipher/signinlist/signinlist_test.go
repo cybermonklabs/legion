@@ -299,11 +299,11 @@ func TestAStopOutlivesARestartUntilTheWholeListIsConfirmed(t *testing.T) {
 	require.Positive(t, standing(t, s).Left)
 }
 
-func TestAnUnknownKindStoresTheKnownEndsAndMovesNothing(t *testing.T) {
+func TestAnUnknownKindStoresTheKnownEndsAndStopsTheList(t *testing.T) {
 	t.Parallel()
 	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
 	following(t, s, service)
-	const position = `select to_jsonb(p)::text from signin_list_positions p`
+	const position = `select (to_jsonb(p) - '{stopped_at,stopped_why}'::text[])::text from signin_list_positions p`
 	before := value[string](t, s, position)
 	service.End("token", "token-1")
 	service.End(signinendstest.UnknownKind, "room-2")
@@ -314,9 +314,25 @@ func TestAnUnknownKindStoresTheKnownEndsAndMovesNothing(t *testing.T) {
 		require.Equal(t, before, value[string](t, s, position))
 		require.Equal(t, []string{"token token-1 signin_list", "signin signin-3 signin_list"}, cuts(t, s))
 	}
-	got := standing(t, s, signinlist.Record{Kind: "signin", ID: "signin-3"})
-	require.True(t, got.Ended)
-	require.Positive(t, got.Left, "the time since the last confirmation goes on")
+	require.Equal(t, signinlist.Standing{Ended: true}, standing(t, s, signinlist.Record{Kind: "signin", ID: "signin-3"}))
+	require.Contains(t, value[string](t, s, `select stopped_why from signin_list_positions`), "1 records of a kind")
+
+	service.Learn("person")
+	require.NoError(t, read(t, s, service))
+	require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "before the confirmation that follows on the whole list")
+	require.NoError(t, read(t, s, service))
+	require.Positive(t, standing(t, s).Left)
+	require.Equal(t, []string{"token token-1 signin_list", "signin signin-3 signin_list", "person room-2 signin_list"}, cuts(t, s))
+}
+
+func TestAListThatContradictsItselfAtTheFirstStartStoresNothing(t *testing.T) {
+	t.Parallel()
+	s := storeAt(t, storetest.URL(t))
+	before := stored(t, s)
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Asked: start.Asked, Why: "a missing entry"}), "the one that asked is told that its reply counts")
+	require.Equal(t, before, stored(t, s))
 }
 
 func TestAnUnknownKindOnTheFirstPageStoresTheKnownEnds(t *testing.T) {

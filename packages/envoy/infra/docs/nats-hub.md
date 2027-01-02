@@ -881,7 +881,8 @@ No release has a client for such a service yet, so the broker refuses to start w
 Without them it reads no list, and no sign-in rests on one.
 They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
 
-- `BROKER_NATS_SIGNIN_LIST_URL`, the `http` or `https` address of the service.
+- `BROKER_NATS_SIGNIN_LIST_URL`, the `https` address of the service.
+  Plain `http` is for a loopback host alone.
 
 - `BROKER_NATS_SIGNIN_LIST_SOURCE`, the name that the service signs its list with.
   It stays the same when the service is restored.
@@ -891,9 +892,9 @@ They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
 
 With them, `broker_nats_callout_decisions_total` has two more reasons for a refusal:
 
-- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, its registration or its person, or the account of the service.
+- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, its registration, or the person or the service that the session acts for, or it has ended the account of a service that signs in.
 
-- `signin_list_not_current`: no session gets in, since the service has not confirmed the list for ten minutes, or since the list does not go on from where the broker had applied it.
+- `signin_list_not_current`: no session gets in, since the service has not confirmed the list for ten minutes, since the list does not go on from where the broker had applied it or contradicts itself, or since it has an end of a kind that this release does not know.
   The broker then reads the whole list by itself and lets sessions in with the confirmation after that.
   Services sign in all the same.
 
@@ -904,12 +905,12 @@ Three series tell how the list is read:
 - `broker_nats_signin_list_confirmed_timestamp_seconds` is the time of the request that the service last confirmed.
   Alert where it is a minute old.
 
-- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on.
-  The log then says why.
+- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on or contradicted itself.
+  Alert on each: the log says why.
   Where it says that the list has lost entries, no session gets in until the service begins a new history: find out whether it was restored from a backup.
 
 - `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
-  Their connections stay, and the list counts as not confirmed from then on, so deploy a release that knows the kind within ten minutes.
+  Alert on each: their connections stay, and no session gets in until a release that knows the kind has read the whole list.
 
 ### The login's own database
 

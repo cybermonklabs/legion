@@ -5885,10 +5885,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The next request tells the service that the ends so far are applied, so it goes out only once a look has begun to close their connections.
   Each process waits so for the ends that another one stored too, and its next look begins at once.
   A hub of which no server can be reached therefore stops the requests of that process.
-  A list that does not go on from the stored position lets no session in until the process has read the whole list and what follows on it, and a further reply has confirmed that.
+  A list that does not go on from the stored position, or contradicts itself, lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
   That stop is stored, so it outlives a restart.
+  The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
   A list that has lost entries in one and the same history stays stopped until the service begins a new history.
-  A reply that also has ends of an unknown kind has the known ones applied, and neither the position nor the time of the last confirmation moves.
+  A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
   An end is for good: its row stays when the service begins a new history.
 
 - A session's sign-in also rests on that list, where the login reads one.

@@ -47,7 +47,7 @@ func loadNATSSignInList(getenv func(string) string, settings *NATSCallout) error
 	}
 	address, err := url.Parse(list.URL)
 	if err != nil || address.Scheme != "https" && address.Scheme != "http" || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
-		return errors.New(NATSSignInListURLVariable + " must be an http or https address with a host, and no user, query or fragment; the value it holds is not printed")
+		return errors.New(NATSSignInListURLVariable + " must be an absolute https URL, or http to a loopback host, with no user, query or fragment; the value it holds is not printed")
 	}
 	if settings.ServerNames == nil {
 		return fmt.Errorf("%s is set, and %s is not: an end of the sign-in service has to close the connections that stand, so name every server of the hub too", NATSSignInListURLVariable, NATSServerNamesVariable)

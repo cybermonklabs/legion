@@ -122,18 +122,17 @@ func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) erro
 			args = append([]any{s.Source, reply.Asked}, to...)
 		}
 	case signinends.Broken:
-		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()),
-			stopped_why = case when stopped_why <> $7 then stopped_why else $6 end` + follows
-		args = append(from, reply.Why, caughtUp)
+		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $6` + follows
+		args = append(from, reply.Why)
 	case signinends.Whole, signinends.Unknown:
 		statement = `select from ` + s.positions() + follows + ` for no key update`
 		args = from
-		if first {
-			statement = `select where not exists (select from ` + s.positions() + ` where source = $1)`
-			args = []any{s.Source}
-		}
 	default:
 		return fmt.Errorf("signinlist: no step %q of the list is known", reply.Step)
+	}
+	if first && reply.Step != signinends.CaughtUp && reply.Step != signinends.Current {
+		statement = `select where not exists (select from ` + s.positions() + ` where source = $1)`
+		args = []any{s.Source}
 	}
 	moved, err := tx.Exec(ctx, statement, args...)
 	switch {

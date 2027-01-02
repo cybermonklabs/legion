@@ -2,9 +2,14 @@ package signinends
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
+
+// ErrMalformed is the error of a reply that breaks the rules of the list, such as one behind the position of
+// its request.
+var ErrMalformed = errors.New("a reply of the sign-in service is malformed")
 
 // Kind says what a record is that has ended, in the sign-in service's spelling.
 type Kind string

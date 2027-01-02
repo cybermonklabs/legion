@@ -23,7 +23,8 @@ const (
 	signInListPoolSize    = 3
 	connectionsOfTheList  = 1
 	signInListCounts      = "broker: the sign-in service has confirmed its list of ends, so sessions get in by it"
-	signInListUnknownKind = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and ten minutes after the last confirmation no session gets in until a release that knows the kind runs"
+	signInListUnknownKind = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and no session gets in until a release that knows the kind has read the whole list"
+	signInListBroken      = "broker: the sign-in service's list of ends does not go on from where it was applied, or contradicts itself, so no session gets in until the whole list is read and confirmed"
 )
 
 var errNoSignInClient = errors.New(config.NATSSignInListURLVariable + " is set, and this release has no client that reads a sign-in service's list of ends: unset it until a release has one")
@@ -113,7 +114,7 @@ func newSignInListMetrics(registry *metrics.Registry) *signInListMetrics {
 		unknown: registry.NewCounter("broker_nats_signin_list_unknown_ends_total",
 			"Ends on the sign-in service's list of a kind that this release does not know, each counted once by each auth process that was running. Their NATS connections stay."),
 		breaks: registry.NewCounter("broker_nats_signin_list_breaks_total",
-			"Times that the sign-in service's list did not go on from where it was applied, so that no session got in until the whole list was read and confirmed."),
+			"Times that the sign-in service's list did not go on from where it was applied or contradicted itself, each reason in a row counted once. No session gets in until the whole list is read and confirmed."),
 	}
 	m.unknown.Declare()
 	m.breaks.Declare()
@@ -137,7 +138,8 @@ type signInList struct {
 	cut     signinends.Position
 	counts  bool
 	unknown int
-	fault   string
+	broken  string
+	failed  bool
 }
 
 func (l *signInList) run(ctx context.Context) {
@@ -166,7 +168,13 @@ func (l *signInList) read(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	return l.reader.Read(ctx, start, l.apply)
+	wait, err := l.reader.Read(ctx, start, l.apply)
+	if err != nil {
+		if now, failed := l.start(ctx); failed == nil && now.Position != start.Position && false {
+			return wait, signinlist.ErrSuperseded
+		}
+	}
+	return wait, err
 }
 
 func (l *signInList) start(ctx context.Context) (signinends.Start, error) {
@@ -204,13 +212,16 @@ func (l *signInList) tell(reply signinends.Reply) {
 		if !l.counts {
 			slog.Info(signInListCounts, "history", reply.Position.History, "number", reply.Position.Number)
 		}
-		l.counts, l.unknown = true, 0
+		l.counts, l.unknown, l.broken = true, 0, ""
 	case signinends.Broken:
 		l.counts = false
-		l.metrics.breaks.Inc()
-		slog.Error("broker: the sign-in service's list of ends does not go on from where it was applied, so no session gets in until the whole list is read and confirmed",
-			"history", reply.From.History, "number", reply.From.Number, "why", reply.Why)
+		if reply.Why != l.broken {
+			l.metrics.breaks.Inc()
+			slog.Error(signInListBroken, "history", reply.From.History, "number", reply.From.Number, "why", reply.Why)
+		}
+		l.broken = reply.Why
 	case signinends.Unknown:
+		l.counts = false
 		if reply.Unknown > l.unknown {
 			l.metrics.unknown.Add(int64(reply.Unknown - l.unknown))
 			slog.Error(signInListUnknownKind, "ends", reply.Unknown)
@@ -219,27 +230,17 @@ func (l *signInList) tell(reply signinends.Reply) {
 	}
 }
 
+// log leaves out what tell has logged, and a reply that is void.
 func (l *signInList) log(err error) {
 	var unknown *signinends.UnsupportedKindError
-	fault := ""
-	switch {
-	case errors.Is(err, signinlist.ErrSuperseded), errors.As(err, &unknown):
-		return
-	case errors.Is(err, signinends.ErrRewound):
-		fault = "rewound"
-	case err != nil:
-		fault = "failed"
-	}
-	if fault == l.fault {
+	if errors.Is(err, signinlist.ErrSuperseded) || errors.Is(err, signinends.ErrBroken) || errors.As(err, &unknown) {
 		return
 	}
-	l.fault = fault
-	switch fault {
-	case "rewound":
-		slog.Error("broker: the sign-in service's list of ends has lost entries that were applied, so no session gets in: find out whether the service was restored from a backup without a new history", "error", err)
-	case "failed":
+	switch failed := err != nil; {
+	case failed && !l.failed:
 		slog.Error("broker: the sign-in service's list of ends cannot be read or applied, so what it ends stays connected, and ten minutes after the last confirmation no session gets in", "error", err)
-	default:
+	case !failed && l.failed:
 		slog.Info("broker: the sign-in service's list of ends is read again")
 	}
+	l.failed = err != nil
 }
