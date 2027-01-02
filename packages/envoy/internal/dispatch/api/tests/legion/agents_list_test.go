@@ -397,7 +397,7 @@ func TestTheAgentsListReadsNothingOfSessionsItWasNotAskedFor(t *testing.T) {
 
 func TestTheAgentsListCutsNamedSessionsAsAnyPageAndCountsWithoutRows(t *testing.T) {
 	t.Parallel()
-	var sessions []map[string]any
+	var sessions []envoytest.Session
 	var ids []string
 	for index := range core.DefaultListLimit + 10 {
 		ids = append(ids, fmt.Sprintf("ses-many-%03d", index))

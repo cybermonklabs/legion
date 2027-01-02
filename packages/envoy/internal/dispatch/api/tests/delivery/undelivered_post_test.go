@@ -4,9 +4,7 @@ package delivery_test
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 const (
@@ -416,20 +414,16 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				var refuses atomic.Bool
-				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch {
-					case r.Method == http.MethodGet:
-						holds(roleHolder, "steer")(w, r)
-					case refuses.Load():
-						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` does not advertise steer"}`))
-					default:
-						_, _ = io.Copy(io.Discard, r.Body)
-						<-r.Context().Done()
+				listener := envoytest.New(t)
+				listener.AnswerEachRole(holds(roleHolder, "steer"))
+				listener.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) {
+					if refuses.Load() {
+						envoytest.WriteJSON(w, http.StatusForbidden, listenerwire.APIError{Error: "session " + roleHolder + " does not advertise steer"})
+						return
 					}
-				}))
-				testcleanup.Add(t, listener.Close)
-				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: rig.listener.URL, EnvoyTimeout: time.Second})
+					<-r.Context().Done()
+				})
+				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second})
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message for a role", "before")
 				s := testserver.DirectServer(deps)
 				post := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+servedRole).Post

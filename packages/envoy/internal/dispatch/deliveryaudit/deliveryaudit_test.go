@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -121,16 +122,14 @@ func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEn
 	return roleresolution.SessionEntry{}
 }
 
-// heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
-const heardEnvelope = "envelope-heard-1"
-
-// rig is a Dispatch API server on its own database, with a stand-in Envoy listener that knows two
-// live sessions: s-mention, every send to which it refuses, and s-heard, every send to which it
-// accepts under heardEnvelope. s-heard holds the role lead.
+// rig is a Dispatch API server on its own database, with a stand-in for Envoy that knows two live
+// sessions: s-mention, every send to which it refuses, and s-heard, every send to which it takes.
+// s-heard holds the role lead.
 type rig struct {
 	handler  http.Handler
 	database *store.Store
 	broker   *events.Broker
+	envoy    *envoytest.Envoy
 	sent     *recorder
 	// relay is the API server's relay of the delivery intents its writes commit
 	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it.
@@ -141,34 +140,14 @@ const leaseNoRunOutlasts = "1 hour"
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	const mentioned = `{"session_id":"s-mention","title":"mentioned","capabilities":["btw","steer"]}`
-	const heard = `{"session_id":"s-heard","title":"heard","capabilities":["btw","steer"]}`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-mention":
-			_, _ = w.Write([]byte(mentioned))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-heard":
-			_, _ = w.Write([]byte(heard))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/lead":
-			_, _ = w.Write([]byte(`{"role":"lead","holder":"s-heard","title":"heard","capabilities":["btw","steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + mentioned + "," + heard + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err == nil && send.TargetSession == "s-heard" {
-				_, _ = w.Write([]byte(`{"event_id":"` + heardEnvelope + `","recipient":"s-heard","duplicate":false}`))
-				return
-			}
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"the session's pane is gone"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session"}`))
+	listener := envoytest.New(t, envoytest.Live("s-mention", "mentioned", "btw", "steer"), envoytest.Live("s-heard", "heard", "btw", "steer"))
+	listener.Hold("lead", "s-heard")
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Sends() && !call.About("s-heard") {
+			return envoytest.Refused("the session's pane is gone")
 		}
-	}))
-	t.Cleanup(listener.Close)
+		return nil
+	})
 
 	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = leaseNoRunOutlasts
@@ -201,6 +180,7 @@ func newRig(t *testing.T) *rig {
 		AgentTokens:           tokens,
 		ServerURL:             "https://dispatch.example",
 		EnvoyURL:              listener.URL,
+		EnvoyDirectory:        listener.Directory(nil),
 		EnvoyAccountTokenFile: accountToken,
 		Docs:                  documents,
 		Events:                broker,
@@ -225,10 +205,20 @@ func newRig(t *testing.T) *rig {
 	background := api.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
 	return &rig{
-		handler: mux, database: database, broker: broker,
+		handler: mux, database: database, broker: broker, envoy: listener,
 		sent:  &recorder{topics: map[string][]string{}},
 		relay: background.RelayIntent,
 	}
+}
+
+// envelopeTo is the id of the envelope that took comment's mention to s-heard.
+func (r *rig) envelopeTo(t *testing.T, comment string) string {
+	t.Helper()
+	sends := slices.DeleteFunc(r.envoy.SendsTo("s-heard"), func(send envoytest.Send) bool { return !strings.Contains(send.Key, comment) })
+	if len(sends) != 1 {
+		t.Fatalf("s-heard was sent comment %s as %+v, want one send", comment, sends)
+	}
+	return sends[0].EventID
 }
 
 // call sends one request: as the person login names when it is not empty, else as the session actor
@@ -751,12 +741,12 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		r.expectAddressedAsRecorded(t, row)
 	})
 
-	t.Run("a sent BTW mention carries the envelope the listener minted, the mode and the side turn's reply", func(t *testing.T) {
+	t.Run("a sent BTW mention carries the envelope that it was sent in, the mode and the side turn's reply", func(t *testing.T) {
 		row := targetRow(t, rows, h.heardReply, agent("s-heard"))
 		expect(t, row, map[string]string{
 			"shape": "ask_thread", "owed_reasons": "mention", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_error": "", "mention_modes": "btw",
-			"mention_envelope_ids": heardEnvelope, "mention_attempt_session_id": "s-heard",
+			"mention_envelope_ids": r.envelopeTo(t, h.heardReply), "mention_attempt_session_id": "s-heard",
 		})
 		_, recorded := r.query(t, `
 			select envelope_id, delivery, reply_id::text as reply_id from comment_deliveries
@@ -780,7 +770,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		row := targetRow(t, rows, h.roleMention, "role:lead")
 		expect(t, row, map[string]string{
 			"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
-			"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_btw_reply_id": "",
+			"mention_envelope_ids": r.envelopeTo(t, h.roleMention), "mention_modes": "steer", "mention_btw_reply_id": "",
 			"mention_attempt_session_id": "s-heard",
 		})
 		r.expectAddressedAsRecorded(t, row)
@@ -794,7 +784,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		row := targetRow(t, rows, h.claimantMention, agent("s-heard"))
 		expect(t, row, map[string]string{
 			"owed_reasons": "claimant;mention", "claim_used": "session:s-heard", "mention_session_id": "s-heard",
-			"mention_state": "sent", "mention_envelope_ids": heardEnvelope, "mention_modes": "steer",
+			"mention_state": "sent", "mention_envelope_ids": r.envelopeTo(t, h.claimantMention), "mention_modes": "steer",
 			"mention_attempt_session_id": "s-heard",
 		})
 		r.expectAddressedAsRecorded(t, row)
@@ -1058,6 +1048,7 @@ func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 // mention_session_id from the latest comment_deliveries attempt when comment_mentions.resolved_session_id
 // is null (a role mention written without a pre-commit listener lookup, dispatch://INFRA-7343 W3).
 func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
+	const heardEnvelope = "envelope-heard-1"
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ROLE", "name": "Role"}, http.StatusCreated)

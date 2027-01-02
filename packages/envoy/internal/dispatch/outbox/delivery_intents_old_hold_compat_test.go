@@ -3,12 +3,9 @@
 package outbox
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +16,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -29,14 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey models an old sweep with the
 // current OwedMentionAttemptSQL predicate; it does not execute an old binary or freeze the old
 // predicate. A real duty.Hold renews on the test database's clock, and a real new outbox stands by.
-// The listener's HTTP and registry are a stand-in, but its send publishes to real JetStream with
-// the same message ID as the listener's keyed send. JetStream decides whether a second copy is stored.
+// Envoy's endpoints are a stand-in. The old sweep's send goes to real JetStream with the message ID of
+// the listener's keyed send, and the new relay's through Dispatch's own publisher. JetStream decides
+// whether a second copy is stored.
 //
 // The old sweep sends after the claim lapses and dies before recording its answer. Once that claim
 // lapses too, the new holder retries the intent. The key-mismatch control changes only the intent's
@@ -73,7 +75,12 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
-	endpoint := oldHoldListener(t, listener, js)
+	sends, err := envoybus.ConnectPublisher("dispatch-session-sends", []string{url}, func(string) (string, bool) { return "", false },
+		natsgrant.DispatchPublisherReplyPrefix("example-dispatch"), envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect the publisher of sends: %v", err)
+	}
+	t.Cleanup(sends.Close)
 
 	base := storetest.Open(t)
 	// now() in the reopened store follows this clock. Table defaults were bound to Postgres's
@@ -86,7 +93,11 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	database, moveClock := databaseMoment(t, base, holdClock)
 	broker := events.NewBroker()
 	seedIssue(t, database, relayIssue, nil)
-	handler, background := relayAPI(t, database, broker, endpoint)
+	handler, background := relayAPI(t, database, broker, listener.URL, func(input *api.DepsInput) {
+		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(client, listener.Sessions(nil), oldHoldStream{Publisher: sends, listener: listener, session: session})
+		}
+	})
 	rig := &relayRig{database: database, broker: broker, handler: handler, relay: background.RelayIntent, listener: listener}
 	rig.requireRelay(t)
 
@@ -151,7 +162,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
 	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the HTTP send and before settle.
+	// This models those two steps, then the sender stops after the send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'
@@ -159,7 +170,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("the model old sweep claims its owed attempt: %v (%d rows)", err, tag.RowsAffected())
 	}
-	oldHoldSend(t, endpoint, session, body, oldKey)
+	oldHoldSend(t, listener, js, session, body, oldKey)
 	if sends := listener.sendsUnder(oldKey); len(sends) != 1 || sends[0].answered != sendStored {
 		t.Fatalf("the old sender's send = %v, want one stored send", sends)
 	}
@@ -198,9 +209,13 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		t.Fatalf("the attempt has %d receipts, want one", receipts)
 	}
 
-	sends := listener.allSends()
-	ids := storedMsgIDs(t, reader, contracts.LegacyAgentSubject(session))
-	proof := oldHoldOneCopy(sends, ids, session, oldKey)
+	taken := listener.allSends()
+	newSubject, err := native.DispatchAgentSubject("TT", session)
+	if err != nil {
+		t.Fatalf("name Dispatch's subject of %s: %v", session, err)
+	}
+	ids := slices.Concat(storedMsgIDs(t, reader, contracts.LegacyAgentSubject(session)), storedMsgIDs(t, reader, newSubject))
+	proof := oldHoldOneCopy(taken, ids, session, oldKey)
 	if !wrongNewKey && proof != nil {
 		t.Fatal(proof)
 	}
@@ -213,9 +228,9 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 			envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session)),
 			envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, wrong), contracts.LegacyAgentSubject(session)),
 		}
-		if len(sends) != 2 || sends[0].key != oldKey || sends[0].answered != sendStored ||
-			sends[1].key != wrong || sends[1].answered != sendStored || !slices.Equal(ids, wantIDs) {
-			t.Fatalf("different-key control: sends=%v, stored IDs=%v, want both sends stored under %v", sends, ids, wantIDs)
+		if len(taken) != 2 || taken[0].key != oldKey || taken[0].answered != sendStored ||
+			taken[1].key != wrong || taken[1].answered != sendStored || !slices.Equal(ids, wantIDs) {
+			t.Fatalf("different-key control: sends=%v, stored IDs=%v, want both sends stored under %v", taken, ids, wantIDs)
 		}
 		t.Logf("different-key control rejected: %v", proof)
 	}
@@ -276,70 +291,42 @@ func requireOldSweepUnclaimedControl(t *testing.T, database *store.Store, commen
 	}
 }
 
-func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
+// oldHoldSend stores the old sender's message as the listener's keyed send stored it.
+func oldHoldSend(t *testing.T, listener *standInListener, js natsgo.JetStreamContext, session, body, key string) {
 	t.Helper()
-	data, err := json.Marshal(map[string]string{
-		"target_session": session, "source": "dispatch", "message": body, "idempotency_key": key,
-	})
+	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: body})
+	data, err := json.Marshal(item)
 	if err != nil {
-		t.Fatalf("encode the model old sender's request: %v", err)
+		t.Fatalf("encode the model old sender's message: %v", err)
 	}
-	response, err := http.Post(endpoint+"/v1/messages/send", "application/json", bytes.NewReader(data))
+	ack, err := js.Publish(item.Topic, data, natsgo.MsgId(envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(testnats.Context(t)))
 	if err != nil {
-		t.Fatalf("the model old sender's request: %v", err)
+		t.Fatalf("store the model old sender's message: %v", err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the model old sender's request answered %s, want 200", response.Status)
-	}
+	listener.recordStored(session, key, ack.Duplicate)
 }
 
-// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
-// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
-// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
-func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-			listener.writeRegistry(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-			return
-		}
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			http.NotFound(w, r)
-			return
-		}
-		var send listenerwire.SendRequest
-		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
-			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
-		})
-		data, err := json.Marshal(item)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		key := envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)
-		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		answer := sendStored
-		if ack.Duplicate {
-			answer = sendDuplicate
-		}
-		listener.record(standInSend{session: send.TargetSession, key: send.IdempotencyKey, answered: answer})
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": fmt.Sprintf("stored-%d", ack.Sequence), "recipient": send.TargetSession,
-			"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
-			"duplicate": ack.Duplicate,
-		})
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+// oldHoldStream is Dispatch's publisher of sends on the real stream, which alone says what is a repeat.
+type oldHoldStream struct {
+	*envoybus.Publisher
+	listener *standInListener
+	session  string
+}
+
+func (s oldHoldStream) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
+	ack, err := s.Publisher.PublishStoredAck(ctx, subject, item, id)
+	if err == nil {
+		s.listener.recordStored(s.session, strings.TrimPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(s.session, "")), ack.Duplicate)
+	}
+	return ack, err
+}
+
+func (l *standInListener) recordStored(session, key string, duplicate bool) {
+	answer := sendStored
+	if duplicate {
+		answer = sendDuplicate
+	}
+	l.record(standInSend{session: session, key: key, answered: answer})
 }
 
 func oldHoldOneCopy(sends []standInSend, ids []string, session, oldKey string) error {

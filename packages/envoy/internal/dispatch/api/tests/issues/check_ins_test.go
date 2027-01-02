@@ -451,7 +451,7 @@ type listenerSend struct {
 	eventID int64
 }
 
-func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, intercept func(http.ResponseWriter, *http.Request) bool) {
+func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, record func(*envoytest.Envoy)) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	conn, err := natsgo.Connect(url)
@@ -475,36 +475,25 @@ func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, inter
 		t.Fatalf("connect the outbox's publisher: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	return client, copies, copies.recordSend(t)
+	return client, copies, func(listener *envoytest.Envoy) { listener.Before(copies.recordSend) }
 }
 
-func (c *agentCopies) recordSend(t *testing.T) func(http.ResponseWriter, *http.Request) bool {
-	return func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			return false
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read a send to the listener: %v", err)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var send struct {
-			Target  string `json:"target_session"`
-			Payload string `json:"payload"`
-		}
-		var carried struct {
-			Event struct {
-				ID int64 `json:"id"`
-			} `json:"event"`
-		}
-		if err := json.Unmarshal(body, &send); err != nil || json.Unmarshal([]byte(send.Payload), &carried) != nil {
-			t.Errorf("decode a send to the listener: %s", body)
-		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.sends = append(c.sends, listenerSend{target: send.Target, eventID: carried.Event.ID})
-		return false
+func (c *agentCopies) recordSend(_ context.Context, call envoytest.Call) error {
+	if call.Ask != envoytest.AskResolve {
+		return nil
 	}
+	var carried struct {
+		Event struct {
+			ID int64 `json:"id"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(call.Send.Payload), &carried); err != nil {
+		return fmt.Errorf("decode a send to Envoy: %w: %s", err, call.Send.Payload)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sends = append(c.sends, listenerSend{target: call.Send.Session, eventID: carried.Event.ID})
+	return nil
 }
 
 func (c *agentCopies) about(t *testing.T, eventID int64) map[string]int {
@@ -624,8 +613,8 @@ func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *t
 
 func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	t.Parallel()
-	client, copies, intercept := newCheckInBus(t)
-	f := newCheckInFixtureOn(t, checkInStart, client, intercept)
+	client, copies, record := newCheckInBus(t)
+	f := newCheckInFixtureOn(t, checkInStart, client, record)
 	thread, prompt := promptThread(t, f)
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	requireStatus(t, "bob sets the prompt", f.send(t, http.MethodPatch, checkInTarget(f.Issue), checkInBody(map[string]any{"prompt": prompt, "interval_hours": 2}), "bob"), http.StatusOK, "")
@@ -677,8 +666,8 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 // for the reminder can find them.
 func TestAnOwnerCommentWithThePromptReachesBoth(t *testing.T) {
 	t.Parallel()
-	client, copies, intercept := newCheckInBus(t)
-	f := newCheckInFixtureOn(t, checkInStart, client, intercept)
+	client, copies, record := newCheckInBus(t)
+	f := newCheckInFixtureOn(t, checkInStart, client, record)
 	thread, prompt := promptThread(t, f)
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
 
