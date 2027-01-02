@@ -150,6 +150,10 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		switch {
 		case docs.IsTransactionSchemaChanged(err):
 			return core.StatusChangeAnswer{}, err
+		case errors.Is(err, refs.ErrIssueRepoTooDeep):
+			// A stored parent chain past the limit is refused (core.RefuseChainPastLimit) whether or not this
+			// attempt reads documents, so another attempt would only read it, and log it, again.
+			return core.StatusChangeAnswer{}, err
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
 			preparation.failures[document]++

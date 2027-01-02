@@ -75,7 +75,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal, ParentTooDeepRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
@@ -111,7 +111,9 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
 	if err != nil {
-		failed(err)
+		// The read resolves the issue's repository before the write loads the issue, so a stored parent
+		// chain past the limit is refused here, as LoadIssue would refuse it.
+		failed(core.RefuseChainPastLimit(s.Log(), key, err))
 		return
 	}
 	request.Inclusions = inclusions

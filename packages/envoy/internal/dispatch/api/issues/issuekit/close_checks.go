@@ -271,7 +271,7 @@ func (s *Server) StartCloseCheckRead(ctx context.Context, q core.Queryer, key st
 	}
 	inputs, err := s.readCloseCheckInputs(ctx, q, key)
 	if err != nil {
-		return nil, err
+		return nil, core.RefuseChainPastLimit(s.Log(), key, err)
 	}
 	read := &core.CloseCheckRead{Inputs: inputs, Edit: edit}
 	moves, _, err := s.proposedCloseBasis(ctx, q, key, inputs, edit)
@@ -288,7 +288,7 @@ func (s *Server) StartCloseCheckRead(ctx context.Context, q core.Queryer, key st
 				return nil, parentErr
 			}
 		}
-		return nil, err
+		return nil, core.RefuseChainPastLimit(s.Log(), key, err)
 	}
 	if moves {
 		read.BasisRefused = true
@@ -303,11 +303,11 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q core.Queryer, key 
 	}
 	inputs, err := s.readCloseCheckInputs(ctx, q, key)
 	if err != nil {
-		return false, err
+		return false, core.RefuseChainPastLimit(s.Log(), key, err)
 	}
 	moves, recheck, err := s.proposedCloseBasis(ctx, q, key, inputs, read.Edit)
 	if err != nil {
-		return false, err
+		return false, core.RefuseChainPastLimit(s.Log(), key, err)
 	}
 	if moves {
 		return false, closeBasisChanged(key)

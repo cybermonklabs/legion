@@ -592,7 +592,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 		// checks verified close counts without a new revision of the issue. The close now holds that lock
 		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
 		if err := w.server.confirmVerifiedCloseInputs(ctx, tx, key, w.opened.verified); err != nil {
-			return nil, err
+			return nil, core.RefuseChainPastLimit(w.server.Log(), key, err)
 		}
 	}
 	return nil, nil

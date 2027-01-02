@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An issue write to an issue whose stored parent chain is deeper than 32 links, or loops, now gets the
+  depth limit's refusal, 409 `PARENT_TOO_DEEP` (`PARENT_INPUT` on `/api/v1`), which names the issue and
+  says to move one of its ancestors. Before, it answered 500. This holds for the /api/v1 issue PATCH and
+  status change, and for the /api/v2 issue PATCH, state, close, status-write and claim writes, the Legion
+  outage writes and the going-run reversal. Create and reparent never write such a chain, so it is stored
+  corruption: each refusal also writes a server log line that names the issue and the cause
+  `parent_chain_past_limit`. Reads of such an issue keep their answer. Each of those /api/v2 routes now
+  lists `PARENT_TOO_DEEP` in its refusal codes.
+time: 2027-01-01T18:32:32Z
+custom:
+  Issue: INFRA-10393
