@@ -1,0 +1,30 @@
+package app
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/cmd/agent-host/internal/hook"
+	"github.com/sjawhar/envoy/internal/buildversion"
+)
+
+func Run(ctx context.Context, args []string, lookup agentsession.Lookup, streams Streams) int {
+	settings := clikit.NewSettings(lookup)
+	version := buildversion.String()
+	program := newProgram(version, streams, commands{
+		detectHost: func() agentsession.Harness {
+			return agentsession.Detect(nil, agentsession.ProcessAncestry).Harness
+		},
+		serve: func(_ context.Context, host agentsession.Harness) error {
+			return fmt.Errorf("%s host components are unavailable", host)
+		},
+		hook: func(ctx context.Context, name string, host agentsession.Harness) error {
+			return hook.Run(ctx, name, host, settings.Lookup, streams.In, streams.Out, streams.Err)
+		},
+	})
+	program.Settings = settings
+	program.Build = buildversion.Current()
+	return program.Run(ctx, args)
+}
