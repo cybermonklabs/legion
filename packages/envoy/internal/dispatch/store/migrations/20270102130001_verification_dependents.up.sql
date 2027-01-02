@@ -41,7 +41,7 @@ create function verification_pull_owners(p_repo text, p_number integer) returns 
   where lower(r.result_pull_request ->> 'repository') = lower(p_repo) and r.result_pull_request -> 'number' = to_jsonb(p_number)
   union
   select l.issue_key from workflow_run_launches l
-  where lower(l.placement ->> 'repository') = lower(p_repo) and l.placement -> 'pull_request' = to_jsonb(p_number)
+  where lower(l.placement ->> 'repository') = lower(p_repo) and l.placement ->> 'pull_request' = p_number::text
 $$;
 
 -- verification_landed_owners answers the owners (verification_pull_owners) of each merged pull
