@@ -141,11 +141,14 @@ type settingsFrame struct {
 	Model    string    `json:"model,omitempty"`
 	Models   []string  `json:"models"`
 	Thinking *thinking `json:"thinking"`
+
+	ModelLabels map[string]string `json:"modelLabels,omitempty"`
 }
 
 type thinking struct {
-	Level  string   `json:"level"`
-	Levels []string `json:"levels"`
+	Level  string            `json:"level"`
+	Levels []string          `json:"levels"`
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 type commandsFrame struct {

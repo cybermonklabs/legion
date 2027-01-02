@@ -159,6 +159,53 @@ test("the header shows the session's reported model and thinking level, with a p
   expect(header.onPick).not.toHaveBeenCalled();
 });
 
+test("a default model and thinking level show what they run, and a pick still sends the value", async () => {
+  const user = userEvent.setup();
+  const modelLabels: unknown = { default: "default (Sonnet 5.6)", haiku: 7 };
+  const header = renderSettings({
+    view: reportedView({
+      model: "default",
+      modelLabels: modelLabels as Record<string, string>,
+      models: ["default", "opus", "haiku"],
+      thinking: {
+        labels: { default: "default (medium)" },
+        level: "default",
+        levels: ["default", "low", "high"],
+      },
+    }),
+  });
+
+  const model = picker("Model");
+  expect(model).toHaveTextContent(/^default \(Sonnet 5\.6\)$/);
+  expect(rows(await openChoices(user, model))).toEqual(["default (Sonnet 5.6)", "opus", "haiku"]);
+  await user.keyboard("{Escape}");
+  const thinking = picker("Thinking level");
+  expect(thinking).toHaveTextContent(/^default \(medium\)$/);
+  expect(rows(await openChoices(user, thinking))).toEqual(["default (medium)", "low", "high"]);
+  await user.keyboard("{Escape}");
+  await pickIn(user, () => picker("Model"), "opus");
+  await pickIn(user, () => picker("Thinking level"), "default (medium)");
+  expect(header.onPick.mock.calls).toEqual([[{ kind: "model", value: "opus" }]]);
+
+  header.update({
+    view: reportedView({ model: "opus", modelLabels: { default: "default (Sonnet 5.6)" } }),
+  });
+  expect(picker("Model")).toHaveTextContent(/^opus$/);
+  cleanup();
+  renderSettings({
+    view: reportedView(
+      {
+        model: "default",
+        modelLabels: { default: "default (Opus 5.6)" },
+        thinking: { labels: { default: "default (high)" }, level: "default", levels: ["default"] },
+      },
+      { modelPicker: false, thinkingPicker: false }
+    ),
+  });
+  expect(screen.getByTestId("agent-session-model").textContent).toBe("default (Opus 5.6)");
+  expect(screen.getByTestId("agent-session-thinking").textContent).toBe("default (high)");
+});
+
 test("a session that cannot switch here shows what it reports, no picker, and why", () => {
   renderSettings({
     view: reportedView(

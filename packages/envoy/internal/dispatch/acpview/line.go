@@ -127,8 +127,9 @@ type configOption struct {
 }
 
 type configChoice struct {
-	Value   string         `json:"value"`
-	Options []configChoice `json:"options"`
+	Value       string         `json:"value"`
+	Description string         `json:"description"`
+	Options     []configChoice `json:"options"`
 }
 
 type command struct {
