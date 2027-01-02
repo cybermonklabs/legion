@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -182,7 +183,7 @@ func TestRetiredTaskStopLeavesFallbackAttemptRunning(t *testing.T) {
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	worker := newLiveClaim(t, h, issue, claim.RoleImplementer)
 	launch := startFallbackTaskStopRun(t, h, worker, task)
-	board.reportPath = fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d", issue, launch.Run, launch.Launch)
+	board.endPath = fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/end", issue, launch.Run, launch.Launch)
 
 	tasks, runs, workerPhase := planTasksOf(t, h, issue), entryRunsOf(t, h, issue), phaseRowOf(t, h, issue, claim.RoleImplementer)
 	if tasks[task].State != record.TaskRunning || workerPhase == nil || workerPhase.Claim != worker.token {
@@ -367,33 +368,33 @@ func assertTaskStopUnchanged(t *testing.T, subject string, before, after any) {
 
 type taskStopDispatch struct {
 	issue, task string
-	reportPath  string
+	endPath     string
 	snapshot    *dispatch.WorkflowSnapshot
 	writes      []string
 }
 
 func (d *taskStopDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
-	prefix := "/api/v2/issues/" + d.issue
+	prefix := "/api/internal/issues/" + d.issue
 	response := httptest.NewRecorder()
 	response.Header().Set("Content-Type", "application/json")
 	var answer any
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+d.issue+"/workflow":
+	case r.Method == http.MethodGet && r.URL.Path == prefix+"/workflow":
 		if d.snapshot == nil {
 			response.WriteHeader(http.StatusNotFound)
 			answer = Failure{Code: "NO_ROUTE", Error: "no route for GET " + r.URL.Path}
 		} else {
 			answer = d.snapshot
 		}
-	case r.Method == http.MethodPost && r.URL.Path == prefix+"/tasks/"+d.task+"/release/close" && d.snapshot != nil:
+	case r.Method == http.MethodPost && r.URL.Path == prefix+"/tasks/"+d.task+"/release" && d.snapshot != nil:
 		defer r.Body.Close()
 		d.writes = append(d.writes, r.Method+" "+r.URL.RequestURI())
-		var close dispatch.TaskReleaseClose
+		var close report.TaskReleaseInput
 		if err := json.NewDecoder(r.Body).Decode(&close); err != nil {
 			return nil, err
 		}
 		slot := &d.snapshot.Tasks[0]
-		if close.TeamRun != slot.TeamRun || close.Attempt != slot.Attempt {
+		if close.State != report.TaskClosed || close.TeamRun != slot.TeamRun || close.Attempt != slot.Attempt {
 			return nil, fmt.Errorf("Dispatch release has custody %+v, want team %s and attempt %s", close, slot.TeamRun, slot.Attempt)
 		}
 		slot.ClosedAt = new(time.Now().UTC())
@@ -401,10 +402,14 @@ func (d *taskStopDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
 		slot.LaunchReady = false
 		answer = dispatch.TaskRelease{Task: d.task, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt,
 			Launches: []dispatch.TaskLaunchEnd{{Attempt: slot.Attempt, Number: 1}}}
-	case r.Method == http.MethodDelete && r.URL.Path == d.reportPath && r.URL.Query().Get("cancel") == "true":
+	case r.Method == http.MethodPost && r.URL.Path == d.endPath:
+		defer r.Body.Close()
 		d.writes = append(d.writes, r.Method+" "+r.URL.RequestURI())
-		response.WriteHeader(http.StatusNoContent)
-		return response.Result(), nil
+		var stop report.LaunchStop
+		if err := json.NewDecoder(r.Body).Decode(&stop); err != nil {
+			return nil, err
+		}
+		answer = report.Retirement{Retired: stop.State == report.LaunchCancelled}
 	default:
 		if r.Method != http.MethodGet {
 			d.writes = append(d.writes, r.Method+" "+r.URL.RequestURI())

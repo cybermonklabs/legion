@@ -147,7 +147,8 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retire launch 1 of run %s: %v", step, err)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodDelete, "/api/v2/issues/"+key+"/runs/"+step+"/launches/1", nil); status != http.StatusOK ||
+	if status, raw := boardAnswer(t, board, http.MethodPost, "/api/internal/issues/"+key+"/runs/"+step+"/launches/1/end",
+		report.LaunchStop{State: report.LaunchRetired}); status != http.StatusOK ||
 		len(contract.check("Retirement", raw)) != 0 {
 		t.Fatalf("retire launch 1 of run %s again = %d %s (first answer %+v), want 200 and a Retirement", step, status, raw, retired)
 	}

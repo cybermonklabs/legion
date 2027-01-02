@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -123,6 +126,61 @@ func TestATakeWaitsForADispatchThatServesIt(t *testing.T) {
 			}
 			if _, pending, err := g.st.PendingTaskTake(t.Context(), g.source.Issue, "a"); err != nil || pending {
 				t.Fatalf("the granted take is pending: %t, error %v", pending, err)
+			}
+		})
+	}
+}
+
+func TestAReportsLaunchEndsOnceDispatchServesTheCall(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	for _, end := range []struct {
+		state string
+		send  func(context.Context, *store.Pool, dispatch.RunReports, record.ReportLaunch) error
+	}{
+		{report.LaunchRetired, func(ctx context.Context, pool *store.Pool, client dispatch.RunReports, launch record.ReportLaunch) error {
+			_, err := runreport.Retire(ctx, pool, client, launch)
+			return err
+		}},
+		{report.LaunchCancelled, runreport.Cancel},
+	} {
+		t.Run(end.state, func(t *testing.T) {
+			t.Parallel()
+			pool, _, _, launch := reportLaunchFixture(t, supervise.Claim{Issue: issue, Role: claim.RoleImplementer,
+				Token: mustClaimToken(t, issue, claim.RoleImplementer), Generation: 1, Session: "ses-implementer"})
+			var served atomic.Bool
+			var ends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !served.Load() {
+					answerNoRoute(w, r)
+					return
+				}
+				var stop report.LaunchStop
+				if err := json.NewDecoder(r.Body).Decode(&stop); err != nil || stop != (report.LaunchStop{State: end.state}) ||
+					r.Method != http.MethodPost || r.URL.Path != fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/end", issue, launch.Run, launch.Launch) {
+					t.Errorf("%s %s ended the launch as %+v (%v), want %s", r.Method, r.URL.Path, stop, err, end.state)
+				}
+				ends.Add(1)
+				writeOutsideTaskTestJSON(t, w, report.Retirement{Retired: true})
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, dispatchtest.Contract, nil)
+			retired := func() (retired bool) {
+				t.Helper()
+				if err := pool.QueryRow(t.Context(), `select retired from workflow_report_launches where run = $1::uuid and launch = $2`,
+					launch.Run, launch.Launch).Scan(&retired); err != nil {
+					t.Fatal(err)
+				}
+				return retired
+			}
+			for range 2 {
+				if err := end.send(t.Context(), pool, client, launch); !dispatch.NoRoute(err) || retired() {
+					t.Fatalf("the end at a Dispatch without the call = %v, with the launch retired here = %t; want its NO_ROUTE and a launch that stays", err, retired())
+				}
+			}
+			served.Store(true)
+			if err := end.send(t.Context(), pool, client, launch); err != nil || !retired() || ends.Load() != 1 {
+				t.Fatalf("the end once Dispatch serves the call = %v, with the launch retired here = %t after %d ends; want it retired by one", err, retired(), ends.Load())
 			}
 		})
 	}

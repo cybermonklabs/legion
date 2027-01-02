@@ -132,7 +132,7 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		if _, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker); !errors.Is(err, store.ErrTaskCustodyChanged) {
 			t.Fatalf("reserve ended launch %d again: %v", key.Launch, err)
 		}
-		path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
+		path := fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
 		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun, Model: models[n]}] = 1
 		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun,
 			Scope: report.TaskScopeEnd{Kind: report.TaskScopeStopped, Session: c.Session, Generation: c.Generation, At: ended}}] = 1
