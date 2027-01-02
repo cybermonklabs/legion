@@ -13,6 +13,7 @@ GRAPH_GAPS.
 
 import ast
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -1094,17 +1095,23 @@ def graph_required_tests(graph, labels):
             and 'manual' not in graph.values(label, 'tags')}
 
 
-def recover_required_tests(base, head, packages, related, extra_tests, failure):
-    """Where Bazel ends the base's query with status 7 and the change repairs packages of the base that do not load,
-    the base's required tests outside those packages, as base_tests takes them, and each small, nonmanual test of the
-    merge in those packages or that needs a target of them. Raise failure otherwise."""
-    workspace = Path(os.environ['GITHUB_WORKSPACE'])
-    marker = os.environ.get('LEGION_REQUIRED_RECOVERY_FILE')
-    if not marker or failure.returncode != 7:
+def recovery_graphs(base, head, failure):
+    """Where Bazel ends a query of the base with status 7 and the change repairs packages of the base that do not load,
+    the rule graphs of the base, read with those packages empty, and of the merge. Raise failure otherwise."""
+    if not os.environ.get('LEGION_REQUIRED_RECOVERY_FILE') or failure.returncode != 7:
         raise failure
     if git('rev-parse', 'HEAD', f'{head}^1').splitlines() != [head, base]:
         raise failure
+    if (graphs := repaired_graphs(base, head)) is None:
+        raise failure
+    return graphs
 
+
+@functools.cache
+def repaired_graphs(base, head):
+    """The rule graphs of recovery_graphs, read once for each selection, or None where the change repairs no package of
+    the base that does not load."""
+    workspace = Path(os.environ['GITHUB_WORKSPACE'])
     sys.path.insert(0, str(workspace / 'bazel'))
     from size_ratchet import base_graph
     from bazel_patterns import RuleGraph
@@ -1125,21 +1132,35 @@ def recover_required_tests(base, head, packages, related, extra_tests, failure):
             os.environ['BAZEL'] = head_bazel
         signal.signal(signal.SIGTERM, handler)
     if not previous_graph.unloaded:
-        raise failure
+        return None
+    print(f"Recovered required selection at {base}: {', '.join(sorted(previous_graph.unloaded))}", file=sys.stderr)
+    return previous_graph, RuleGraph.load(startup_flags=tuple(head_startup()))
 
-    candidate_graph = RuleGraph.load(startup_flags=tuple(head_startup()))
+
+def restored_tests(previous_graph, candidate_graph):
+    """Each small, nonmanual test of the merge in the packages that previous_graph emptied or that needs a target of
+    them. A graph holds the rules of this repository and no other, so where a target of another repository has no rule
+    in it, the graph cannot show whether that target needs them: each test that holds such a target, directly or
+    through others, counts as one that needs them."""
+    affected = set()
+    for graph in (previous_graph, candidate_graph):
+        roots = {label for label in graph.dependencies.keys() | graph.dependents.keys()
+                 if label.partition(':')[0] in previous_graph.unloaded
+                 or (not label.startswith('//') and label not in graph.dependencies)}
+        affected.update(graph.closure(roots, graph.dependents))
+    return graph_required_tests(candidate_graph, affected)
+
+
+def recover_required_tests(base, head, packages, related, extra_tests, failure):
+    """Where Bazel ends the base's query with status 7 and the change repairs packages of the base that do not load,
+    the base's required tests outside those packages, as base_tests takes them, and restored_tests. Raise failure
+    otherwise."""
+    previous_graph, candidate_graph = recovery_graphs(base, head, failure)
     previous = graph_required_tests(previous_graph, {
         label for label in previous_graph.rules
         if label_package(label) in packages or named_by(related, label) or label in extra_tests
     })
-    affected = set()
-    for graph in (previous_graph, candidate_graph):
-        roots = {label for label in graph.dependencies.keys() | graph.dependents.keys()
-                 if label.partition(':')[0] in previous_graph.unloaded}
-        affected.update(graph.closure(roots, graph.dependents))
-    print(f"Recovered required selection at {base}: {', '.join(sorted(previous_graph.unloaded))}",
-          file=sys.stderr)
-    return previous, graph_required_tests(candidate_graph, affected)
+    return previous, restored_tests(previous_graph, candidate_graph)
 
 
 def refuse_missing_extra_tests(missing):
@@ -1867,9 +1888,16 @@ def select(base, head, mode='required'):
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree) | labels_in(mutants, new_tree))
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
-            graph, reads = dispatch_graph(base, update=True)
-            if broken := broken_dispatch_rows(graph, reads):
-                print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
+            try:
+                graph, reads = dispatch_graph(base, update=True)
+                broken = broken_dispatch_rows(graph, reads)
+                why = f'::error::{broken}' if broken else None
+            except subprocess.CalledProcessError as failure:
+                restored = restored_tests(*recovery_graphs(base, head, failure))
+                why = (f'Bazel gives no graph of the tests of //{DISPATCH_WEB} at {base}, which has packages that do '
+                       'not load.')
+            if why:
+                print(f'{why} So this selects every small test of //{DISPATCH_WEB} and '
                       f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
                 whole, reached = {DISPATCH_WEB}, {label_at(label, old_tree) for label in GRAPH_TESTS}
             else:
@@ -1893,9 +1921,11 @@ def select(base, head, mode='required'):
         if macros:
             compared |= labels_in(RELATED_TESTS, old_tree) | typecheck_readers(lists, lists.keys(), old_tree)
             kept = labels_in(RELATED_TESTS, new_tree) | typecheck_readers(lists, lists.keys(), new_tree)
-        previous, restored = base_tests(base, head, before | whole | (order & old_tree.keys()), compared,
-                                        {label_at(label, old_tree) for label, selected in triggered.items() if selected},
-                                        protected, set().union(*listed.values()))
+        previous, recovered = base_tests(base, head, before | whole | (order & old_tree.keys()), compared,
+                                         {label_at(label, old_tree) for label, selected in triggered.items() if selected},
+                                         protected, set().union(*listed.values()))
+        if recovered is not None:
+            restored = (restored or set()) | recovered
     workspace_tests = ()
     if mode != 'medium' and go_imports_changed(base, head):
         workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)

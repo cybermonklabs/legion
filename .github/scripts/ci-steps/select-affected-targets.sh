@@ -27,7 +27,7 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
     python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
   if [[ -f $recovery ]]; then
     [[ $(<"$recovery") == "$LEGION_BASE_SHA $TESTED_SHA" ]]
-    printf '::warning::The comparison base %s has packages that do not load and that this change repairs; the selection takes their tests and all that need them. The check of demoted and removed tests cannot see the tests of those packages at the base, so read their test rules in this change (the selection log names the packages).\n' \
+    printf '::warning::The comparison base %s has packages that do not load and that this change repairs; the selection takes their tests, all that need them, and each that holds a target of another repository, whose rules it cannot read. The check of demoted and removed tests cannot see the tests of those packages at the base, so read their test rules in this change (the selection log names the packages).\n' \
       "$LEGION_BASE_SHA"
   fi
   if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
