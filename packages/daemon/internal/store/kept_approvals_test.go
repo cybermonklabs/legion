@@ -169,7 +169,7 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 		token := "legion-legion-" + strings.ToLower(root) + "-architect"
 		fill := strings.NewReplacer("$token", "'"+token+"'", "$root", "'"+root+"'")
 		execAll(t, st, fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
-			values ('%s', '%s', 'LEGION', '%s', 'implementing', 6, 5, 'in_progress', '%d', 1)`, root, root, tc.name, i))
+			values ('%s', '%s', 'LEGION', '%s', 'implementing', 6, 5, 'in_progress', '%d', 1)`, root, root, strings.ReplaceAll(tc.name, "'", "''"), i))
 		if tc.names != "" {
 			execAll(t, st, fmt.Sprintf(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 					launch_failures, prompt_failures, prompt_retires, uncertain_streak, delivered_rows)

@@ -23,7 +23,7 @@ func (c *check) boot(ctx context.Context) (word, error) {
 		return c.notRun()
 	}
 	c.report.note("boot calls run: HasLegacySandboxClaims before the migration, then Migrate, TakeEpoch, RetireObsoleteWorkAtBoot, EndProjectReleasesAtBoot, " +
-		"RecordWorkflowBoot with ResetGatesAfterEarlierRelease for every design step, and InitFlowBoot. Then, as the daemon's first pass over its queue does, " +
+		"RecordWorkflowBoot with ResetGatesAfterEarlierRelease for every design step and TakeOverKeptApprovals, and InitFlowBoot. Then, as the daemon's first pass over its queue does, " +
 		"SettleRetiredControllerNotice for each queued notice that the new daemon no longer sends, and the notice is deleted")
 	c.report.note("boot calls not run, because they need Dispatch, GitHub, a runtime or the deployment's settings: the state_boot row and the claims' states that are published with it " +
 		"(a waiting state row then gets the run of that boot), backfillRepositories and the publications of openWorkflow, " +
@@ -101,6 +101,9 @@ func (c *check) bootProject(ctx context.Context, role string, key word) error {
 		{"RecordWorkflowBoot", func() error {
 			_, err := st.RecordWorkflowBoot(ctx, project, now, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.ResetGatesAfterEarlierRelease(ctx, tx, records, project, record.DesignSteps(), now); err != nil {
+					return err
+				}
+				if _, err := record.TakeOverKeptApprovals(ctx, tx, project); err != nil {
 					return err
 				}
 				_, err := st.SchemaVersionTx(ctx, tx)
