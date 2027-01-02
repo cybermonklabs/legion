@@ -444,7 +444,12 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 			}
 			t.Run(method+" of "+name, func(t *testing.T) {
 				forget(t, session)
-				f.FollowThread(t, "/api/v1", method, root, session)
+				if fits {
+					f.FollowThread(t, "/api/v1", method, root, session)
+				} else {
+					answer := apitest.DispatchRequest(t, f.Handler, method, "/api/v1/comments/"+root+"/followers/"+session, nil, "alice")
+					apitest.WantStatus(t, method+" of "+name, answer, http.StatusNoContent)
+				}
 				program := written(t, session)
 				if strings.Contains(program, `"node": null`) == fits || !strings.Contains(program, `"kind": "followed_by"`) {
 					t.Fatalf("the command wrote %.2000s, want the link, and the session's node where its id fits", program)
