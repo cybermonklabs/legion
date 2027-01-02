@@ -1,4 +1,4 @@
--- 20270102050000_issue_external_links_kind_default.up.sql: an address that is saved with no kind gets the kind url.
+-- 20270102054604_issue_external_links_kind_default.up.sql: an address that is saved with no kind gets the kind url.
 --
 -- The address says what it is (model.ExternalLinkAt), so this release neither reads nor writes the column. The release
 -- before reads it beside this one and after a rollback, and it cannot read an empty one: so the column stays NOT NULL.
