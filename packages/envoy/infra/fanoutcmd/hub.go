@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -127,16 +128,11 @@ func (s *side) note(ctx context.Context, slice int) (n note, found bool, err err
 	if n.subject, err = signkey.Subject(slice); err != nil {
 		return note{}, false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer cancel()
-	stored, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, n.subject, nats.DirectGet(), nats.Context(ctx))
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return note{}, false, nil
-	}
+	stored, err := s.newest(ctx, n.subject)
 	if err != nil {
 		return note{}, false, fmt.Errorf("it is unknown whether %s holds a note: %w", n.key, s.refusal(err))
 	}
-	if stored.Header.Get("KV-Operation") != "" {
+	if stored == nil || stored.Header.Get("KV-Operation") != "" {
 		return note{}, false, nil
 	}
 	if n.sign, err = native.DecodeFanoutSign(stored.Data); err != nil {
@@ -144,6 +140,32 @@ func (s *side) note(ctx context.Context, slice int) (n note, found bool, err err
 	}
 	n.revision, n.notedAt, n.answers = stored.Sequence, stored.Time, map[string]signkey.Answer{}
 	return n, true, nil
+}
+
+// newest gives the newest message on subject in the bucket of the notes, and nil where there is none. The
+// operator's login may read there only by a direct get, which any server answers, also one that is behind. So the
+// leader has to name the same number, which it does as it refuses a write that it can never take. That write is
+// empty, so nobody could take it for a note.
+func (s *side) newest(ctx context.Context, subject string) (*nats.RawStreamMsg, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	for {
+		shown, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, subject, nats.DirectGet(), nats.Context(ctx))
+		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+			return nil, err
+		}
+		var number uint64
+		if shown != nil {
+			number = shown.Sequence
+		}
+		_, err = s.js.PublishMsg(nats.NewMsg(subject), nats.ExpectLastSequencePerSubject(math.MaxInt64), nats.Context(ctx))
+		if bus.NamedLastSequence(err) == number && (number != 0 || bus.WrongLastSequenceAtZero(err)) {
+			return shown, nil
+		}
+		if clock.Real().Sleep(ctx, askPause) != nil {
+			return nil, fmt.Errorf("a server shows number %d, and the leader does not confirm it: %w", number, err)
+		}
+	}
 }
 
 // end ends n on the revision at which it was read, so that a note written since stays. Where the answer

@@ -97,6 +97,9 @@ The update fails before starting the listener if an existing bucket has a differ
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+These five stores need 109 GiB on each server, and `maxFileStoreGb` is 9 by default.
+Set it to 109, and add room for the log and for every other store there.
+Below 109 the component refuses `topology.stores` and says how many bytes the stores need.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
 So run the job again once the log stands, with `pulumi up --replace '<urn>'`.
@@ -418,11 +421,12 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
-  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
+  Give a server an empty store only where a line says `repair its store` of it and a server that showed everything right leads at the end of that run.
+  Such a run prints a line `<store>: <server> leads` for each store that has a note.
+  Wait until the repaired server has the same messages as the others, and run the command again.
+  Every other server keeps its store, also one that showed a wrong message, since it can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
-  At the end of a run a server that showed everything right leads.
-  Where none did, or the run ended early, restart no server, and run the command again.
+  Where no server leads at the end of a run, or the run ended early, restart no server, and run the command again.
 
 ### What an answer means
 
@@ -434,7 +438,7 @@ Four things are different from a hub in Kubernetes:
 | `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
 
 The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
-The command reads the notes at one server, which can be behind the others: if the alert goes on after an exit code of 0, run it once more.
+Fan-out can write a note after the command has read them all: if the alert goes on after an exit code of 0, run it once more.
 
 | The command says of a note | What to do |
 | --- | --- |
@@ -442,13 +446,15 @@ The command reads the notes at one server, which can be behind the others: if th
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
 | `stays: the noted messages are not at <server>` | That server lacks messages. [Repair it](#repair-a-server-that-lacks-messages) only where the command names it, by its entry or by a line that says `repair its store`. Otherwise every server keeps its disk, since this one can hold the last copy of another message |
 | `stays: nothing is known of <server>` | Bring the server back, and run the command again |
-| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first, but repair no server while [a line forbids it](#repair-a-server-that-lacks-messages). The entry is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
 | `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
 | `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
-| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
-| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`. Put that right, and run the command again |
+| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Repair no server, leave the note, and ask the owner of fan-out |
+| `stays: its note has a form that this release does not know` | Repair no server, and run the command of fan-out's own release |
+| `it is unknown whether sign.<slice> holds a note` | No server showed what the leader has there, or the servers did not answer. Repair no server, and run the command again |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers` or a wrong address in `NATS_URLS`. Put that right, and run the command again |
 | `every note of these servers stays` | The same, for the notes of one set of servers |
 
 ### Repair a server that lacks messages
@@ -459,7 +465,12 @@ The entry has the streams, the numbers of the messages and the servers that show
 From then on the command gives this server no lead, and keeps the note.
 
 No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
-So the way out is yours:
+So the way out is yours.
+
+Repair no server while the last run could not read a note or not tell which store it is about, also where the server has its entry from an earlier run.
+The server can hold the last copy of that note's message.
+The run says so with `it is unknown whether`, `has a form that this release does not know` or `nothing shows whether its store is a present one`.
+Where no line says so:
 
 1. Give the server a new disk, and wait until it has the same messages as the others.
 2. Take the entry out, in the namespace of this server:
@@ -475,7 +486,7 @@ The command names no server where none is known to be better than the others.
 That is so where no server shows the right message, and where each one that answers lacks a message that another has.
 It also names none that can hold the last copy of another note's message.
 That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
-Repair no server then, not even one that has an entry from an earlier run: every one keeps its disk until the command can read every note and names it.
+Repair no server then, not even one that has an entry from an earlier run.
 The command's own entry stays then.
 
 ### The command's own entry

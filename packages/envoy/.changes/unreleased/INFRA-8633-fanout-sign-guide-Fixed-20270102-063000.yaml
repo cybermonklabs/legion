@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `envoy-infra fanout sign` asks the leader whether it has read the newest note of each slice. Before, a server
+  that was behind could hide a note, and the command could name a server for a repair that holds the last copy
+  of that note's message, or end with exit code 0 while the note stood. Where an address of a hub in Kubernetes
+  leads to a server that stands alone, the command says to correct the address, and no longer names `--servers`.
+  `packages/envoy/infra/README.md` says when to repair no server, and how large `maxFileStoreGb` has to be for
+  fan-out's stores.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-8633

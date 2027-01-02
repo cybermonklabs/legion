@@ -55,8 +55,8 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
     --token-file it is an operator's, ` + natsgrant.OperatorInbox + `, unless it is given.
   --servers names the NATS servers of a hub outside Kubernetes, each by its server_name: one server that
     stands alone, or the three of a cluster. It goes with none of the flags below and not with
-    ` + nativeURLsSetting + `. Turns start at any hour there. The command keeps no record there: where a
-    server shows a wrong message and another the right one, it prints the server and what to do.
+    ` + nativeURLsSetting + `. Turns start at any hour there. The command keeps no record there: where it
+    knows which server to repair, a line says "repair its store" of that server. Repair no other server.
   --native-stepdown-token-file holds a token for the login ` + natscred.StepDownUser + `, which then moves the lead on the servers
     of ` + nativeURLsSetting + `. It is needed where those have the account layout native: no operator may move a lead there.
   --namespace and --statefulset name the StatefulSet of the servers of ` + logURLsSetting + `, and
@@ -189,7 +189,7 @@ func sign(ctx context.Context, args []string, getenv func(string) string, now fu
 		fmt.Fprintf(stderr, "%s: %v\n%s", program, err, signUsage)
 		return 2
 	}
-	run := check{hub: hub{}, now: now, atAnyHour: o.servers != nil, freezeEnds: o.freezeEnds, stdout: stdout}
+	run := check{hub: hub{}, now: now, freezeEnds: o.freezeEnds, stdout: stdout}
 	defer run.hub.close()
 	if err = run.open(ctx, o); err == nil {
 		err = run.run(ctx)
@@ -201,12 +201,11 @@ func sign(ctx context.Context, args []string, getenv func(string) string, now fu
 	return 0
 }
 
-// check is one run of the command. atAnyHour is for servers whose machines nobody restarts at night by plan.
+// check is one run of the command.
 type check struct {
 	hub        hub
 	told       told
 	now        func() time.Time
-	atAnyHour  bool
 	freezeEnds time.Time
 	stdout     io.Writer
 }
@@ -324,7 +323,8 @@ func (c *check) run(ctx context.Context) error {
 
 // mayStart refuses turns for notes on a set that has not the servers for a check, on a cluster of which one
 // server alone is named, on a server that stands alone under three names, where the operator named the servers
-// and the log stands on another one, and outside the permitted hours.
+// and the log stands on another one, and outside the permitted hours. Those hours are for Kubernetes: no plan
+// restarts the machines of another hub at night.
 func (c *check) mayStart(notes []note) error {
 	for _, n := range notes {
 		s, err := c.hub.of(n.stream())
@@ -337,6 +337,8 @@ func (c *check) mayStart(notes []note) error {
 		switch connected, isClustered := s.conn.ConnectedServerName(), s.conn.ConnectedClusterName() != ""; {
 		case s.alone && isClustered:
 			return errors.New("every note stays: --servers names one server, and that is one of a cluster, so name each server of the cluster")
+		case !s.alone && connected != "" && !isClustered && s.record.client != nil:
+			return fmt.Errorf("every note stays: the server %s stands alone, and in Kubernetes the check needs a cluster of three servers, so correct the addresses in %s and %s", connected, logURLsSetting, nativeURLsSetting)
 		case !s.alone && connected != "" && !isClustered:
 			return fmt.Errorf("every note stays: the server %s stands alone, so give --servers this name and no other", connected)
 		}
@@ -349,7 +351,7 @@ func (c *check) mayStart(notes []note) error {
 	if log.record.client == nil && len(missing) != 0 {
 		return fmt.Errorf("every note stays: the log also stands on %s, and the command was told of %s alone, so correct the names in --servers, or bring back the server that is away", strings.Join(missing, ", "), strings.Join(log.servers, ", "))
 	}
-	if !c.atAnyHour && !turnsFit(c.now(), c.freezeEnds) {
+	if log.record.client != nil && !turnsFit(c.now(), c.freezeEnds) {
 		return errors.New("every note stays: turns of the lead start only between 08:00Z and 01:30Z, or earlier than 30 minutes before the end of a freeze that --freeze-ends names")
 	}
 	if !c.freezeEnds.IsZero() {

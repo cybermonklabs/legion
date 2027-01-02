@@ -192,6 +192,18 @@ func (r *rig) outsideKubernetes(servers ...string) *rig {
 	return &rig{clusters: r.clusters, env: r.env, args: []string{r.args[0], r.args[1], "--servers", strings.Join(servers, ",")}}
 }
 
+// behindOn is the hub of r, which has one set of servers, for a run whose next times reads of slice's note are
+// answered by a server that has no such note yet.
+func (r *rig) behindOn(t *testing.T, slice, times int) *rig {
+	t.Helper()
+	const direct = "$JS.API.DIRECT.GET." + notesStream + "."
+	relay := testnats.StartUnansweredRelayOn(t, r.on(notesStream).Servers[0].URL(), direct+noteSubject(slice))
+	relay.Misdirect(0, times, direct+noteSubject(native.FanoutSlices))
+	behind := *r
+	behind.env = map[string]string{logURLsSetting: relay.URL()}
+	return &behind
+}
+
 func startRig(t *testing.T, statefulSets ...string) *rig {
 	t.Helper()
 	r := &rig{}
