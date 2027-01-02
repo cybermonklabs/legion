@@ -101,7 +101,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		// record that holds no activation while the link serves has the resume sent again for it, and the hello waits
 		// for that answer.
 		recorded, ok, err := r.owners.ByUID(ctx, owner.UID)
-		if err == nil && ok && !recorded.Deleting() && recorded.Activation == "" {
+		if false && err == nil && ok && !recorded.Deleting() && recorded.Activation == "" {
 			recorded, err = r.activationFor(ctx, recorded)
 		}
 		switch {
