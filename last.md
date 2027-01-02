@@ -46,14 +46,18 @@ Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls 
 
 **Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. 182 of 183 targets pass. The table below names each run and its commit. The commits after that run change one live test, one script and one guide, and the later rows cover them.
 
-**Not proven:** `project-release-kind`, `goal-check-live` with a model and `TestQualifiedReferencesAcrossTwoDispatchBuilds` did not run. The first needs a kind cluster, the second a model, and the third two older builds of Dispatch. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
+**Still open:** two runs have not ended. I will write each result here.
+
+- `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` beside today's. It covers the read of the map at its new address.
+- `left-session-claims.sh` on `main`. It tests code of the first pull request, and it fails in three cases with both pull requests. #22551 has the details.
+
+**Not proven:** `project-release-kind` and `goal-check-live` with a model did not run. The first needs a kind cluster, and the second a model. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
 
 These fail for a cause that is not this change:
 
 - The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, in the same place, also when it runs alone: a planner's step still counts as running after 30 seconds. With this change on the older `main` `d61a40279a` it passed. It fails since #22009, and INFRA-10468 has the report.
 - `role-holders-real-sessions.sh` fails on `main` too, at the same line: the daemon does not start a task claim within 3 minutes (`role_holders_real_sessions_live_test.go:1389`). Its steps before that one pass.
 - `TestComposedWorkflowReturnLifecycleLive` fails on `main` too, in the same five cases with the same messages. Four wait for `issue.pull_request_attribution_changed`, which does not come. In the fifth, Dispatch refuses a plan in which no task checks work.
-@@LEFT@@
 
 ## Verification
 
@@ -66,7 +70,7 @@ Each command ran on the remote test runner at a pushed commit. The commits of th
 | `goal-context-reader.sh` | `6f445f7fea` | passes |
 | `goal-context-recovery.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1` | passes |
 | `goal-check-live.sh --stage-only`, with `gh` 2.106.0 | `6f445f7fea` | passes |
-| `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` | `a9259afe8a` | @@QREFS@@ |
+| `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` | `a9259afe8a` | runs now |
 | `TestComposedWorkflowsOutsideRed`, `TestComposedOutsideGrantDeliversVerifiedClose`, `TestComposedOutsideScopedWakeReachesWorkerReceipt`, the three `TestFrozenApprovedVersion…Live`, `TestParentWaitsWithoutAChildInputLive`, `TestHandoffRecordIdentityControls` and `TestTheRoleHolderProofReadsTheHeadsRequestLine` | `38d2c414aa`, merged into `main` `e610be0517` | pass |
 | `role-holders-real-sessions.sh` | `38d2c414aa`, merged into `main` `a779e9f5e1`, and `main` `454c76d704` | fails on both, at the same line |
 | `TestComposedWorkflowReturnLifecycleLive` | `38d2c414aa`, merged into `main` `e610be0517`, and `main` `454c76d704` | fails on both, in the same five cases |
@@ -75,4 +79,4 @@ Chain: this pull request starts from `INFRA-10568/first` (#22551) at `a26e820c3b
 
 INFRA-10463's open work changes `issueOfDispatchPath` in `dispatch_board_test.go` too. The two give one small conflict there.
 
-Checks: `dispatch results --issue INFRA-10568` at `@@LASTHEAD@@`. The issue has no Verification document, so that command lists no check.
+Checks: `dispatch results --issue INFRA-10568` at `a9259afe8a700945b769b04cc0c0f5f9f1b679d6`. The issue has no Verification document, so that command lists no check.

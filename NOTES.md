@@ -96,3 +96,4 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - last.md still has @@GOALCHECK@@, @@QREFS@@, @@LEFT@@, @@LASTHEAD@@, and its Not proven names TestQualifiedReferences… (rewrite it by last-qrefs).
 - 05:50Z: go vet of internal/daemon (e2e and plain) is clean at a9259afe8a.
 - 05:50Z: last-goalcheck2 PASSED at 6f445f7fea (goal-check-live.sh --stage-only, 349 s), run 20270102T054240Z-6f445f7fea77-ba0b. Open: last-qrefs, last-five and base-five (left-session-claims).
+- 05:52Z: LAST PULL REQUEST OPEN: https://github.com/cybermonklabs/legion/pull/22562, branch legion/INFRA-10568, base INFRA-10568/first, head a9259afe8a700945b769b04cc0c0f5f9f1b679d6. Plan v5: our own reviewer reads both. Hand off as soon as left-session-claims.sh on main is explained in both descriptions; write last-qrefs later if it runs longer, one line to the reviewer.
