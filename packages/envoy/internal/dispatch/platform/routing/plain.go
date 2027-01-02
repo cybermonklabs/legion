@@ -29,6 +29,15 @@ func (chain *Chain) Resolve(ctx huma.Context) []error {
 // Callers resolves the request's caller.
 func (chain *Chain) Callers() Callers { return chain.request.Callers }
 
+// Owner is what the request works on, as the server decided it by the owner keys that the operation's
+// policy states. It panics where the policy states none.
+func (chain *Chain) Owner() DecidedOwner {
+	if chain.request.Owner == nil {
+		panic("the handler asks for the owner of its request, and the policy of its operation states no owner keys")
+	}
+	return *chain.request.Owner
+}
+
 // Header is a header of the request that the document states for no route of its own, such as
 // Dispatch-Trees. One that it does state is a field of the input.
 func (chain *Chain) Header(name string) string { return chain.request.Headers.Get(name) }

@@ -53,6 +53,7 @@ type RouteRow struct {
 	PrivacyStoresReach      bool
 	FullMembersOnly         bool
 	SessionPath             string
+	Owner                   routing.OwnerKeys
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
 	CallerIntrospection     bool

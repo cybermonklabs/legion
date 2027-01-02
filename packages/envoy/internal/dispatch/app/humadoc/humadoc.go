@@ -137,6 +137,7 @@ func (b *builder) register(document huma.API, operation Operation) error {
 		if err != nil {
 			return fmt.Errorf("its Query: %w", err)
 		}
+		facts.Policy.Owner.Describe(query)
 		registered.Parameters = append(registered.Parameters, query...)
 	}
 	if operation.Keyed {
@@ -146,6 +147,13 @@ func (b *builder) register(document huma.API, operation Operation) error {
 		registered.Parameters = append(registered.Parameters, routing.SessionParameter())
 	}
 	registered.Extensions = operation.Extensions
+	if owner := facts.Policy.Owner; owner.Stated() {
+		registered.Extensions = maps.Clone(operation.Extensions)
+		if registered.Extensions == nil {
+			registered.Extensions = map[string]any{}
+		}
+		registered.Extensions["x-owner"] = owner.Extension()
+	}
 	registered.RequestBody = nil
 	facts.Register(document, registered)
 
@@ -266,7 +274,7 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			if err != nil {
 				return nil, err
 			}
-			content["application/json"] = map[string]any{"schema": schema}
+			content["application/json"] = map[string]any{"schema": facts.Policy.Owner.OneOf(schema)}
 		}
 		if body.Kind == routing.BodyUpload {
 			content["multipart/form-data"] = map[string]any{"schema": routing.MultipartSchema(body.WritesContent)}
