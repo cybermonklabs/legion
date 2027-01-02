@@ -102,9 +102,12 @@ func Answer(ctx context.Context, pool store.TxPool, project string, read func(co
 	return fmt.Errorf("the daemon did not take the fixture's order of %s in 10 reads", project)
 }
 
-// Drain is Order for a test, of each project whose issues the daemon records and whose order handlers take.
+// Drain is Order for a test, of each project whose issues the daemon records and whose order an admission among handlers takes.
 func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
+	if !slices.ContainsFunc(handlers, func(h intake.Handler) bool { _, admits := h.(interface{ OwesReread() bool }); return admits }) {
+		return
+	}
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	projects, err := store.ReadOnly(ctx, pool, "list the fixture's projects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select distinct project from issues order by project`)
