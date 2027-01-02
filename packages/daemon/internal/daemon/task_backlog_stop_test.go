@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -785,6 +786,14 @@ func (r *backlogStopRig) pass(t *testing.T) {
 	r.settle(t)
 }
 
+// owedPass pays one owed admission pass: it reads the workflow of each live issue and no listing.
+func (r *backlogStopRig) owedPass(t *testing.T, name string) {
+	t.Helper()
+	if _, err := r.w.applyOwedAdmissionPass(t.Context(), "backlog-stop-owed-pass:"+name, intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("the owed admission pass: %v", err)
+	}
+}
+
 type backlogStopView struct {
 	Phase           phase.Phase
 	Status          string
@@ -1109,6 +1118,142 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			}
 			if actor != tc.actor || wantActor != tc.actor {
 				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, tc.actor)
+			}
+		})
+	}
+}
+
+// A lost event leaves the owed admission pass as the one that learns of the stop: its workflow read
+// shows an issue that may no longer work, at an event the record lacks. That read offers the issue to
+// the issue reconcile, which takes the stop at its own stored event.
+func TestBacklogStopTheOwedPassReadTakesTheStopALostEventMade(t *testing.T) {
+	t.Parallel()
+	unlabel := func(summary *dispatch.IssueSummary) { summary.HandedOver, summary.Labels = false, nil }
+	for _, tc := range []struct {
+		name    string
+		changed string
+		by      dispatch.Actor
+		change  func(*dispatch.IssueSummary)
+		actor   string
+	}{
+		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), actor: "user:a-person"},
+		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), actor: "session:ses_worker"},
+		{name: "a person's icebox", changed: "status", by: backlogStopPerson, change: backlogStopTo("icebox"), actor: "user:a-person"},
+		{name: "a person's triage", changed: "status", by: backlogStopPerson, change: backlogStopTo("triage"), actor: "user:a-person"},
+		{name: "a person takes the label away", changed: "labels", by: backlogStopPerson, change: unlabel, actor: "user:a-person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want, wantActor := backlogStopPath(t, "the control, the event delivered", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change))
+				rig.owedPass(t, "after the stop")
+			})
+			if want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+				t.Fatalf("the delivered event leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+			}
+			got, actor := backlogStopPath(t, "the owed pass's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
+				rig.owedPass(t, "that reads the stop")
+				rig.settle(t)
+				rig.owedPass(t, "after the stop")
+				rig.client.noWrites(t)
+			})
+			if got != want {
+				t.Fatalf("%s after the owed pass's read = %+v, want it as the delivered event leaves it, %+v", backlogStopRoot, got, want)
+			}
+			if actor != tc.actor || wantActor != tc.actor {
+				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, tc.actor)
+			}
+		})
+	}
+}
+
+// Who moved an issue in verification to Backlog decides more than a name: the controller's move keeps the verification,
+// and a person's move ends it. The owed pass's read keeps that difference, since the stop takes the move's stored event.
+func TestBacklogStopTheOwedPassReadKeepsTheVerificationThatTheControllerParks(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-978"
+	verifying := func(t *testing.T, rig *backlogStopRig) {
+		t.Helper()
+		putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key, Phase: phase.Verifying,
+			Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "C", HandedOver: true, LastDispatchSeq: 20, Repo: "acme/widgets",
+			DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		rig.client.mu.Lock()
+		defer rig.client.mu.Unlock()
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "testing",
+			Rank: "C", HandedOver: true, LastSeq: 20})
+	}
+	for _, tc := range []struct {
+		name  string
+		by    dispatch.Actor
+		role  string
+		phase phase.Phase
+		actor string
+	}{
+		{name: "the controller's backlog", by: dispatch.Actor{Kind: "session", ID: "ses_controller"}, role: string(claim.RoleController),
+			phase: phase.Verifying, actor: "controller"},
+		{name: "a person's backlog", by: backlogStopPerson, phase: phase.Done, actor: "user:a-person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want, wantActor := backlogStopPath(t, "the control, the event delivered", key, true, func(t *testing.T, rig *backlogStopRig) {
+				verifying(t, rig)
+				rig.receive(t, rig.client.moveWithStatusRole(t, key, "status", tc.by, tc.role, backlogStopTo("backlog")))
+				rig.owedPass(t, "after the stop")
+			})
+			if want.Phase != tc.phase || want.Status != "backlog" || want.StoppedBy != key || wantActor != tc.actor {
+				t.Fatalf("the delivered backlog leaves %s at %+v by %q, want it stopped in %s by %q", key, want, wantActor, tc.phase, tc.actor)
+			}
+			got, actor := backlogStopPath(t, "the owed pass's read", key, true, func(t *testing.T, rig *backlogStopRig) {
+				verifying(t, rig)
+				rig.client.moveWithStatusRole(t, key, "status", tc.by, tc.role, backlogStopTo("backlog"))
+				rig.owedPass(t, "that reads the stop")
+				rig.settle(t)
+				rig.owedPass(t, "after the stop")
+				rig.client.noWrites(t)
+			})
+			if got != want || actor != wantActor {
+				t.Fatalf("%s after the owed pass's read = %+v by %q, want it as the delivered event leaves it, %+v by %q",
+					key, got, actor, want, wantActor)
+			}
+		})
+	}
+}
+
+func TestBacklogStopTheOwedPassReadOffersNoIssueThatStillWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		path func(t *testing.T, rig *backlogStopRig)
+	}{
+		{name: "a read level with the record", path: func(*testing.T, *backlogStopRig) {}},
+		{name: "a later read of an issue at work", path: func(t *testing.T, rig *backlogStopRig) {
+			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("needs_review"))
+		}},
+		{name: "a close, which its own event applies with who verified it", path: func(t *testing.T, rig *backlogStopRig) {
+			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus))
+		}},
+		{name: "the label taken off a child that waits to start, which its own event stops", path: func(t *testing.T, rig *backlogStopRig) {
+			withBacklogStopChild(t, rig, 10)
+			if _, err := rig.w.pool.Exec(t.Context(), `update issues set phase = $2, status = 'todo', dispatch_status = 'todo' where key = $1`,
+				backlogStopChild, string(phase.Admitted)); err != nil {
+				t.Fatalf("bring %s back to todo: %v", backlogStopChild, err)
+			}
+			rig.client.move(t, backlogStopChild, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) {
+				summary.Status, summary.HandedOver, summary.Labels = "todo", false, nil
+			})
+		}},
+		{name: "a stop the record already took", path: func(t *testing.T, rig *backlogStopRig) {
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			tc.path(t, rig)
+			rig.owedPass(t, "with no stop to take")
+			if rig.w.owesIssueReconcile() {
+				t.Fatal("the owed pass offers an issue to the issue reconcile, want none offered")
 			}
 		})
 	}
