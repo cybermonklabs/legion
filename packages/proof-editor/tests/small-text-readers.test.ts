@@ -15,6 +15,7 @@ interface SmallText {
   code?: string[];
   links?: string[];
   questions?: [string, string][];
+  answers?: string[];
   decision?: [string, string];
 }
 
@@ -78,6 +79,13 @@ function questionsOf(nodes: readonly Found[]): [string, string][] {
   return [...questions];
 }
 
+const answersOf = (asks: readonly Found[]): string[] =>
+  asks.flatMap(({ attributes }) =>
+    Object.entries(attributes ?? {})
+      .filter(([name]) => name === "selected" || name === "answer")
+      .map(([, value]) => value)
+  );
+
 function blockType(node: Parsed): string {
   if (node.type === "containerDirective") return node.name ?? "";
   if (node.type === "footnoteDefinition") return "footnote_definition";
@@ -90,9 +98,7 @@ function blocksOf(text: string, top: readonly Found[]): [string, string][] {
   editor.parseMarkdown(text).forEach((node) => {
     types.push(node.type.name);
   });
-  const starts = top.map(({ start }, index) =>
-    index === 0 ? 0 : text.slice(0, start).search(/[^\r\n]*$/)
-  );
+  const starts = top.map(({ start }) => text.slice(0, start).search(/[^\r\n]*$/));
   return types.map((type, index) => [
     type,
     text.slice(starts[index], starts[index + 1]).replace(/[ \t\r\n]+$/, ""),
@@ -116,6 +122,7 @@ test("the editor reads the small texts as their table says", () => {
         .map(({ start, end }) => row.text.slice(start, end))
         .filter((link) => /^!?\[/.test(link)),
       questions: questionsOf(nodes),
+      answers: answersOf(nodes.filter(isAsk)),
       decision: holder && [String(ask.top), blockType(holder)],
     }).toEqual({
       name: row.name,
@@ -123,6 +130,7 @@ test("the editor reads the small texts as their table says", () => {
       code: row.code ?? [],
       links: row.links ?? [],
       questions: row.questions ?? [],
+      answers: (row.answers ?? []).map((answer) => answer.replaceAll("&#x22;", '"')),
       decision: row.decision,
     });
   }
@@ -155,7 +163,7 @@ test("the editor reads the lines of the fence cases as they say", () => {
   }
 });
 
-const OPENED_BY_THE_EDITOR: Record<string, readonly string[]> = {
+const UNDER_A_DIRECTIVE_THAT_ONLY_THE_EDITOR_OPENS: Record<string, readonly string[]> = {
   "an indented line after a `:::` line whose attributes open no block": ["x `y`"],
   "a fence that closing colons do not end after a `:::` line that opens no block": [
     "~~~\nx",
@@ -175,7 +183,7 @@ test("the editor finds the code of the code table", () => {
       code: found.map(({ start, end }) => code(row.body.slice(start, end))),
     }).toEqual({
       name: row.name,
-      code: [...(OPENED_BY_THE_EDITOR[row.name] ?? row.code.map(code))],
+      code: [...(UNDER_A_DIRECTIVE_THAT_ONLY_THE_EDITOR_OPENS[row.name] ?? row.code.map(code))],
     });
   }
 });
