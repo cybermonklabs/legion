@@ -135,9 +135,6 @@ update write_suggestions ws
  where ws.id = p.id
 `
 
-// eventsJudged reads the log once for all the suggestions of a page, never an issue's history for each
-// of them. An event up to the cursor decided nothing about a swept suggestion, or that one would not be
-// pending. A fresh one was never judged, and $6 is when the oldest of them was made.
 const eventsJudged = judgedSuggestions + `,
 judged as materialized (
   select issue_key, artifact_id, actor ->> 'kind' as actor_kind, actor ->> 'id' as actor_id, max(created_at) as newest
@@ -171,8 +168,6 @@ select coalesce((select max(id) from events where id <= $2::bigint), 0),
        array(select id::text from write_suggestions where not swept order by created_at limit $1),
        (select min(created_at) from write_suggestions where not swept)`
 
-// The second column is the last event within settle of the page's own, or null where the log ends by then:
-// a full page judges the writes made moments after it too, which stand on the next one.
 const readSuggestionPage = `
 with page as (
   select id, issue_key, artifact_id, created_at from events
@@ -214,6 +209,12 @@ update suggestion_outcome_cursor set event_id = coalesce($2::bigint, event_id)`
 // decides, and moves the cursor past the page. safe is the last event that no open transaction can
 // still precede. An event or a suggestion younger than settle waits, and settlesIn says how long.
 // full says that another page can follow.
+//
+// It reads the log once for all its suggestions, never an issue's history for each of them. An event up to the cursor
+// decided nothing about a swept suggestion, or that one would have an outcome, so only the events after the cursor count
+// for it. A suggestion no pass judged yet needs those since it was made. A full page also judges the writes made within
+// settle after its last event, which stand on the next page: a comment on the source and the update that answers the
+// suggestion moments later belong together.
 func JudgeSuggestions(ctx context.Context, tx pgx.Tx, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
 	var cursor *int64
 	if err := tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update`).Scan(&cursor); err != nil {
@@ -263,8 +264,6 @@ func JudgeSuggestions(ctx context.Context, tx pgx.Tx, safe int64, page int, sett
 	return events == page || len(judged.fresh) == page, settlesIn, nil
 }
 
-// suggestionPage is what one pass judges: the suggestions no pass judged yet, those on the issues and the
-// documents of its events, and the part of the log that can decide them.
 type suggestionPage struct {
 	fresh, issues, documents []string
 	after, through           int64

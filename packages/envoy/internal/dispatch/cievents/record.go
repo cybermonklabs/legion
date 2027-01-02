@@ -331,7 +331,7 @@ const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where 
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
-func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
+func Read(ctx context.Context, q store.BatchQueryer, repo, sha string) (Head, error) {
 	heads, err := ReadHeads(ctx, q, []HeadRef{{Repo: repo, SHA: sha}})
 	if err != nil {
 		return Head{}, err
@@ -366,7 +366,7 @@ type snapshots interface {
 // complete the suite and be missing from the runs, so a head with a failed job would read as passed. Where q is a store.Pool, the
 // snapshot is ReadHeads' own. A caller's transaction must be REPEATABLE READ or SERIALIZABLE: in any other, each statement has a
 // snapshot of its own, and ReadHeads refuses to answer. ReadEvidence answers there.
-func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func ReadHeads(ctx context.Context, q store.BatchQueryer, refs []HeadRef) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -382,7 +382,7 @@ func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func readHeads(ctx context.Context, q store.BatchQueryer, refs []HeadRef) ([]Head, error) {
 	asked := askHeads(refs)
 	lanes, err := lanesOf(ctx, q, asked)
 	if err != nil {
@@ -496,29 +496,6 @@ func (r *headRecord) finish() Head {
 	return r.Head
 }
 
-// headsReadADayOn names the heads where a need can have given up. ci_repair_needs gives a need up a day
-// after its proof, and only once its object was read since. Planning that view costs many times this read,
-// so a head with no read object, or with no proof a day old, never asks it. Each proof is a time of one of
-// the head's own rows, except for a status that a lane gap left in doubt (need 12), whose proof is the gap.
-const headsReadADayOn = `select asked.place from ` + eachAsked + ` cross join lateral (
-		select bool_or(read_at is not null) as read, min(proof) as proof from (
-			select read_at, least(first_stored_at, first_delivery_at, last_delivery_at, unresolved_at) as proof from ci_check_runs
-			where lower(repo) = lower(asked.repo) and head_sha = asked.sha
-			union all
-			select read_at, least(first_stored_at, first_delivery_at, last_delivery_at, ok_read_at) from ci_check_suites
-			where lower(repo) = lower(asked.repo) and head_sha = asked.sha
-			union all
-			select read_at, least(first_stored_at, first_delivery_at, last_delivery_at, ok_read_at) from ci_workflow_runs
-			where lower(repo) = lower(asked.repo) and head_sha = asked.sha
-			union all
-			select null, least(first_stored_at, last_delivery_at) from ci_workflow_jobs
-			where lower(repo) = lower(asked.repo) and head_sha = asked.sha
-			union all
-			select read_at, least(first_stored_at, last_delivery_at, case when read_at is not null then (
-				select greatest(gap_to, reads_started_at) from ci_event_gaps order by gap_to desc, id desc limit 1) end) from ci_commit_statuses
-			where lower(repo) = lower(asked.repo) and head_sha = asked.sha) stored) head
-	where head.read and head.proof <= now() - interval '24 hours' order by asked.place`
-
 const headGaveUp = `select asked.place, owed.* from ` + eachAsked + ` cross join lateral (
 		select distinct kind, object_id, object_name, suite_id from ci_repair_needs
 		where lower(repo) = lower(asked.repo) and head_sha = asked.sha and gave_up_at <= now()) owed
@@ -531,22 +508,20 @@ type gaveUpRow struct {
 
 func (r *gaveUpRow) scanTargets() []any { return []any{&r.kind, &r.id, &r.name, &r.suite} }
 
-func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
-	places, err := collect(ctx, q, headsReadADayOn, func(place *int) []any { return []any{place} }, asked.repos, asked.shas)
-	if err != nil || len(places) == 0 {
+func readGaveUp(ctx context.Context, q store.BatchQueryer, asked askedHeads, records []headRecord) error {
+	var owed [][]gaveUpRow
+	batch := &pgx.Batch{}
+	restoreMode := store.QueuePlanCacheMode(batch, "force_generic_plan")
+	batch.Queue(headGaveUp, asked.repos, asked.shas).Query(func(rows pgx.Rows) (err error) {
+		owed, err = byHead(rows, nil, asked, (*gaveUpRow).scanTargets)
+		return err
+	})
+	restoreMode()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
-	var old askedHeads
-	for _, place := range places {
-		old.repos, old.shas = append(old.repos, asked.repos[place-1]), append(old.shas, asked.shas[place-1])
-	}
-	rows, err := q.Query(ctx, headGaveUp, old.repos, old.shas)
-	owed, err := byHead(rows, err, old, (*gaveUpRow).scanTargets)
-	if err != nil {
-		return err
-	}
-	for i, place := range places {
-		record := &records[place-1]
+	for i := range records {
+		record := &records[i]
 		for _, row := range owed[i] {
 			gap := Gap{SuiteID: row.suite, Name: row.name, Reason: GapRepairGaveUp, FromStatus: row.kind == contracts.GithubStatusKind}
 			if row.kind == contracts.GithubCheckRun {

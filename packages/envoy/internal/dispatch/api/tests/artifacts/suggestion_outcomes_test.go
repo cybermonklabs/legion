@@ -416,13 +416,16 @@ func TestAFullPageJudgesTheWritesMadeWithinItsSettle(t *testing.T) {
 			postOutcomeMessage(t, handler, source, "alice", "Looking into this here first.")
 			onSource := apitest.LastEventID(t, database)
 			postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
+			onTarget := apitest.LastEventID(t, database)
+			appendUnrelatedEvents(t, database, deps, target, 1)
 			if _, err := database.Pool.Exec(ctx, `
 				with log as (
-					update events set created_at = now() - interval '1 hour' + case when id > $1 then $2::float8 else 0 end * interval '1 second'
+					update events set created_at = now() - interval '1 hour'
+						+ case when id > $2 then $4::float8 when id > $1 then $3::float8 else 0 end * interval '1 second'
 				)
 				update write_suggestions set created_at = now() - interval '2 hours'
-			`, onSource, later.by.Seconds()); err != nil {
-				t.Fatalf("set the two writes %s apart: %v", later.by, err)
+			`, onSource, onTarget, later.by.Seconds(), (10 * settle).Seconds()); err != nil {
+				t.Fatalf("set the two writes %s apart, and another write later: %v", later.by, err)
 			}
 
 			if _, err := apiasks.SweepSuggestionOutcomePagesForTest(ctx, database.Pool, testserver.SafeHorizon(t, srv), 1, settle); err != nil {
