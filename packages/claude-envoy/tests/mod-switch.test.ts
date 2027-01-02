@@ -1347,12 +1347,13 @@ test.each([
   async (_, isCleared) => {
     useRowGuard(30_000)
     const terminal = await startWatched({ warn: () => undefined })
-    const { engine, loadsMod, passes, runsOn, server, starts, startsAndClears, submits } = terminal
+    const { engine, registersMod, passes, runsOn, server, starts, startsAndClears, submits } =
+      terminal
     const { fetch } = engine.http
     await (isCleared ? startsAndClears() : starts())
     await until("the first mod at the server", () => server.sessionId() !== undefined)
     await closes(terminal)
-    await loadsMod()
+    registersMod()
     runsOn({ ...engine, http: { fetch } })
     await starts()
     sends(server, WORDS)

@@ -1345,16 +1345,23 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   }
 }
 
-const link = createLink()
-
 function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
 }
 
-const appended: SessionAppendHook = async (_, e, next) =>
-  ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
+async function appendedTo(
+  link: SessionLink,
+  e: SessionAppendInput,
+  next: Parameters<SessionAppendHook>[2],
+): Promise<SessionAppendResult> {
+  return ofSubagent(e) || !isWatchedDoor(e.door)
+    ? await next(e)
+    : await link.appended(e, e.door, next)
+}
 
 export function register(on: On): void {
+  const link = createLink()
+
   on("session.start", async ($, e, next) => {
     const result = await next(e)
     await link.begin(
@@ -1485,12 +1492,12 @@ export function register(on: On): void {
     return result
   })
 
-  on("session.append", { door: "prompt" }, appended)
-  on("session.append", { door: "command" }, appended)
-  on("session.append", { door: "response" }, appended)
-  on("session.append", { door: "tool-result" }, appended)
-  on("session.append", { door: "tool-message" }, appended)
-  on("session.append", { door: "delivery" }, appended)
-  on("session.append", { door: "note" }, appended)
-  on("session.append", { door: "notice" }, appended)
+  on("session.append", { door: "prompt" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "command" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "response" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "tool-result" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "tool-message" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "delivery" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "note" }, (_, e, next) => appendedTo(link, e, next))
+  on("session.append", { door: "notice" }, (_, e, next) => appendedTo(link, e, next))
 }

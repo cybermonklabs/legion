@@ -284,7 +284,7 @@ async function plays(
     } else if (ends === "mod") {
       await terminal.startHook
       dies(terminal)
-      await terminal.mod.loadsMod()
+      terminal.mod.registersMod()
       terminal.life = await startsMod(terminal.mod)
     } else terminal.life.stands = clock.sleep(STILL_MS)
   }
