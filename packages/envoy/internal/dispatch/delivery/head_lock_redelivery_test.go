@@ -117,7 +117,7 @@ func TestACIMessageThatPostgresDeadlockedIsAppliedOnItsNextAttempt(t *testing.T)
 				int64(runID), head, parkedPublished(1))
 			return err
 		},
-		waits: claiming(delivery, effect),
+		waits: locking(`select 1 from pull_request_heads where repo = $1 and number = $2`, "octo-org/octo-repo", 71),
 	}
 	theSecondClaim := contention{
 		at:    func() statementMatch { return claimOf(extraEffect) },
