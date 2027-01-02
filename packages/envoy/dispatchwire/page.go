@@ -19,11 +19,11 @@ type List[T any] struct {
 
 // PageQuery names one page of an offset-paged list.
 type PageQuery struct {
- Limit int `query:"limit"`
- Offset int `query:"offset"`
+	Limit  int `query:"limit"`
+	Offset int `query:"offset"`
 }
 
 // AsOfQuery names when a historical read took place.
 type AsOfQuery struct {
- AsOf string `query:"as_of"`
+	AsOf string `query:"as_of"`
 }
