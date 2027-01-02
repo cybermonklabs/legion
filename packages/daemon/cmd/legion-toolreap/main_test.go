@@ -34,7 +34,10 @@ func reap(t *testing.T, dir string, generation int64) (*exec.Cmd, *reaper.Client
 		binary = path
 	}
 	socket := filepath.Join(dir, "reap.sock")
-	cmd := exec.Command(binary, "--socket", socket, "--generation", strconv.FormatInt(generation, 10))
+	// Bazel's linux-sandbox shows root's directories, such as /usr/bin, as owned by the overflow
+	// uid, so the reaper would refuse every program the tests launch. The e2e rig starts its reaper
+	// with the same opt-in, which a production executor never gives.
+	cmd := exec.Command(binary, "--socket", socket, "--generation", strconv.FormatInt(generation, 10), "--trust-read-only-unmapped")
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
