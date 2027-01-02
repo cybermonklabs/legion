@@ -257,6 +257,14 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	if _, err := tx.Exec(ctx, `update document_blocks set type = 'requirement' where artifact_id = $1::uuid and block_id = 'r1'`, targetListed); err != nil {
 		t.Fatalf("retype r1 to requirement: %v", err)
 	}
+	execFixture(t, tx, "give b1 and b2 a type whose serves points at requirements alone", `
+		with typed as (update document_blocks set type = 'serving-tag' where artifact_id = $1::uuid and block_id in ('b1', 'b2')),
+		declared as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('attribute', 'serving-tag/serves', 'attribute', 'project', 'live', '{"name": "serves", "targets": ["requirement"]}', now(), '{}', 0)
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('attribute', 'serving-tag/serves', 'attribute_of', 'supertag', 'serving-tag', now(), '{}', 0, true)`, doc)
 	targetUnlisted, targetUnlistedRef := createReferenceArtifact(t, tx, "", "CORE", "unlisted-md")
 	insertDocumentBlock(t, tx, targetUnlisted, "p1", targetUnlistedRef+"#p1")
 	targetHidden, targetHiddenRef := createReferenceArtifact(t, tx, "", "CORE", "hidden-md")
@@ -267,16 +275,15 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 
 	for _, row := range []struct {
 		block, kind, toKind, toID string
-		toTypes                   any
 	}{
-		{"b1", "serves", "block", targetListedRef + "#r1", "{requirement}"},
-		{"b2", "serves", "block", targetUnlistedRef + "#p1", "{requirement}"},
-		{"b3", "mentions", "artifact", targetHiddenRef, nil},
+		{"b1", "serves", "block", targetListedRef + "#r1"},
+		{"b2", "serves", "block", targetUnlistedRef + "#p1"},
+		{"b3", "mentions", "artifact", targetHiddenRef},
 	} {
 		if _, err := tx.Exec(ctx, `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, to_types)
-			values ($1::uuid, $2, $3, $4, $5, $6, 1, $7)
-		`, doc, row.block, docRef+"#"+row.block, row.toKind, row.toID, row.kind, row.toTypes); err != nil {
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			values ($1::uuid, $2, $3, $4, $5, $6, 1)
+		`, doc, row.block, docRef+"#"+row.block, row.toKind, row.toID, row.kind); err != nil {
 			t.Fatalf("insert block_refs for %s: %v", row.block, err)
 		}
 	}
@@ -492,14 +499,9 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 }
 
 var (
-	blockRangeIndexes = map[string][]string{
-		"refs":               {"refs_to_block_range", "refs_to_source"},
-		"block_refs":         {"block_refs_to_block_range"},
-		"ask_block_refs":     {"ask_block_refs_to_block_range"},
-		"comment_block_refs": {"comment_block_refs_to_block_range", "comment_block_refs_to_source"},
-	}
-	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
-	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
+	blockRangeIndexes = map[string][]string{TextLinksCopy: {"text_links_to"}}
+	rangeLow          = regexp.MustCompile(`\bto_id\)?(?:::text)? >= (?:g(?:_\d+)?\.low\b|"\*SELECT\* \d+"\.)`)
+	rangeHigh         = regexp.MustCompile(`\bto_id\)?(?:::text)? < (?:g(?:_\d+)?\.high\b|"\*SELECT\* \d+"\.)`)
 )
 
 func (s recordedStatement) head() string {
@@ -863,7 +865,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
 		_, far := createReferenceArtifact(t, tx, "", "CORE", "far-md")
 		reached := map[string]string{}
-		for _, source := range []string{"comment", "comment-block", "message", "message-block", "question", "part", "document"} {
+		for _, source := range []string{"comment", "comment-block", "message", "question", "part", "document"} {
 			id, refKey := createReferenceArtifact(t, tx, "", "CORE", "by-"+source+"-md")
 			insertReference(t, tx, "artifact", id, "artifact", far)
 			reached[source] = refKey
@@ -875,7 +877,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		insertItemWithID(t, tx, ItemMessage, message, "CORE-1")
 		insertReference(t, tx, "message", message, "artifact", reached["message"])
 		insertReference(t, tx, "comment", message, "artifact", reached["message"])
-		insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-message-block-md.")
 		question := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE/artifact/by-question-md first?", model.AskOption{Label: "Yes"})
 		mentions := NewReader(ctx, tx, question.Author, "ask", question.ID, testOrigins).Mentions(question.Question)
 		if _, err := replaceRefs(ctx, tx, "ask", question.ID, text.Refs(mentions), nil, false); err != nil {
@@ -1027,6 +1028,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
 	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
+	stateTheLinks(t, tx)
 
 	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {

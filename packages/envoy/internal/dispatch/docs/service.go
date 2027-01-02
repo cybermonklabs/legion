@@ -167,7 +167,6 @@ type Service struct {
 	issueSettleBudget   time.Duration
 	settlementLimits    settlementLimits
 	clock               clock.Clock
-	excerptClock        clock.Clock
 	roomIdleClock       clock.Clock
 	buildCommit         string
 	markingRule         int
@@ -403,7 +402,6 @@ func New(deps Deps) *Service {
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
 		clock:             serviceClock,
-		excerptClock:      deps.Clock,
 		roomIdleClock:     roomIdleClock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		issueSettleBudget: cmp.Or(deps.IssueSettleBudget, issueSettleBudget),

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The stored passages of documents' links (`refs.excerpt_text`) and the worker loop `reference excerpt reconciliation`. A list of links cuts each passage from the block that holds the link, so a passage is never behind its document. A trigger on `artifact_versions` tells a server of the release before which of its passages a new version made old.
+time: 2027-01-02T05:01:00Z
+custom:
+  Issue: INFRA-10504

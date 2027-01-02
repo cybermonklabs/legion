@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -81,17 +79,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	unnamed := func() (blocks, links int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from document_blocks where artifact_id = $1 and node_kind is null),
-			       (select count(*) from block_refs where artifact_id = $1 and node_kind is null)
-		`, document).Scan(&blocks, &links); err != nil {
-			t.Fatalf("count the rows of the document that name no node: %v", err)
-		}
-		return blocks, links
-	}
-	if blocks, links := unnamed(); blocks != deferredItems+1 || links != 1 {
+	if blocks, links := rowsNamingNoNode(t, database, document); blocks != deferredItems+1 || links != 1 {
 		t.Fatalf("the previous release left %d block row(s) and %d link row(s) naming no node, want all %d blocks and the one link",
 			blocks, links, deferredItems+1)
 	}
@@ -112,21 +100,8 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 
 	drainBlockIndex(t, service, "after the previous release indexed the deferred version")
 
-	if blocks, links := unnamed(); blocks != 0 || links != 0 {
-		t.Errorf("%d block row(s) and %d link row(s) of the document name no node after this build drained its mark, want none",
-			blocks, links)
-	}
-	var address string
-	if err := database.Pool.QueryRow(ctx, `select ref_key || '#' || $2 from artifacts where id = $1`, document, link.blockID).Scan(&address); err != nil {
-		t.Fatalf("read the address of the block holding the link: %v", err)
-	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, address, []string{link.kind})
-	if err != nil {
-		t.Fatalf("read the links the store states out of %s: %v", address, err)
-	}
-	if len(held) != 1 || held[0].ToKind != link.toKind || held[0].ToID != link.toID {
-		t.Errorf("the store states %#v out of %s, want the %s %s:%s the version holds", held, address, link.kind, link.toKind, link.toID)
-	}
+	requireEveryBlockNamesItsNode(t, database, document)
+	requireTheLinkStands(t, database, document, link, true)
 	census := takeStoreCensus(t, database)
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {

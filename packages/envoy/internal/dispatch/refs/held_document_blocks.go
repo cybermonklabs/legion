@@ -5,11 +5,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
-	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -72,12 +71,6 @@ func heldBlockParentDifferences(
 	return differences, rows.Err()
 }
 
-type heldLink struct{ kind, toKind, toID string }
-
-func heldLinkKinds(blockRefKinds string) string {
-	return `(t.kind = any(` + blockRefKinds + `) or t.kind in (` + store.QuoteLiterals(typedKinds) + `))`
-}
-
 func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -107,57 +100,28 @@ func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []s
 	return held, rows.Err()
 }
 
-func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (map[string][]heldLink, error) {
-	blockRefKinds, err := BlockRefKinds(ctx, q)
-	if err != nil {
-		return nil, err
-	}
+func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) ([]string, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
-		select member.id, held.kind, held.to_kind, held.to_id
-		from (
-			select n.id from graph_nodes n
-			where n.kind = '`+BlockNodeKind+`' and split_part(n.id, '#', 1) collate "C" = $1
-			  and n.state <> '`+graphstore.StateGone+`'
-		) member
-		left join lateral (
-			select current.kind, current.to_kind, current.to_id
-			from (
-				`+graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = member.id
-				  and t.to_kind <> '`+graphstore.KindValue+`' and `+heldLinkKinds(`$2::text[]`))+`
-			) current
-			where current.asserted
-		) held on true
-		order by member.id, held.kind, held.to_kind, held.to_id
-	`, refKey, blockRefKinds)
+		select substr(n.id, length($1) + 2) from graph_nodes n
+		where n.kind = '`+BlockNodeKind+`' and split_part(n.id, '#', 1) collate "C" = $1
+		  and n.state <> '`+graphstore.StateGone+`'
+	`, refKey)
 	if err != nil {
-		return nil, fmt.Errorf("read what the store states of the blocks of %s: %w", refKey, err)
+		return nil, fmt.Errorf("read which blocks of %s the store states: %w", refKey, err)
 	}
-	defer rows.Close()
-	prefix := refKey + "#"
-	held := map[string][]heldLink{}
-	for rows.Next() {
-		var address string
-		var kind, toKind, toID *string
-		if err := rows.Scan(&address, &kind, &toKind, &toID); err != nil {
-			return nil, fmt.Errorf("scan what the store states of a block of %s: %w", refKey, err)
-		}
-		id := strings.TrimPrefix(address, prefix)
-		links := held[id]
-		if kind != nil {
-			links = append(links, heldLink{kind: *kind, toKind: *toKind, toID: *toID})
-		}
-		held[id] = links
+	blocks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which blocks of %s the store states: %w", refKey, err)
 	}
-	return held, rows.Err()
+	return blocks, nil
 }
 
-func goneSinceStated(held map[string][]heldLink, nodes versionNodes, deleted []string) []string {
-	if len(held) == 0 {
+func goneSinceStated(stated []string, nodes versionNodes, deleted []string) []string {
+	if len(stated) == 0 {
 		return nil
 	}
-	gone := make(map[string]struct{}, len(held))
-	for id := range held {
+	gone := make(map[string]struct{}, len(stated))
+	for _, id := range stated {
 		gone[id] = struct{}{}
 	}
 	for position, block := range nodes.blocks {
@@ -169,34 +133,4 @@ func goneSinceStated(held map[string][]heldLink, nodes versionNodes, deleted []s
 		delete(gone, id)
 	}
 	return slices.Sorted(maps.Keys(gone))
-}
-
-func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, stated []graphstore.UncausedTuple, at time.Time, writer model.Actor) []graphstore.UncausedTuple {
-	if len(held) == 0 {
-		return nil
-	}
-	type blockLink struct {
-		blockID string
-		link    heldLink
-	}
-	kept := make(map[blockLink]struct{}, len(pairs)+len(stated))
-	for _, pair := range pairs {
-		kept[blockLink{pair.blockID, heldLink{pair.kind.String(), pair.target.Kind, pair.target.ID}}] = struct{}{}
-	}
-	prefix := refKey + "#"
-	for _, tuple := range stated {
-		if id, ours := strings.CutPrefix(tuple.FromID, prefix); ours && !tuple.Asserted {
-			kept[blockLink{id, heldLink{tuple.Name(), tuple.ToKind, tuple.ToID}}] = struct{}{}
-		}
-	}
-	var retracted []graphstore.UncausedTuple
-	for _, id := range slices.Sorted(maps.Keys(held)) {
-		for _, link := range held[id] {
-			if _, ok := kept[blockLink{id, link}]; ok {
-				continue
-			}
-			retracted = append(retracted, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), graphstore.WithdrawnLink(link.kind), Target{Kind: link.toKind, ID: link.toID}, at, writer))
-		}
-	}
-	return retracted
 }

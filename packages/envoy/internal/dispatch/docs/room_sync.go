@@ -116,10 +116,10 @@ func (r *roomSync) watchRoomBus(ctx context.Context) {
 }
 
 func (r *roomSync) lookAgainAfter(connection envoybus.RoomConnection) time.Duration {
-	switch {
-	case connection == envoybus.RoomRenewing:
+	switch connection {
+	case envoybus.RoomRenewing:
 		return envoybus.RoomRenewalLimit
-	case connection == envoybus.RoomCut:
+	case envoybus.RoomCut:
 		return r.service.roomFaults.OutageRenewal(r.service.awarenessRelay.outageTimes.renewal)
 	default:
 		return 0

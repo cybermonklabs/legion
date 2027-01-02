@@ -1,19 +1,16 @@
 import type { GraphEdge } from "@legion/contracts";
 import { compiledBlockSchema } from "../doc/schema";
 
-export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
+const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   artifact: "Artifact",
   ask: "Ask",
-  ask_block: "Ask",
   block: "Artifact",
   comment: "Comment",
-  comment_block: "Comment",
   component: "Component",
   constraint: "constraint",
   interaction: "interaction",
   issue: "Issue",
   lens: "lens",
-  lens_block: "lens_block",
   lens_kind: "lens_kind",
   message: "Message",
   message_block: "Message",
@@ -24,6 +21,12 @@ export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   role: "Agent",
   session: "Session",
 };
+
+const FINDING_ID_PREFIX = "lens/";
+
+export function nodeLabel(node: Pick<GraphEdge["node"], "id" | "kind">): string {
+  return node.id.startsWith(FINDING_ID_PREFIX) ? "Finding" : NODE_LABELS[node.kind];
+}
 
 export const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
   affects: true,

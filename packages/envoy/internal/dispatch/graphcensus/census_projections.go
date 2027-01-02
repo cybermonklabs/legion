@@ -66,43 +66,6 @@ var projections = []projection{{
 	owed:    typedNodeOwed,
 	rowOwed: typedRowOwed,
 }, {
-	name:     "block_ref",
-	nodeKind: refs.BlockNodeKind,
-	table:    "block_refs",
-	note: "a row is one link out of a block and its node is that block's, so several rows share one node:" +
-		" the node side is every block node not gone, a lens's finding aside, that states a link now of a kind" +
-		" refs.PlanBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
-		" type nodes declare, at any state), whether a row names it or not, and the digest is every link the" +
-		" rows of that block name against every such link its node states now; a row an ask's node holds, and" +
-		" a decision's shaped, from_ask and decided_by, are no part of this kind",
-	rows: `
-		select 'block_ref ' || r.from_node || ' ' || r.kind || ' -> ' || r.to_kind || ' ' || r.to_id,
-		       r.node_kind, r.node_address, md5(r.from_node || '|' || named.links)
-		from block_refs r
-		join (
-			select b.from_node,
-			       string_agg(b.kind || '>' || b.to_kind || ':' || b.to_id, ','
-			                  order by b.kind || '>' || b.to_kind || ':' || b.to_id) as links
-			from block_refs b
-			where octet_length(b.from_node) <= ` + addressBound + ` and octet_length(b.to_id) <= ` + addressBound + `
-			  and b.kind in (` + blockRefKinds + `) and b.node_kind is distinct from '` + graphstore.KindAsk + `'
-			group by b.from_node
-		) named on named.from_node = r.from_node
-		where octet_length(r.from_node) <= ` + addressBound + ` and octet_length(r.to_id) <= ` + addressBound + `
-		  and r.kind in (` + blockRefKinds + `) and r.node_kind is distinct from '` + graphstore.KindAsk + `'`,
-	nodes: `
-		select held.id, md5(held.id || '|' || held.links)
-		from (
-			select n.id, ` + currentLinks(refs.BlockNodeKind, `t.kind in (`+blockRefKinds+`)`) + ` as links
-			from graph_nodes n where n.kind = '` + refs.BlockNodeKind + `' and not ` + graphstore.FindingIDSQL("n.id") + `
-		) held
-		where held.links <> ''`,
-	pastBound: `
-		select count(*) from block_refs r
-		where (octet_length(r.from_node) > ` + addressBound + ` or octet_length(r.to_id) > ` + addressBound + `)
-		  and r.kind in (` + blockRefKinds + `) and r.node_kind is distinct from '` + graphstore.KindAsk + `'`,
-	rowOwed: typedRowOwed,
-}, {
 	name:     graphstore.KindInteraction,
 	nodeKind: graphstore.KindInteraction,
 	table:    "going_requests",
@@ -163,7 +126,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
-	table: "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by," +
+	table: "comments.author, going_requests.author, asks.author, asks.answer, graph_tuples.decided_by," +
 		" agreements.login, events.actor, events.payload, graph_nodes.made_by",
 	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
 		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
@@ -180,7 +143,7 @@ var projections = []projection{{
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
 	table: "comments.author, going_requests.author, comment_deliveries, comment_fallback_copies, asks.author," +
-		" ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
+		" ask_followers, graph_tuples.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
 		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
@@ -225,17 +188,6 @@ var projections = []projection{{
 		select count(*) from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
 },
-	tieProjection(graphstore.TupleShaped,
-		"a decision's shaped, and an ask's, which hangs on the ask's node: the row side is every shaped row of"+
-			" block_refs as the triple of the node it names, shaped and its block, against every shaped tuple a"+
-			" block or ask node not gone states now", refs.BlockNodeKind, graphstore.KindAsk),
-	tieProjection(graphstore.TupleFromAsk,
-		"a decision's from_ask: the row side is every from_ask row of block_refs as the triple of the"+
-			" decision's node, from_ask and its ask, against every from_ask a block node not gone states now", refs.BlockNodeKind),
-	tieProjection(graphstore.TupleDecidedBy,
-		"a decision's decided_by: the row side is every decided_by row of block_refs as the triple of the"+
-			" decision's node, decided_by and its person or session, against every decided_by a block node not"+
-			" gone states now", refs.BlockNodeKind),
 	{
 		name:     graphstore.TupleFollowedBy,
 		nodeKind: graphstore.KindAsk,
@@ -333,36 +285,25 @@ var projections = []projection{{
 		pastBound:   askPastBound,
 		emptyAgrees: true,
 	},
-	edgeProjection(graphstore.TupleShaped+edgeSuffix, graphstore.TupleShaped,
-		"graph_edges' shaped: the row side is every shaped edge graph_edges answers out of a block or ask node not"+
-			" gone, read node by node, as the triple of that node, shaped and its far end, against every shaped tuple"+
-			" a block or ask node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(graphstore.TupleShaped), refs.BlockNodeKind, graphstore.KindAsk),
-	edgeProjection(graphstore.TupleFromAsk+edgeSuffix, graphstore.TupleFromAsk,
-		"graph_edges' from_ask: the row side is every from_ask edge graph_edges answers out of a block node not"+
-			" gone, read node by node, as the triple of that node, from_ask and its ask, against every from_ask a"+
-			" block node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(graphstore.TupleFromAsk), refs.BlockNodeKind),
 	edgeProjection(graphstore.TupleDecidedBy+edgeSuffix, graphstore.TupleDecidedBy,
-		"graph_edges' decided_by: the row side is every decided_by edge graph_edges answers out of a block node"+
+		"graph_ties' decided_by: the row side is every decided_by edge graph_ties answers out of a block node"+
 			" not gone, read node by node, as the triple of that node, decided_by and its person or session, against"+
-			" every decided_by a block node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(graphstore.TupleDecidedBy), refs.BlockNodeKind),
+			" every decided_by a block node not gone states now", "", "", refs.BlockNodeKind),
 	edgeProjection(graphstore.TupleFollowedBy+edgeSuffix, graphstore.TupleFollowedBy,
-		"graph_edges' followed_by: the row side is every followed_by edge graph_edges answers out of an ask node"+
+		"graph_ties' followed_by: the row side is every followed_by edge graph_ties answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
-			" followed_by an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
+			" followed_by an ask node not gone states now, an edge graph_ties answers from an unmarked row aside",
 		followerRowUnmarked, followerPastBound, graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
-		"graph_edges' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_edges"+
+		"graph_ties' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_ties"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+
-			" document owning it, against every owned_by an ask node not gone states now; no arm of graph_edges answers"+
-			" an ask's part_of, which ask_parent holds against asks alone; an edge the old arm answers from an unmarked"+
+			" document owning it, against every owned_by an ask node not gone states now; no arm of graph_ties answers"+
+			" an ask's part_of, which ask_parent holds against asks alone; an edge graph_ties answers from an unmarked"+
 			" row aside", askRowUnmarked, askPastBound, graphstore.KindAsk),
 	edgeProjection("ask_anchor"+edgeSuffix, graphstore.TupleAnchoredTo,
-		"graph_edges' anchor of an ask: the row side is every anchored_to edge graph_edges answers out of an ask"+
+		"graph_ties' anchor of an ask: the row side is every anchored_to edge graph_ties answers out of an ask"+
 			" node not gone, read node by node, as the triple of that node, anchored_to and its document, against"+
-			" every anchored_to an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
+			" every anchored_to an ask node not gone states now, an edge graph_ties answers from an unmarked row aside",
 		askRowUnmarked, askPastBound, graphstore.KindAsk),
 	baseAttributeCensus(graphstore.KindInteraction, graphstore.KindInteraction, nil, graphstore.VisibilityAuthor),
 	baseAttributeCensus(graphstore.KindLens, graphstore.KindLens, nil, ""),
@@ -379,11 +320,7 @@ var (
 	commentLinkKinds    = []string{graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy, graphstore.TupleAuthoredBy}
 	blockPlacementKinds = []string{graphstore.TupleInDocument, graphstore.TuplePartOf}
 	runLinkKinds        = []string{graphstore.TupleAuthoredBy}
-	tieKinds            = []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy}
 )
-
-var blockRefKinds = `select linked.kind from (` + refs.BlockRefKindsSQL + `) linked (kind)
-			where not ` + kindIn("linked.kind", tieKinds)
 
 func nodesOfKind(kind string) string {
 	return `select n.id, '' from graph_nodes n where n.kind = '` + kind + `'`

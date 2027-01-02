@@ -44,6 +44,7 @@ var seedWriteTimes = []struct{ table, column string }{
 	{"graph_nodes", "made_at"},
 	{"graph_tuples", "at"},
 	{"refs", "created_at"},
+	{"text_links", "created_at"},
 	{"comments", "created_at"},
 	{"comment_blocks", "made_at"},
 	{"comment_blocks", "changed_at"},
@@ -86,9 +87,8 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // The seed is one issue, ACME-1, and a link into it of each kind the routes list: a child
 // (child_of), an issue it blocks (blocked_by), its spec (attached_to), two blocks of a document
 // that cite it, one whose text calls a footnote the document defines outside the block, a second
-// document's own mention, its blocks left unindexed so that the document itself is listed with
-// the excerpt the index stored and a footnote call in it, a comment of the issue's own, from its
-// block, a comment of another issue, its blocks left unindexed so that the comment itself is
+// document's own mention, its blocks left unindexed so that the document itself is listed, a
+// comment of the issue's own, from its block, a comment of another issue, its blocks left unindexed so that the comment itself is
 // listed, an ask's part (its question) and an ask, its parts left unindexed, and a message, from
 // its block, which cites the document as well, so the document's lists hold a link. Last, the
 // design notes cite the issue again, in a block added after every other link, so one source's
@@ -96,12 +96,12 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // route is read as alice.
 //
 // Beside them stand reasoning nodes whose parent, pin and issue key refs' reasoning-node loader
-// (loadReasoningNodes) reads, each mentioning the issue but the lens placed on it: a lens and a
+// (loadReasoningNodes) reads, each pointing at the issue but the lens placed on it: a lens and a
 // risk on a block of the pinned notes, a document of ACME-3 whose second version removes that
 // block, so each names it at version 1; a risk on the finding of a lens since taken gone, whose
 // node is gone and which no version pins; and a lens on the issue, listed by its part_of, with a
 // risk under it, whose parent is that lens. The routes write the documents, the lenses, the gone
-// state and the last risk; the test writes each mention and each other risk, which no route
+// state and the last risk; the test writes each of those pointers and each other risk, which no route
 // writes.
 //
 // The seed fixes what a test can fix: the issue keys, which the test's own database numbers; each
@@ -209,23 +209,23 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		return apitest.DecodeBody[issues.LensInvokedForTest](t, response)
 	}
-	mention := func(kind, id string) {
+	point := func(kind, id string) {
 		t.Helper()
-		apitest.SeedExec(t, database, "the "+kind+" "+id+"'s mention of "+target,
-			`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ($1, $2, 'issue', $3, 'mentions')`, kind, id, target)
+		apitest.SeedExec(t, database, "the "+kind+" "+id+"'s prevented_by "+target, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ($1, $2, 'prevented_by', 'issue', $3, now(), '{"kind":"user","id":"alice"}', 0)`, kind, id, target)
 	}
 	placedRisk := func(heading, block string) {
 		t.Helper()
-		apitest.SeedExec(t, database, "the risk "+heading+" on "+block+" and its mention of "+target, `
+		apitest.SeedExec(t, database, "the risk "+heading+" on "+block+" and its prevented_by "+target, `
 			with node as (
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 				values ('risk', gen_random_uuid()::text, 'risk', 'project', 'live', jsonb_build_object('heading', $1::text), now(),
 					'{"kind":"user","id":"alice"}', 0, 'ACME')
-				returning id),
-			placed as (
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				select 'risk', node.id, 'part_of', 'block', $2, now(), '{"kind":"user","id":"alice"}', 0 from node)
-			insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'risk', node.id, 'issue', $3, 'mentions' from node`,
+				returning id)
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'risk', node.id, tie.kind, tie.to_kind, tie.to_id, now(), '{"kind":"user","id":"alice"}', 0
+			from node cross join (values ('part_of', 'block', $2), ('prevented_by', 'issue', $3)) tie (kind, to_kind, to_id)`,
 			heading, block, target)
 	}
 	var pinned model.Artifact
@@ -237,7 +237,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	write("the lens on the note the pinned notes remove", func() {
 		pinnedLens = invoke(blocked, "dispatch://"+blocked+"/artifact/"+pinned.Slug+"#b-"+pinnedBlock).ID
 	})
-	write("the pinned lens's mention of the issue", func() { mention(graphstore.KindLens, pinnedLens) })
+	write("the pinned lens's pointer at the issue", func() { point(graphstore.KindLens, pinnedLens) })
 	write("the pinned notes' version that removes the note", func() {
 		blockIDs("pinned-notes-later")
 		defer pmdoc.SetBlockIDGenerator(nil)
@@ -262,7 +262,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write a risk under %s: status=%d body=%s", onIssue, response.Code, response.Body.String())
 		}
-		mention(graphstore.KindRisk, apitest.DecodeBody[issues.RiskWrittenForTest](t, response).ID)
+		point(graphstore.KindRisk, apitest.DecodeBody[issues.RiskWrittenForTest](t, response).ID)
 	})
 	write("the design notes' later block", func() {
 		blockIDs("design-notes-later")

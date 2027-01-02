@@ -283,9 +283,12 @@ func referencedByArmNames() []string {
 		if entry, registered := nodeRegistry[arm.fromKind]; registered && entry.countTest == nil {
 			continue
 		}
-		if arm.toKind == "" || arm.toKind == "issue" {
+		if arm.toKind == "issue" {
 			names = append(names, arm.String())
 		}
+	}
+	for _, source := range []string{"artifact", "ask", "comment", "block", "ask_block", "comment_block"} {
+		names = append(names, referencedByLinkArmName(source))
 	}
 	for _, arm := range backlinkArms["issue"] {
 		for _, kind := range arm.storedFrom {
@@ -295,13 +298,16 @@ func referencedByArmNames() []string {
 	return names
 }
 
+func referencedByLinkArmName(source string) string { return "the links out of a " + source }
+
 func referencedByStoredArmName(kind, fromKind string) string {
 	return "the store's " + kind + " out of a " + fromKind
 }
 
-// Every arm of graph_edges that can point at an issue feeds the list: each arm of the view whose
-// to_kind is a column or an issue (graphViewArms, which
-// TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow holds to the view's own text), and each
+// Every source of an edge that can point at an issue feeds the list: each arm of graph_ties whose
+// to_kind is an issue (graphViewArms, which
+// TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow holds to the view's own text), the links of
+// each kind of text and of a block of one, and each
 // arm of the store alone backlinkArms declares for an issue, by each kind it reads. An arm out of a
 // kind the count holds no test for is left out: no write links that kind to an issue. The seed
 // writes one edge of each (newReferencedByArmsFixture), and each is a row of the joined pages; an
@@ -319,7 +325,7 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 	for _, arm := range arms {
 		want, ok := fixture.arms[arm]
 		if !ok {
-			t.Errorf("graph_edges' arm %s points at an issue, and the case seeds no edge of it: seed one in newReferencedByArmsFixture and name it there", arm)
+			t.Errorf("the arm %s points at an issue, and the case seeds no edge of it: seed one in newReferencedByArmsFixture and name it there", arm)
 			continue
 		}
 		if !listed[want] {
@@ -436,7 +442,7 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 			t.Run(fmt.Sprintf("%s/%d", reader.name, max), func(t *testing.T) {
 				query := referencedByQueryFor(fixture.issue, ReferencedByDetails, reader)
 				want := referencedByR3(t, fixture.database.Pool, reader, query, max, fixture.items...).footnotes
-				documents := referencedByFootnoteDocuments + 1
+				documents := referencedByFootnoteDocuments
 				if max == 40 && len(want) != documents {
 					t.Fatalf("the whole read gives footnotes to %d documents; the seed wrote %d", len(want), documents)
 				}
@@ -502,7 +508,7 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 		checked, checks := 0, 0
 		for _, statement := range recorder.statements {
 			if len(statement.args) > 0 && statement.args[0] == pgx.QueryExecModeDescribeExec &&
-				strings.Contains(statement.sql, "from graph_edges g where g.to_kind = 'issue'") {
+				strings.Contains(statement.sql, "from graph_ties g where g.to_kind = 'issue'") {
 				named, _ := statement.args[len(statement.args)-1].([]string)
 				checked += len(named)
 				checks++

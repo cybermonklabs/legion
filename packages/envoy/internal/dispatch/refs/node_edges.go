@@ -8,9 +8,9 @@ import (
 )
 
 func nodeEdges(end, kind, id string) string {
-	view := `graph_edges g where g.from_kind = '` + kind + `' and g.from_id = ` + id
+	view := `graph_ties g where g.from_kind = '` + kind + `' and g.from_id = ` + id
 	if end == "to" {
-		view = `graph_edges g where ` + movedPostEnds("g", kind, `(select `+id+`::text)`)
+		view = `graph_ties g where ` + movedPostEnds("g", kind, `(select `+id+`::text)`)
 	}
 	replaced, arms := keyedEdges(end, kind, id)
 	if len(arms) == 0 {

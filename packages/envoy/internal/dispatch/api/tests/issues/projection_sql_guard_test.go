@@ -451,6 +451,8 @@ var migrationsReadByHand = map[string]migrationReadByHand{
 	"20261229080520_search_builtin_candidates.up.sql":     {"2b8f121b650d136f1f35fbf4435e71f9b5f126c839ef5d3c0ee608c7231ce538", 1},
 	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
 	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+	"20270102080001_text_links_walk.up.sql":               {"95a3fee8fc68776766bb80ff7461cc2a7c26007bdde81e1cd4ed5d2d51622cdf", 2},
+	"20270102080002_text_links_back.up.sql":               {"3b3c12931f358a75900595bf8cbdb82429c3da6df3ccc77df2cedd463aa0ec8d", 3},
 }
 
 func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProjectionReport) []string {
@@ -688,9 +690,9 @@ func TestSQLProjectionGuardSemanticRules(t *testing.T) {
 			name: "nested_plpgsql_function_in_sql_body",
 			sql: `create function outer_writer() returns void language sql as $outer$
 				create function nested_writer() returns void language plpgsql as $inner$
-				begin delete from block_refs; end $inner$;
+				begin delete from document_blocks; end $inner$;
 			$outer$`,
-			wantTable: "block_refs",
+			wantTable: "document_blocks",
 		},
 		{
 			name:      "protected_assignment_after_is_distinct_from",
@@ -712,10 +714,10 @@ func TestSQLProjectionGuardSemanticRules(t *testing.T) {
 			sql: `create function dormant_writer() returns void language plpgsql as $$
 begin
   if false then
-    update block_refs set to_id = 'x';
+    update document_blocks set parent_block_id = 'x';
   end if;
 end $$;`,
-			wantTable: "block_refs",
+			wantTable: "document_blocks",
 		},
 		{
 			name: "trigger_on_other_table",
@@ -757,8 +759,8 @@ end $$;`,
 		},
 		{
 			name:      "merge_into_projected",
-			sql:       `merge into block_refs b using (select 1) s on false when matched then update set to_id = 'x';`,
-			wantTable: "block_refs",
+			sql:       `merge into document_blocks b using (select 1) s on false when matched then update set parent_block_id = 'x';`,
+			wantTable: "document_blocks",
 		},
 		{
 			name:    "parser_error_cannot_disappear",
@@ -792,8 +794,8 @@ end $$;`,
 		},
 		{
 			name:      "routine_with_an_escaped_table",
-			sql:       `create function w() returns void language plpgsql as e'begin delete from block\x5frefs; end';`,
-			wantTable: "block_refs",
+			sql:       `create function w() returns void language plpgsql as e'begin delete from document\x5fblocks; end';`,
+			wantTable: "document_blocks",
 		},
 		{
 			name:      "body_with_an_escaped_execute",

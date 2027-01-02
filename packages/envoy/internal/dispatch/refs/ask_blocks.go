@@ -121,12 +121,12 @@ type AskText struct {
 // document block holds the ask (AskBlockHeldSQL) - decides, so a mention has one source:
 //
 //   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole:
-//     its refs rows are the references of its question, and its part pairs (ask_block_refs) the
-//     references of each part's own text.
+//     its rows of text_links without a block are the references of its question, and those with one
+//     the references of each part's own text.
 //   - An ask a document block holds indexes its answer alone. The document's version scan and
 //     its block index own the question and the options, which the block writes: an edit of such
 //     an ask writes its text into the document (docs.SetAskBlockText),
-//     so the ask's row is a copy of the block. So its refs rows are nothing, and of its parts only
+//     so the ask's row is a copy of the block. So its question has no reference, and of its parts only
 //     the answer pairs links, from the answer's own written words (model.AskAnswer.Text): the
 //     labels an answer selects are option labels, which the block's option lines already hold.
 //   - An ask whose block has left its document - settlement retracted it, or a person took an
@@ -166,7 +166,7 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 // ask in its own name, a person's editor takes an answered ask's block out and the row keeps its
 // answer, and a closed issue's settlement retracts nothing. What every one of them changes is the
 // document's block index (document_blocks), which the same version's index writes beside the
-// block's own edges (block_refs): so the ask reads its question exactly while no block of the
+// block's own links (text_links): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
 // owes each ask whose block it adds or drops a new index. The block must be of a waiting type: an
 // id that a block of another type carries holds no ask's question, and the trigger tests the same.
@@ -261,9 +261,8 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 // part's stored excerpt is cut around the dashboard URLs of r's deployment (BlockExcerpt).
 //
 // The parts are the rest of the ask's text beside its question, so the write that queues them
-// is where it settles what the forms queue holds for the ask (RefsFormsOwed), after the parts'
-// own delete from ask_block_refs, which owes that queue the ask (migration 20261117025910), and
-// after the question's delete from refs (20261117025906). A write that queued the question's
+// is where it settles what the forms queue holds for the ask (RefsFormsOwed), after it has written
+// the links of both. A write that queued the question's
 // reconciliation before the parts settles it in the statement that ends the parts' index
 // (ItemIndexing.SettlingForms); one that writes the parts alone - an answer, a resolution, a
 // restoration, the block index of an owed ask - reconciles the question's own references after
@@ -451,39 +450,6 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	}
 	repair.refs, repair.mentions = repair.refs.SettlingForms(), true
 	return repair, nil
-}
-
-// asksCitingTheDocument lists, as the ask itself, every ask holding a current part that cites
-// the document whose ref_key is the numbered parameter param, or one of that document's current
-// blocks: the arms a whole-document "in" read adds (readEdgeRows). Each ask is listed once per
-// target it cites, at the latest time one of its parts took that link; the read's own dedupe
-// (ReferencedBy) keeps it once overall, as it does for a comment citing the document from two
-// blocks. The arm over the document's blocks reads their ids once and then ask_block_refs by its
-// index of targets for each id, as keyedBlockArm reads every link table.
-//
-// seen names the acting credential, bound by the read these arms belong to: an ask the acting
-// person may not see cites nothing here, and neither does a part that cites one of the
-// document's blocks the acting person may not see. Each predicate is bound where the gate keeps
-// it (gatedKind, authorOnlyGate): the block's is, and an ask's is not, since the store reserves
-// no ask for its author, so every ask is one the acting person may see. An ask's link is no
-// depends_on edge, so each row answers a null dependency kind, the read's last column.
-func asksCitingTheDocument(param, seen string) string {
-	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
-	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen)
-	return `select r.kind, ` + ask + `null::text, null::text
-		from ask_block_refs r
-		where ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
-		group by r.kind, r.ask_id
-		union all
-		select r.kind, ` + ask + `r.to_id, null::text
-		from ` + documentBlockIDs(param) + ` k (node_id)
-		cross join lateral (
-			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
-			from ask_block_refs r
-			where ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
-		) r
-		where ` + gatedKind("block", "k.node_id", seen) + `
-		group by r.kind, r.ask_id, r.to_id`
 }
 
 // AskIDs is the part ids one read of an ask shows: the revision its parts have reached, the id

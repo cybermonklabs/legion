@@ -209,8 +209,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 			ref(string(kind), id.String(), toKind, toID)
 		}
 		if block != "" {
-			tables := testTables(t, kind)
-			add(tables.refs, id.String(), block, itemBlockNodeID(kind, id.String(), block), toKind, toID, "mentions")
+			add(oldLinkTable(kind), id.String(), block, itemBlockNodeID(kind, id.String(), block), toKind, toID, "mentions")
 		}
 	}
 
@@ -564,7 +563,7 @@ func (f oneHopFixture) checkAnswer(t *testing.T, references References) {
 	}
 }
 
-var linkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs"}
+var linkTables = []string{TextLinksCopy}
 
 var joinNodeTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 

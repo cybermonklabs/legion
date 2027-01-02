@@ -220,14 +220,14 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if response := apitest.IssueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	apitest.HoldLock(t, database, "lock table refs in access exclusive mode")
+	apitest.HoldLock(t, database, "lock table text_links in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
 	held, release := trace.holdBegin(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
 	fake.Advance(nodes.ReferencesClosureBoundForTest - readBoundLeft)
 	release()
-	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while refs stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
+	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while text_links stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
@@ -1478,8 +1478,8 @@ type refRow struct {
 func readRefRows(t *testing.T, database *store.Store) []refRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select from_kind, from_id, to_kind, to_id, kind, source_seq, created_at::text
-		from refs order by from_kind, from_id, to_kind, to_id
+		select from_kind, from_id::text, to_kind, to_id, kind, min(source_seq), min(created_at)::text
+		from text_links group by from_kind, from_id, to_kind, to_id, kind order by from_kind, from_id, to_kind, to_id
 	`)
 	if err != nil {
 		t.Fatalf("read refs: %v", err)
@@ -1533,9 +1533,11 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		{`delete from refs where from_kind = 'comment' and to_kind = 'artifact' and to_id = $1`, []any{issue.Key + "/spec"}},
-		{`insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('artifact', $1, 'issue', 'ZZZ-9', 1)`, []any{design.ID}},
-		{`insert into refs (from_kind, from_id, to_kind, to_id) values ('message', '00000000-0000-0000-0000-000000000000', 'issue', $1)`, []any{issue.Key}},
+		{`delete from text_links where from_kind = 'comment' and to_kind = 'artifact' and to_id = $1`, []any{issue.Key + "/spec"}},
+		{`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq)
+			values ('artifact', $1::uuid, '', 'mentions', 'issue', 'ZZZ-9', now(), 1)`, []any{design.ID}},
+		{`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('comment', '00000000-0000-0000-0000-000000000000', '', 'mentions', 'issue', $1, now())`, []any{issue.Key}},
 		{`delete from comment_block_state`, nil},
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement.sql, statement.args...); err != nil {

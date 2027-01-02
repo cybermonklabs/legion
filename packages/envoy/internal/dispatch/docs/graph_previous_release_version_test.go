@@ -262,9 +262,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	if blocks, links := rowsNamingNoNode(t, database, document); blocks+links == 0 {
 		t.Fatalf("every row of the previous release's version names its node, so this test proves nothing")
 	}
-	if before := takeStoreCensus(t, database); !before.Refused() {
-		t.Fatalf("the census passes over the version the previous release indexed, so this test proves nothing")
-	}
 	previousStops()
 	process := blockIndexProcess(t, database, started)
 	registerProcess(t, database, started)
@@ -635,8 +632,8 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	if rows := blockRowsOf(t, database, document, dropped.blockID); rows != 0 {
 		t.Fatalf("the closing paragraph keeps %d row(s) after the previous release's version, want its row dropped: this test proves nothing", rows)
 	}
-	if blocks, links := rowsNamingNoNode(t, database, document); blocks+links != 0 {
-		t.Fatalf("the previous release's version left %d block row(s) and %d link row(s) naming no node, want none: the version only drops a block, which is what this test is about", blocks, links)
+	if blocks, _ := rowsNamingNoNode(t, database, document); blocks != 0 {
+		t.Fatalf("the previous release's version left %d block row(s) naming no node, want none: the version only drops a block, which is what this test is about", blocks)
 	}
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Fatalf("%d document(s) hold this build's mark after the previous release's version, want none: this test proves nothing", marked)
@@ -654,7 +651,8 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	}
 	drainBlockIndex(t, service, "after the previous release left")
 
-	requireDroppedBlockGone(t, database, droppedAddress, dropped)
+	requireDroppedBlockGone(t, database, droppedAddress)
+	requireTheLinkStands(t, database, document, dropped, false)
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Errorf("%d document(s) still hold this build's mark after its drain, want none", marked)
 	}
@@ -824,9 +822,7 @@ func cutEnding(node *pmdoc.Node, words string) string {
 func requireVersionInTheStore(t *testing.T, database *store.Store, document string, added blockLinkRow) {
 	t.Helper()
 	ctx := context.Background()
-	if blocks, links := rowsNamingNoNode(t, database, document); blocks != 0 || links != 0 {
-		t.Errorf("%d block row(s) and %d link row(s) of document %s name no node after this build's tick, want none", blocks, links, document)
-	}
+	requireEveryBlockNamesItsNode(t, database, document)
 	var marked bool
 	if err := database.Pool.QueryRow(ctx, `
 		select store_owed_at is not null from document_block_versions where artifact_id = $1
@@ -836,17 +832,7 @@ func requireVersionInTheStore(t *testing.T, database *store.Store, document stri
 	if marked {
 		t.Errorf("document %s still holds this build's mark after the tick that drained it", document)
 	}
-	var address string
-	if err := database.Pool.QueryRow(ctx, `select ref_key || '#' || $2 from artifacts where id = $1`, document, added.blockID).Scan(&address); err != nil {
-		t.Fatalf("read the address of the block holding the added link: %v", err)
-	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, address, []string{added.kind})
-	if err != nil {
-		t.Fatalf("read the links the store states out of %s: %v", address, err)
-	}
-	if len(held) != 1 || held[0].ToKind != added.toKind || held[0].ToID != added.toID {
-		t.Errorf("the store states %#v out of %s, want the %s %s:%s the version holds", held, address, added.kind, added.toKind, added.toID)
-	}
+	requireTheLinkStands(t, database, document, added, true)
 }
 
 func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
@@ -949,6 +935,27 @@ func markedDocuments(t *testing.T, database *store.Store) int {
 		t.Fatalf("count the documents holding this build's mark: %v", err)
 	}
 	return marked
+}
+
+func requireEveryBlockNamesItsNode(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	if blocks, _ := rowsNamingNoNode(t, database, document); blocks != 0 {
+		t.Errorf("%d block row(s) of document %s name no node after this build's ticks, want none", blocks, document)
+	}
+}
+
+func requireTheLinkStands(t *testing.T, database *store.Store, document string, link blockLinkRow, want bool) {
+	t.Helper()
+	var stands bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select from text_links
+			where from_kind = 'artifact' and from_id = $1::uuid and block_id = $2 and kind = $3 and to_kind = $4 and to_id = $5)
+	`, document, link.blockID, link.kind, graphstore.StoredLinkKind(link.toKind), link.toID).Scan(&stands); err != nil {
+		t.Fatalf("read the links of block %s of %s: %v", link.blockID, document, err)
+	}
+	if stands != want {
+		t.Errorf("text_links holds the %s %s:%s of block %s of %s: %t, want %t", link.kind, link.toKind, link.toID, link.blockID, document, stands, want)
+	}
 }
 
 func rowsNamingNoNode(t *testing.T, database *store.Store, document string) (blocks, links int) {

@@ -31,8 +31,8 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 		 values ('CENSUS-1', '{"kind":"session","id":"census-session"}', 'A session''s remark.')`,
 		`insert into comments (id, issue_key, author, body, moved)
 		 values ('ce050000-1e45-4000-8000-000000000006', 'CENSUS-1', '{"kind":"user","id":"alice"}', 'A person''s old message.', true)`,
-		`insert into refs (from_kind, from_id, to_kind, to_id)
-		 select 'comment', c.id::text, old.kind, old.id
+		`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		 select 'comment', c.id, '', 'mentions', old.kind, old.id, now()
 		   from comments c, (values ('message', 'ce050000-1e45-4000-8000-000000000006'), ('message_block', 'message/ce050000-1e45-4000-8000-000000000006#b1')) old (kind, id)
 		  where c.body = 'A person''s remark.'`,
 	} {

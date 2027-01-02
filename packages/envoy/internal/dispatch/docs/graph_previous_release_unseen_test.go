@@ -56,12 +56,6 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
 	drainBlockIndex(t, service, "after the previous release left")
 
-	for _, written := range []string{document, created, spec} {
-		if blocks, links := rowsNamingNoNode(t, database, written); blocks+links != 0 {
-			t.Errorf("document %s holds %d block row(s) and %d link row(s) naming no node after this build's ticks, want none: no tick of this build ran while the previous release served",
-				written, blocks, links)
-		}
-	}
 	requireVersionInTheStore(t, database, document, added)
 	requireVersionInTheStore(t, database, created, createdLink)
 	requireVersionInTheStore(t, database, spec, specLink)
@@ -112,10 +106,6 @@ func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheSt
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
 	drainBlockIndex(t, booted, "after the previous release left")
 
-	if blocks, links := rowsNamingNoNode(t, database, created); blocks+links != 0 {
-		t.Errorf("the document the previous release created after this build booted holds %d block row(s) and %d link row(s) naming no node after this build's first ticks, want none",
-			blocks, links)
-	}
 	requireVersionInTheStore(t, database, document, added)
 	requireVersionInTheStore(t, database, created, createdLink)
 	requireCensusReadsZero(t, database, "after this build's first ticks, with no second backfill")

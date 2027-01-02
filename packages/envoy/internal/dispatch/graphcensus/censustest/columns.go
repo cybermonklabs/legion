@@ -24,17 +24,5 @@ func ProjectedColumns() map[string]map[string]string {
 			"created_at":      "the block's in_document tuple, or the part_of tuple that stands for it, as its time",
 			"changed_version": "the block's visibility tuple, and its in_document and state tuples or the part_of tuple that stands for them, as the event that is their cause",
 		},
-		"block_refs": {
-			"node_kind":    "the row's node",
-			"node_address": "the row's node",
-			"artifact_id":  "the link's tuple, as the block it is out of",
-			"block_id":     "the link's tuple, as the block it is out of",
-			"from_node":    "the link's tuple, as the block it is out of",
-			"kind":         "the link's tuple, as its kind",
-			"to_kind":      "the link's tuple, as its far end",
-			"to_id":        "the link's tuple, as its far end",
-			"created_at":   "the link's tuple, as its time",
-			"source_seq":   "the link's tuple, as its legacy_source_seq",
-		},
 	}
 }

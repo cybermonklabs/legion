@@ -140,7 +140,7 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 		{"the control that starts from the in_document tuples", explaintest.Spliced(t, read.SQL, heldDocumentFromMemberships), heldDocumentPlanBlocks / 2},
 	} {
 		var blocks int
-		if err := tx.QueryRow(ctx, `select count(distinct held.id) from (`+answer.sql+`) held`, read.Args...).Scan(&blocks); err != nil {
+		if err := tx.QueryRow(ctx, `select count(distinct held.id) from (`+answer.sql+`) held (id)`, read.Args...).Scan(&blocks); err != nil {
 			t.Fatalf("count the blocks that %s answers: %v", answer.name, err)
 		}
 		if blocks != answer.blocks {
@@ -152,9 +152,9 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 
 var (
 	heldDocumentFromMemberships = explaintest.Part{
-		Name: "the start from the in_document tuples", Opens: "select n.id from graph_nodes n", Closes: ") member",
-		Text: "select distinct t.from_id as id from graph_tuples t\n\t\t\twhere t.to_kind = 'artifact' and t.to_id = $1" +
-			" and t.kind = '" + graphstore.TupleInDocument + "' and t.from_kind = '" + BlockNodeKind + "'\n\t\t",
+		Name: "the start from the in_document tuples", Opens: "select substr(n.id, length($1) + 2) from graph_nodes n", Closes: "and n.state",
+		Text: "select distinct n.id from graph_nodes n join graph_tuples t on t.from_kind = n.kind and t.from_id = n.id\n\t\t" +
+			"where t.to_kind = 'artifact' and t.to_id = $1 and t.kind = '" + graphstore.TupleInDocument + "' and n.kind = '" + BlockNodeKind + "'\n\t\t  ",
 	}
 	heldDocumentInDefaultCollation = explaintest.Part{
 		Name: "the owner's part of an address in the default collation", Opens: ` collate "C" = $1`, Closes: "\n", Text: " = $1",

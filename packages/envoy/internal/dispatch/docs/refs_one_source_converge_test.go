@@ -305,7 +305,7 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 				t.Fatalf("the forms duty waits %v after the row set %v: the duty would keep the production interval and the row would wait it out", idle, formsDutyIdleInTest)
 			}
 			leases := storetest.Leases(t, database.Pool)
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases, 0) })
+			runUntilTheTestEnds(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases, 0) })
 			awaitFormsDutyCaughtUp(t, database, formsDutyIdleInTest)
 		}},
 	} {

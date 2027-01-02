@@ -140,8 +140,8 @@ func TestASearchForOnlyAKeyPagesToItsThousandthItem(t *testing.T) {
 		select seeded.id::uuid, $2, $3::jsonb, 'It cites ' || $4 || ' and dispatch://' || $4 || '/ask/' || $5 || '.'
 		from unnest($1::text[]) as seeded(id)`, ids, other, apitest.IdPrefixAuthor, cited, ask)
 	apitest.SeedExec(t, database, "a newer and an older reference of each comment", `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-		select 'comment', seeded.id, target.kind, target.id,
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select 'comment', seeded.id::uuid, '', 'mentions', target.kind, target.id,
 		       now() - make_interval(mins => seeded.n::int + case when (seeded.n % 2 = 0) = (target.kind = 'ask') then 0 else 10000 end)
 		from unnest($1::text[]) with ordinality as seeded(id, n)
 		cross join (values ('issue', $2), ('ask', $3)) as target(kind, id)`, ids, cited, ask)
@@ -314,9 +314,9 @@ func TestASearchForOnlyAKeyListsWhatItsReadersOwnConversationHolds(t *testing.T)
 	}
 	apitest.SeedExec(t, rig.Database, "a citation in the file's comment", `update comments set body = 'It cites ' || $2 || '.' where id = $1::uuid`, comment, cited)
 	apitest.SeedExec(t, rig.Database, "the references of the conversation's items", `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-		values ('comment', $1, 'issue', $3, now() - interval '1 hour'), ('ask', $2, 'issue', $3, now() - interval '2 hours')
-		on conflict (from_kind, from_id, to_kind, to_id) do update set created_at = excluded.created_at`, comment, ask, cited)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('comment', $1::uuid, '', 'mentions', 'issue', $3, now() - interval '1 hour'), ('ask', $2::uuid, '', 'mentions', 'issue', $3, now() - interval '2 hours')
+		on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do update set created_at = excluded.created_at`, comment, ask, cited)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "key-search-owner-session-token"
 	credential := apitest.LiveNamedToken(caller.Jkt)

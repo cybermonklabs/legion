@@ -48,7 +48,7 @@ var lostSources = map[string]struct {
 		},
 	},
 	"refs": {
-		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)`,
+		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4) on conflict do nothing`,
 		sources: []lostSource{
 			{"artifact", linkingDocument, "issue", "OPEN-900", ""}, {"ask", linkingAsk, "issue", "OPEN-900", ""}, {"comment", linkingPost, "issue", "OPEN-900", ""},
 			{"message", linkingMessage, "issue", "OPEN-900", ""}, {"issue", "OPEN-1", "issue", "OPEN-900", ""},

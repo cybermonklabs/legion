@@ -37,37 +37,6 @@ const (
 	BlockSupertag = "block"
 )
 
-// BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
-// row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
-// block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
-// declare, the kind of each pointer that attribute makes (pointerPairs: a pointer's kind is its
-// attribute's name as a document writes it, pmdoc.BlockPointer's Attribute, and never its
-// store_name). It reads the store's attribute nodes rather than the schema a process installed,
-// so it answers the same for every build reading one store: a build older than the store installs
-// no attribute whose `since` is above it (pmdoc.Install), and an attribute node stated gone is
-// installed by none, while the block_refs rows of its kind stand until a version re-indexes their
-// documents. So an attribute node is read at any state. A tuple of any other kind out of a block -
-// its placement, in_document and part_of, or one another writer states of it - is no part of that
-// projection, and the store census holds the block_refs rows to the tuples of these kinds alone
-// (graphcensus).
-const BlockRefKindsSQL = `select 'mentions'
-		union select attribute.attributes->>'name' from graph_nodes attribute
-		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
-
-// BlockRefKinds reads the kinds BlockRefKindsSQL selects through q. A read whose plan may reach
-// graph_nodes only by its key reads them here first, by a statement of its own in the caller's
-// transaction, and binds them as a text[] parameter (`t.kind = any($N::text[])`), so the read of
-// the store's attribute nodes is no part of its plan: the store's held statement of a document
-// (heldDocumentBlocks). An attribute node that names no attribute is no kind.
-func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
-	var kinds []string
-	if err := q.QueryRow(ctx, `select array_agg(linked.kind) from (`+BlockRefKindsSQL+`) linked (kind)
-		where linked.kind is not null`).Scan(&kinds); err != nil {
-		return nil, fmt.Errorf("read the kinds block_refs projects: %w", err)
-	}
-	return kinds, nil
-}
-
 // BlockIndex is what a document's block index holds: each block's row - the sha256 of its text,
 // when the row was written and whether it names the block's node - by block id; the links its
 // blocks hold, each with the block types it points at, when its row was written, the source
@@ -91,20 +60,14 @@ type BlockIndex struct {
 	partial     bool
 }
 
-// indexedLink is one block_refs row the index holds: its pair, with the node it hangs on where
-// that is not its block's (blockPair.nodeKind), when the row was written, the source event it
-// stands at, and whether it names its node.
 type indexedLink struct {
 	blockPair
-	createdAt time.Time
-	sourceSeq *int64
-	named     bool
+	createdAt              time.Time
+	sourceSeq, sourceEvent *int64
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links,
-// each with the block types it points at, so a plan can tell a link whose attribute now names other
-// types, and the version its blocks stand at, all in the read phase of the write that plans the
-// indexing (PlanBlocks).
+// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links, and the version its
+// blocks stand at, all in the read phase of the write that plans the indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -154,36 +117,33 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 	return whole, nil
 }
 
-// storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq, node_kind, node_address
-		from block_refs where artifact_id = $1 and ($2::text[] is null or kind = any($2::text[]))
+		select l.block_id, l.kind, `+linkTargetKind+`, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
+		from text_links_held('artifact', $1::uuid, $2::text[]) l
+		`+linkSources+`
+		where l.block_id <> ''
+		union all
+		select substr(decided.from_id, length(a.ref_key) + 2), decided.kind, decided.to_kind, decided.to_id, false, decided.at, decided.legacy_source_seq, null
+		from artifacts a cross join lateral (`+decidedBlocks("a.ref_key")+`) decided
+		where a.id = $1::uuid
 	`, artifactID, kinds)
 	if err != nil {
-		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the links of the blocks of %s: %w", artifactID, err)
 	}
 	defer rows.Close()
 	var links []indexedLink
 	for rows.Next() {
 		var link indexedLink
-		var field string
-		var nodeKind, nodeAddress *string
-		if err := rows.Scan(&link.blockID, &field, &link.target.Kind, &link.target.ID, &link.toTypes,
-			&link.createdAt, &link.sourceSeq, &nodeKind, &nodeAddress); err != nil {
-			return nil, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
+		var kind string
+		if err := rows.Scan(&link.blockID, &kind, &link.target.Kind, &link.target.ID, &link.ofQuestion, &link.createdAt, &link.sourceSeq, &link.sourceEvent); err != nil {
+			return nil, fmt.Errorf("scan a link of a block of %s: %w", artifactID, err)
 		}
-		link.kind = graphstore.SchemaLink(field)
-		link.named = nodeKind != nil && nodeAddress != nil
-		// A row marked with a node other than its block's - an ask block's shaped, on the ask's
-		// node - is stated out of that node, as its retraction is once the row goes.
-		if link.named && *nodeKind != BlockNodeKind {
-			link.nodeKind, link.nodeAddress = *nodeKind, *nodeAddress
-		}
+		link.kind = graphstore.SchemaLink(kind)
 		links = append(links, link)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the links of the blocks of %s: %w", artifactID, err)
 	}
 	return links, nil
 }

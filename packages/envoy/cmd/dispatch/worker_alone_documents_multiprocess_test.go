@@ -159,20 +159,6 @@ func (r *workerAloneRig) checkSettlement() {
 		and exists (select from artifact_versions where artifact_id = $1 and markdown like '%Owed settlement.%')`, r.settlement)
 }
 
-func (r *workerAloneRig) seedExcerpt() {
-	const text = "# Worker excerpt\n\nSee dispatch://ACME-2 here.\n"
-	r.excerpt = r.seedDocument("excerpt", text)
-	r.seedUpdates(r.excerpt, text)
-	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.excerpt)
-	r.exec(`insert into refs (from_kind, from_id, to_kind, to_id)
-		values ('artifact', $1, 'issue', 'ACME-2')`, r.excerpt)
-}
-
-func (r *workerAloneRig) checkExcerpt() {
-	r.waitSQL(`select exists (select from refs where from_kind = 'artifact' and from_id = $1
-		and to_kind = 'issue' and to_id = 'ACME-2' and excerpt_version is not null)`, r.excerpt)
-}
-
 func (r *workerAloneRig) seedCompaction() {
 	r.compaction = r.seedDocument("compact", "Before compaction.")
 	r.compactionHead = r.seedUpdates(r.compaction, "Fold one.", "Fold two.", "Fold three.")

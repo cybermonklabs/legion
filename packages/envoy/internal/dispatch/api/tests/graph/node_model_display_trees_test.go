@@ -59,7 +59,7 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	nodes := writeNodeModelNodes(t, rig)
 	want := map[string]string{
 		nodes.comment.ID: graphstore.KindComment, nodes.lens.ID: graphstore.KindLens, nodes.premortem.ID: graphstore.KindLens,
-		nodes.finding.ID: graphstore.KindLensBlock, nodes.risk.ID: graphstore.KindRisk,
+		nodes.finding.ID: "block", nodes.risk.ID: graphstore.KindRisk,
 		nodes.constraint.ID: graphstore.KindConstraint, nodes.run.ID: graphstore.KindInteraction,
 	}
 	for _, target := range []string{"/api/v1/people/alice/nodes", "/api/v2/nodes?person=alice"} {

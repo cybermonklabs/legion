@@ -480,7 +480,8 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter table public.workflow_task_attempt_keys_fill owner to %[1]s;
 		grant select on public.moved_posts_copy, public.projects, public.workflow_step_fill to %[1]s;
 		grant execute on function public.dispatch_equal_request_roles(), public.dispatch_rule_is_false(pg_node_tree, boolean) to %[1]s`, role))
-	exec(t, admin, "grant select on public.release_pass_receipts, public.key_fills to "+role)
+	exec(t, admin, "update public.table_copies set copied_at = now()")
+	exec(t, admin, "grant select on public.release_pass_receipts, public.key_fills, public.table_copies, public.table_copy_open, public.text_links to "+role)
 	exec(t, admin, `
 		insert into public.projects (key, name, default_assignee) values ('SYN', 'Synthetic', 'owner');
 		insert into public.issues (key, project_key, number, title, created_by, rank)

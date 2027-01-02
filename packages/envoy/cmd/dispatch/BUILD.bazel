@@ -2329,16 +2329,9 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     ],
     [
         "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
-    ],
-    [
-        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
         "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
     ],
-    [
-        "TestTwoBuildsPassMessagesBothWays",
-        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
-    ],
+    ["TestTwoBuildsPassMessagesBothWays"],
     ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
     [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",

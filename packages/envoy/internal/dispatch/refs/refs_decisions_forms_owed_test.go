@@ -23,7 +23,7 @@ func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestores
 	}
 	requireNoRelayedFormsOwed(t, tx, "after this build's write")
 
-	execAll(t, tx, []any{comment},
+	execAsTheReleaseBefore(t, tx, []any{comment},
 		`delete from refs where from_kind = 'comment' and from_id = $1`,
 		`delete from comment_block_refs where comment_id = $1::uuid`)
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"comment " + comment}) {
@@ -72,10 +72,10 @@ func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t 
 	requireNoRelayedFormsOwed(t, tx, "after this build's write")
 	blockID, _, _ := strings.Cut(blocks[0], " ")
 
-	execAll(t, tx, []any{comment, blockID, "comment/" + comment + "#" + blockID},
+	execAsTheReleaseBefore(t, tx, []any{comment, blockID, "comment/" + comment + "#" + blockID},
 		`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
 		 values ($1::uuid, $2, $3, 'artifact', 'CORE-2/decisions-md')`)
-	execAll(t, tx, []any{comment},
+	execAsTheReleaseBefore(t, tx, []any{comment},
 		`insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'artifact', 'CORE-2/decisions-md')`,
 		`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`)
 
@@ -111,7 +111,7 @@ func TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts(t *test
 	blocks := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment)
 	oweAsOlderBuildsLeaveIt := func() {
 		t.Helper()
-		execAll(t, tx, []any{comment},
+		execAsTheReleaseBefore(t, tx, []any{comment},
 			`delete from refs where from_kind = 'comment' and from_id = $1`,
 			`delete from comment_block_refs where comment_id = $1::uuid`,
 			`insert into refs_decisions_forms_owed (kind, id) values ('comment', $1::uuid) on conflict do nothing`,

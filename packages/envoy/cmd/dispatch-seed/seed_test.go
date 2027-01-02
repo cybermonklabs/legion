@@ -122,7 +122,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertNoSeededTimeAfterTheRead(t, first)
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
-		assertNoOwedWork(t, first, staleExcerptCounts)
+		assertNoOwedWork(t, first)
 	})
 	t.Run("every seeded issue's task count is stamped with its latest version and this build's rule", func(t *testing.T) {
 		var issues, drifted, stamped int
@@ -843,8 +843,7 @@ var checksums = []struct {
 		made_at, changed_revision, changed_at, removed_at`},
 	{"comment_block_texts", `comment_id::text, block_id, revision, md5(text)`},
 	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at`},
-	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
-	{"reference_excerpt_freshness", `artifact_id::text, version`},
+	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at`},
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"event_delivery", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
@@ -913,18 +912,15 @@ const documentSearchOwed = `
 	  left join document_search held using (artifact_id)
 	 where held.number is distinct from latest.number`
 
-func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
+func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
+	var blocks, grammar, items, documentSearchRows, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
+		Scan(&blocks, &grammar, &items); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
 		t.Fatalf("count the document_search work owed: %v", err)
-	}
-	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
-		t.Fatalf("count the stale excerpts: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
@@ -941,10 +937,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"documents owed a block index", blocks},
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
-		{"mentions owed an excerpt", excerpts},
 		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
-		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
-		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {

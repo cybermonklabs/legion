@@ -301,7 +301,7 @@ func TestALensNamesItsParentAsTheParentsLoaderAnswersItInItsOneRoundTrip(t *test
 			return pin, true
 		}
 		if slices.Contains(standingKinds, place.loads) {
-			return &model.NodeParent{Kind: place.loads, ID: place.id, Ref: StoreRef(place.loads, place.id)}, false
+			return &model.NodeParent{Kind: graphstore.StoredLinkKind(place.loads), ID: place.id, Ref: StoreRef(place.loads, place.id)}, false
 		}
 		loaded, err := resolveNodes(ctx, oneByOne{database.Pool}, who, true, noScopes, []edgeRow{{otherKind: place.loads, otherID: place.id}})
 		if err != nil {

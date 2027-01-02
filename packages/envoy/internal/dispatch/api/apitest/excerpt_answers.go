@@ -37,28 +37,25 @@ func CreateExcerptTargetIssue(t *testing.T, handler http.Handler, project, title
 	return CreatedIssue(t, fmt.Sprintf("create target issue %q in %s", title, project), CreateIssueUnder(t, handler, project, title, "", nil))
 }
 
-type storedExcerptRow struct {
-	BlockID *string
-	Text    *string
-	Version *int
-	Seq     *int64
+type storedRefRow struct {
+	Seq *int64
 }
 
-func ReadArtifactRefRows(t *testing.T, database *store.Store, artifactID string) map[refs.Target]storedExcerptRow {
+func ReadArtifactRefRows(t *testing.T, database *store.Store, artifactID string) map[refs.Target]storedRefRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version, source_seq
+		select to_kind, to_id, source_seq
 		from refs where from_kind = 'artifact' and from_id = $1
 	`, artifactID)
 	if err != nil {
 		t.Fatalf("read refs of %s: %v", artifactID, err)
 	}
 	defer rows.Close()
-	out := map[refs.Target]storedExcerptRow{}
+	out := map[refs.Target]storedRefRow{}
 	for rows.Next() {
 		var target refs.Target
-		var row storedExcerptRow
-		if err := rows.Scan(&target.Kind, &target.ID, &row.BlockID, &row.Text, &row.Version, &row.Seq); err != nil {
+		var row storedRefRow
+		if err := rows.Scan(&target.Kind, &target.ID, &row.Seq); err != nil {
 			t.Fatalf("scan ref of %s: %v", artifactID, err)
 		}
 		out[target] = row

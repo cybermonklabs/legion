@@ -1,0 +1,172 @@
+-- graph_ties answers each edge of the graph that no text states: what an item belongs to, answers, replies
+-- to and is anchored at, the edges of components and issues, and the facts that only graph_tuples holds, a
+-- decision's decided_by among them. A link that a text states stands in text_links, and a read of a node's
+-- edges takes those beside this view.
+--
+-- graph_edges, which answers both, stays for the build before.
+set local lock_timeout = '3s';
+
+create view public.graph_ties (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
+  with (security_invoker = on) as
+  select 'issue', key, 'child_of', 'issue', parent_key, created_at, null::bigint, null::text
+  from issues where parent_key is not null
+  union all
+  select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null, null
+  from issue_links where kind = 'blocked_by'
+  union all
+  select 'artifact', id::text, 'attached_to', 'issue', issue_key, created_at, null, null
+  from artifacts where issue_key is not null
+  union all
+  select 'ask', k.id::text, 'anchored_to', 'artifact', a.ref_key, k.created_at, null, null
+  from asks k join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
+  where k.node_kind is null
+  union all
+  select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null, null
+  from comments c join artifacts a on a.id = (c.anchor->>'artifact_id')::uuid
+  where c.node_kind is null
+  union all
+  select 'ask', k.id::text, 'owned_by', 'artifact', a.ref_key, k.created_at, null, null
+  from asks k join artifacts a on a.id = k.artifact_id
+  where k.node_kind is null
+  union all
+  select 'comment', c.id::text, 'owned_by', 'artifact', a.ref_key, c.created_at, null, null
+  from comments c join artifacts a on a.id = c.artifact_id
+  where c.node_kind is null
+  union all
+  select 'comment', id::text, 'replies_to', 'comment', reply_to::text, created_at, null, null
+  from comments where reply_to is not null
+  union all
+  select 'comment', id::text, 'answers', 'comment', answers::text, created_at, null, null
+  from comments where answers is not null
+  union all
+  select 'comment', id::text, 'replies_to', 'ask', ask_id::text, created_at, null, null
+  from comments where ask_id is not null
+  union all
+  select 'ask', ask_id::text, 'followed_by', 'session', session_id, since, null, null
+  from ask_followers
+  where node_kind is null
+  union all
+  select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null, null
+  from components c join architecture_snapshots s on s.id = c.snapshot_id
+  where c.parent is not null
+  union all
+  select 'component', d.project_key || '/' || d.from_id, 'depends_on', 'component', d.project_key || '/' || d.to_id, s.imported_at, null, d.kind
+  from component_depends d
+  join components c on c.project_key = d.project_key and c.id = d.from_id
+  join architecture_snapshots s on s.id = c.snapshot_id
+  union all
+  select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at, null, null
+  from issue_component_members m join issue_components c using (issue_key)
+  union all
+  select 'block', d.node_id, 'part_of', 'artifact', a.ref_key, d.created_at, null, null
+  from document_blocks d join artifacts a on a.id = d.artifact_id
+  where d.node_kind is null
+  union all
+  -- `offset 0` keeps the test a probe of the node's primary key for each row, whatever the statistics say.
+  select 'block', d.node_address, 'part_of', 'artifact', a.ref_key, d.created_at, null, null
+  from document_blocks d join artifacts a on a.id = d.artifact_id
+  where d.node_kind = 'block' and exists (
+    select 1 from graph_nodes node
+    where node.kind = d.node_kind and node.id = d.node_address and node.state <> 'gone'
+    offset 0)
+  union all
+  select 'comment_block', b.node_id, 'part_of', 'comment', b.comment_id::text, b.created_at, null, null
+  from comment_blocks b where b.position is not null
+  union all
+  select 'ask_block', b.node_id, 'part_of', 'ask', b.ask_id::text, b.created_at, null, null
+  from ask_blocks b where b.position is not null
+  union all
+  select 'comment', c.id::text, 'replies_to', 'comment_block', c.replies_to_block, c.created_at, null, null
+  from comments c where c.replies_to_block is not null and c.replies_to_block not like 'ask/%'
+  union all
+  select 'comment', c.id::text, 'replies_to', 'ask_block', c.replies_to_block, c.created_at, null, null
+  from comments c where c.replies_to_block is not null and c.replies_to_block like 'ask/%'
+  union all
+  -- The sub-select keeps only the kinds that the arm answers before the `distinct on` sorts the facts. Each
+  -- test is of columns of the `distinct on` key, so it keeps or drops whole groups, and a read keyed on one
+  -- end of an edge sorts only that node's facts of those kinds. The list of all the kinds is there for the
+  -- indexes: with it, a read passes over no fact of another kind, such as a mention.
+  select edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq, null
+  from (
+    select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
+           tuple.from_kind,
+           tuple.from_id,
+           tuple.kind,
+           tuple.to_kind,
+           tuple.to_id,
+           tuple.at as created_at,
+           tuple.legacy_source_seq as source_seq,
+           tuple.asserted,
+           case
+             when not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+               and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                    or (tuple.kind in ('part_of', 'authored_by')
+                        and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))) then 'store'
+             when tuple.from_kind = 'block' and tuple.kind = 'decided_by' then 'store'
+             when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
+             when tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by') then 'ask'
+             when tuple.from_kind = 'ask' and tuple.kind = 'followed_by' then 'ask_follower'
+           end as projects
+    from graph_tuples tuple
+    where tuple.to_kind <> 'value'
+      and tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by', 'part_of',
+                         'authored_by', 'decided_by', 'anchored_to', 'owned_by', 'followed_by')
+      and ((not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+            and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                 or (tuple.kind in ('part_of', 'authored_by')
+                     and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
+           or (tuple.from_kind = 'block' and tuple.kind = 'decided_by')
+           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by'))
+    order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
+  ) edge
+  join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
+  where edge.asserted and node.state <> 'gone'
+    and case edge.projects
+          when 'store' then true
+          when 'comment' then exists (
+            select 1 from comments projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask' then exists (
+            select 1 from asks projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+            offset 0)
+          when 'ask_follower' then exists (
+            select 1 from ask_followers projected
+            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected.session_id = edge.to_id
+            offset 0)
+        end
+  union all
+  select 'lens_block', finding.from_id, finding.kind, finding.to_kind, finding.to_id, finding.created_at, finding.source_seq, null
+  from (
+    select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
+           tuple.from_kind,
+           tuple.from_id,
+           tuple.kind,
+           tuple.to_kind,
+           tuple.to_id,
+           tuple.at as created_at,
+           tuple.legacy_source_seq as source_seq,
+           tuple.asserted
+    from graph_tuples tuple
+    where tuple.from_kind = 'block' and tuple.from_id like 'lens/%'
+      and tuple.kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+      and tuple.to_kind <> 'value'
+    order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
+  ) finding
+  join graph_nodes node on node.kind = finding.from_kind and node.id = finding.from_id
+  where finding.asserted and node.state <> 'gone';
+
+grant select on public.graph_ties to dispatch_app;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
+      on public.graph_ties to dispatch_reader;
+  end if;
+end
+$$;

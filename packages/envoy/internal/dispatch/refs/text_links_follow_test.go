@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -75,6 +76,34 @@ func TestTextLinksFollow(t *testing.T) {
 		w.save(t, `delete from refs where from_id = $1`, direct.ID)
 	})
 
+	t.Run("a row that moves out of a text or into one that the commit already follows", func(t *testing.T) {
+		for _, source := range textLinkSources {
+			var texts []string
+			for _, text := range w.texts {
+				if text.Kind == source.kind {
+					texts = append(texts, text.ID)
+				}
+			}
+			from, to := texts[0], texts[1]
+			for _, table := range []struct{ name, item, more, values, is string }{
+				{"refs", "from_id", "from_kind", "'" + source.kind + "'", "from_kind = '" + source.kind + "' and from_id"},
+				{source.links, source.item, "block_id, from_node" + map[bool]string{true: ", created_version"}[source.kind == "artifact"], "'b1', ''" + map[bool]string{true: ", 1"}[source.kind == "artifact"], source.item},
+			} {
+				for _, followed := range []string{from, to} {
+					for index, text := range []string{from, to} {
+						w.save(t, `insert into `+table.name+` (`+table.item+`, to_kind, to_id, `+table.more+`) select $1, 'issue', 'MOV-' || n || '-' || $2::int, `+table.values+` from generate_series(1, 2) n`, text, index)
+					}
+					tx := w.begin(t)
+					w.exec(t, tx, `update `+table.name+` set created_at = '2026-10-02Z' where `+table.is+` = $1 and to_id like 'MOV-1-%'`, followed)
+					w.exec(t, tx, `update `+table.name+` set `+table.item+` = $2 where `+table.is+` = $1 and to_id like 'MOV-2-%'`, from, to)
+					w.commit(t, tx)
+					w.requireEqual(t, fmt.Sprintf("after a row of %s moved from one %s to another, and the commit had followed the new one: %t", table.name, source.kind, followed == to))
+					w.save(t, `delete from `+table.name+` where to_id like 'MOV-%'`)
+				}
+			}
+		}
+	})
+
 	t.Run("each column of a row is followed", func(t *testing.T) {
 		for _, row := range w.followedRows() {
 			for _, change := range row.changes {
@@ -86,7 +115,7 @@ func TestTextLinksFollow(t *testing.T) {
 	})
 
 	t.Run("a write of the keys alone follows nothing", func(t *testing.T) {
-		w.save(t, `update text_links set created_at = '2020-01-01Z' where from_kind = 'comment' and from_id = $1`, comment.ID)
+		w.spoil(t, `update text_links set created_at = '2020-01-01Z' where from_kind = 'comment' and from_id = $1`, comment.ID)
 		w.save(t, `update comment_block_refs set project_key = 'LNK', from_node = 'x' where comment_id = $1`, comment.ID)
 		w.requireDiffers(t, "after a write of the key and of the node's name", "comment "+comment.ID+" differs created_at")
 		w.save(t, `update comment_block_refs set created_at = created_at where comment_id = $1`, comment.ID)

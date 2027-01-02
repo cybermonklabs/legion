@@ -141,7 +141,7 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		union all select 'ask' from `+askrows.Judged(askrows.ID, askrows.IssueKey)+` a where a.id=`+store.CanonicalUUID("$1")+`
 		union all select 'artifact' from artifacts a where a.ref_key=$1
 		union all select 'block' from document_blocks d where d.node_id=$1
-		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1
+		union all select n.kind from graph_nodes n where n.id=$1
 		  and n.kind not in ('artifact','ask','block','comment','message','issue')
 	) k where `+visiblePlacement("k.kind", "$1", "$2", "$3", "$4")+`
 	order by k.kind limit 1`, id, s.issue, s.actor, s.viewer)
@@ -344,11 +344,11 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 }
 
 var selectedRequirementParent = `(select min(eligible.node_id)
-	from block_refs same
+	from text_links same
 	join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
 	join artifacts governing on governing.id=eligible.artifact_id
 	where d.type='check' and d.parent_block_id is null
-		and same.artifact_id=d.artifact_id and same.block_id=d.block_id
+		and same.from_kind='artifact' and same.from_id=d.artifact_id and same.block_id=d.block_id
 		and same.kind='serves' and same.to_kind='block'
 		and governing.issue_key=$6 and ` + visibleDocument("governing") + `
 		and ` + eligibleBlock("eligible", "$4") + `
@@ -407,12 +407,12 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	union all
 	select 'block',d.node_id,'2/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
-	from block_refs r join document_blocks d on d.artifact_id=r.artifact_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
-	where p.kind='block' and r.to_kind='block' and r.to_id=p.id and r.kind='serves' and d.type='check'
+	from text_links r join document_blocks d on d.artifact_id=r.from_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
+	where p.kind='block' and r.from_kind='artifact' and r.to_kind='block' and r.to_id collate "C"=p.id and r.kind='serves' and d.type='check'
 	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	and p.id=` + selectedRequirementParent + `
 	union all
-	select ` + graphstore.AddressKindSQL("n.kind", "n.id") + `,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
+	select n.kind,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
 	`t.to_kind=any(`+graphstore.PostKindsSQL("p.kind")+`) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
@@ -434,7 +434,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
-	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
+	left join graph_nodes n on n.kind=k.kind and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt) + ` ask on k.kind='ask' and ask.id::text=k.id
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id

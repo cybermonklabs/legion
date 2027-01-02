@@ -43,7 +43,7 @@ func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 	`, document.artifactID, document.refKey, censusNodeSideBlocks); err != nil {
 		t.Fatalf("write the %d blocks of the document: %v", censusNodeSideBlocks, err)
 	}
-	tables := []string{"graph_nodes", "graph_tuples", "document_blocks", "block_refs", "artifacts"}
+	tables := []string{"graph_nodes", "graph_tuples", "document_blocks", "artifacts"}
 	for _, table := range tables {
 		if _, err := database.Pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
 			t.Fatalf("turn autovacuum off on %s: %v", table, err)

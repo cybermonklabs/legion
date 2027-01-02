@@ -52,8 +52,6 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	spec := insertScopeDocument(t, tx, "ACME-2", "spec", true)
 	notes := insertScopeDocument(t, tx, "ACME-2", "notes", false)
 	project, _ := createReferenceArtifact(t, tx, "", "ACME", "handbook")
-	documentBlock := documentAddress(t, tx, notes) + "#b1"
-	insertDocumentBlock(t, tx, notes, "b1", documentBlock)
 
 	root := insertIndexedItem(t, tx, ItemComment, "ACME-2", "A comment with a block.")
 	if _, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, root, notes); err != nil {
@@ -81,7 +79,6 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	}
 	askReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: spec, askID: ask.ID})
 	message := insertIndexedItem(t, tx, ItemMessage, "ACME-2", "A message with a block.")
-	messageBlock := "comment/" + message + "#b1"
 
 	absent := model.TextScope{}
 	none := model.TextScope{Named: true}
@@ -93,12 +90,9 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		parentKind, parentID string
 		parentScope          model.TextScope
 	}{
-		{"issue", "ACME-2", absent, "", "", absent},
 		{"artifact", notes, inNotes, "issue", "ACME-2", none},
 		{"artifact", project, model.TextScope{Named: true, Document: project}, "", "", absent},
-		{"block", documentBlock, absent, "artifact", notes, inNotes},
 		{"ask", ask.ID, inNotes, "artifact", spec, inSpec},
-		{"ask_block", "ask/" + ask.ID + "#b1", absent, "ask", ask.ID, inNotes},
 		{"comment", root, inNotes, "artifact", notes, inNotes},
 		{"comment", child, inSpec, "comment", root, inNotes},
 		{"comment", inherited, inNotes, "comment", root, inNotes},
@@ -106,13 +100,12 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		{"comment", bare, none, "issue", "ACME-3", none},
 		{"comment", loop, none, "comment", loop, none},
 		{"comment", askReply, inSpec, "ask", ask.ID, inNotes},
-		{"comment_block", commentBlock, absent, "comment", root, inNotes},
 		{"comment", message, inSpec, "issue", "ACME-2", none},
-		{"comment_block", messageBlock, absent, "comment", message, inSpec},
 	}
 	for _, source := range cases {
 		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
 	}
+	stateTheLinks(t, tx)
 	for _, who := range edgeReaders {
 		who = recordedReader(t, tx, who)
 		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
@@ -192,8 +185,9 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 		{graphstore.KindLensBlock, finding}: {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 		{graphstore.KindRisk, risk}:         {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 	}
+	naming := s.comment("ACME-1", nil, s.at(3))
 	for row := range want {
-		s.mention(row[0], row[1], "ACME-1", s.at(3))
+		insertReference(t, s.tx, "comment", naming, row[0], row[1])
 	}
 	s.commit()
 	for _, who := range edgeReaders {
@@ -203,8 +197,8 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}
 		placed := map[[2]string]reasoningPlacement{}
-		for _, link := range got.LinkedFrom {
-			placed[[2]string{link.Node.Kind, link.Node.ID}] = reasoningPlacementOf(link.Node)
+		for _, link := range got.Links {
+			placed[[2]string{graphstore.AddressKind(link.Node.Kind, link.Node.ID), link.Node.ID}] = reasoningPlacementOf(link.Node)
 		}
 		for row, placement := range want {
 			if found, held := placed[row]; !held {

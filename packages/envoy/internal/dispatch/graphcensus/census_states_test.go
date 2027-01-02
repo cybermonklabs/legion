@@ -188,8 +188,7 @@ func requireTheCensusCountsEveryBlockNotGone(t *testing.T, database *store.Store
 	gone := document.refKey + "#" + statesRequirements[len(statesRequirements)-1].id
 	var held int64
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from document_blocks where node_id = $1 or node_address = $1)
-		     + (select count(*) from block_refs where from_node = $1 or node_address = $1)
+		select count(*) from document_blocks where node_id = $1 or node_address = $1
 	`, gone).Scan(&held); err != nil {
 		t.Fatalf("count the projection rows of %s: %v", gone, err)
 	}

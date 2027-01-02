@@ -139,6 +139,10 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	for index, table := range tables {
 		names[index] = table.name
 	}
+	linked := slices.ContainsFunc(names, func(name string) bool { return strings.HasSuffix(name, "refs") })
+	if linked {
+		names = append(names, "text_links")
+	}
 	setUserTriggers(t, tx, false, names...)
 	for _, table := range tables {
 		copyText(t, tx, table.name, table.columns, rows[table.name])
@@ -156,6 +160,11 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 	if slices.Contains(names, "messages") {
 		carryMessages(t, tx)
+	}
+	if linked {
+		if _, err := tx.Exec(ctx, refstest.TextLinksFromTheOldTables); err != nil {
+			t.Fatalf("state the fixture's links in text_links: %v", err)
+		}
 	}
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {

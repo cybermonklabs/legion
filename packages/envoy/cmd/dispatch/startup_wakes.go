@@ -48,7 +48,6 @@ func (state *startupState) configureWakes() {
 	if embedder != nil {
 		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
 	}
-	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
 	var leftBlockIndexes *docs.LeftBlockIndexes
 	if runner.allows(jobBlockIndexReconciliation) {
@@ -128,7 +127,6 @@ func (state *startupState) configureWakes() {
 		legionSettings:         legionSettingsWake,
 		gitHubReads:            gitHubReadsWake,
 		gitHubAuthority:        gitHubAuthorityWake,
-		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
 		leftBlockIndexes:       leftBlockIndexes,
 		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),

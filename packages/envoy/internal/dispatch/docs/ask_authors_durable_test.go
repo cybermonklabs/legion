@@ -546,8 +546,12 @@ func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t
 		if _, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
 			return err
 		}
-		_, err := pair.taskA.NamedVersion(ctx, pair.artifactID, "The launch", agent)
-		return err
+		written, err := pair.taskA.NamedVersion(ctx, pair.artifactID, "The launch", agent)
+		if err != nil {
+			return err
+		}
+		tx, _ := txFromContext(ctx)
+		return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
 	}); err != nil {
 		t.Fatalf("the agent's edit and its version: %v", err)
 	}

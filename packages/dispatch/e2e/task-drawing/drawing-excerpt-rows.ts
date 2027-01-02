@@ -230,7 +230,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
       const found = await foundExcerpts(listedAnswers, callout, read);
       evidence.add({
         excerpt: callout.name,
-        provenance: await expectCalloutProvenance(callout, seeded.target, found),
+        provenance: await expectCalloutProvenance(callout, found),
       });
     }
     const { mention } = seeded;

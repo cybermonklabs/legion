@@ -56,32 +56,6 @@ func TestTheIndexsStateLockWaitsPastTheRolesDefault(t *testing.T) {
 	})
 }
 
-// ClearExcerpts' lock of a document's mention rows waits for its holder past the role's default
-// statement_timeout and gives its transaction back the bound in force before
-// (store.WriteBatch.QueueLockWait): a reconciliation of the previous build holds the rows through
-// its whole update (storetest.RequireLockWaitsPastTheRolesDefault).
-//
-//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
-func TestTheExcerptsOweLockWaitsPastTheRolesDefault(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	const document = "00000000-0000-4000-8000-0000000c1ea5"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'WAIT-1')
-	`, document); err != nil {
-		t.Fatalf("seed a mention row of the document: %v", err)
-	}
-	owe := func(ctx context.Context, tx pgx.Tx) error {
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			ClearExcerpts(b, document)
-			return nil
-		})
-	}
-	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "a document's mention rows (ClearExcerpts)", Hold: owe, Wait: owe},
-	})
-}
-
 // LockCommentOwners' lock of the rows of the comments no owner holds, the direct posts, waits for
 // its holder past the role's default statement_timeout and gives its transaction back the bound in
 // force before (store.ExecLockWait): a write of the post's conversation ahead holds the row through

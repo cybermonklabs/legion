@@ -46,14 +46,13 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 			r.ownerStep(), settlementFenceStep(), r.askNodeStep(), askerNodeStep(), r.askRowStep(),
 			{
 				name: "the ties' rows", order: docsProjectionStep, names: "the ask's node", fenced: true,
-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowStatement,
-				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+				hold: gatedDocsWrites(r, "insert", "text_links", func() string {
+					return "new.from_kind = 'artifact' and new.kind = " + docsLiteral(graphstore.TupleShaped)
+				}), at: docsTieRowStatement,
+				takes: []docsTableLock{{"text_links", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
-			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
-			docsCausedPlainTuplesStep("the ties' tuples", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
-				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(graphstore.TupleShaped)
-			})),
+			docsCausedTuplesStep("the follows' tuple append", "", holdDocsCausedTuples(r)),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			slug := r.fresh("lock-steps-ties")
@@ -81,15 +80,14 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 func (r *docsWriterRig) tiesCaused(ctx context.Context, document, block string) error {
 	var ties int
 	if err := r.database.Pool.QueryRow(ctx, `
-		select count(*) from asks a
-		join graph_tuples t on t.from_kind = $3 and t.from_id = a.id::text and t.kind = $4
-		join events e on e.id = t.source_event and e.type = 'ask.opened'
-		where a.block_artifact_id = $1 and a.block_id = $2
-	`, document, block, graphstore.KindAsk, graphstore.TupleShaped).Scan(&ties); err != nil {
+		select count(*) from text_links l
+		join events e on e.id = l.source_event and e.type = 'ask.opened'
+		where l.from_kind = $3 and l.from_id = $1 and l.block_id = $2 and l.kind = $4
+	`, document, block, graphstore.KindArtifact, graphstore.TupleShaped).Scan(&ties); err != nil {
 		return fmt.Errorf("read the ties of the ask of block %s: %w", block, err)
 	}
 	if ties == 0 {
-		return fmt.Errorf("the ask of block %s holds no shaped tie caused by its ask.opened: the settlement stated none under that event", block)
+		return fmt.Errorf("the ask of block %s holds no shaped tie caused by its ask.opened: the settlement wrote none under that event", block)
 	}
 	return nil
 }
@@ -224,19 +222,22 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 			},
 			r.docsBlockRowsAt("insert into document_blocks ("),
 			{
-				name: "the decision's tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowStatement,
-				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+				name: "the decision's links", order: docsProjectionStep, names: "the block nodes", fenced: true,
+				hold: holdDocsTableWrites(r, "text_links"), at: docsTieRowStatement,
+				takes: []docsTableLock{{"text_links", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
-			docsCausedTuplesStep("the tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
+			docsLinkStampStep(r),
+			docsCausedTuplesStep("the tuple append", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
+				return "new.kind = " + docsLiteral(graphstore.TupleDecidedBy)
+			})),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-decision"), "# Decision\n\nContext.\n")
 			session, block := r.fresh("lock-steps-decider"), r.fresh("lock-decision")
 			decider := model.Actor{Kind: "session", ID: session}
 			if _, err := joinedApplyOps(r.service, document, []model.EditOp{{Op: "insert", After: "end",
-				Markdown: ":::decision{#" + block + "}\nWe chose the store for " + block + ".\n:::\n"}}, decider, nil); err != nil {
+				Markdown: ":::decision{#" + block + "}\nWe chose the store for " + block + ", as dispatch://CORE-1 says.\n:::\n"}}, decider, nil); err != nil {
 				t.Fatalf("write decision %s as %s: %v", block, session, err)
 			}
 			r.awaitDurable(t, document)
@@ -392,6 +393,12 @@ func docsCausedTuplesStep(name, cause string, hold func(t *testing.T, ctx contex
 	}
 }
 
+func docsLinkStampStep(r *docsWriterRig) docsStep {
+	step := docsCausedTuplesStep("the links' facts under their event", "", holdDocsCausedTuples(r))
+	step.at = docsLinkStampStatement
+	return step
+}
+
 func docsCausedPlainTuplesStep(name, cause string, hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {
 	step := docsCausedTuplesStep(name, cause, hold)
 	step.at = docsPlainTupleStatement
@@ -445,6 +452,10 @@ func gatedDocsWrites(r *docsWriterRig, operation, table string, when func() stri
 		t.Helper()
 		makeDocsGate(t, ctx, r, holder, operation, table, "for each row when ("+when()+")")
 	}
+}
+
+func holdDocsCausedTuples(r *docsWriterRig) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
+	return gatedDocsWrites(r, "insert", "graph_tuples", func() string { return "new.source_event <> 0" })
 }
 
 func docsLiteral(value string) string {

@@ -60,6 +60,43 @@ func AddressKindSQL(kindExpr, idExpr string) string {
 		KindLensBlock + `' else ` + kindExpr + ` end)`
 }
 
+var partKinds = [][2]string{{KindLens, KindLensBlock}, {KindAsk, KindAsk + "_" + blockKind}, {KindComment, KindComment + "_" + blockKind}}
+
+// FactKindSQL is the kind that the old tables of links and the facts have for a target that text_links holds with the
+// kind kindExpr and the id idExpr. It is the inverse of StoredLinkKindSQL.
+func FactKindSQL(kindExpr, idExpr string) string {
+	parts := ""
+	for _, part := range partKinds {
+		parts += ` when ` + idExpr + ` like '` + part[0] + `/%' then '` + part[1] + `'`
+	}
+	return `(case when ` + kindExpr + ` <> '` + blockKind + `' then ` + kindExpr + parts + ` else ` + kindExpr + ` end)`
+}
+
+// StoredLinkKind is the kind that text_links and the answers of the API have for a node whose kind in the facts is
+// kind.
+func StoredLinkKind(kind string) string {
+	for _, part := range partKinds {
+		if kind == part[1] {
+			return blockKind
+		}
+	}
+	return kind
+}
+
+// StoredLinkKindSQL is StoredLinkKind over the kind kindExpr of a row.
+func StoredLinkKindSQL(kindExpr string) string {
+	return `(case when ` + kindExpr + ` in ('` + strings.Join(PartFactKinds(), `', '`) + `') then '` + blockKind + `' else ` + kindExpr + ` end)`
+}
+
+// PartFactKinds are the kinds that the facts have for a node whose kind is a block in text_links.
+func PartFactKinds() []string {
+	kinds := make([]string, len(partKinds))
+	for index, part := range partKinds {
+		kinds[index] = part[1]
+	}
+	return kinds
+}
+
 func FindingID(lens, blockID string) string { return KindLens + "/" + lens + "#" + blockID }
 
 func ParseFindingID(id string) (lens, blockID string, ok bool) {

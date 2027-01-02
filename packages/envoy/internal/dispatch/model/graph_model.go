@@ -115,10 +115,10 @@ type BlockPin struct {
 
 const BlockPinSaved = "saved"
 
-// GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
+// GraphEdge is one typed, timestamped edge of the graph seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
 // it writes. DependencyKind is the kind of a depends_on edge between components, build or
-// runtime (graph_edges.dependency_kind), and absent on an edge a build from before the kinds
+// runtime (graph_ties.dependency_kind), and absent on an edge a build from before the kinds
 // stored and on every edge of another kind. SourceSeq is a mention's publication position in
 // events.id; nil for structural edges. A late index publishes an unlisted mention at the event
 // its own transaction appends. Block, on a document's read, names the document's block at the

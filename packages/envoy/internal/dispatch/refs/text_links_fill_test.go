@@ -37,6 +37,7 @@ func TestTheFillAndTheSavesOfItsTextsLeaveNoDifference(t *testing.T) {
 	}
 
 	blocker := w.begin(t)
+	w.exec(t, blocker, writesAsACopy)
 	w.exec(t, blocker, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, 'b1', 'mentions', 'issue', 'LNK-1', now())`, comment.ID)
 	filled := make(chan error, 1)
 	go func() { filled <- w.steps.Run(t.Context()) }()

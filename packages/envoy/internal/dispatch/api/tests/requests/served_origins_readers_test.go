@@ -101,7 +101,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 func (rig *servedOriginsRig) cited(t *testing.T, kind, id string) map[string]bool {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
-		select to_id from refs where from_kind = $1 and from_id = $2 and to_kind = 'issue'
+		select distinct to_id from text_links where from_kind = $1 and from_id = $2::uuid and to_kind = 'issue'
 	`, kind, id)
 	if err != nil {
 		t.Fatalf("read the references of %s %s: %v", kind, id, err)
@@ -238,7 +238,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		}},
 		{"refs.ReindexOwed, run by the document service's block-index reconciliation", func(t *testing.T) map[string]bool {
 			comment := apitest.CreateReferenceAPIComment(t, rig.handler, rig.Issue(t, "An owed comment's links", "").Key, rig.text)
-			if _, err := rig.database.Pool.Exec(ctx, `delete from refs where from_kind = 'comment' and from_id = $1`, comment.ID); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `delete from text_links where from_kind = 'comment' and from_id = $1::uuid`, comment.ID); err != nil {
 				t.Fatalf("delete the comment's references: %v", err)
 			}
 			apitest.OweBlockGrammar(t, rig.database, "comment", comment.ID)

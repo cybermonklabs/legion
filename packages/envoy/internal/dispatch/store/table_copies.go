@@ -25,9 +25,9 @@ type TableCopy struct {
 }
 
 var (
-	// ErrTableCopyGone says that table_copies has no row of a copy: no migration started it, or the
-	// release that ended it took the row away. Its job has nothing to do.
-	ErrTableCopyGone = errors.New("table_copies holds no row of that copy")
+	// ErrTableCopyGone says that a copy has ended for good, or that no migration started it. Its job has
+	// nothing to do.
+	ErrTableCopyGone = errors.New("table_copies holds no row of that copy, or the copy has ended")
 	// ErrTableCopyHeld says that another transaction holds the row of a copy.
 	ErrTableCopyHeld = errors.New("another process runs a step of that copy")
 	// ErrTableCopyHeldTooLong says that the copy of one text took longer than a save may wait for it.
@@ -39,10 +39,14 @@ var (
 // for a save that marks an item in table_copy_open, whose foreign key checks this row.
 func HoldTableCopy(ctx context.Context, tx pgx.Tx, name string) (TableCopy, error) {
 	held := TableCopy{Name: name}
+	var ended bool
 	err := tx.QueryRow(ctx, `
-		select place, copy_started_at, copied_at, compare_started_at, compared_at, proved_at, counts
+		select place, copy_started_at, copied_at, compare_started_at, compared_at, proved_at, counts, ended_at is not null
 		from public.table_copies where copy = $1 for no key update skip locked`, name).Scan(
-		&held.Place, &held.CopyStartedAt, &held.CopiedAt, &held.CompareStartedAt, &held.ComparedAt, &held.ProvedAt, &held.Counts)
+		&held.Place, &held.CopyStartedAt, &held.CopiedAt, &held.CompareStartedAt, &held.ComparedAt, &held.ProvedAt, &held.Counts, &ended)
+	if err == nil && ended {
+		err = ErrTableCopyGone
+	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		if err != nil {
 			err = fmt.Errorf("hold the copy %s: %w", name, err)

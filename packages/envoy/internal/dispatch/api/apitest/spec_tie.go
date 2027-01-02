@@ -5,6 +5,9 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,4 +54,20 @@ func RequireShapedFrom(t *testing.T, database *store.Store, what, address string
 		t.Fatalf("%s: the store states the shaped tuples %s into %s, want one from each of %v", what, TuplesText(held), address, want)
 	}
 	return byNear
+}
+
+// RequireShapedReadFrom fails t unless the references of the block at ref name as what shaped it the nodes want alone,
+// each as its kind, a colon and its id.
+func RequireShapedReadFrom(t *testing.T, handler http.Handler, what, ref string, want ...string) {
+	t.Helper()
+	read := GraphEdges(t, handler, url.Values{"to": {ref}, "kind": {graphstore.TupleShaped}})
+	near := make([]string, len(read.Edges))
+	for index, edge := range read.Edges {
+		near[index] = edge.Node.Kind + ":" + edge.Node.ID
+	}
+	slices.Sort(near)
+	slices.Sort(want)
+	if !slices.Equal(near, want) {
+		t.Fatalf("%s: the references of %s name %v as what shaped it, want %v", what, ref, near, want)
+	}
 }

@@ -70,7 +70,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // and each asserted constrained_by whose near end is one of them, a requirement held to a
 // constraint. A constrained_by points at a constraint, never at a block, so the one a gone block
 // takes with it starts there. Each retraction is dated at, the version's time, and signed by
-// writer, as a dropped pair of block_refs is.
+// writer, as the dropped link of a block is.
 //
 // The read is the plan's own (PlanBlocks), through q in the version writer's read phase, and the
 // retractions ride with the facts the pass states for the version's event (BlockIndexing.Stated),
@@ -129,51 +129,18 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	return retracted, nil
 }
 
-// blockPair is one link a block holds: the block's id, the edge's kind and its target, and the
-// block types it points at (nil: any). nodeKind and nodeAddress name the node the link hangs on
-// where it is not the block's own: an ask block's shaped hangs on the ask's node, whose row is
-// marked ('ask', <ask id>) (TypedFacts.pairs).
 type blockPair struct {
-	blockID     string
-	kind        graphstore.LinkKind
-	target      Target
-	toTypes     []string
-	nodeKind    string
-	nodeAddress string
-}
-
-// from is the node the pair's tuple is stated out of: the node it names of its own (an ask's, for
-// an ask block's shaped), and the block's own otherwise, whose address is its document's ref_key
-// and its id whether or not the row names it.
-func (p blockPair) from(refKey string) (kind, address string) {
-	if p.nodeKind != "" && p.nodeKind != BlockNodeKind {
-		return p.nodeKind, p.nodeAddress
-	}
-	return BlockNodeKind, blockNodeAddress(refKey, p.blockID)
-}
-
-// blockPairKey is how block_refs keys a pair: all of it but the block types it points at, which
-// a surviving pair takes from the version being indexed, and the node it hangs on, which the
-// insert writes and a pair that survives on another node moves (planBlockRefs).
-type blockPairKey struct {
 	blockID string
 	kind    graphstore.LinkKind
 	target  Target
+	// ofQuestion says that a shaped link is a tie of the question that the block asks, and not of the block.
+	ofQuestion bool
 }
 
-// key is the pair as block_refs keys it.
-func (p blockPair) key() blockPairKey {
-	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
-}
-
-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs):
-// those of the tuple kinds kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }
 
-// reaches says the reconcile may delete pair's row: every row where there is no scope, and where
-// there is one, a row of one of its kinds held by one of its blocks.
 func (s *pairScope) reaches(pair blockPair) bool {
 	if s == nil {
 		return true
@@ -244,11 +211,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 	if len(pointers) == 0 {
 		return nil, nil
 	}
-	type pointerKey struct {
-		held heldTarget
-		kind graphstore.LinkKind
-	}
-	written := make(map[pointerKey]struct{}, len(pointers))
+	written := make(map[blockPair]struct{}, len(pointers))
 	holders := make(map[string]int, len(pointers))
 	for _, pointer := range pointers {
 		holders[pointer.Block] = -1
@@ -267,12 +230,12 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 		target, _ := TargetOf(pointer.Target)
 		held := heldTarget{blockID: pointer.Block, target: target}
 		pointed[held]++
-		key := pointerKey{held: held, kind: pointer.Kind}
-		if _, dup := written[key]; dup {
+		pair := blockPair{blockID: pointer.Block, kind: pointer.Kind, target: target}
+		if _, dup := written[pair]; dup {
 			continue
 		}
-		written[key] = struct{}{}
-		pairs = append(pairs, blockPair{blockID: pointer.Block, kind: pointer.Kind, target: target, toTypes: pointer.Targets})
+		written[pair] = struct{}{}
+		pairs = append(pairs, pair)
 	}
 	return pairs, pointed
 }
@@ -288,8 +251,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 // stands costs the probe alone. A mention whose target's moves end at an ask whose row names
 // toArtifact - the heading of a section that cites an answered ask a person removed - counts as a
 // link to that ask, which it names. A pointer's link counts only while the block it reaches has a
-// type the pointer allows, tested as the arm of graph_edges that answers the row tests it
-// (blockRefListed), and a pointer reaches no ask. A link either of whose ends who may not see
+// type the pointer allows, and a pointer reaches no ask. A link either of whose ends who may not see
 // drops out the same way, since that end resolves to no node.
 //
 // It reads no document's address and follows no document's move: it takes the two documents by
@@ -298,17 +260,18 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 // read as they did before it was retired.
 func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
 	rows, err := q.Query(ctx, `
-		select r.kind, r.from_node, coalesce(t.node_id, k.id::text), case when t.node_id is null then '`+graphstore.KindAsk+`' else 'block' end,
-		       r.created_at, r.created_version
-		from block_refs r
-		join document_blocks f on f.artifact_id = r.artifact_id and f.block_id = r.block_id
+		select r.kind, f.node_id, coalesce(t.node_id, k.id::text), case when t.node_id is null then '`+graphstore.KindAsk+`' else 'block' end,
+		       r.created_at, coalesce(r.created_version, 0)
+		from text_links r
+		join document_blocks f on f.artifact_id = r.from_id and f.block_id = r.block_id
 		cross join lateral (`+movedTarget(`r.to_id`)+`
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
 		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
-		where r.artifact_id = $1::uuid and r.to_kind = 'block'
-		  and (t.node_id is not null and `+blockRefListed("r", "t.node_id")+` or k.id is not null and r.kind = 'mentions')
-		order by r.created_at desc, r.from_node, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)
+		where r.from_kind = 'artifact' and r.from_id = $1::uuid and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
+		  and (t.node_id is not null and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(f.node_id, r.kind), t.node_id))
+			or k.id is not null and r.kind = 'mentions')
+		order by r.created_at desc, f.node_id, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)
 	if err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}

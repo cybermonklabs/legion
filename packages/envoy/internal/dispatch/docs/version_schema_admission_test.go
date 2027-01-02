@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -114,7 +113,6 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the stored-order check (judgeRespelledVersions)", declaredStoredOrder},
 		{"the block index's dating of a block's text (refs' textSince)", declaredBlockTextSince},
 		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
-		{"the excerpt reconciliation's record (recordReconciledExcerpts)", declaredExcerptRecord},
 		{"the settlement's repair of a check's ci_check (ciOKBaseline)", declaredCIOKBaseline},
 	} {
 		for _, v := range backgroundVariants() {
@@ -397,27 +395,5 @@ func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
 	if !indexed || liveAhead || at == nil || *at != 1 {
 		t.Errorf("the owed-document pass over %s answered indexed=%t liveAhead=%t and left the index at %v; want the document indexed at version 1",
 			v.name, indexed, liveAhead, derefOrNil(at))
-	}
-}
-
-func declaredExcerptRecord(t *testing.T, v backgroundVariant) {
-	database, service := blockIndexService(t)
-	document, live := declaredRespelledDocument(t, database, service, "excerpt-respelled", v)
-	before := excerptFreshnessOf(t, database, document)
-	outcome, err := service.recordReconciledExcerpts(context.Background(), refs.ExcerptDrift{FromID: document, Version: 1}, nil, &live, pmdoc.ServedSchema())
-	if err != nil {
-		t.Fatalf("the excerpt record over %s: %v", v.name, err)
-	}
-	after := excerptFreshnessOf(t, database, document)
-	if v.newer {
-		if outcome != excerptReadMismatch || !reflect.DeepEqual(after, before) {
-			t.Errorf("the excerpt record over %s answered %d and moved the freshness from %v to %v; want a read mismatch and no write",
-				v.name, outcome, derefOrNil(before), derefOrNil(after))
-		}
-		return
-	}
-	if outcome != excerptRecorded || after == nil || *after != 1 {
-		t.Errorf("the excerpt record over %s answered %d and left the freshness at %v; want it recorded at version 1",
-			v.name, outcome, derefOrNil(after))
 	}
 }

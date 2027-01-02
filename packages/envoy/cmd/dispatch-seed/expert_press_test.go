@@ -155,7 +155,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 
 	assertEveryAskHasItsOpeningEvent(t, database)
 	assertEventCountersMatch(t, database)
-	assertNoOwedWork(t, database, staleExcerptCounts)
+	assertNoOwedWork(t, database)
 
 	t.Run("closed issue is excluded from comment subjects", func(t *testing.T) {
 		ctx := t.Context()
