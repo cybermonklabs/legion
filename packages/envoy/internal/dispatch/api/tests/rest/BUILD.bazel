@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",

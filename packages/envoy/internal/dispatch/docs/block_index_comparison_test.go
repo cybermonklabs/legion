@@ -108,7 +108,7 @@ var comparedIndexRows = []comparedRows{
 		` + firstMarkerOf("excerpt") + `, parent_block_id, rank() over (order by position) from kept_%[1]s_document_blocks`},
 	{what: "lists", dated: true, rows: `select block_id, text_sha256, excerpt from kept_%[1]s_document_blocks where type = 'bullet_list'`},
 	{what: "dates of blocks", dated: true, rows: `select block_id, changed_version, changed_at from kept_%[1]s_document_blocks`},
-	{what: "newest texts", rows: `select distinct on (block_id) block_id, ` + firstMarkerOf("text") + ` from kept_%[1]s_document_block_texts
+	{what: "newest texts", rows: `select distinct on (block_id) block_id, ` + firstMarkerOf("kept_text") + ` from kept_%[1]s_document_block_texts
 		where block_id in (select block_id from kept_%[1]s_document_blocks) order by block_id, version desc`},
 	{what: "links", rows: `select block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types from kept_%[1]s_block_refs`},
 	{what: "references", rows: `select to_kind, to_id, kind from kept_%[1]s_refs`},

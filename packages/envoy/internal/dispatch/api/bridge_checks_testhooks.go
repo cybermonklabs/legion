@@ -4,10 +4,8 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -54,10 +52,6 @@ var ServerDeriveCIResultsForTest = func(s *server, ctx context.Context, reader *
 
 var ServerReadCIRunsForTest = func(s *server, ctx context.Context, head delivery.NewestHead, names map[string]struct{}) core.CiHeadRead {
 	return checkkit.Of(s.Server).ReadCIRuns(ctx, head, names)
-}
-
-func ServerRecordSpecCheckResultFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return (&checks.Server{Server: v.Server}).RecordSpecCheckResult
 }
 
 func ServerResultsClaimedForTest(v *server) *func(ctx context.Context, repo string, sha string) {

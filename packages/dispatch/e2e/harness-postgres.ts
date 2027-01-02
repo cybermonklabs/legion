@@ -1058,6 +1058,11 @@ export const restoreNotices: readonly RestoreNotice[] = [
   { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
   {
+    channel: "dispatch_item_claim_marks",
+    payload: "''",
+    tables: ["pull_request_item_claim_marks"],
+  },
+  {
     channel: "dispatch_merge_window",
     payload: "''",
     tables: [
@@ -1245,31 +1250,46 @@ function restampedTables(): string {
  * with its column and join (column:k=o) where it has the form of touchJoin and (?) where it does
  * not, and is no write of it; the members themselves; and each pg_notify call an ordinary row or
  * statement trigger of a member makes on an insert or a delete, the restore's two writes.
+ *
+ * The MATERIALIZED queries match each function's body once. With statistics of the catalog's own
+ * tables the planner expects over a thousand times the rows that `reached` holds. Where one query
+ * joins `reached` and matches, it then matches for every pair of a trigger and a function, which
+ * passes the server role's 30 s statement_timeout.
  */
 export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCatalog> {
   const written = await sql(
     `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
       ${reachedFunctions("")},
+      bodies AS MATERIALIZED (
+        SELECT p.oid AS fn, p.prosrc FROM pg_proc p WHERE p.oid IN (SELECT fn FROM reached)),
+      body_writes AS MATERIALIZED (
+        SELECT DISTINCT b.fn, lower(m[1]) AS table_name
+          FROM bodies b,
+          LATERAL regexp_matches(regexp_replace(b.prosrc, '${touchUpdate}', '', 'gi'),
+            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m),
+      body_joins AS MATERIALIZED (
+        SELECT b.fn, lower(j[1]) AS table_name,
+               '(' || lower(j[3]) || ':' || lower(j[5]) || '=' || lower(j[6]) || ')' AS how
+          FROM bodies b, LATERAL regexp_matches(b.prosrc, '${touchJoin}', 'gi') AS j),
+      body_touches AS MATERIALIZED (
+        SELECT b.fn, k.table_name,
+               k.touches > (SELECT count(*) FROM body_joins j
+                              WHERE j.fn = b.fn AND j.table_name = k.table_name) AS unread
+          FROM bodies b,
+          LATERAL (SELECT lower(m[1]) AS table_name, count(*) AS touches
+                     FROM regexp_matches(b.prosrc, '${touchUpdate}', 'gi') AS m GROUP BY 1) k),
       writes AS (
-        SELECT r.trigger, lower(m[1]) AS table_name, t.enabled AS letter, '' AS how
-          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
-          LATERAL regexp_matches(regexp_replace(p.prosrc, '${touchUpdate}', '', 'gi'),
-            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m
+        SELECT r.trigger, b.table_name, t.enabled AS letter, '' AS how
+          FROM reached r JOIN triggers t USING (trigger) JOIN body_writes b ON b.fn = r.fn
         UNION
-        SELECT r.trigger, lower(j[1]), 'K',
-               '(' || lower(j[3]) || ':' || lower(j[5]) || '=' || lower(j[6]) || ')'
-          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
-          LATERAL regexp_matches(p.prosrc, '${touchJoin}', 'gi') AS j
+        SELECT r.trigger, b.table_name, 'K', b.how
+          FROM reached r JOIN triggers t USING (trigger) JOIN body_joins b ON b.fn = r.fn
           WHERE t.enabled = 'O'
         UNION
-        SELECT r.trigger, k.table_name, CASE t.enabled WHEN 'O' THEN 'K' ELSE t.enabled END,
+        SELECT r.trigger, b.table_name, CASE t.enabled WHEN 'O' THEN 'K' ELSE t.enabled END,
                CASE t.enabled WHEN 'O' THEN '(?)' ELSE '' END
-          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
-          LATERAL (SELECT lower(m[1]) AS table_name, count(*) AS touches
-                     FROM regexp_matches(p.prosrc, '${touchUpdate}', 'gi') AS m GROUP BY 1) k
-          WHERE t.enabled <> 'O' OR k.touches > (
-            SELECT count(*) FROM regexp_matches(p.prosrc, '${touchJoin}', 'gi') AS j
-              WHERE lower(j[1]) = k.table_name))
+          FROM reached r JOIN triggers t USING (trigger) JOIN body_touches b ON b.fn = r.fn
+          WHERE t.enabled <> 'O' OR b.unread)
     SELECT w.table_name || '|' || string_agg(DISTINCT w.letter, '' ORDER BY w.letter) || '|' ||
            string_agg(DISTINCT t.on_table || '.' || t.name || ':' || w.letter || w.how, ' ')
       FROM writes w JOIN triggers t USING (trigger)

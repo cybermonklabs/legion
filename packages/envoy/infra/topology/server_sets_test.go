@@ -76,7 +76,7 @@ func startNamedHub(t *testing.T, name string) *commandHub {
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	return &commandHub{url: url, adminConn: conn, admin: js, seedFile: writeFile(t, t.TempDir(), "topology.seed", seed)}
+	return &commandHub{url: url, cluster: cluster, adminConn: conn, admin: js, seedFile: writeFile(t, t.TempDir(), "topology.seed", seed)}
 }
 
 type setRun struct {
@@ -123,7 +123,7 @@ func (h *commandHub) refusesOtherSets(t *testing.T, watch *writeWatch, cluster s
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-test")
-	addNotifications(t, h.admin)
+	addUnmade(t, h.admin)
 	watch := h.watchWrites(t)
 	today, native := rowsOn(t, topology.LogServers), rowsOn(t, topology.NativeServers)
 	require.Contains(t, namesOf(native), nativeRecords)
@@ -140,6 +140,40 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.Equal(t, setRun{}, h.run(t, "check"))
 		require.Equal(t, setRun{}, h.run(t, "check", "--set", "today"))
 	})
+	t.Run("makes_the_missing_records_of_moves_alone_and_once", func(t *testing.T) {
+		const moves = "KV_envoy_transfers"
+		alone := []string{"--stores", moves}
+		stands := func() *nats.StreamInfo {
+			info, err := h.admin.StreamInfo(moves, nats.Context(testwait.Context(t)))
+			require.NoError(t, err)
+			return info
+		}
+		h.delete(t, moves)
+		watch.take(t)
+		for _, flags := range [][]string{nil, alone} {
+			require.Equal(t, setRun{code: 1, stdout: []string{"stream " + moves + " is missing"}}, h.run(t, "check", flags...), "check %v", flags)
+		}
+		require.Equal(t, setRun{stdout: []string{"made stream " + moves}}, h.run(t, "apply", alone...))
+		require.Equal(t, []string{"$JS.API.STREAM.CREATE." + moves}, watch.take(t))
+		testnats.AwaitStreamCopies(t, h.admin, moves, 3)
+		made := stands()
+		identity := made.Config.Metadata["envoy_stream_id"]
+		require.NotEmpty(t, identity)
+		made.Config.Metadata = nil
+		require.Equal(t, nats.StreamConfig{
+			Name: moves, Subjects: []string{"$KV.envoy_transfers.>"}, MaxMsgsPerSubject: 1, MaxMsgSize: 98_445, MaxBytes: 1 << 30,
+			Storage: nats.FileStorage, Replicas: 3, Duplicates: 2 * time.Minute, Discard: nats.DiscardNew, MaxConsumers: -1, MaxMsgs: -1,
+			AllowRollup: true, AllowDirect: true, DenyDelete: true,
+		}, made.Config)
+		for _, run := range []struct{ flags, applied []string }{{nil, []string{logHolds}}, {alone, nil}} {
+			require.Equal(t, setRun{stdout: run.applied}, h.run(t, "apply", run.flags...), "apply %v", run.flags)
+			require.Equal(t, setRun{}, h.run(t, "check", run.flags...), "check %v", run.flags)
+		}
+		require.Empty(t, watch.take(t))
+		again := stands()
+		require.Equal(t, made.Created, again.Created)
+		require.Equal(t, identity, again.Config.Metadata["envoy_stream_id"])
+	})
 	t.Run("names_a_native_store_that_stands_here_and_leaves_it", func(t *testing.T) {
 		stray, err := h.admin.AddStream(&nats.StreamConfig{Name: nativeRecords, Subjects: []string{"stray.>"}, Storage: nats.FileStorage, Replicas: 3})
 		require.NoError(t, err)
@@ -153,7 +187,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, stray.Config, left.Config)
 		require.Equal(t, 1, h.run(t, "check", "--set", "one").code, "the store differs from its row, so a run that judges it must say so")
-		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
+		h.delete(t, nativeRecords)
 	})
 	t.Run("one_set_of_servers_takes_every_row", func(t *testing.T) {
 		require.Equal(t, setRun{stdout: append(madeUnder(0, native), logHolds)}, h.run(t, "apply", "--set", "one"))
@@ -180,7 +214,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		}
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
-		require.NoError(t, h.admin.DeleteStream(topology.MeasureStream, nats.Context(testwait.Context(t))))
+		h.delete(t, topology.MeasureStream)
 		got := h.run(t, "check")
 		require.Equal(t, 1, got.code)
 		require.Contains(t, got.stdout, "stream ENVOY_MEASURE is missing")
@@ -252,10 +286,10 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, err)
 		testnats.AwaitStreamCopies(t, h.admin, webhookHandledStream, 3)
 		require.Equal(t, setRun{stdout: []string{"stream " + webhookHandledStream + " stands here and belongs on today's servers: left as it is"}}, h.run(t, "check", capped...))
-		require.NoError(t, h.admin.DeleteStream(webhookHandledStream, nats.Context(testwait.Context(t))))
+		h.delete(t, webhookHandledStream)
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
-		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
+		h.delete(t, nativeRecords)
 		require.Equal(t, setRun{code: 1, stdout: []string{"stream " + nativeRecords + " is missing"}}, h.run(t, "check", capped...))
 	})
 }

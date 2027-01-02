@@ -138,6 +138,11 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 					placement += " and t.xid::xid = (select a.xmin from public.artifacts a where a.id = t.artifact_id)" +
 						" and t.xid > (seeded.identity -> 'data' ->> 'xid')::xid8"
 				}
+				if phase == "moved" && table == "document_block_versions" {
+					identity += " - 'texts_written_at'"
+					data += " - 'texts_written_at'"
+					placement += " and t.texts_written_at > (seeded.identity -> 'data' ->> 'texts_written_at')::timestamptz"
+				}
 				var missing int
 				statement := "select count(*) from (select identity, count(*) as seeded_count from " +
 					"jsonb_array_elements($1::jsonb) seeded(identity) group by identity) seeded where " +
@@ -731,7 +736,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "block_artifact_id": "null", "block_id": "null"},
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
 		"agreements":                  {"ask_id": ask, "answer_event_id": "1", "answer_at": "now()", "artifact_id": "null", "block_id": "null", "text_sha256": "null", "changed_version": "null"},
-		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null"},
+		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null", "write_receipt": "null", "write_receipt_at": "null", "write_receipt_promised_at": "null", "send_outcome": "null", "send_ended_at": "null", "send_ended_envelopes": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
 		"comment_thread_follows":      {"comment_id": comment, "session_id": "'catalog-session'", "follows": "true", "since": "now()"},
@@ -757,7 +762,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"going_request_sources":       {"kind": "'issue'", "item_id": issue},
 		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
 		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
-		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
+		"document_block_texts":        {"artifact_id": artifact, "version": "1", "shortened_offset": "null", "shortened_length": "null", "shortened_sha256": "null", "shortened_opening": "null", "shortened_version": "null"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
 		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
 		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
@@ -794,6 +799,8 @@ func contentSeedOverrides(table string) map[string]string {
 		"check_states":                        {"check_artifact_id": artifact},
 		"check_state_sets":                    {"check_artifact_id": artifact},
 		"push_waits":                          {"ask_id": ask},
+
+		"github_repository_observations": {"source": "'repository_authority_rest'", "repository": "''", "previous_repository": "''", "queried_repository": "'acme/widgets'", "action": "''"},
 	}
 	row := overrides[table]
 	if row == nil {

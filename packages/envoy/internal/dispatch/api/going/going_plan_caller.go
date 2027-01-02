@@ -583,7 +583,7 @@ func (s *Server) ServeGoingWrite(ctx context.Context, caller core.ResolvedCaller
 	if len(call.Body) != 0 {
 		r.Header.Set("Content-Type", "application/json")
 	}
-	out := &goingAgentResponse{header: make(http.Header)}
+	out := &goingAgentResponse{header: make(http.Header), limit: agentwire.CallBodyLimit}
 	s.GoingWrites.ServeHTTP(out, r)
 	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
 	if answer.Status != http.StatusTooManyRequests || out.code != apicode.EditQueueFull {
