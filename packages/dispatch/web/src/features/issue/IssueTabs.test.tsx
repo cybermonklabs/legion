@@ -59,7 +59,7 @@ test("each tab of the row opens its own address and is then the one selected tab
 
   try {
     const row = screen.getByRole("tablist", { name: "Issue detail" });
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual([
       "Dashboard",
       "Conversation",
       "Spec",
@@ -84,7 +84,7 @@ test("each tab of the row opens its own address and is then the one selected tab
   }
 });
 
-test("a count that goes keeps its room for the issue it was shown for, and keeps none on another issue", () => {
+test("a count that goes leaves its place held and empty, on the issue it was shown for and on another", () => {
   const row = (issueKey: string, artifactCount: number) => (
     <QueryClientProvider client={new QueryClient()}>
       <IssueTabs
@@ -99,11 +99,13 @@ test("a count that goes keeps its room for the issue it was shown for, and keeps
   const view = render(row("CORE-1", 2));
 
   try {
-    const kept = () => screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-kept]");
+    const room = (name = "Artifacts") =>
+      screen.getByRole("tab", { name }).querySelector("[data-count-room]");
+    expect(room("Artifacts 2")).toBeNull();
     view.rerender(row("CORE-1", 0));
-    expect(kept()).toHaveAttribute("data-kept", "2");
+    expect(room()).toHaveAttribute("aria-hidden", "true");
     view.rerender(row("CORE-2", 0));
-    expect(kept()).toBeNull();
+    expect(room()).toHaveAttribute("aria-hidden", "true");
   } finally {
     view.unmount();
   }

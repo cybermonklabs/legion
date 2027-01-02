@@ -2117,7 +2117,7 @@ test("t c, t s, t k, t d, t p and t e open their tabs from another tab, each wit
         screen
           .getAllByRole("tab")
           .filter((tab) => tab.tabIndex === 0)
-          .map((tab) => tab.textContent),
+          .map((tab) => tab.textContent?.trim()),
         `the Tab stop after ${keys}`
       ).toEqual([name]);
     }
