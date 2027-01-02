@@ -299,7 +299,7 @@ SERVER_FILES = {
         'bun_test': {
             *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
                 'block-id-encodings', 'code-ranges', 'text-references')),
-            ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
+            PMDOC + '/block_views_generated.go',
             PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
         'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json'},
     },
