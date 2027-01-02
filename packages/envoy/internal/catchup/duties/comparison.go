@@ -394,15 +394,12 @@ func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string
 
 func (r *run) mark(ctx context.Context) error {
 	duty := r.held.Duty()
-	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
-		of, err := stores.DecodeCompared(said)
-		if err != nil || of.SameStores(r.stores) {
-			return err
-		}
+	if of, err := stores.DecodeCompared(duty.UncopiedFor); err != nil || of.SameStores(r.stores) {
+		return err
 	}
-	open := slices.Clone(r.uncopied)
+	open, waiting := slices.Clone(r.uncopied), slices.Concat(r.left, r.unnamed)
 	for _, session := range duty.Open {
-		if slices.Contains(r.unnamed, session) && !slices.Contains(open, session) {
+		if slices.Contains(waiting, session) && !slices.Contains(open, session) {
 			open = append(open, session)
 		}
 	}
