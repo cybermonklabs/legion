@@ -126,6 +126,18 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+# Each of these tests runs a daemon, a Dispatch server and the workers of one issue, and two together do not fit
+# one small test's 60 s on a busy runner. So each has a part of its own.
+_FIRST_APPROVAL = {
+    "daemon_first_approval_copy_test": "TestACopyWithoutCurrentCheckEvidenceWaitsThroughFirstApproval",
+    "daemon_first_approval_opening_restart_test": "TestTheOpeningPullMergerStartsOnceWhenApprovalArrivesWhileItIsStopped",
+    "daemon_first_approval_opening_test": "TestTheOpeningPullMergerWaitsForFirstApprovalAndStartsOnce",
+    "daemon_first_approval_producer_restart_test": "TestTheProducerMergerStartsOnceWhenApprovalArrivesWhileItIsStopped",
+    "daemon_first_approval_producer_test": "TestTheProducerMergerWaitsForFirstApprovalAndStartsOnce",
+    "daemon_first_approval_selected_restart_test": "TestTheSelectedPullMergerStartsOnceWhenApprovalArrivesWhileItIsStopped",
+    "daemon_first_approval_selected_test": "TestTheSelectedPullMergerWaitsForFirstApprovalAndStartsOnce",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -147,6 +159,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + sorted(_FIRST_APPROVAL.values())
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -548,6 +561,30 @@ def daemon_test_parts(daemon_test_env):
         tags = ["x86_64"],
         tools = ["jj"],
     )
+
+    for name, test in _FIRST_APPROVAL.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
 
     go_test_part(
         name = "daemon_nats_grant_servers_test",
