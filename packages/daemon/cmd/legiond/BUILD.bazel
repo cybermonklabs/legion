@@ -36,7 +36,9 @@ tool_harness_test(
     tools = [
         "crane",
         "curl",
+        "gh",
         "git",
+        "jj",
         "postgresql",
         "tmux",
     ],

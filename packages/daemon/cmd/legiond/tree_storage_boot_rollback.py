@@ -195,6 +195,7 @@ def identity_stamp(words, name, revision, unstamped_allowed):
 PRODUCT = '7b164dd10775811a27ec7d6518e7d62ddbcef5b1'
 PRODUCT_TREE = '37d35870b3b6e81b613448b0d98b02f6822f3f7c'
 EARLIER_CARRIER = 'f0682ba170df3738e5586651c92040e30c79fc01'
+PRIOR_CARRIER = '6b77e3cb93168de098e3d13ac40afa323739e986'
 CONTROL_SOCKET = 'legiond.sock'
 CARRIER_PATHS = {
     'packages/daemon/cmd/legiond/BUILD.bazel',
@@ -283,14 +284,14 @@ def bind_checkout(checkout, candidate, env):
     require((candidate['commit'], candidate['tree']) == (PRODUCT, PRODUCT_TREE),
             'wrong guarded product commit or tree')
     want = [candidate['carrier'], candidate['carrier_tree']]
-    require(all(re.fullmatch(r'[0-9a-f]{40}', oid) for oid in want)
-            and candidate['carrier'] != EARLIER_CARRIER, 'wrong corrected carrier identity')
-    require(git('rev-parse', 'HEAD', 'HEAD^{tree}', 'HEAD~2', 'HEAD~2^{tree}').splitlines()
+    require(all(re.fullmatch(r'[0-9a-f]{40}', oid) for oid in want), 'wrong corrected carrier identity')
+    require(git('rev-parse', 'HEAD', 'HEAD^{tree}', 'HEAD~3', 'HEAD~3^{tree}').splitlines()
             == want + [PRODUCT, PRODUCT_TREE], 'binding/run checkout differs from manifest')
-    require(git('show', '-s', '--format=%P', 'HEAD').strip() == EARLIER_CARRIER
+    require(git('show', '-s', '--format=%P', 'HEAD').strip() == PRIOR_CARRIER
+            and git('show', '-s', '--format=%P', PRIOR_CARRIER).strip() == EARLIER_CARRIER
             and git('show', '-s', '--format=%P', EARLIER_CARRIER).strip() == PRODUCT,
             'binding/corrected carrier is not a single forward commit')
-    for commit in (want[0], EARLIER_CARRIER, PRODUCT):
+    for commit in (want[0], PRIOR_CARRIER, EARLIER_CARRIER, PRODUCT):
         header = git('cat-file', 'commit', commit).split('\n\n', 1)[0]
         require('\ngpgsig ' in header, 'binding/unsigned commit in carrier chain')
     require(set(git('diff', '--name-only', '--no-renames', PRODUCT, 'HEAD').splitlines()) == CARRIER_PATHS
@@ -305,6 +306,10 @@ def startup_observation(case, code, http, logs):
         tail = stream.read(65536)
     if re.search(rb'control socket path [^\n]* exceeds 107 bytes', tail):
         reason = 'control-path-too-long'
+    elif b'jj: declare this tool in the Bazel test' in tail:
+        reason = 'undeclared-jj'
+    elif b'missing required daemon tools:' in tail:
+        reason = 'missing-daemon-tools'
     elif b'legiond holds its state directory' in tail:
         reason = 'control-opened'
     else:
