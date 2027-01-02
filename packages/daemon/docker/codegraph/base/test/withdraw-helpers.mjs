@@ -17,7 +17,7 @@ export const HISTORY = [
 
 export const PAIR = ["--test-buckets", "west,central"];
 
-export const AS_TEST = { CODEGRAPH_BASES_TEST_ACCOUNT: TEST_ACCOUNT };
+export const AS_TEST = { CODEGRAPH_BASES_TEST_IDENTITY: TEST_ACCOUNT };
 
 export function withdraw(e, target, extra = {}) {
   const selector = target.length === 40 ? ["--commit", target] : ["--generation", target];

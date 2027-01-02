@@ -12,12 +12,12 @@
 // new generation (R4). Each bucket stands alone: a failure in one never holds the other. Exit 0 every bucket holds the
 // mark, 1 a bucket failed, 3 refused (identity or bucket role), 2 usage error.
 import http from "node:http";
+import { BUILDER_IDENTITY, TEST_BUILDER_IDENTITY } from "./identity.mjs";
 import { indexName, ROLE_NAME, validEngineHash, validGeneration } from "./model.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 
-export const BUILDER_ACCOUNT = "codegraph-base-builder@theorem-agent-infra.iam.gserviceaccount.com";
-export const TEST_ACCOUNT =
-  "codegraph-bases-acceptance@theorem-agent-infra.iam.gserviceaccount.com";
+export const BUILDER_ACCOUNT = BUILDER_IDENTITY;
+export const TEST_ACCOUNT = TEST_BUILDER_IDENTITY;
 const COMMIT = /^[0-9a-f]{40}$/;
 
 class Usage extends Error {}
@@ -61,10 +61,10 @@ export function parseWithdrawArgs(args) {
 }
 
 // The account of the metadata server's default service account, or "". With the file:// backend alone (tests and
-// measurement Jobs) CODEGRAPH_BASES_TEST_ACCOUNT stands in for it.
+// measurement Jobs) CODEGRAPH_BASES_TEST_IDENTITY stands in for it, as it does for build.
 export async function writerAccount(env, backendSpec) {
-  if (backendSpec?.startsWith("file://") && env.CODEGRAPH_BASES_TEST_ACCOUNT)
-    return env.CODEGRAPH_BASES_TEST_ACCOUNT;
+  if (backendSpec?.startsWith("file://") && env.CODEGRAPH_BASES_TEST_IDENTITY)
+    return env.CODEGRAPH_BASES_TEST_IDENTITY;
   if (env.CODEGRAPH_BASES_METADATA === "off") return "";
   const host = env.GCE_METADATA_HOST || "metadata.google.internal";
   return new Promise((resolve) => {

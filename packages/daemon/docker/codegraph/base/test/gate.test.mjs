@@ -73,7 +73,7 @@ test("a base withdrawn in one bucket's index fails the gate in both buckets", as
     ],
     {
       ...e,
-      CODEGRAPH_BASES_TEST_ACCOUNT:
+      CODEGRAPH_BASES_TEST_IDENTITY:
         "codegraph-bases-acceptance@theorem-agent-infra.iam.gserviceaccount.com",
     }
   );

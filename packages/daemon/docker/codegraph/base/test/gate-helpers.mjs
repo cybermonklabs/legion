@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName } from "../lib/model.mjs";
-import { bucketsOf, ENGINE } from "./flow-helpers.mjs";
+import { BUILDER, bucketsOf, ENGINE } from "./flow-helpers.mjs";
 import { checkoutAt, env, FAKE_ENGINE, git, repo, run, tmpdir } from "./helpers.mjs";
 
 export const LEGION = { repo: "github.com/cybermonklabs/legion", id: 1146927990 };
@@ -30,7 +30,7 @@ export function build(e, source, commit, { repo: name, id }) {
       "--job",
       "cgb-test",
     ],
-    e
+    { CODEGRAPH_BASES_TEST_IDENTITY: BUILDER, ...e }
   );
   assert.equal(result.code, 0, result.stderr);
   return result.json;

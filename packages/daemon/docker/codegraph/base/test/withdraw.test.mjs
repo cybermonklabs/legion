@@ -16,11 +16,11 @@ import { AS_TEST, fourBases, PAIR, withdraw } from "./withdraw-helpers.mjs";
 test("withdraw refuses without the builder's identity and writes nothing", async () => {
   const { e, gens } = await fourBases();
   const before = await index(e, "west");
-  const none = withdraw(e, gens[1], { CODEGRAPH_BASES_TEST_ACCOUNT: "" });
+  const none = withdraw(e, gens[1], { CODEGRAPH_BASES_TEST_IDENTITY: "" });
   assert.equal(none.code, 3, none.stdout + none.stderr);
   assert.match(none.stderr, /writes as the builder/);
   const other = withdraw(e, gens[1], {
-    CODEGRAPH_BASES_TEST_ACCOUNT: "engineering-pods@theorem-agent-infra.iam.gserviceaccount.com",
+    CODEGRAPH_BASES_TEST_IDENTITY: "engineering-pods@theorem-agent-infra.iam.gserviceaccount.com",
   });
   assert.equal(other.code, 3);
   // The builder's test identity may not mark a production pair.

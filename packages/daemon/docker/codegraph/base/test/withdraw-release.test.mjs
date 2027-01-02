@@ -10,7 +10,8 @@ import { chainKey } from "../lib/marks.mjs";
 import { indexName } from "../lib/model.mjs";
 import { repositoryDir } from "../lib/podstore.mjs";
 import { bucketsOf, ENGINE, ID, REPO } from "./flow-helpers.mjs";
-import { run, TOOL, tmpdir } from "./helpers.mjs";
+import { run, TOOL } from "./helpers.mjs";
+import { pauseAt, reached, release } from "./pause.mjs";
 import {
   age,
   fourBases,
@@ -28,13 +29,12 @@ test("a paused query resumed one hour after the mark reads the marks again and r
   const worktree = ready(e, source, source.commits[3]);
   assert.equal(receipt(worktree).generation, G4);
   assert.equal(run(["marks"], e).code, 0, "a clean marks read");
-  const hold = path.join(tmpdir(), "hold");
-  fs.writeFileSync(hold, "");
+  const pause = pauseAt("read-before-output");
   const child = spawn(
     process.execPath,
     ["--disable-warning=ExperimentalWarning", TOOL, "read", worktree, "--", "files", worktree],
     {
-      env: { ...e, CODEGRAPH_BASES_TEST_HOLD_BEFORE_OUTPUT: hold },
+      env: { ...e, ...pause.env },
     }
   );
   let stdout = "";
@@ -42,15 +42,12 @@ test("a paused query resumed one hour after the mark reads the marks again and r
   child.stdout.on("data", (c) => (stdout += c));
   child.stderr.on("data", (c) => (stderr += c));
   const exited = new Promise((resolve) => child.on("close", resolve));
-  const deadline = Date.now() + 60_000;
-  while (!fs.existsSync(`${hold}.reached`) && Date.now() < deadline)
-    await new Promise((r) => setTimeout(r, 20));
-  assert.ok(fs.existsSync(`${hold}.reached`), "the query reached its pause before output");
+  await reached(pause.dir, "read-before-output", 60_000);
   assert.equal(withdraw(e, G4).code, 0);
   const readBefore = JSON.parse(fs.readFileSync(marksFile(e), "utf8"))[chainKey(REPO, ID, ENGINE)]
     .west.readAt;
   age(e, 61);
-  fs.rmSync(hold);
+  release(pause.dir, "read-before-output");
   const code = await exited;
   assert.equal(code, 6, stderr);
   assert.equal(stdout, "", "no answer bytes");

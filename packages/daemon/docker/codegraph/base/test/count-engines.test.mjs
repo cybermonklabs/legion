@@ -29,6 +29,7 @@ const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + "\\n");
 const ctx = a[a.indexOf("--context") + 1], ns = a[a.indexOf("--namespace") + 1];
 const file = path.join(${JSON.stringify(dir)}, ctx + "__" + ns + ".tsv");
+if (fs.existsSync(file + ".hang")) { setTimeout(() => {}, 60000); return; }
 if (!fs.existsSync(file)) { console.error("Error from server (Forbidden): pods is forbidden"); process.exit(1); }
 process.stdout.write(fs.readFileSync(file, "utf8"));
 `,
@@ -119,7 +120,31 @@ test("a count that reads no pod prints UNKNOWN, never 0", () => {
   const r = count(f, ["--engine", E1]);
   assert.equal(r.code, 3);
   assert.equal(r.json.state, "UNKNOWN");
-  assert.deepEqual(r.json.reasons, ["no consumer pod was enumerated"]);
+  assert.ok(r.json.reasons.includes("no consumer pod was enumerated"), r.stdout);
+});
+
+test("a place that lists no pod, or does not answer within --timeout, is UNKNOWN and named", () => {
+  const f = fakes();
+  f.pods("issue-cluster", "legion", [["p1", "Running", [D2]]]);
+  f.pods("session-cluster", "agent-sessions", [
+    ["s1", "Running", [D2]],
+    ["done", "Succeeded", [D1]],
+  ]);
+  f.pods("grade-cluster", "agent-sessions", []);
+  const empty = count(f, ["--engine", E1]);
+  assert.equal(empty.code, 3, empty.stdout);
+  const grade = empty.json.places.find((p) => p.context === "grade-cluster");
+  assert.deepEqual(
+    [grade.state, grade.reason],
+    ["UNKNOWN", "the place lists no Pending or Running pod"]
+  );
+  f.pods("grade-cluster", "agent-sessions", [["j1", "Running", [D2]]]);
+  fs.writeFileSync(path.join(f.dir, "session-cluster__agent-sessions.tsv.hang"), "");
+  const hung = count(f, ["--engine", E1, "--timeout", "1"]);
+  assert.equal(hung.code, 3, hung.stdout);
+  const session = hung.json.places.find((p) => p.context === "session-cluster");
+  assert.equal(session.state, "UNKNOWN");
+  assert.match(session.reason, /timed out after 6 s/);
 });
 
 test("a place that cannot be listed makes the count UNKNOWN, and names the place", () => {
@@ -153,11 +178,11 @@ test("the removal check of E1 fails while an E1 pod runs and passes once a compl
   const f = fakes();
   f.pods("issue-cluster", "legion", [["p1", "Running", [D1]]]);
   f.pods("session-cluster", "agent-sessions", [["p2", "Running", [D2]]]);
-  f.pods("grade-cluster", "agent-sessions", []);
+  f.pods("grade-cluster", "agent-sessions", [["j2", "Running", [D2]]]);
   const held = count(f, ["--engine", E1]);
   assert.equal(held.code, 1);
   assert.equal(held.json.engine.count, 1);
-  f.pods("issue-cluster", "legion", []);
+  f.pods("issue-cluster", "legion", [["p3", "Running", [D2]]]);
   const gone = count(f, ["--engine", E1]);
   assert.equal(gone.code, 0, gone.stdout);
   assert.equal(gone.json.engine.count, 0);

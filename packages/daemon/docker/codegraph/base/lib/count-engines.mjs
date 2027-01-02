@@ -2,15 +2,16 @@
 // its engines list names it; an agent-infra change that removes an engine passes only when this count shows no
 // running consumer on it and nothing UNKNOWN.
 //
-//   count-engines --consumers <file> [--engine <hash>] [--engine-map <image digest>=<engine hash>]...
+//   count-engines --consumers <file> [--engine <hash>] [--engine-map <image digest>=<engine hash>]... [--timeout <s>]
 //
 // --consumers names the population: a JSON list of { context, namespace, kind, selector? }, one per place where
 // consumers run (Legion issue pods, session pods, session job pods), taken from agent-infra's configuration, not from
-// the kube contexts this machine has. For each it lists the pods (kubectl, which pages the whole list) and reads only
-// each pod's name, phase, start time, labels and container image IDs: never its environment. A pod's engine is the
-// `dev.legion.codegraph-engine-hash` label of a container's image (read with `crane config`), or --engine-map's entry
-// for its digest. Pending and Running pods count. A place that cannot be listed, a pod whose engine cannot be read,
-// and a population with no pod at all make the count UNKNOWN, never 0.
+// the kube contexts this machine has. It lists each place on its own (kubectl, which pages the whole list) within
+// --timeout seconds (60 by default), and reads only each pod's name, phase, start time, labels and container image
+// IDs: never its environment. A pod's engine is the `dev.legion.codegraph-engine-hash` label of a container's image
+// (read with `crane config`), or --engine-map's entry for its digest. Pending and Running pods count. A place that
+// cannot be listed in time, a place that lists no Pending or Running pod, and a pod whose engine cannot be read make
+// the count UNKNOWN, never 0.
 //
 // Exit 0: the count is complete (and with --engine, that engine has no consumer); 1: --engine has consumers;
 // 3: UNKNOWN; 2: usage error.
@@ -26,17 +27,23 @@ const JSONPATH =
   '{range .items[*]}{.metadata.namespace}{"\\t"}{.metadata.name}{"\\t"}{.status.phase}{"\\t"}{.status.startTime}{"\\t"}' +
   '{range .status.containerStatuses[*]}{.name}={.imageID}{","}{end}{"\\t"}{.metadata.labels}{"\\n"}{end}';
 
-// Runs a command; a failure carries the first line of its stderr (the server's refusal), never its command line.
-function exec(cmd, args) {
+// Runs a command within timeoutMs; a failure carries the first line of its stderr (the server's refusal), never its
+// command line.
+function exec(cmd, args, timeoutMs = 120_000) {
   return new Promise((resolve, reject) =>
-    execFile(cmd, args, { maxBuffer: 256 << 20, timeout: 120_000 }, (error, stdout, stderr) =>
-      error
-        ? reject(
-            new Error(
-              `${cmd.split("/").at(-1)} exited ${error.code ?? error.signal}: ${String(stderr).trim().split("\n")[0]}`
-            )
-          )
-        : resolve(stdout)
+    execFile(
+      cmd,
+      args,
+      { maxBuffer: 256 << 20, timeout: timeoutMs, killSignal: "SIGKILL" },
+      (error, stdout, stderr) => {
+        if (!error) return resolve(stdout);
+        const why = error.killed
+          ? `timed out after ${timeoutMs / 1000} s`
+          : `exited ${error.code ?? error.signal}`;
+        reject(
+          new Error(`${cmd.split("/").at(-1)} ${why}: ${String(stderr).trim().split("\n")[0]}`)
+        );
+      }
     )
   );
 }
@@ -68,7 +75,11 @@ export function parsePodLines(text) {
   return pods;
 }
 
-export async function kubectlPods({ context, namespace, selector }, kubectl = "kubectl") {
+export async function kubectlPods(
+  { context, namespace, selector },
+  kubectl = "kubectl",
+  timeoutS = 60
+) {
   const args = [
     "--context",
     context,
@@ -76,11 +87,11 @@ export async function kubectlPods({ context, namespace, selector }, kubectl = "k
     "pods",
     "--namespace",
     namespace,
-    "-o",
-    `jsonpath=${JSONPATH}`,
+    `--request-timeout=${timeoutS}s`,
   ];
+  args.push("-o", `jsonpath=${JSONPATH}`);
   if (selector) args.push("--selector", selector);
-  return parsePodLines(await exec(kubectl, args));
+  return parsePodLines(await exec(kubectl, args, (timeoutS + 5) * 1000));
 }
 
 // The image reference of an image ID: kubelet may prefix docker-pullable:// or docker://.
@@ -113,6 +124,15 @@ export async function countEngines({ consumers, engineMap = new Map(), listPods,
       continue;
     }
     const counted = list.filter((p) => COUNTED.has(p.phase));
+    if (counted.length === 0) {
+      places.push({
+        ...place,
+        state: "UNKNOWN",
+        pods: 0,
+        reason: "the place lists no Pending or Running pod",
+      });
+      continue;
+    }
     places.push({ ...place, state: "read", pods: counted.length });
     for (const pod of counted) {
       pods++;
@@ -152,7 +172,8 @@ export async function countEngines({ consumers, engineMap = new Map(), listPods,
     }
   }
   const reasons = [];
-  if (places.some((p) => p.state === "UNKNOWN")) reasons.push("a place could not be listed");
+  if (places.some((p) => p.state === "UNKNOWN"))
+    reasons.push("a place could not be listed or lists no pod");
   if (unknown.length) reasons.push(`${unknown.length} pods with no readable engine`);
   if (pods === 0) reasons.push("no consumer pod was enumerated");
   return {
@@ -168,7 +189,7 @@ export async function countEngines({ consumers, engineMap = new Map(), listPods,
 class Usage extends Error {}
 
 export function parseCountArgs(args) {
-  const opts = { engineMap: new Map() };
+  const opts = { engineMap: new Map(), timeoutS: 60 };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     const value = () => {
@@ -177,7 +198,11 @@ export function parseCountArgs(args) {
     };
     if (flag === "--consumers") opts.consumers = JSON.parse(fs.readFileSync(value(), "utf8"));
     else if (flag === "--engine") opts.engine = value();
-    else if (flag === "--engine-map") {
+    else if (flag === "--timeout") {
+      opts.timeoutS = Number(value());
+      if (!Number.isInteger(opts.timeoutS) || opts.timeoutS < 1)
+        throw new Usage("--timeout takes whole seconds");
+    } else if (flag === "--engine-map") {
       const [digest, hash] = value().split("=");
       if (!/^sha256:[0-9a-f]{64}$/.test(digest ?? "") || !validEngineHash(hash ?? ""))
         throw new Usage("--engine-map takes sha256:<64 hex>=<engine hash>");
@@ -205,7 +230,8 @@ export async function main(args, env = process.env) {
   const result = await countEngines({
     consumers: opts.consumers,
     engineMap: opts.engineMap,
-    listPods: (place) => kubectlPods(place, env.CODEGRAPH_BASES_KUBECTL || "kubectl"),
+    listPods: (place) =>
+      kubectlPods(place, env.CODEGRAPH_BASES_KUBECTL || "kubectl", opts.timeoutS),
     imageEngine: (ref) => craneEngine(ref, env.CODEGRAPH_BASES_CRANE || "crane"),
   });
   const output = { ...result };

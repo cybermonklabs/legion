@@ -23,6 +23,7 @@ import {
 import { storeRoot } from "./podstore.mjs";
 import { stateLine } from "./prepare.mjs";
 import { openBackend } from "./store.mjs";
+import { pausePoint } from "./testhooks.mjs";
 
 export const BASE_WITHDRAWN = 6;
 
@@ -48,17 +49,6 @@ async function prepareAgain(top, env) {
   }
   const receipt = readReceipt(indexDirOf(top, env));
   return receipt && !(await receiptWithdrawn(receipt, env)) ? receipt : null;
-}
-
-// A test's pause point between the read and the release of its output: it creates <hold>.reached and waits until the
-// test deletes <hold>.
-function holdForTest(env) {
-  const hold = env.CODEGRAPH_BASES_TEST_HOLD_BEFORE_OUTPUT;
-  if (!hold || !fs.existsSync(hold)) return;
-  fs.writeFileSync(`${hold}.reached`, String(process.pid));
-  const deadline = Date.now() + 120_000;
-  while (fs.existsSync(hold) && Date.now() < deadline)
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
 
 function withdrawnLine(receipt) {
@@ -100,7 +90,8 @@ export async function main(args, env = process.env) {
     process.stderr.write(`codegraph: cannot run ${cli}: ${result.error.message}\n`);
     return 127;
   }
-  holdForTest(env);
+  // A test pauses here, between the read and the release of its output (lib/testhooks.mjs).
+  await pausePoint("read-before-output", env);
   if (receipt) {
     let withdrawn = false;
     try {
