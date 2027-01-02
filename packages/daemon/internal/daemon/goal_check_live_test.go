@@ -1537,7 +1537,7 @@ func (g goalLiveRuntime) patch(spec *runtime.SpawnSpec) error {
 	if strings.TrimSpace(spec.Prompt.RepositoryRole) == "" {
 		return fmt.Errorf("the role proof's architect launched without its repository role file")
 	}
-	const shared = "pod+common.md"
+	const shared = "issue+common.md"
 	const replaced = "architect-operations+" + shared
 	for i, path := range spec.Prompt.RolePromptPaths {
 		if filepath.Base(path) != replaced {

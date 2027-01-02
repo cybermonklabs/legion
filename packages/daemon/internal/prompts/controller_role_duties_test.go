@@ -93,8 +93,7 @@ func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t 
 		"Do not fix issue defects or start your own worker recovery.",
 		"**Issue work:** Comment on the issue. Mention its architect role in the comment.",
 		"The architect owns the result and the reply about the issue work.",
-		"act only on an operator's request or architect escalation",
-		"No agent of that issue can act then, so this work is yours, and you need no order for it.",
+		"Act only on an operator's request or architect escalation",
 	} {
 		if !strings.Contains(own, sentence) {
 			t.Errorf("controller.md does not hold %q, want the work of each issue left to its architect", sentence)

@@ -202,11 +202,11 @@ func TestATaskByCommandHasNoTextForATypeThatNoWorkerHas(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude-mechanics.md", "codex-mechanics.md", "common.md", "architect+architect-child+architect-operations+pod+common.md",
-		"architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md", "checker+pod+common.md",
+	want := []string{"claude-mechanics.md", "codex-mechanics.md", "common.md", "architect+architect-child+architect-operations+issue+common.md",
+		"architect+architect-root+architect-operations+issue+common.md", "architect-operations+issue+common.md", "checker+issue+common.md",
 		"common+controller-headless.md", "common+controller-interactive.md", "controller+common+controller-headless.md", "controller+common+controller-interactive.md",
-		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
-		"implementer.md", "planner.md", "issue.md", "reviewer.md", "tester.md"}
+		"implementer+issue+common.md", "issue+common.md", "merger+issue+common.md", "planner+issue+common.md", "reviewer+issue+common.md", "tester+issue+common.md",
+		"implementer.md", "issue.md", "planner.md", "reviewer.md", "tester.md"}
 	if !slices.Equal(written, want) {
 		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
 	}
