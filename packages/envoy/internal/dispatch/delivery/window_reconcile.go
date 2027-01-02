@@ -1657,7 +1657,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		default:
 			cost.linkedHeadsRead++
 		}
-		if err := r.answerLinkRead(ctx, read, attributed && err == nil); err != nil {
+		if err := r.answerLinkRead(ctx, read, attributed && err == nil || missing && read.parentsRow); err != nil {
 			return err
 		}
 	}
