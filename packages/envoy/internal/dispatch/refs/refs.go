@@ -770,7 +770,8 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
+		cross join lateral (select case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end as ref_key offset 0) pointed
+		left join artifacts a on a.ref_key = pointed.ref_key`
 
 type outgoingTarget struct {
 	reference  model.OutgoingReference

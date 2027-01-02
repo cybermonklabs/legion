@@ -91,11 +91,11 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	}
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
 	return readShortIDs(ctx, q, kind+"s", ids, found, `select p.n, item.id::text
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
+		from unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
 			select item.id
 			from `+table+` item
-			where item.id >= p.low::uuid and item.id <= p.high::uuid
+			where item.id >= p.low and item.id <= p.high
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
@@ -113,11 +113,11 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
 	return readShortIDs(ctx, q, "documents", ids, found, `select p.n, a.id::text
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		from unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select a.id
 			from artifacts a
-			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
+			where a.id >= p.low and a.id <= p.high and (p.issue_key = '' or a.issue_key = p.issue_key)`+
 		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })+`
 			order by a.id limit `+prefixLimit+`
 		) a

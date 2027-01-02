@@ -510,7 +510,8 @@ func copiedQuestionsStatement(ctx context.Context, q store.Queryer, reads model.
 		       `+askVisible+`,
 		       `+docVisible+`
 		from asks k
-		left join artifacts a on a.id = `+copySourceDocument+`
+		cross join lateral (select `+copySourceDocument+` as id offset 0) source
+		left join artifacts a on a.id = source.id
 		where k.id = any(`+sourceIDs+`::uuid[])`+seen, args.values)
 	return read, true
 }
