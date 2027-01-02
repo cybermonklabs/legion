@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}/artifacts` takes `slug=` up to 100 times in one request. The list keeps
+  each document, file and image that any of them names, once. A caller that reads several documents
+  of one issue can so send one request. More than 100 are `400 CAP_EXCEEDED`.
+time: 2027-01-02T10:15:00Z
+custom:
+    Issue: INFRA-10588-slugs

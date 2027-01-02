@@ -106,7 +106,7 @@ const artifactChangesText = "both versions read " +
 type artifactListV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
-	Slug           string   `query:"slug"`
+	Slug           []string `query:"slug"`
 	IncludeDeleted bool     `query:"include_deleted"`
 	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
@@ -174,7 +174,7 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	var shape core.ReadShape
 	shape.List("include", query.Include)
 	shape.Flag("include_deleted", query.IncludeDeleted)
-	shape.Given("slug", query.Slug != "")
+	shape.Given("slug", len(query.Slug) > 0)
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
 	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
@@ -186,9 +186,12 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var list ArtifactList
 	list.Where("issue_key = " + list.Argument(key))
-	list.BySlugOrStanding(query.Slug)
+	if err := keepNamedByAny(&list, query.Slug); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if core.JudgeCalls(r.Context()) {
-		list.Where("slug = " + list.Argument(query.Slug))
+		list.Where("slug = any(" + list.Argument(query.Slug) + ")")
 	}
 	if !query.IncludeDeleted {
 		list.Live()
