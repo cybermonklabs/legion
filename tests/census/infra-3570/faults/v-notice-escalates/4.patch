@@ -1,5 +1,5 @@
 Fault: The daemon repeats the controller's notice that a root's architect cannot start for each failed start of the same failure
-Expect: the issue failures queued 6 notices, 2 of them for the controller, want four separate issue notices and one for the controller
+Expect: the issue failures queued 6 notices, 2 of them for the controller, want four separate issue notices and one for the controller|the controller was sent \[row [0-9]+ worker-died to legion-legion-controller taken by "ses-controller"; row [0-9]+ worker-died to legion-legion-controller .*\]; want exactly one notice, taken by ses-controller, that the root's architect legion-legion-legion-1-architect cannot start, and no obligation of an issue
 diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
 index 5a28a02bb325..6b89cba303f4 100644
 --- a/packages/daemon/internal/daemon/pod_cannot_start.go

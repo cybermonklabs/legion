@@ -1,0 +1,16 @@
+Fault: A new report asks GitHub for its result pull's identity before Dispatch checks its own evidence.
+Expect: report submission asked GitHub for the pull's identity [0-9]+ times
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2e..7998a92 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -662,6 +662,9 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	var eventBuffer [2]model.Event
+ 	events := eventBuffer[:0]
+ 	needsPullIdentity := taskReport != nil && taskReport.task.ProducesWork()
++	if pull := input.PullRequest; pull != nil && s.Deps.GitHub != nil {
++		_, _ = s.Deps.Attributor.ReadBoundPullHead(ctx, s.Deps.GitHub, pull.Repository, pull.Number, pull.RepositoryID, pull.PullID)
++	}
+ 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity, renamedResult)
+ 	if err != nil {
+ 		return write.keepRefusal(launch.Number, err)

@@ -1,5 +1,5 @@
 Fault: The daemon sends each queue wait's deadline wake only to the project's controller instead of the architect's own session
-Expect: the deadline of LEGION-209's architect went to ".*", want the architect's own @plan session "ses-architect-a-queue-e1"
+Expect: the deadline of LEGION-209's architect went to ".*", want the architect's own @plan session "ses-architect-a-queue-e1"|was sent to ".*", want it sent straight to that issue's architect session "ses-queue-still-architect-one"
 diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
 index 19c03ce09ae..387767e92aa 100644
 --- a/packages/daemon/internal/daemon/task_wait.go

@@ -1,0 +1,15 @@
+Fault: A report that repeats the facts of an existing receipt under a new key is not answered with that receipt.
+Expect: the same report under a new key after the rename and reuse
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2e..e3b01ab 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -562,7 +562,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		}
+ 	}
+ 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
+-	if err == nil {
++	if err == nil && afterReceipt != "" {
+ 		if !input.Facts.SameAs(receipt.Facts) {
+ 			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportConflict, "this submission already holds different report facts"))
+ 		}

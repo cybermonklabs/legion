@@ -1,0 +1,15 @@
+Fault: A report of a stopped attempt goes through the current acceptance path.
+Expect: a report of a stopped attempt
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2e..461db14 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -637,7 +637,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		}
+ 		role = taskReport.attempt.Definition.Role
+ 	}
+-	historical := taskReport != nil && taskReport.historical
++	historical := taskReport != nil && taskReport.historical && taskReport.attempt == nil
+ 	if !historical {
+ 		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
+ 			return write.keepRefusal(launch.Number, ErrReportHeld)
