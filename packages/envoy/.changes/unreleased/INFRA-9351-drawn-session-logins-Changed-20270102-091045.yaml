@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The NATS hub's auth service draws the length of a session's login, as it does for a service: evenly
+  between 70 and 100 percent of the time that the login could last, ten minutes at most. So sessions that
+  signed in together do not all come back together. Their clients sign in again by themselves, as before.
+time: 2027-01-02T09:10:45Z
+custom:
+  Issue: INFRA-9351

@@ -7,8 +7,8 @@
  	if len(session) > exchange.MaxSessionBytes {
  		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
  	}
--	return Decision{Name: sessionNamePrefix + session, Grant: grant,
-+	return Decision{Name: session, Grant: grant,
+-	return Decision{Name: sessionNamePrefix + session, Grant: grant, Drawn: true,
++	return Decision{Name: session, Grant: grant, Drawn: true,
  		Account: layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})}, nil
  }
  
