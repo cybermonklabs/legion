@@ -68,6 +68,17 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     such stream, apply says so on standard error and is not failed by it. check prints each named
     lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
     Set it only once the hub's login level denies these lanes to every login but their writers.
+  ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups says that the hub gets its first role service.
+    Where it holds no store of the role service, apply then makes KV_envoy_role_groups and
+    KV_envoy_role_groups_copy before the others and writes the first record of each role group, which
+    leaves its roles with the listener. Without it, apply makes none of them there, and apply and check
+    print a line that says so and are not failed by it. On one set of servers it can stay: where another
+    store of the role service stands without these two, they are lost, and a run makes neither and
+    exits 1, whatever its --set is. With two sets take it out after the first run on today's servers: a
+    hub that has lost both stores looks the same there, and a new record gives the roles of a group
+    that the role service serves a second holder. Where one of the two stands, apply makes the other
+    with or without it. The word can also stand last in a list behind a comma. Any other value that
+    holds first: ends the command with exit code 2 before it connects.
   Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
     earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
     stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
@@ -96,7 +107,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     accounts it stays there for good, so a deployment that plans accounts sets them up before its
     first run with either.
   --stores selects comma-separated stream names from topology list, including KV_ and OBJ_ prefixes.
-    Each must be a store of the run's set. Without it, apply and check use every row
+    Each must be a store of the run's set, and KV_envoy_role_groups and KV_envoy_role_groups_copy go
+    only together. Without it, apply and check use every row
     enabled by the other flags. With it, they take fan-out's readers of the notification stream only
     where --set is given too.
   --max-store-bytes caps the byte limit of each store that apply makes: the store gets the smaller
@@ -213,6 +225,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if err != nil {
 		return usage(err.Error())
 	}
+	first, err := readFirstGroups(os.Getenv(firstGroupsEnvVar))
+	if err != nil {
+		return usage(err.Error())
+	}
 	if *maxStoreBytes < 0 {
 		return usage("--max-store-bytes must be 0 or greater")
 	}
@@ -245,6 +261,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		rows, err = SelectStores(strings.Split(*stores, ","))
 		if err != nil {
 			return usage(err.Error())
+		}
+		if groups, _, _ := splitRoleStores(rows); len(groups) == 1 {
+			return usage(selectBothGroups)
 		}
 		if !*webhookIntake && slices.ContainsFunc(rows, isWebhookHandledStore) {
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
@@ -292,7 +311,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return held, nil
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers, lanes: lanes}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers, lanes: lanes, firstGroups: first}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -311,6 +330,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 				printOutputError(stderr, program, "that "+bus.Stream+" holds both settings", err)
 			}
 		}
+		nameLeftGroups(wait.groupsLeft, program, stdout, stderr)
 		nameStrays(wait.held.work, wait.held, *set, others, program, stdout, stderr)
 		if leftover {
 			clearLeftover(wait.held.work, wait.held, true, program, stdout, stderr)
@@ -323,7 +343,18 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, rows)
+	var differences []reconcile.Difference
+	var groupsLeft bool
+	if groups, _, rest := splitRoleStores(rows); len(groups) > 0 {
+		var state groupsState
+		state, err = readGroups(held.work, held, groups)
+		if groupsLeft = err == nil && state == groupsNone; groupsLeft {
+			rows = rest
+		}
+	}
+	if err == nil {
+		differences, err = reconcile.Check(held.work, held, rows)
+	}
 	if err == nil {
 		var ofReaders []reconcile.Difference
 		ofReaders, err = reconcile.CheckReaders(held.work, held, readers)
@@ -350,6 +381,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		printErrors(stderr, program, requestError(held.work, err))
 		return 1
 	}
+	nameLeftGroups(groupsLeft, program, stdout, stderr)
 	nameStrays(held.work, held, *set, others, program, stdout, stderr)
 	if leftover {
 		clearLeftover(held.work, held, false, program, stdout, stderr)
@@ -480,6 +512,8 @@ type grantWait struct {
 	readers     []topology.FixedReader
 	lanes       []string
 	denied      bool
+	firstGroups bool
+	groupsLeft  bool
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
@@ -504,8 +538,14 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, stores)
+		groups, roleStores, rest := splitRoleStores(stores)
+		changes, err := reconcile.Apply(g.held.work, g.held, rest)
 		made = append(made, changes...)
+		if reconcile.OnlyRefusals(err) {
+			changes, rolesErr := g.applyRoleStores(groups, roleStores)
+			made = append(made, changes...)
+			err = errors.Join(err, rolesErr)
+		}
 		if reconcile.OnlyRefusals(err) {
 			changes, absent, readersErr := reconcile.ApplyReaders(g.held.work, g.held, readers)
 			made = append(made, changes...)

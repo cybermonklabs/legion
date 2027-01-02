@@ -579,9 +579,17 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
+	publish = append(publish, firstRoleGroupCalls()...)
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
 	publish = append(publish, topologyLogCalls()...)
 	return append(publish, leftoverCalls()...)
+}
+
+func firstRoleGroupCalls() []string {
+	return []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups.group.rest",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_groups_copy.group.rest",
+	}
 }
 
 func leftoverCalls() []string {
@@ -642,10 +650,16 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyThe
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
+		"$KV.>",
 		"notifications.>",
 	}
-	require.Equal(t, []string{"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*"}, collisions(grant, forbidden),
-		"Topology() publishes a subject past the declared stores and the leftover")
+	require.ElementsMatch(t, []string{
+		"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy collides with $JS.API.STREAM.MSG.GET.*",
+		"$KV.envoy_role_groups.group.small collides with $KV.>", "$KV.envoy_role_groups.group.rest collides with $KV.>",
+		"$KV.envoy_role_groups_copy.group.small collides with $KV.>", "$KV.envoy_role_groups_copy.group.rest collides with $KV.>",
+	}, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores, the first records of the role groups and the leftover")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 

@@ -29,6 +29,67 @@ its identity recheck and purge are not atomic. Dispatch checks that the copy str
 retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
 touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
+## The stores of the role service
+
+[The role service](../../cmd/role-service/README.md) keeps nine stores, and `envoy-infra topology apply` makes them before its first start:
+
+| The run | The stores that it makes |
+| --- | --- |
+| `--set native` | the buckets `envoy_role_leases`, `envoy_role_succession` and `envoy_role_outcomes`, and the streams `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` |
+| `--set today`, the default | the buckets `envoy_role_groups` and `envoy_role_groups_copy` |
+| `--set one` | all nine |
+
+Go in this order:
+
+1. Deploy this release's auth service on every deployment that answers the hub's sign-ins.
+   The run's rights come from the one that answers it, and an older one refuses the calls on these stores, which ends the run with an error.
+2. Deploy the servers with [`accountLayout: native`](#the-layout-of-new-servers) from this release.
+   Their accounts file gets the imports for the run's calls on the seven stores there.
+   The two `envoy_role_groups` buckets can be made only on a hub with no layout step.
+   At the step `first-hold` the run makes them but cannot write their records, so it fails, and so does each later one.
+   At `containment` it cannot make them.
+3. Set [the login level](#the-login-level) to 4 or higher.
+   From level 1 on, `notifications.envoy.mailbox.>` is denied to every client that is no writer of it, and only from level 4 on are both `envoy_role_groups` buckets denied to every other login too.
+   No run looks at the level.
+4. Run `envoy-infra topology apply` on each set of servers, and give the run that makes the two `envoy_role_groups` buckets `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` in its environment.
+5. Start the role service ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+   On a hub with two sets of servers this waits for a release whose role service connects to both: this one opens all nine stores over the connection to `NATS_URLS`.
+6. On a hub with two sets of servers, take the variable out before a group moves to the role service.
+   With `--set one` it can stay.
+
+**Why the two buckets need the variable.** They hold the record of each role group, which says who serves its roles.
+With the variable, a run that finds no store of the role service on its servers makes the two buckets first and writes the first record of each group, which names the listener.
+Only then it makes the other stores of its row.
+Without the variable, such a run makes none of them, prints a line that says so and ends with exit code 0, and so does `check`.
+A run with `--set native` needs no variable, since the two buckets are not on its servers.
+
+After a group has moved to the role service, a new record that names the listener gives each of its roles a second holder.
+So no run may take a loss of both buckets for a first time:
+
+- **On one set of servers,** a run with `--set one` makes both buckets before any other of the nine.
+  Where another one stands without them, they are lost: a run makes neither, with or without the variable and whatever its `--set` is, names the two and ends with exit code 1.
+  Where all nine are lost, no record of a role is left, and a run with the variable makes them as on a new hub.
+- **With two sets,** the run for today's servers finds no other store of the role service there, and cannot tell the two apart.
+  So there a person says which it is, and takes the variable out after the first run.
+
+More about the two buckets:
+
+- Never make the two buckets by hand without their records: a listener takes such a bucket for a lost one and serves no role.
+- Where one of the two stands, each run makes the other, empty, with or without the variable, and the role service copies the records into it.
+- A run that is stopped before it has written both records leaves `envoy_group_keys` at `unwritten` in the metadata of `KV_envoy_role_groups`.
+  The next run writes the records that are missing and takes that entry out, with or without the variable.
+- The variable can also hold a list with `first:envoy_role_groups` as its last word, behind a comma.
+  This release reads no other word of it.
+- `--stores` takes the two buckets only together.
+- Do not make one of the other seven alone on a hub with one set, as `--stores` can: each later run then takes the two buckets for lost.
+
+Each run with `--set native`, and each with `--set one` where the two buckets stand or are lost, makes each of the other seven that is missing, also one that the hub has lost, and it comes back empty.
+So while one of them is lost, keep the topology Job from running until you have followed [When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost).
+While both `envoy_role_groups` buckets are lost, keep it from running until you have followed [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records).
+
+The seven add 27.41 GiB of file store on each native server, and the two buckets 0.14 GiB on each of today's servers.
+`--max-store-bytes` makes them smaller where a run makes them.
+
 ## Deleting the role service's nine stores
 
 The role service keeps its data in nine streams (`natsgrant.RoleServiceStores`). The operator that
@@ -47,15 +108,16 @@ The phase counts when the login signs in.
 An open connection keeps its rights until it ends, ten minutes at most, also when a hold starts or the row can no longer be read.
 
 Use this when one of the nine is lost, but not when it is only `envoy_role_groups` or only `envoy_role_groups_copy`.
-These two hold the same keys, so a lost one comes back alone while the other stands: a reviewed change sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:<name>`, and the deploy makes that store again.
+These two hold the same keys, so a lost one comes back alone while the other stands: the next run of the deploy job makes that store again, and the role service copies the keys.
 Delete nothing then.
 
 The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
-Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.
-The deploy job of this release does neither, so with this release stop nothing and delete nothing.
+Both ways need a release whose deploy job makes one of the nine again only where `ENVOY_COPIED_BUCKET_REPAIR` names it with `create:`.
+The deploy job of this release reads no such value, and it makes a lost store of the native servers again at each run.
+So with this release stop nothing and delete nothing, and keep that job from running while one is lost ([The stores of the role service](#the-stores-of-the-role-service)).
 
 The steps are for [the clustered hub](#the-clustered-hub-gcpclusterednatshub): `envoy-infra barrier-read`, which they need, refuses a hub on one machine.
-Without the setting the deploy job makes none of the nine again.
+Without the setting, the deploy job of such a release makes none of the nine again.
 **Before you stop or delete anything,** check each of these.
 While one does not hold, stop nothing, delete nothing, and wait:
 
@@ -644,11 +706,8 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for nine stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the streams
-`ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`. Before you set the two settings to `true`, the hub must hold every store that
-a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's nine is missing later:
+make them. Before you set the two settings to `true`, the hub must hold every one of these stores that
+a running program needs. When one of them except `envoy_session_consumers` is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -670,14 +729,9 @@ No program's start makes `envoy_session_consumers`, with the settings on or off:
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
 
-Nor does a program's start make the role service's nine stores, and no grant in this repository holds
-their create, the operator's while the hold is held included. So make them with a login of your
-deployment that may, before the role service starts
-([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
-The service is not ready until each store is there in the right form: its `/readyz` names a store that
+Nor does a program's start make the role service's nine stores. The topology Job makes them, before the
+role service starts ([The stores of the role service](#the-stores-of-the-role-service)). The service is not ready until each store is there in the right form: its `/readyz` names a store that
 is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
-The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
-keeps 1 unless you say otherwise.
 
 After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
 With `--set native` it makes none of them, and with `--stores` only where `--set` is given too.
