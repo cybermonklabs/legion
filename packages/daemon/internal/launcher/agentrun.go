@@ -956,7 +956,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		m.mu.Lock()
 		if errors.Is(err, agentrun.ErrConversationGone) {
 			code := shimwire.LauncherExitConversationUnknown
-			active.forcedExit, within = &code, agentEndBound
+			active.forcedExit = &code
 		}
 		m.mu.Unlock()
 		m.leaveReports(ctx, active)

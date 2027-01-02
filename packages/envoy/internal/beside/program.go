@@ -159,7 +159,7 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		err := <-ended
 		if errors.Is(err, ErrSessionEnded) && s.Conversation != "" {
-			s.signInOnce(whole)
+			_, _ = whole, s.signInOnce
 		}
 		return err
 	}
