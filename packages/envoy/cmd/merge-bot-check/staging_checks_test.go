@@ -812,6 +812,9 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		{"the failed ci ran for the first push", nil, and(checksAt9003("", "success"), func(c map[string]any) {
 			appendRun(c, windowCheckRun(79002, "ci", windowRedSHA, 15368, 9002, "completed", "failure", "2026-12-20T02:01:10Z", "2026-12-20T02:03:00Z"))
 		}), 1, noFailure("splits") + "listed check ci is absent" + at},
+		{"a later re-run of the first push's ci", nil, and(checksAt9003("failure", "success"), func(c map[string]any) {
+			appendRun(c, windowCheckRun(79004, "ci", windowRedSHA, 15368, 9002, "completed", "success", "2026-12-20T02:45:00Z", "2026-12-20T02:46:00Z"))
+		}), 0, "verdicts: passed 1, splits 1"},
 		{"another App's failure from before the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
 			appendRule(c, "security-scan", 4242)
 			appendRun(c, windowCheckRun(90, "security-scan", windowRedSHA, 4242, 1, "completed", "failure", "2026-12-20T02:05:00Z", "2026-12-20T02:06:00Z"))
