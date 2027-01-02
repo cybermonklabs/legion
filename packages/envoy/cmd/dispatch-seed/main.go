@@ -14,8 +14,8 @@
 // the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, filltest.ToHorizon, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
-// make the two sides of a before-and-after measurement two different data sets. Each asks and
-// ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
+// make the two sides of a before-and-after measurement two different data sets. Each asks row
+// names its node, and no issue holds an ask the server's ask repair
 // (usecases.RunIssueAskRepair) would withdraw or restore. The seed
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
@@ -209,6 +209,9 @@ type Options struct {
 // legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
 // function that this release's writers need, but for the view ask_answers, which the seed makes
 // where the schema lacks it and then drops.
+// A schema that does not fill the state of a question from its facts has checks that take a state
+// only with its answer or its resolution, so there the seed repeats all three in the row
+// (repeatAskEndings).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestCreateWritesTheNodeFirst(t *testing.T) {
@@ -47,5 +48,35 @@ func TestCreateWritesTheNodeFirst(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAQueuedRunWithNoNodeGetsNoneFromItsRow(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	withoutNode := func(login string, age time.Duration) string {
+		t.Helper()
+		var id string
+		facts.RowWithoutFacts(t, pool, &id, `insert into going_runs (id, author_login, words, created_at, level, mode, line, state, shape)
+			values (gen_random_uuid(), $1, 'Who made this row?', now() - make_interval(secs => $2), 'standard', 'ask', 'ask', 'queued', $3)
+			returning id::text`, login, age.Seconds(), Shape)
+		return id
+	}
+	claimed := withoutNode("alice", 0)
+	claimTestRun(t, pool, "worker", claimed)
+	swept := withoutNode("bob", 2*kept)
+	if err := Sweep(t.Context(), pool); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	var left []string
+	var stated int
+	if err := pool.QueryRow(t.Context(), `
+		select array(select id::text from going_runs where id = any($1::uuid[])),
+			(select count(*) from graph_nodes where kind = 'interaction') + (select count(*) from graph_tuples where from_kind = 'interaction')`,
+		[]string{claimed, swept}).Scan(&left, &stated); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0] != claimed || stated != 0 {
+		t.Errorf("after the claim and the sweep the rows %q stand with %d facts, want %s alone and no fact", left, stated, claimed)
 	}
 }

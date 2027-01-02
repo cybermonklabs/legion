@@ -103,64 +103,6 @@ var projections = []projection{{
 		  and r.kind in (` + blockRefKinds + `) and r.node_kind is distinct from '` + graphstore.KindAsk + `'`,
 	rowOwed: typedRowOwed,
 }, {
-	name:     graphstore.KindInteraction,
-	nodeKind: graphstore.KindInteraction,
-	table:    "going_requests",
-	note: "one node per row; the digest is the row's author, project, words, created_at and ends_at, the source" +
-		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
-		" made_at, ends_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference",
-	rows: `
-		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
-		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
-		           || '|' || r.ends_at::text || '|' || '` + graphstore.SourceGoingRequests + `'
-		           || '|' || ` + statedLinks(authoredLink("r.author")) + `)
-		from going_requests r`,
-	nodes: `
-		select n.id, md5(n.made_by::text || '|' || coalesce(n.project_key, '')
-		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeWords + `', '')
-		                 || '|' || n.made_at::text
-		                 || '|' || coalesce((n.attributes->>'` + graphstore.AttributeEndsAt + `')::timestamptz::text, '')
-		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeSource + `', '')
-		                 || '|' || ` + currentLinks(graphstore.KindInteraction, kindIn("t.kind", runLinkKinds)) + `)
-		from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'`,
-	mayBeEmpty: true,
-}, {
-	name:     graphstore.AttributeFrame,
-	nodeKind: graphstore.KindInteraction,
-	table:    "going_events",
-	note: "a row is one frame of a run and its node is the run's interaction, so several rows share one node: the" +
-		" node side is every interaction not gone that holds a frame value, and the digest is every frame the" +
-		" rows of that run hold, each its sequence, name and data as graphstore.FrameValueSQL writes it, against" +
-		" every frame value its node holds",
-	rows: `
-		select '` + graphstore.AttributeFrame + ` ' || e.request_id::text || ' ' || e.sequence, '` + graphstore.KindInteraction + `',
-		       e.request_id::text, run.digest
-		from going_events e
-		join (
-			select f.request_id,
-			       md5(string_agg(` + graphstore.FrameValueSQL("f.sequence", "f.name", "f.data") + `, E'\n' order by f.sequence)) as digest
-			from going_events f
-			group by f.request_id
-		) run on run.request_id = e.request_id`,
-	nodes: `
-		select held.id, md5(held.frames)
-		from (
-			select n.id, (
-				select string_agg(framed.value, E'\n' order by framed.sequence)
-				from (
-					select distinct t.to_id as value, (t.to_id::jsonb->>'sequence')::integer as sequence
-					from graph_tuples t
-					where t.from_kind = '` + graphstore.KindInteraction + `' and t.from_id = n.id
-					  and t.kind = '` + graphstore.AttributeFrame + `' and t.to_kind = '` + graphstore.KindValue + `'
-					  and t.asserted
-				) framed
-			) as frames
-			from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'
-		) held
-		where held.frames is not null`,
-	mayBeEmpty: true,
-}, {
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
 	table: "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by," +
@@ -237,23 +179,6 @@ var projections = []projection{{
 			" decision's node, decided_by and its person or session, against every decided_by a block node not"+
 			" gone states now", refs.BlockNodeKind),
 	{
-		name:     graphstore.TupleFollowedBy,
-		nodeKind: graphstore.KindAsk,
-		table:    "ask_followers",
-		note: "an ask's followers: the row side is every marked ask_followers row as the triple of the ask's node" +
-			" it names, followed_by and its session, against every followed_by an ask node not gone states now",
-		rows: `
-		select 'ask_follower ' || f.ask_id::text || ' ' || f.session_id, f.node_kind, f.node_address,
-		       '` + graphstore.TupleFollowedBy + `', '` + graphstore.KindSession + `', f.session_id
-		from ask_followers f
-		where f.node_kind is not null and octet_length(f.session_id) <= ` + addressBound,
-		tuples: heldTuples(`t.kind = '`+graphstore.TupleFollowedBy+`'`, graphstore.KindAsk),
-		pastBound: `
-		select count(*) from ask_followers f where octet_length(f.session_id) > ` + addressBound,
-		unmarked: `
-		select count(*) from ask_followers f where f.node_kind is null and octet_length(f.session_id) <= ` + addressBound,
-		emptyAgrees: true,
-	}, {
 		name:     "reading_parent",
 		nodeKind: refs.BlockNodeKind,
 		table:    "document_blocks.parent_block_id",
@@ -288,52 +213,6 @@ var projections = []projection{{
 		`anchor.id is not null`,
 		[]string{`'` + graphstore.TupleAnchoredTo + `', 'artifact', anchor.ref_key`},
 		`t.kind = '`+graphstore.TupleAnchoredTo+`'`),
-	{
-		name:     "ask_answer",
-		nodeKind: graphstore.KindAsk,
-		table:    "asks.answer",
-		note: "a person's answer: the row side is every marked asks row holding an answer, and the digest is its" +
-			" words, its selection, its time and its person, character for character, against the answer, selected" +
-			" and answered_at values and the answered_by and decided_by its node holds now",
-		rows: `
-		select 'ask ' || k.id::text, k.node_kind, k.node_address, md5(k.id::text || '|' || ` + statedLinks(
-			`'`+graphstore.TupleAnswer+`>value:' || (k.answer->>'text')`,
-			`'`+graphstore.TupleSelected+`>value:' || coalesce(case when jsonb_typeof(k.answer->'selected') = 'array'
-			      then k.answer->'selected' end, '[]'::jsonb)::text`,
-			`'`+graphstore.TupleAnsweredAt+`>value:' || (k.answer->>'at')`,
-			`case when `+answerer+` <> '' and octet_length(`+answerer+`) <= `+addressBound+`
-			      then '`+graphstore.TupleAnsweredBy+`>`+graphstore.KindPerson+`:' || `+answerer+` end`,
-			`case when `+answerer+` <> '' and octet_length(`+answerer+`) <= `+addressBound+`
-			      then '`+graphstore.TupleDecidedBy+`>`+graphstore.KindPerson+`:' || `+answerer+` end`) + `)
-		from asks k
-		where k.node_kind is not null and k.answer is not null`,
-		nodes: `
-		select held.id, md5(held.id || '|' || held.facts)
-		from (
-			select n.id, (select coalesce(string_agg(answered.fact, ',' order by answered.fact), '') from (
-				select v.kind || '>value:' || case when v.kind = '` + graphstore.TupleSelected + `' and pg_input_is_valid(v.to_id, 'jsonb')
-				                                   then v.to_id::jsonb::text else v.to_id end
-				from (
-					select distinct on (t.kind) t.kind, t.to_id, t.asserted
-					from graph_tuples t
-					where t.from_kind = '` + graphstore.KindAsk + `' and t.from_id = n.id and t.to_kind = '` + graphstore.KindValue + `'
-					  and t.kind in ('` + graphstore.TupleAnswer + `', '` + graphstore.TupleSelected + `', '` + graphstore.TupleAnsweredAt + `')
-					order by t.kind, t.seq desc
-				) v where v.asserted
-				union all
-				select r.kind || '>' || r.to_kind || ':' || r.to_id from (
-					` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
-			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = n.id and t.to_kind <> '`+graphstore.KindValue+`'
-					  and t.kind in ('`+graphstore.TupleAnsweredBy+`', '`+graphstore.TupleDecidedBy+`')`) + `
-				) r where r.asserted
-			) answered (fact)) as facts
-			from graph_nodes n where n.kind = '` + graphstore.KindAsk + `'
-		) held
-		where held.facts <> ''`,
-		unmarked:    askUnmarked(`k.answer is not null`),
-		pastBound:   askPastBound,
-		emptyAgrees: true,
-	},
 	edgeProjection(graphstore.TupleShaped+edgeSuffix, graphstore.TupleShaped,
 		"graph_edges' shaped: the row side is every shaped edge graph_edges answers out of a block or ask node not"+
 			" gone, read node by node, as the triple of that node, shaped and its far end, against every shaped tuple"+
@@ -379,7 +258,6 @@ var addressBound = strconv.Itoa(graphstore.MaxAddressBytes)
 var (
 	commentLinkKinds    = []string{graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy, graphstore.TupleAuthoredBy}
 	blockPlacementKinds = []string{graphstore.TupleInDocument, graphstore.TuplePartOf}
-	runLinkKinds        = []string{graphstore.TupleAuthoredBy}
 	tieKinds            = []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy}
 )
 

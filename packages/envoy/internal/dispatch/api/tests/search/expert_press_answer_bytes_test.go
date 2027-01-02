@@ -54,7 +54,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	var askCreated, followedAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		select a.created_at, f.since
-		from asks a join ask_followers f on f.ask_id = a.id
+		from asks a join ask_follows f on f.ask_id = a.id
 		where a.id = $1 and a.issue_key = $2 and f.session_id = $3
 	`, askID, issueKey, expertPressSession).Scan(&askCreated, &followedAt); err != nil {
 		t.Fatalf("read the fixture ask and follower: %v", err)

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,66 +19,54 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
+func assertAsksNameTheirNodes(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
-	var followerRows, followersUnnamed int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*), count(*) filter (
-			where f.node_kind is distinct from $1 or f.node_address is distinct from f.ask_id::text
-			   or not exists (select 1 from graph_nodes n where n.kind = f.node_kind and n.id = f.node_address))
-		from ask_followers f
-	`, graphstore.KindAsk).Scan(&followerRows, &followersUnnamed); err != nil {
-		t.Fatalf("read the ask followers' node columns: %v", err)
-	}
-	if followerRows == 0 {
-		t.Error("the seed wrote no ask follower, so this check proves nothing of them")
-	}
-	if followersUnnamed != 0 {
-		t.Errorf("%d of %d ask_followers rows name no node of their ask that graph_nodes holds", followersUnnamed, followerRows)
-	}
-
+	pool := run.database.Pool
 	type askRead struct {
-		id, state, nodeKind, nodeAddress string
-		nodeHeld                         bool
-		answer                           *model.AskAnswer
-		resolution                       *model.AskResolution
-		followers                        []string
+		id, state, closed, nodeKind, nodeAddress string
+		nodeHeld, answered, delivered            bool
+		followers                                []string
 	}
-	rows, err := database.Pool.Query(ctx, `
-		select k.id::text, k.state, coalesce(k.node_kind, ''), coalesce(k.node_address, ''),
+	rows, err := pool.Query(ctx, `
+		select k.id::text, k.state, coalesce(v.resolution->>'kind', ''), coalesce(k.node_kind, ''), coalesce(k.node_address, ''),
 		       exists (select 1 from graph_nodes n where n.kind = k.node_kind and n.id = k.node_address),
-		       k.answer, k.resolution,
-		       coalesce((select array_agg(f.session_id order by f.session_id)
-		                 from ask_followers f where f.ask_id = k.id), '{}')
-		from asks k
-		order by k.id`)
+		       v.answer is not null,
+		       exists (select 1 from events e where e.type in ('ask.answered', 'ask.resolved') and e.payload->>'id' = k.id::text),
+		       array(select f.session_id from ask_follows f join graph_nodes n on n.kind = $1 and n.id = f.session_id
+		             where f.ask_id = k.id order by f.session_id)
+		from asks k join ask_answers v on v.ask_id = k.id`, graphstore.KindSession)
 	if err != nil {
 		t.Fatalf("read the asks: %v", err)
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (askRead, error) {
 		var ask askRead
-		err := row.Scan(&ask.id, &ask.state, &ask.nodeKind, &ask.nodeAddress, &ask.nodeHeld,
-			&ask.answer, &ask.resolution, &ask.followers)
+		err := row.Scan(&ask.id, &ask.state, &ask.closed, &ask.nodeKind, &ask.nodeAddress, &ask.nodeHeld,
+			&ask.answered, &ask.delivered, &ask.followers)
 		return ask, err
 	})
 	if err != nil {
 		t.Fatalf("read the asks: %v", err)
 	}
+	stored := map[string]askRead{}
+	for _, ask := range read {
+		stored[ask.id] = ask
+	}
 	seen := map[string]int{}
 	var wrong []string
-	for _, ask := range read {
-		shape := ask.state
-		if ask.resolution != nil {
-			shape += " " + ask.resolution.Kind
+	for index, planned := range run.plan.asks {
+		ask, held := stored[planned.ID]
+		if !held {
+			wrong = append(wrong, fmt.Sprintf("ask %s is not in ask_answers", planned.ID))
+			continue
 		}
-		seen[shape]++
+		seen[strings.TrimSpace(ask.state+" "+ask.closed)]++
 		if ask.nodeKind != graphstore.KindAsk || ask.nodeAddress != ask.id || !ask.nodeHeld {
 			wrong = append(wrong, fmt.Sprintf("ask %s names node %q/%q (held %t), not its own", ask.id,
 				ask.nodeKind, ask.nodeAddress, ask.nodeHeld))
 			continue
 		}
-		state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswerState)
+		state, held, err := graphstoretest.CurrentValue(ctx, pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswerState)
 		if err != nil {
 			t.Fatalf("read the answer state of ask %s: %v", ask.id, err)
 		}
@@ -88,46 +76,23 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 		if state != ask.state {
 			wrong = append(wrong, fmt.Sprintf("ask %s is %s on its row and %s on its node", ask.id, ask.state, state))
 		}
-		if ask.state == asks.StateAnswered && ask.answer != nil && ask.answer.Text != nil {
-			words, _, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswer)
-			if err != nil {
-				t.Fatalf("read the answer of ask %s: %v", ask.id, err)
-			}
-			if words != *ask.answer.Text {
-				wrong = append(wrong, fmt.Sprintf("ask %s's node holds the answer %q, its row %q", ask.id, words, *ask.answer.Text))
-			}
+		if !ask.delivered && (ask.state != planned.State || (ask.closed == model.AskResolutionWithdrawn) != planned.Withdrawn) {
+			wrong = append(wrong, fmt.Sprintf("ask %s is %s %s, and the plan has it %s (withdrawn %t)",
+				ask.id, ask.state, ask.closed, planned.State, planned.Withdrawn))
 		}
-		if ask.state == asks.StateResolved && ask.resolution != nil {
-			stated, _, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleResolution)
-			if err != nil {
-				t.Fatalf("read the resolution of ask %s: %v", ask.id, err)
-			}
-			node := "unreadable " + stated
-			var decoded model.AskResolution
-			if json.Unmarshal([]byte(stated), &decoded) == nil {
-				node = resolutionText(t, decoded)
-			}
-			if row := resolutionText(t, *ask.resolution); node != row {
-				wrong = append(wrong, fmt.Sprintf("ask %s's node holds the resolution %s, its row %s", ask.id, node, row))
-			}
+		if ask.answered != (ask.state == asks.StateAnswered) || (ask.closed != "") != (ask.state == asks.StateResolved) {
+			wrong = append(wrong, fmt.Sprintf("ask %s is %s, and the graph gives it an answer (%t) and the resolution %q", ask.id, ask.state, ask.answered, ask.closed))
 		}
-		followedBy, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.id,
-			[]string{graphstore.TupleFollowedBy})
-		if err != nil {
-			t.Fatalf("read who follows ask %s: %v", ask.id, err)
+		var followers []string
+		if index < run.sizes.AskFollowers {
+			followers = []string{planned.Follower}
 		}
-		sessions := make([]string, 0, len(followedBy))
-		for _, tuple := range followedBy {
-			sessions = append(sessions, tuple.ToID)
-		}
-		slices.Sort(sessions)
-		if !slices.Equal(sessions, ask.followers) {
-			wrong = append(wrong, fmt.Sprintf("ask %s's node is followed by %v, its follower rows name %v",
-				ask.id, sessions, ask.followers))
+		if !slices.Equal(ask.followers, followers) {
+			wrong = append(wrong, fmt.Sprintf("ask %s is followed by the sessions %v that have a node, want %v", ask.id, ask.followers, followers))
 		}
 	}
 	if len(wrong) > 0 {
-		t.Errorf("%d of %d seeded asks disagree with their nodes, the first few: %v",
+		t.Errorf("%d of %d seeded asks differ from their plan or their node, the first few: %v",
 			len(wrong), len(read), wrong[:min(5, len(wrong))])
 	}
 	for _, shape := range []string{
@@ -139,15 +104,6 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			t.Errorf("the seed wrote no ask %s, so this check proves nothing of it; it wrote %v", shape, seen)
 		}
 	}
-}
-
-func resolutionText(t *testing.T, resolution model.AskResolution) string {
-	t.Helper()
-	encoded, err := asks.ResolutionValue(resolution)
-	if err != nil {
-		t.Fatalf("encode a resolution: %v", err)
-	}
-	return encoded
 }
 
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
@@ -163,8 +119,8 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	}
 
 	rows, err := database.Pool.Query(ctx, `
-		select a.state || coalesce(' ' || (a.resolution->>'kind'), ''), count(*)
-		from asks a join issues i on i.key = a.issue_key
+		select a.state || coalesce(' ' || (v.resolution->>'kind'), ''), count(*)
+		from asks a join ask_answers v on v.ask_id = a.id join issues i on i.key = a.issue_key
 		where i.closed_at is not null
 		group by 1`)
 	if err != nil {
@@ -190,9 +146,9 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 
 	withdrawn, err := database.Pool.Query(ctx, `
 		select a.id::text, coalesce(a.issue_key, ''), coalesce(i.closed_at is not null, false),
-		       coalesce(a.resolution->>'reason', '')
-		from asks a left join issues i on i.key = a.issue_key
-		where a.state = $1 and a.resolution->>'kind' = $2
+		       coalesce(v.resolution->>'reason', '')
+		from asks a join ask_answers v on v.ask_id = a.id left join issues i on i.key = a.issue_key
+		where a.state = $1 and v.resolution->>'kind' = $2
 		order by a.id`, asks.StateResolved, model.AskResolutionWithdrawn)
 	if err != nil {
 		t.Fatalf("read the withdrawn asks: %v", err)
@@ -239,22 +195,29 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step refused the data set holding %s without naming issueAsksOwed: %v", made, err)
 		}
 	}
+	indexed := func(askID string) error {
+		_, err := pool.Exec(ctx, `update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1::uuid`, askID)
+		return err
+	}
 
 	var askID, resolution string
 	if err := pool.QueryRow(ctx, `
 		with withdrawn as (
-			select id, resolution from asks
-			where state = $1 and resolution->>'kind' = $2
-			order by id limit 1
+			select a.id, v.resolution from asks a join ask_answers v on v.ask_id = a.id
+			where a.state = $1 and v.resolution->>'kind' = $2
+			order by a.id limit 1
 		)
 		select withdrawn.id::text, withdrawn.resolution::text
 		from withdrawn cross join lateral by_hand.settle(withdrawn.id, $3)
 	`, asks.StateResolved, model.AskResolutionWithdrawn, asks.StateOpen).Scan(&askID, &resolution); err != nil {
 		t.Fatalf("set a withdrawn ask of a closed issue open: %v", err)
 	}
+	if err := indexed(askID); err != nil {
+		t.Fatalf("take the mark for the index, which the settle step names first: %v", err)
+	}
 	refuses(fmt.Sprintf("a closed issue whose ask %s is open", askID), func() error {
 		_, err := pool.Exec(ctx, `select by_hand.settle($1, $2, null, $3)`, askID, asks.StateResolved, resolution)
-		return err
+		return errors.Join(err, indexed(askID))
 	})
 
 	var issueKey string
@@ -263,8 +226,8 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 		with closed as (
 			select key, closed_at from issues
 			where key = (
-				select a.issue_key from asks a
-				where a.state = $1 and a.resolution->>'kind' = $2
+				select a.issue_key from asks a join ask_answers v on v.ask_id = a.id
+				where a.state = $1 and v.resolution->>'kind' = $2
 				order by a.id limit 1
 			)
 		)

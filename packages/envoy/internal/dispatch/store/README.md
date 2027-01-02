@@ -813,6 +813,12 @@ Three parts of the database keep such a column, and all three call the first:
   A value that the statement gives stays, because a server of the release before gives each value itself.
   PostgreSQL runs the triggers of a table by name, and `zz_row_security_stamp` makes the row's protection keys from the filled values, so the fill's name must sort before it.
 
+- **The fill of a fact that changes**, so far `item_state_fill` on `graph_tuples` for the state of a question, writes the value into a row that is there, when the fact arrives.
+  It locks the row first and calls the derivation in the next statement, so the last of two writers writes what both left.
+  What follows from the fact in the database alone, as the search text and the Reply rows follow from an answer, starts there too, and no longer at the table that repeats it.
+  It starts at a kind of fact that a writer states in the same statement as the others that it needs, or after them: the search text at `answer_state`, and the Reply rows at `answered_by` (`item_answerer_fill`), because the graph's writer stores the facts that name a person last.
+  A writer that holds the item's row before it writes the facts keeps the order of all others: the item's row, then `user_threads`.
+
 - **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
   For a comment or a question it also refuses a row whose `node_kind` and `node_address` do not name its own node, because the server finds the facts by them.
   It waits for the end because a server of the release before can write a row before its node.

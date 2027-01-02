@@ -508,7 +508,7 @@ func readyAskFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite
 		t.Fatalf("create the ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := apitest.DecodeBody[model.Ask](t, created)
-	return fixture.RouteWrite(t, "the ask's follower row",
+	return fixture.RouteWrite(t, "the ask's follower",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/followers/s3", nil, "alice")
 		},
@@ -516,7 +516,7 @@ func readyAskFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite
 			if answer.Code != http.StatusNoContent {
 				t.Fatalf("follow the ask once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
 			}
-			if followers := fixture.RowCount(t, `select count(*) from ask_followers where ask_id = $1 and session_id = 's3'`, ask.ID); followers != 1 {
+			if followers := fixture.RowCount(t, `select count(*) from ask_follows where ask_id = $1 and session_id = 's3'`, ask.ID); followers != 1 {
 				t.Fatalf("the ask has %d followers named s3, want the one the route added", followers)
 			}
 		})
