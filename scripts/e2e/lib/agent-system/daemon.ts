@@ -223,7 +223,8 @@ export async function startDaemon(own: DaemonSettings) {
       },
     },
   };
-  if (own.runtime === "tmux") machine(deployment.spec.template.spec, model.config, own.shared);
+  if (own.runtime === "tmux")
+    machine(deployment.spec.template.spec, model.config, own.shared, own.backend === "claude");
   await apply(cluster.kubeconfig, kubectl, [deployment], fieldManager);
   const at = `/apis/apps/v1/namespaces/${namespace}/deployments/${daemonName}`;
   const pods = `/api/v1/namespaces/${namespace}/pods?labelSelector=app%3D${daemonName}`;
