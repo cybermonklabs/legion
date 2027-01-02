@@ -251,7 +251,7 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 				earlier := rig.Send(t, "an earlier release's switch",
 					map[string]any{"body": line, "delivery": "steer", "connected_only": true})
 				if _, err := rig.database.Pool.Exec(context.Background(),
-					`update message_deliveries set connected_only = null where message_id = $1`, earlier.ID); err != nil {
+					`update comment_deliveries set connected_only = null where comment_id = $1`, earlier.ID); err != nil {
 					t.Fatalf("write the switch's attempt 1 as an earlier release wrote it: %v", err)
 				}
 				judged := []judgedAttempt{
@@ -324,9 +324,15 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
 				stranded := rig.strand(t, session, line, "steer", false)
 				rig.sweep(t)
-				retried := rig.store(t, session, line)
+				retried := rig.Store(t, session, line)
+				if _, err := rig.database.Pool.Exec(context.Background(), `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
+					values ($1::uuid, 1, 'steer', 's1', 'failed', 'the session is stopped')
+				`, retried); err != nil {
+					t.Fatalf("write the session's message's first attempt: %v", err)
+				}
 				return []judgedAttempt{
-					rig.press(t, "a person's Retry of a session's message", retried, "steer", 1, false),
+					rig.press(t, "a person's Retry of a session's message", retried, "steer", 2, false),
 					rig.attempt(t, "the sweep's resume of a session's message", stranded, 1, false),
 				}
 			},
@@ -446,7 +452,7 @@ func (rig switchRuleRig) attempt(t *testing.T, what, messageID string, n int, as
 	}
 }
 
-func (rig switchRuleRig) store(t *testing.T, author, body string) string {
+func (rig switchRuleRig) Store(t *testing.T, author, body string) string {
 	t.Helper()
 	var messageID string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -460,7 +466,7 @@ func (rig switchRuleRig) store(t *testing.T, author, body string) string {
 
 func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, connectedOnly bool) string {
 	t.Helper()
-	messageID := rig.store(t, author, body)
+	messageID := rig.Store(t, author, body)
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
 		                                claimed_at, created_at, requested_by, connected_only)
@@ -534,7 +540,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 func connectedOnlyFlags(t *testing.T, database *store.Store, messageID string) []bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select `+model.ConnectedOnlySQL+` from message_deliveries where message_id = $1 order by attempt
+		select `+model.ConnectedOnlySQL+` from comment_deliveries where comment_id = $1 order by attempt
 	`, messageID)
 	if err != nil {
 		t.Fatalf("read the connected_only flags of %s: %v", messageID, err)

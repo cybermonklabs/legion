@@ -10,17 +10,11 @@ import (
 )
 
 func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
-	seen := core.SeenResults(ctx, check.Results)
-	if len(seen) == len(check.Results) {
+	withheld := core.WithheldResults(ctx, check.Results)
+	if len(withheld) == 0 {
 		return
 	}
-	withheld := map[string]bool{}
-	for _, result := range check.Results {
-		withheld[result.ID] = true
-	}
-	for _, result := range seen {
-		delete(withheld, result.ID)
-	}
+	seen := slices.DeleteFunc(slices.Clone(check.Results), func(result displaymodel.CheckResult) bool { return withheld[result.ID] })
 	for index := range seen {
 		if later := seen[index].Supersession; later != nil && withheld[later.Supersedes] {
 			seen[index].Supersession = nil

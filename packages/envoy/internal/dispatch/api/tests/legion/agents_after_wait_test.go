@@ -88,9 +88,19 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 	}
 }
 
-// Each read names againUnplaced, so it asks for the bindings also where it brings no pod.
-func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
+func TestAV1ReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 	t.Parallel()
+	requireReadsOfAgentsDecideAgain(t, "/api/v1")
+}
+
+func TestAV2ReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
+	t.Parallel()
+	requireReadsOfAgentsDecideAgain(t, "/api/v2")
+}
+
+// Each read names againUnplaced, so it asks for the bindings also where it brings no pod.
+func requireReadsOfAgentsDecideAgain(t *testing.T, version string) {
+	t.Helper()
 	ids := "id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
 	byRole := "role=" + againRole
 	type read struct {
@@ -133,12 +143,17 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 			t.Errorf("GET %s holds %s after the wait: %t, want %t: %s", target, againStays, stays, asked.stays, after)
 		}
 	}
-	t.Run("the bindings, whose read fails, "+reads[0].target, func(t *testing.T) {
-		check(t, reads[0], func(reader *eventfulPodReader, event func()) {
-			reader.BindingErr, reader.atBindings = errors.New("Monitoring failed"), event
-		})
-	})
 	for _, asked := range reads {
+		if !strings.HasPrefix(asked.target, version) {
+			continue
+		}
+		if asked == reads[0] {
+			t.Run("the bindings, whose read fails, "+asked.target, func(t *testing.T) {
+				check(t, asked, func(reader *eventfulPodReader, event func()) {
+					reader.BindingErr, reader.atBindings = errors.New("Monitoring failed"), event
+				})
+			})
+		}
 		t.Run("the bindings, "+asked.target, func(t *testing.T) {
 			check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atBindings = event })
 		})

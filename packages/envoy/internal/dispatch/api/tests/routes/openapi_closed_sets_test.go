@@ -24,7 +24,8 @@ import (
 )
 
 var openAPIMembersOfOtherSets = map[string]string{
-	"AcceptDeliveryStateInput.state":  "the state that a write asks for a message's delivery",
+	"AcceptDeliveryStateInput.state":  "the state that a write asks for a post's delivery",
+	"AcceptedCommentDelivery.state":   "a delivery attempt's state",
 	"AcceptedMessageDeliveryV2.state": "a delivery attempt's state",
 	"Agent.state":                     "an agent session's state",
 	"AnswerAskStateInput.state":       "the change that a write asks for, which its operation's oneOf lists",
@@ -114,6 +115,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DirectPostInput.urgency":    nil,
 		"DecisionEntry.answer_state": nil,
 		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,

@@ -85,7 +85,7 @@ func requireAnswersReachNoOtherSession(t *testing.T, byLookup bool) {
 			root := send(t, apitest.AnswersSession, apitest.AnswersOther, asked, "")
 			wantPlaces(t, asked, answerer)
 			if question.author != "" {
-				apitest.SeedExec(t, f.Database, "name the asker as the author", `update messages set author = $2::jsonb where id = $1`, root, question.author)
+				apitest.SeedExec(t, f.Database, "name the asker as the author", `update comments set author = $2::jsonb where id = $1`, root, question.author)
 			}
 			first := reply(t, root, "", words("The answer"))
 			second := reply(t, root, "?follow_up=true", words("A second answer"))
