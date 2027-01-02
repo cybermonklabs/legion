@@ -1413,8 +1413,11 @@ topics.
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
 session's id, from one read of the listener's session copy: each session comes once, however
 sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
-no entry in the copy. The listener reads those from their records after it has read the copy, so a
-session that registers again during the request can be missing. They name no directory and no
+no entry in the copy. The listener asks each of those whether it runs, at most 128 at a time and for
+one second in all, and lists one that it had no time to ask as `unresponsive`, whether or not it
+runs. Both kinds come from that one read of the copy, so a session that registers again during the
+request is not lost between them. One that registers while the listener waits for its answer is still
+left out where nobody answers for it. The added ones name no directory and no
 machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
