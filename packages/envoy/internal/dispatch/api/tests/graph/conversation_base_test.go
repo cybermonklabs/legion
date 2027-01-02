@@ -35,7 +35,7 @@ var conversationCursor = regexp.MustCompile(`"cursor":"([A-Za-z0-9_-]+)"`)
 //
 // The seed is one issue with a comment of alice's, a reply to it, a requirement alice wrote with a
 // check that serves it, an agent's requirement alice rejected, 210 requirements an agent wrote in
-// three writes, and an agent's message with a requirement of alice's under it: 217 nodes, so the
+// three writes, and a message of alice's with a requirement of hers under it: 217 nodes, so the
 // first page holds 200 and the second 17, the message's among them. Each write's times are set to
 // an instant of the write's own once it returns (stampSeedWrite), and pmdoc's block ids come from a
 // counter of the test's own. The comparison replaces the uuid of each comment, message and node
@@ -125,8 +125,8 @@ func TestAConversationWithNoCriterionReadsAsTheBase(t *testing.T) {
 			nodes("70 requirements", nodeOperationsAgent, ops...)
 		})
 	}
-	write("the agent's message", func() {
-		message = post("the agent's message", nodeOperationsAgent, "message", map[string]any{"body": "I would keep the order."})
+	write("alice's message", func() {
+		message = post("alice's message", "alice", "message", map[string]any{"body": "I would keep the order."})
 	})
 	write("alice's requirement under the message", func() {
 		nodes("alice's requirement under the message", "alice", map[string]any{"op": "create", "kind": "requirement", "text": "A message keeps its order too.", "under": message})
