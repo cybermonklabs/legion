@@ -25,12 +25,20 @@ func (w *TaskWorkflow) ReportInputsCurrent(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) inputsCurrent(a *TaskAttempt, usePublishedScope bool) bool {
+	return w.inputsStand(a, func(input *TaskAttempt) bool { return w.inputStillStands(input, usePublishedScope) })
+}
+
+func (w *TaskWorkflow) inputsCanStand(a *TaskAttempt) bool {
+	return w.inputsStand(a, func(input *TaskAttempt) bool { return w.inputStillStands(input, false) || w.inputCanStandAgain(input) })
+}
+
+func (w *TaskWorkflow) inputsStand(a *TaskAttempt, stands func(*TaskAttempt) bool) bool {
 	if w.dependencies != nil && w.Plan.TaskByKey(a.TaskKey) != nil && !w.DependencyBasisCurrent(a) {
 		return false
 	}
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if input == nil || !w.inputStillStands(input, usePublishedScope) || !w.inputsCurrent(input, usePublishedScope) {
+		if input == nil || !stands(input) || !w.inputsStand(input, stands) {
 			return false
 		}
 	}
@@ -61,6 +69,18 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bo
 	}
 	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
+}
+
+func (w *TaskWorkflow) inputCanStandAgain(input *TaskAttempt) bool {
+	slot := w.Slot(input.TaskKey)
+	if slot == nil || slot.Cancelled || slot.ClosedAt != nil || input.Report == nil || input.Report.Commit == "" {
+		return false
+	}
+	fix := w.TaskResultAttempt(slot)
+	if fix == nil {
+		fix = w.releasedFix(slot)
+	}
+	return fix != nil && fix.FixCheck != "" && fix.Report == nil && w.reportedBefore(fix) == input
 }
 
 func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
@@ -183,6 +203,10 @@ func legacyProtectedProducer(attempt *TaskAttempt, pull *TaskPull) bool {
 }
 
 func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+	return w.passStandsOn(a, w.InputsCurrent)
+}
+
+func (w *TaskWorkflow) passStandsOn(a *TaskAttempt, inputsStand func(*TaskAttempt) bool) bool {
 	slot := w.Slot(a.TaskKey)
 	if w.TaskResultAttempt(slot) != a || w.byTaskKey[slot.Key].failedWhenClosed || a.Report == nil || a.Decision != report.TaskPass {
 		return false
@@ -190,7 +214,7 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 	if _, merge, production := w.ProductionMerge(a); production {
 		return merge != "" && merge == a.Report.Commit
 	}
-	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
+	return inputsStand(a) && !w.missingMergeCheckHead(a)
 }
 
 // TaskSourceRepository resolves the repository Dispatch requires for Take and launch.

@@ -627,9 +627,14 @@ func mergeResultMatchesPlacement(a *TaskAttempt, pull *report.ResultPullRequest)
 		launch.RoleType != "testing" && !report.IsReviewTaskRole("", launch.RoleType)
 }
 
-func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
+func (w *TaskWorkflow) attemptMergeTask(a *TaskAttempt, selected PlanTask) PlanTask {
 	definition := w.TaskForAttempt(a)
 	definition.Merges = selected.Merges
+	return definition
+}
+
+func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
+	definition := w.attemptMergeTask(a, *selected)
 	if len(definition.Attests) != 0 && definition.Merges != nil && *definition.Merges {
 		pull := ResultPullRequest(a)
 		if pull == nil || !mergeResultMatchesPlacement(a, pull) && !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
