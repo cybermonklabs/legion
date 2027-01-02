@@ -3,8 +3,11 @@ package workflowstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,8 +53,11 @@ func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps
 			from record
 		)
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select kind, id, $9, $10, issue, at, '{}', $8 from record
-	`, minute(0), planned, steps, KindPlan, KindStep, VisibilityProject, StateLive, NoEvent, RelationPartOf, KindIssue); err != nil {
+		select kind, id, $9, $10, issue, at, '{}'::jsonb, $8::bigint from record
+		union all
+		select kind, id, $11, $12, '1', at, '{}', $8 from record where kind = $5
+	`, minute(0), planned, steps, KindPlan, KindStep, VisibilityProject, StateLive, NoEvent, RelationPartOf, KindIssue,
+		AttributeGeneration, KindValue); err != nil {
 		t.Fatalf("seed a plan and its later steps for each planned issue: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `analyze issues, workflow_nodes, workflow_tuples`); err != nil {
@@ -59,7 +65,7 @@ func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps
 	}
 }
 
-func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
+func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -95,6 +101,18 @@ func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 		{"the planned issues of a moment", func(q store.Queryer) error {
 			return finished(q, Window{Since: &closed, Until: &after}, 50, 1, 1, 1)
 		}, 1 + records, 1 + records, true},
+		{"whether an issue has a step since a time", func(q store.Queryer) error {
+			rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+StepWrittenSince("i.key", "$2::timestamptz"),
+				[]string{"LEG-7", "LEG-299"}, minute(3))
+			if err != nil {
+				return err
+			}
+			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err == nil && !slices.Equal(keys, []string{"LEG-7"}) {
+				err = fmt.Errorf("answers %v, want LEG-7 alone", keys)
+			}
+			return err
+		}, 0, 2 * records, false},
 	}
 	require := func(nodes, links, linksIndex string) {
 		t.Helper()
