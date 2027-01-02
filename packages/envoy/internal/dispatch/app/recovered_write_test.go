@@ -90,7 +90,8 @@ func keepsRemarks[I any](policy routing.Policy, hooks routing.Hooks, add func(co
 func newKeptRemarks(t *testing.T, reader string, replays routing.Replays, more ...func(*routing.Policy, *routing.Hooks)) *keptRemarks {
 	t.Helper()
 	served := &keptRemarks{database: storetest.Open(t), committed: func() {}, keep: func(_ context.Context, bind func() error) error { return bind() }}
-	served.exec(t, `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`)
+	served.exec(t, `insert into projects (key, name, default_assignee, visibility, owner) values
+		('ACME', 'Acme', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`)
 	served.exec(t, `create table scratch_remarks (id uuid primary key default gen_random_uuid(), text text not null)`)
 	hooks := scratchHooks
 	policy := routing.Policy{
