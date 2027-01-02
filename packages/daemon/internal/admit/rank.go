@@ -98,7 +98,8 @@ func (a *operation) applyOrderRead(ctx context.Context, tx pgx.Tx, read intake.O
 		return false, err
 	}
 	if read.Failed != "" {
-		if state.Unread != nil && state.Unread.Reason == record.RankReasonBoot && read.Failed != record.RankReasonNoRoute {
+		if unread := state.Unread; unread != nil && read.Failed != record.RankReasonNoRoute &&
+			(unread.Reason == record.RankReasonBoot || unread.Reason == record.RankReasonNoRoute) {
 			return false, nil
 		}
 		return a.keepRankOrder(ctx, tx, state, read.Failed)
@@ -133,9 +134,17 @@ func (a *operation) applyOrderRead(ctx context.Context, tx pgx.Tx, read intake.O
 // keepRankOrder leaves the daemon the order that it has, and says why it has read nothing newer. After a start the order
 // counts again once Dispatch has answered, but not by a read that failed.
 func (a *operation) keepRankOrder(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) (bool, error) {
+	warn := func(what string) {
+		pg.OnCommit(ctx, func() { a.log.Warn("admission: "+what, "project", a.project, "reason", reason) })
+	}
 	if state.Decision.Keys() == nil {
 		if state.Unread != nil && state.Unread.Reason == reason {
 			return false, nil
+		}
+		if reason == record.RankReasonNoRoute {
+			warn("Dispatch has no route for the order of the project, so the line takes the order of before that route")
+		} else {
+			warn("the daemon has no order of the project, so nothing starts from the line")
 		}
 		state.Unread = a.unreadFor(state.Unread, reason)
 		return true, a.putRankState(ctx, tx, state)
@@ -144,6 +153,7 @@ func (a *operation) keepRankOrder(ctx context.Context, tx pgx.Tx, state record.R
 	if state.Unread == nil && kept.NoNewer != nil && kept.NoNewer.Reason == reason {
 		return false, nil
 	}
+	warn("the daemon read no newer order of the project, so the one that it has orders the line")
 	kept.NoNewer = a.unreadFor(kept.NoNewer, reason)
 	return state.Unread != nil, a.putRankState(ctx, tx, record.RankState{Decision: &kept})
 }

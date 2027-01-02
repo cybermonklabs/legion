@@ -293,23 +293,24 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 
 func admissionRankLine(rank api.AdmissionRankView) string {
 	setting := strings.ReplaceAll(string(rank.Setting), "_", " ")
+	var line string
 	switch {
 	case rank.ReadAt != nil:
-		line := fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
-		if rank.NoOrder != "" {
-			line += "; Dispatch can read no order: " + rank.NoOrder
-		}
-		if rank.Unread != nil {
-			line += "; unread: " + rank.Unread.Reason
-		}
-		return line
+		line = fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
+	case rank.Setting != "" && (rank.Unread == nil || rank.Revision > 0 || len(rank.Order) > 0):
+		line = fmt.Sprintf("rank: %s, committed revision %d", setting, rank.Revision)
 	case rank.Unread != nil:
 		return "rank: not read yet: " + rank.Unread.Reason
-	case rank.Setting != "":
-		return fmt.Sprintf("rank: %s, committed revision %d", setting, rank.Revision)
 	default:
 		return "rank: not read yet"
 	}
+	if rank.NoOrder != "" {
+		line += "; Dispatch can read no order: " + rank.NoOrder
+	}
+	if rank.Unread != nil {
+		line += "; no newer order: " + rank.Unread.Reason
+	}
+	return line
 }
 
 func waitingLineLines(waiting []string, issues map[string]api.Issue) []string {

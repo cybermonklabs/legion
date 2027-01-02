@@ -75,7 +75,7 @@ func runRankReaders(ctx context.Context, client *dispatch.HTTPClient, token stri
 		fmt.Fprintln(stdout, "UNKNOWN: "+why)
 		return 3
 	}
-	projects, blocks, err := readAdmissionBlocks(ctx, client)
+	projects, err := readAdmissionBlocks(ctx, client)
 	var refusal *dispatch.Error
 	switch {
 	case errors.As(err, &refusal):
@@ -89,16 +89,22 @@ func runRankReaders(ctx context.Context, client *dispatch.HTTPClient, token stri
 	case err != nil:
 		return unknown("Dispatch returned an unreadable admission block list")
 	}
-	fmt.Fprintf(stdout, "listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", len(projects), len(blocks), sinceText)
+	stored := 0
+	for _, project := range projects {
+		if project.block != nil {
+			stored++
+		}
+	}
+	fmt.Fprintf(stdout, "listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", len(projects), stored, sinceText)
 	if len(projects) == 0 {
 		return unknown("Dispatch listed no projects with a Legion setting")
 	}
 	named := 0
 	for _, project := range projects {
-		block, stored := blocks[project]
+		block := project.block
 		var why string
 		switch {
-		case !stored:
+		case block == nil:
 			why = "no admission block"
 		case block.Admission.Rank == nil:
 			why = "its admission block holds no rank object"
@@ -109,7 +115,7 @@ func runRankReaders(ctx context.Context, client *dispatch.HTTPClient, token stri
 		default:
 			continue
 		}
-		fmt.Fprintf(stdout, "%s: %s\n", project, why)
+		fmt.Fprintf(stdout, "%s: %s\n", project.key, why)
 		named++
 	}
 	if named == 0 {
@@ -120,30 +126,32 @@ func runRankReaders(ctx context.Context, client *dispatch.HTTPClient, token stri
 	return 1
 }
 
-func readAdmissionBlocks(ctx context.Context, client *dispatch.HTTPClient) ([]string, map[string]legion.ProjectAdmissionBlock, error) {
+type readProject struct {
+	key   string
+	block *legion.ProjectAdmissionBlock
+}
+
+func readAdmissionBlocks(ctx context.Context, client *dispatch.HTTPClient) ([]readProject, error) {
 	listed, err := client.ProjectKeys(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var projects []string
-	blocks := make(map[string]legion.ProjectAdmissionBlock)
-	for _, project := range listed {
-		block, err := client.AdmissionBlock(ctx, project)
+	var projects []readProject
+	for _, key := range listed {
+		block, err := client.AdmissionBlock(ctx, key)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if block == nil {
-			named, err := client.NamesDaemon(ctx, project)
+			named, err := client.NamesDaemon(ctx, key)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if !named {
 				continue
 			}
-		} else {
-			blocks[project] = *block
 		}
-		projects = append(projects, project)
+		projects = append(projects, readProject{key, block})
 	}
-	return projects, blocks, nil
+	return projects, nil
 }
