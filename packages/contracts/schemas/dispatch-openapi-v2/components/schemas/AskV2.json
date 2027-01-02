@@ -170,8 +170,8 @@
     },
     "question_document": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "question_tree": {
@@ -239,15 +239,6 @@
     }
   },
   "required": [
-    "resolved_priority",
-    "priority_from",
-    "opened_event_id",
-    "ref",
-    "issue",
-    "document",
-    "priority",
-    "last_reply",
-    "answer",
     "id",
     "issue_key",
     "artifact_id",
@@ -256,11 +247,20 @@
     "kind",
     "anchor",
     "state",
+    "answer",
     "created_at",
     "edited_at",
     "asked_of",
     "asked_of_by",
-    "asked_of_at"
+    "asked_of_at",
+    "opened_event_id",
+    "ref",
+    "issue",
+    "document",
+    "priority",
+    "last_reply",
+    "resolved_priority",
+    "priority_from"
   ],
   "type": "object"
 }

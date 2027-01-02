@@ -130,11 +130,10 @@ func (k AskKit) RequirePlace(r *http.Request, issue, artifact string) (askroutes
 	placed := r.WithContext(r.Context())
 	if issue != "" {
 		placed.SetPathValue("key", issue)
-		_, err := k.RefuseHiddenRow(placed, core.IssueNotFoundV2(issue), routing.ProjectPathIssue)
-		return askroutes.Place{Held: heldIssue(placed)}, err
+		return askroutes.Place{Held: heldIssue(placed)}, k.refuseUnread(placed, core.IssueNotFoundV2(issue), routing.ProjectPathIssue)
 	}
 	placed.SetPathValue("id", artifact)
-	if _, err := k.RefuseHiddenRow(placed, core.ArtifactNotFound(), routing.ProjectPathArtifact); err != nil {
+	if err := k.refuseUnread(placed, core.ArtifactNotFound(), routing.ProjectPathArtifact); err != nil {
 		return askroutes.Place{}, err
 	}
 	document, err := core.LoadArtifactRowByID(r.Context(), k.Database(), artifact)
@@ -144,6 +143,18 @@ func (k AskKit) RequirePlace(r *http.Request, issue, artifact string) (askroutes
 	return askroutes.Place{Issue: document.IssueKey, Held: func(b *pgx.Batch, seen func(model.Viewer)) error {
 		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, placed, core.ArtifactNotFound(), seen)
 	}}, nil
+}
+
+func (k AskKit) refuseUnread(r *http.Request, missing error, of routing.ProjectPath) error {
+	caller, _, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		return core.ErrNoAdmittedCaller
+	}
+	reads, err := k.CallerReadsRow(r, caller, of)
+	if err == nil && !reads {
+		return missing
+	}
+	return err
 }
 
 func heldIssue(r *http.Request) asking.Held {

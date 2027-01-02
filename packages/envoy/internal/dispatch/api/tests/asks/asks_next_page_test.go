@@ -86,7 +86,7 @@ func TestTheNextPageOfAsksGoesOnBehindTheLastAskOfThePage(t *testing.T) {
 		}
 	}
 	open := "/api/v2/asks?state=open&issue=" + world.Issue
-	ids, _ := follow(open, func() {
+	ids, _ := follow(open+"&limit=200", func() {
 		apitest.AnswerAskV2(t, world.Handler, asked[7], "alice", map[string]any{"text": "It is."})
 	})
 	if !slices.Equal(ids, asked) {

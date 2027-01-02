@@ -42,8 +42,8 @@
     },
     "question_document": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "ref": {

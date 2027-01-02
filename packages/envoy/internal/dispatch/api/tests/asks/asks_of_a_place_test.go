@@ -40,7 +40,7 @@ func TestTheListOfAsksKeepsThoseOfAnIssueOrOfADocument(t *testing.T) {
 	for _, answered := range []string{onIssue[1], onDocument[1]} {
 		apitest.AnswerAskV2(t, world.Handler, answered, "alice", map[string]any{"text": "The second."})
 	}
-	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v2/issues/"+world.Issue, map[string]any{"status": "done"}, "alice")
+	apitest.SeedExec(t, deps.Store, "the issue closed under its open ask", `update issues set status = 'done', closed_at = now() where key = $1`, world.Issue)
 	testserver.SeedMember(t, deps.Store, deps, inside, "restricted", here)
 	testserver.SeedMember(t, deps.Store, deps, outside, "restricted", elsewhere)
 	token := testserver.PersonalTokenOwnedBy(t, deps.Store, tokenOnly, model.ScopePerson)

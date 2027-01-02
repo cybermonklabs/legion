@@ -122,7 +122,7 @@ type ListAnswer struct{ Body AskListV2 }
 // AskListV2 is a page of asks, with how many wait on whom.
 type AskListV2 struct {
 	dispatchwire.Page[displaymodel.AskV2]
-	Next           *NextPage `json:"next,omitempty"`
+	Next           *NextPage `json:"next,omitempty" nullable:"true"`
 	Count          int       `json:"count"`
 	WaitingOnHuman int       `json:"waiting_on_human"`
 	WaitingOnAgent int       `json:"waiting_on_agent"`
