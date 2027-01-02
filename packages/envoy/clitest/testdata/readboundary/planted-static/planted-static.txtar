@@ -1,7 +1,8 @@
 # In the static, internal link, a read planted at each site before parsing ends fails
 # ReadBoundaryConformance in a child test. The locations rotate over the sites, so each
 # location is planted in this link mode too: HOME, XDG_CONFIG_HOME, /etc and the working
-# directory.
+# directory. A read in a flag's Set or in the positional-word check also fails the valid
+# ordinary calls that reach it, before their marker.
 
 ! conformance read-boundary cmd/planted -x main.plant=init:home
 stdout 'made calls beyond the baseline: .*openat [^;]*/home/\.clitest-fixture'
@@ -14,9 +15,11 @@ stdout 'planted-help-template-etc -h before it exited, made calls beyond the bas
 
 ! conformance read-boundary cmd/planted -x main.plant=flag-set:cwd
 stdout 'planted-flag-set-cwd secret put --value v before it exited, made calls beyond the baseline: .*openat clitest-fixture\.conf'
+stdout 'planted-flag-set-cwd secret put NAME --value v before the marker, made calls beyond the baseline: .*openat clitest-fixture\.conf'
 
 ! conformance read-boundary cmd/planted -x main.plant=flag-error:home
 stdout 'planted-flag-error-home secret list --clitest-unknown-flag before it exited, made calls beyond the baseline: .*openat [^;]*/home/\.clitest-fixture'
 
 ! conformance read-boundary cmd/planted -x main.plant=args:xdg
 stdout 'planted-args-xdg secret show before it exited, made calls beyond the baseline: .*openat [^;]*/xdg_config_home/clitest-fixture/config'
+stdout 'planted-args-xdg secret list before the marker, made calls beyond the baseline: .*openat [^;]*/xdg_config_home/clitest-fixture/config'

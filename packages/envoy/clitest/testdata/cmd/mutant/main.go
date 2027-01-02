@@ -1,8 +1,10 @@
 // Command mutant is the clitest command fixture in sensitive mode with one planted fault, which
 // the link chooses: -ldflags=-X main.mutant=NAME, where NAME is cobra-help (cobra's help command
 // quotes an unknown topic), cobra-complete (cobra answers __complete and __completeNoDesc),
-// completion-exit-0 (a refused completion request exits 0) or first-word (a refusal names the
-// first space-separated word of the refused word).
+// completion-exit-0 (a refused completion request exits 0), first-word (a refusal names the
+// first space-separated word of the refused word), directive-only (a valid completion request
+// prints its directive and no candidate) or lookup-candidate (a valid completion request also
+// offers a word that the tree does not declare).
 package main
 
 import (
@@ -25,6 +27,10 @@ func main() {
 		m.RefusedCompletionExitsZero = true
 	case "first-word":
 		m.FirstWord = true
+	case "directive-only":
+		m.NoCandidates = true
+	case "lookup-candidate":
+		m.UndeclaredCandidate = true
 	default:
 		fmt.Fprintf(os.Stderr, "mutant: the link chose no mutant (%q)\n", mutant)
 		os.Exit(1)

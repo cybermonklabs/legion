@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-const groupPoll = 10 * time.Millisecond
-
 func inOwnGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

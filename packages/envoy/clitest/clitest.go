@@ -37,7 +37,10 @@ type Case struct {
 	Server   *Recorder
 }
 
-const runTimeout = time.Minute
+const (
+	runTimeout = time.Minute
+	groupPoll  = 10 * time.Millisecond
+)
 
 const (
 	positional   = "clitest-positional"

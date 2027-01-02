@@ -1,6 +1,4 @@
-//go:build clitest_fixture_modules
-
-package clitest
+package clitest_test
 
 import (
 	_ "github.com/spf13/cobra"

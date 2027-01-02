@@ -1,0 +1,6 @@
+# A target whose ELF interpreter is not its baseline's, in the same link mode and with the same
+# build settings, is not the declared build, and the case fails UNKNOWN before any call of the
+# target is traced.
+! conformance read-boundary cmd/good -mode dynamic -interp /lib64/clitest-other-ld.so
+stdout 'the target is not the declared build, so no trace is compared: the target''s ELF interpreter is "/lib64/clitest-other-ld\.so" and the baseline''s "[^"]+": UNKNOWN'
+! stdout 'baseline calls \('

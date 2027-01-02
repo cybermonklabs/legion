@@ -7,7 +7,9 @@
 // flag-set or args, so the marker comes before the read. accessor-init reads HOME through
 // serverentry's accessor in init.
 // duplicate-marker makes the marker system call a second time after parsing ends. stray-connect
-// connects to 127.0.0.1:9 when remote ping runs.
+// connects to 127.0.0.1:9 when remote ping runs. post-parse-stat looks up the settings file after
+// parsing ends and does not open it, and post-parse-missing removes it and then reads it, so its
+// open fails.
 //
 // LOCATION is home ($HOME/.clitest-fixture), xdg ($XDG_CONFIG_HOME/clitest-fixture/config), etc
 // (/etc/clitest-fixture.conf) or cwd (clitest-fixture.conf in the working directory).
@@ -69,6 +71,16 @@ func main() {
 			if conn, err := net.DialTimeout("tcp", "127.0.0.1:9", time.Second); err == nil {
 				_ = conn.Close()
 			}
+		}
+	case "post-parse-stat":
+		hooks.Settings = func(file string) ([]byte, error) {
+			_, err := os.Stat(file)
+			return nil, err
+		}
+	case "post-parse-missing":
+		hooks.Settings = func(file string) ([]byte, error) {
+			_ = os.Remove(file)
+			return os.ReadFile(file)
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "planted: the link chose no site (%q)\n", plant)

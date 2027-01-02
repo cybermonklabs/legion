@@ -5,6 +5,7 @@ package clitest_test
 import (
 	"context"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,9 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		err = straceOnPath(dir)
 	}
+	if err == nil {
+		err = keepArtifacts()
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "clitest fixtures: %v\n", err)
 		os.Exit(1)
@@ -81,6 +85,17 @@ func straceOnPath(dir string) error {
 		return err
 	}
 	return os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func keepArtifacts() error {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if outputs == "" || flag.Lookup("test.outputdir").Value.String() != "" {
+		return nil
+	}
+	return errors.Join(flag.Set("test.artifacts", "true"), flag.Set("test.outputdir", outputs))
 }
 
 type fixtures struct {
@@ -379,7 +394,7 @@ func (f *fixtures) readCase(pkg, mode string, b clitest.Build) (clitest.ReadBoun
 			{Name: "help-extra", Args: []string{"help", "extra"}, WantExit: 2, Terminal: true},
 			{Name: "missing-value", Args: []string{"-poll"}, WantExit: 2, Terminal: true},
 			{Name: "word-after-options", Args: []string{"-poll", "1s", "extra"}, WantExit: 2, Terminal: true},
-			{Name: "start", Args: []string{"-poll", "1s", "-label", "clitest"}, PostParseFile: "$XDG_CONFIG_HOME/fixture-server/settings.json"},
+			{Name: "start", Args: []string{"-poll", "1s", "-label", "clitest"}, PostParseFile: "$XDG_CONFIG_HOME/fixture-server/settings.json", PostParseContent: "{}\n"},
 		}
 		return c, nil
 	case strings.HasPrefix(pkg, "cmd/"):
@@ -403,16 +418,16 @@ func (f *fixtures) readCase(pkg, mode string, b clitest.Build) (clitest.ReadBoun
 				c.Calls = append(c.Calls, clitest.ReadCall{Name: name, Args: path, Terminal: true})
 			}
 		}
-		const settings = "$XDG_CONFIG_HOME/fixture/settings.json"
+		const settings, content = "$XDG_CONFIG_HOME/fixture/settings.json", `{"label": "clitest"}` + "\n"
 		c.Calls = append(c.Calls,
 			clitest.ReadCall{Name: "unknown-word", Args: []string{"clitest-unknown-word"}, WantExit: 2, Terminal: true},
 			clitest.ReadCall{Name: "unknown-flag", Args: []string{"secret", "list", "--clitest-unknown-flag"}, WantExit: 2, Terminal: true},
 			clitest.ReadCall{Name: "missing-positional", Args: []string{"secret", "show"}, WantExit: 2, Terminal: true},
 			clitest.ReadCall{Name: "extra-positional", Args: []string{"secret", "list", "extra"}, WantExit: 2, Terminal: true},
 			clitest.ReadCall{Name: "value-then-missing-positional", Args: []string{"secret", "put", "--value", "v"}, WantExit: 2, Terminal: true},
-			clitest.ReadCall{Name: "secret-list", Args: []string{"secret", "list"}, PostParseFile: settings},
-			clitest.ReadCall{Name: "secret-put", Args: []string{"secret", "put", "NAME", "--value", "v"}, PostParseFile: settings},
-			clitest.ReadCall{Name: "remote-ping", Args: []string{"remote", "ping"}, PostParseFile: settings},
+			clitest.ReadCall{Name: "secret-list", Args: []string{"secret", "list"}, PostParseFile: settings, PostParseContent: content},
+			clitest.ReadCall{Name: "secret-put", Args: []string{"secret", "put", "NAME", "--value", "v"}, PostParseFile: settings, PostParseContent: content},
+			clitest.ReadCall{Name: "remote-ping", Args: []string{"remote", "ping"}, PostParseFile: settings, PostParseContent: content},
 		)
 		return c, nil
 	}
@@ -448,6 +463,8 @@ func (c *childCase) edit(name string) error {
 		c.ReadBoundary.Target.GoCommand = ""
 	case c.ReadBoundary != nil && name == "no-ordinary-call":
 		c.ReadBoundary.Calls = slices.DeleteFunc(c.ReadBoundary.Calls, func(call clitest.ReadCall) bool { return !call.Terminal })
+	case c.ReadBoundary != nil && name == "env-sets-home":
+		c.ReadBoundary.Env = append(c.ReadBoundary.Env, "HOME=/clitest-home")
 	default:
 		return fmt.Errorf("conformance: this entry point has no edit %q", name)
 	}
@@ -573,9 +590,11 @@ func (f *fixtures) conformance(ts *testscript.TestScript, neg bool, args []strin
 	declared := flags.String("declare", "", "the link that the case declares, when it is not the fixture's")
 	untagged := flags.Bool("untagged", false, "build the fixture and declare it without the testhooks tag")
 	normal := flags.String("normal", "cmd/normal", "the fixture of the sensitive case's NormalBinary")
+	normalX := flags.String("normalx", "", "the -X value of the NormalBinary fixture's link")
 	baseline := flags.String("baseline", "baseline", "the fixture of the read-boundary case's BaselinePackage")
 	edit := flags.String("edit", "", "a change to the case")
 	strace := flags.String("strace", "", "none or fake: the strace that the child finds")
+	interp := flags.String("interp", "", "an ELF interpreter to write over the target's own, in a copy of it")
 	var extra []string
 	flags.Func("childenv", "a variable of the child's environment", func(v string) error {
 		extra = append(extra, v)
@@ -590,10 +609,14 @@ func (f *fixtures) conformance(ts *testscript.TestScript, neg bool, args []strin
 	entry, pkg := args[0], args[1]
 	b, err := f.build(spec{pkg: pkg, x: *x, mode: *mode, declared: *declared, untagged: *untagged})
 	ts.Check(err)
+	if *interp != "" {
+		b.Binary, err = withInterpreter(b.Binary, ts.MkAbs("interp-target"), *interp)
+		ts.Check(err)
+	}
 	c := childCase{Bin: b.Binary}
 	switch entry {
 	case "sensitive":
-		n, err := f.build(spec{pkg: *normal})
+		n, err := f.build(spec{pkg: *normal, x: *normalX})
 		ts.Check(err)
 		sc, err := f.sensitiveCase(b.Binary, n.Binary)
 		ts.Check(err)
@@ -623,6 +646,31 @@ func (f *fixtures) conformance(ts *testscript.TestScript, neg bool, args []strin
 	}
 }
 
+func withInterpreter(bin, out, interp string) (string, error) {
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		return "", err
+	}
+	f, err := elf.Open(bin)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	for _, prog := range f.Progs {
+		if prog.Type != elf.PT_INTERP {
+			continue
+		}
+		if uint64(len(interp)) >= prog.Filesz {
+			return "", fmt.Errorf("conformance: the interpreter %q does not fit in the %d bytes of %s's", interp, prog.Filesz, bin)
+		}
+		field := data[prog.Off : prog.Off+prog.Filesz]
+		clear(field)
+		copy(field, interp)
+		return out, os.WriteFile(out, data, 0o755)
+	}
+	return "", fmt.Errorf("conformance: %s has no ELF interpreter to write over", bin)
+}
+
 func (f *fixtures) scripts(t *testing.T, dir string) {
 	t.Helper()
 	testscript.Run(t, testscript.Params{
@@ -639,15 +687,15 @@ func TestFixtureSensitiveMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Run("good", func(t *testing.T) { clitest.SensitiveConformance(t, good.Binary, c) })
 	t.Run("faults", func(t *testing.T) { f.scripts(t, "sensitive") })
+	t.Run("good", func(t *testing.T) { clitest.SensitiveConformance(t, good.Binary, c) })
 }
 
 func TestFixtureServerEntry(t *testing.T) {
 	f := newFixtures(t)
 	good := f.mustBuild(t, spec{pkg: "server/good"})
-	t.Run("good", func(t *testing.T) { clitest.ServerConformance(t, good.Binary, serverCase()) })
 	t.Run("faults", func(t *testing.T) { f.scripts(t, "server") })
+	t.Run("good", func(t *testing.T) { clitest.ServerConformance(t, good.Binary, serverCase()) })
 }
 
 func TestFixtureReadBoundaryStatic(t *testing.T) { goodReadBoundaries(t, "static") }
