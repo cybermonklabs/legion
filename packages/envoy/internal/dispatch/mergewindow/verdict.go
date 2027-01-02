@@ -167,10 +167,13 @@ type HeadVerdict struct {
 // requests every rule of the window but the queue cap frees. The pass's log carries the list
 // (admissionLog), and it is what a later enqueuer or a page of the repository's queue would read.
 // While places are short, the list is in the order the cap gives them places (admit); else it is
-// in the order of the heads.
+// in the order of the heads. InputReadAt is the database's time before the pass began to read the
+// snapshot it judged, so the snapshot holds each fact recorded before it; a pass judged for the
+// merge bot sets it with Judgement and PassAt, and it is zero where that read of the time failed.
 type Evaluation struct {
 	Judgement        int64
 	PassAt           time.Time
+	InputReadAt      time.Time
 	InputFingerprint string
 	Heads            []HeadVerdict
 	Admissions       []Admission
