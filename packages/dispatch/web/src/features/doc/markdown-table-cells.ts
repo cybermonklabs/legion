@@ -1,6 +1,11 @@
 import type { Mark, ProseMirrorNode } from "@legion/proof-editor/display";
-import { buildDispatchReference, nodeRouteFromHref } from "../features/refs/routes";
-import { readTextReferences } from "../features/refs/text-references";
+import type {
+  MarkdownTableColumn,
+  MarkdownTableReading,
+  MarkdownTableRow,
+} from "../../components/markdown-table-model";
+import { buildDispatchReference, nodeRouteFromHref } from "../refs/routes";
+import { readTextReferences } from "../refs/text-references";
 
 const SCHEME = "dispatch://";
 
@@ -63,22 +68,6 @@ export function cellText(cell: ProseMirrorNode): string {
 export function tableColumnKey(cell: ProseMirrorNode, index: number, stable: boolean): string {
   const id: unknown = cell.attrs.blockId;
   return stable && typeof id === "string" && id !== "" ? `id:${id}` : `column:${index}`;
-}
-
-export interface MarkdownTableColumn {
-  readonly key: string;
-  readonly label: string;
-}
-
-export interface MarkdownTableRow {
-  readonly index: number;
-  readonly cells: readonly string[];
-  readonly lower: readonly string[];
-}
-
-export interface MarkdownTableReading {
-  readonly columns: readonly MarkdownTableColumn[];
-  readonly rows: MarkdownTableRow[];
 }
 
 export function readMarkdownTable(table: ProseMirrorNode, stable: boolean): MarkdownTableReading {

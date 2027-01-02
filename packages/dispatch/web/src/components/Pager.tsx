@@ -52,12 +52,11 @@ export function Pager<TData>({
       rowsOnPages={table.getRowCount()}
       setPageSize={(size) => table.setPageSize(size)}
       summary={
-        totals === false ? undefined : (
-          <span>
-            {leafCount} of {total} {total === 1 ? noun.one : noun.many}
-            {grouped ? ` in ${groupCount} ${groupCount === 1 ? group.one : group.many}` : ""}
-          </span>
-        )
+        totals === false
+          ? undefined
+          : `${leafCount} of ${total} ${total === 1 ? noun.one : noun.many}${
+              grouped ? ` in ${groupCount} ${groupCount === 1 ? group.one : group.many}` : ""
+            }`
       }
       total={totals}
       unread={unread}
@@ -78,7 +77,7 @@ interface PageControlsProps extends PagerOptions {
   readonly previous: () => void;
   readonly rowsOnPages: number;
   readonly setPageSize: (size: number) => void;
-  readonly summary?: ReactNode;
+  readonly summary?: string;
   readonly unread?: string;
 }
 
@@ -110,7 +109,7 @@ export function PageControls({
       data-testid={testId}
       className={`flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
     >
-      {loading ? null : summary}
+      {loading || summary === undefined ? null : <span>{summary}</span>}
       <span className="ml-auto">
         {loading
           ? null

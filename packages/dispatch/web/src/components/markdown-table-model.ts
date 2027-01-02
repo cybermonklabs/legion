@@ -6,8 +6,23 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "./DataTable";
-import type { MarkdownTableReading, MarkdownTableRow } from "./markdown-table-cells";
 import type { MarkdownTableView } from "./markdown-table-state";
+
+export interface MarkdownTableColumn {
+  readonly key: string;
+  readonly label: string;
+}
+
+export interface MarkdownTableRow {
+  readonly index: number;
+  readonly cells: readonly string[];
+  readonly lower: readonly string[];
+}
+
+export interface MarkdownTableReading {
+  readonly columns: readonly MarkdownTableColumn[];
+  readonly rows: MarkdownTableRow[];
+}
 
 const LIST_LIMIT = 20;
 const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });

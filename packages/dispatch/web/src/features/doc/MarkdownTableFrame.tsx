@@ -2,36 +2,32 @@ import { Button, Chip } from "@legion/design/ui";
 import type { EditorTableFrame } from "@legion/proof-editor";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { registerBodyReferences } from "../features/refs/copy-references";
-import { collectPictureAnchors } from "../features/refs/DispatchPicture";
+import { ColumnFilter } from "../../components/ColumnFilter";
+import { CONTROL } from "../../components/control-names";
+import type { RowNoun } from "../../components/DataTable";
+import { columnFilterChips, filterChips } from "../../components/filter-chips";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { ControlRow } from "../../components/list/ControlRow";
 import {
-  citedReferences,
-  loadedEngine,
-  type MarkdownEngine,
-} from "../features/refs/markdown-engine";
-import {
-  collectReferenceAnchors,
-  linkifyDispatchRefs,
-  WordedLinksMarked,
-} from "../features/refs/RefLink";
-import { MarkdownPortals } from "../features/refs/useRenderedMarkdown";
-import { ColumnFilter } from "./ColumnFilter";
-import { CONTROL } from "./control-names";
-import type { RowNoun } from "./DataTable";
-import { columnFilterChips, filterChips } from "./filter-chips";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
-import { ControlRow } from "./list/ControlRow";
-import { type MarkdownTableColumn, readMarkdownTable } from "./markdown-table-cells";
-import { copyVisibleTables, tableProjection } from "./markdown-table-copy";
-import { type MarkdownTableModel, useMarkdownTableModel } from "./markdown-table-model";
+  type MarkdownTableColumn,
+  type MarkdownTableModel,
+  useMarkdownTableModel,
+} from "../../components/markdown-table-model";
 import {
   EMPTY_VIEW,
   type MarkdownTableView,
   type MarkdownTableViews,
   type TablePage,
   tableViewActive,
-} from "./markdown-table-state";
-import { PageControls } from "./Pager";
+} from "../../components/markdown-table-state";
+import { PageControls } from "../../components/Pager";
+import { registerBodyReferences } from "../refs/copy-references";
+import { collectPictureAnchors } from "../refs/DispatchPicture";
+import { citedReferences, loadedEngine, type MarkdownEngine } from "../refs/markdown-engine";
+import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "../refs/RefLink";
+import { MarkdownPortals } from "../refs/useRenderedMarkdown";
+import { readMarkdownTable } from "./markdown-table-cells";
+import { copyVisibleTables, tableProjection } from "./markdown-table-copy";
 
 const ROWS = { many: "rows", one: "row" };
 const NOUN: RowNoun = { ...ROWS, group: { many: "groups", one: "group" }, line: ROWS };
@@ -147,6 +143,10 @@ function MarkdownTableFrame({
   }, [active, frame, ordered, recordCopyOrder]);
   useLayoutEffect(() => () => frame.showRows(null), [frame]);
   useLayoutEffect(() => {
+    frame.showAllRows(view.allRows);
+  }, [frame, view.allRows]);
+  useLayoutEffect(() => () => frame.showAllRows(false), [frame]);
+  useLayoutEffect(() => {
     frame.resting.hidden = view.open;
     if (view.open && takeSearchFocus(frame)) search.current?.focus({ preventScroll: true });
     frame.headers.forEach(({ cell }, index) => {
@@ -196,7 +196,7 @@ function MarkdownTableFrame({
     );
   const count = `${matchingCount} of ${sourceCount} ${sourceCount === 1 ? "row" : "rows"}`;
   const large = sourceCount > frame.pageSize;
-  const paged = view.page !== null || (large && (active || !frame.editable));
+  const paged = view.page !== null || (large && (active || !view.allRows));
   return (
     <>
       {view.open && model !== undefined
@@ -216,7 +216,7 @@ function MarkdownTableFrame({
                 <Button
                   onClick={() => {
                     setFilter(null);
-                    change(() => ({ ...EMPTY_VIEW, open: true }));
+                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows, open: true }));
                   }}
                   size="compact"
                 >
@@ -229,7 +229,7 @@ function MarkdownTableFrame({
                   onClick={() => {
                     frame.resting.hidden = false;
                     frame.search.focus({ preventScroll: true });
-                    change(() => EMPTY_VIEW);
+                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows }));
                   }}
                   size="compact"
                 >
@@ -279,7 +279,7 @@ function MarkdownTableFrame({
             <div className="flex flex-wrap items-center gap-2">
               {frame.editable && !active ? (
                 <Button
-                  onClick={() => setPage(paged ? null : { index: 0, size: frame.pageSize })}
+                  onClick={() => change((before) => ({ ...before, allRows: paged, page: null }))}
                   size="compact"
                 >
                   {paged ? "Edit table cells" : "Read by page"}

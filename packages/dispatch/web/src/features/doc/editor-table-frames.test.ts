@@ -2,12 +2,21 @@ import { beforeAll, expect, test } from "bun:test";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-import { createDoc, createEditor } from "../features/doc/editor";
-import { loadEditorTableFrames, useEditorTableFrames } from "../features/doc/editor-table-frames";
-import { compiledBlockSchema } from "../features/doc/schema";
-import { markdownTableModelsBuilt } from "./markdown-table-model";
+import { markdownTableModelsBuilt } from "../../components/markdown-table-model";
+import { createDoc, createEditor } from "./editor";
+import {
+  EditorTableControls,
+  loadEditorTableFrames,
+  useEditorTableFrames,
+} from "./editor-table-frames";
+import { compiledBlockSchema } from "./schema";
 
 const TABLE = "| Item | Status |\n| --- | --- |\n| 10 | Hold |\n| 9 | Ready |";
+const LONG_TABLE = [
+  "| Milestone | Status |",
+  "| --- | --- |",
+  ...Array.from({ length: 144 }, (_, index) => `| Checkpoint ${index + 1} | Pending |`),
+].join("\n");
 
 beforeAll(async () => {
   await loadEditorTableFrames();
@@ -16,9 +25,9 @@ beforeAll(async () => {
 async function mountTables(markdown: string) {
   let tableOptions: Parameters<typeof createEditor>[1]["tableFrames"];
   function Controls() {
-    const { openTableFrames, tableControls } = useEditorTableFrames("checklist");
+    const { openTableFrames, tables } = useEditorTableFrames("checklist");
     tableOptions ??= openTableFrames();
-    return tableControls;
+    return createElement(EditorTableControls, { tables });
   }
   const react = render(createElement(Controls));
   const root = document.body.appendChild(document.createElement("div"));
@@ -105,6 +114,69 @@ test("a frozen document table's controls and refused transactions send no shared
     act(() => view.dispatch(view.state.tr.delete(0, table.nodeSize)));
     expect(view.state.doc.eq(doc)).toBe(false);
     expect(updates).toBeGreaterThan(0);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a writable table's scroll box takes no focus from the editor", async () => {
+  const { cleanUp, editor, frames } = await mountTables(TABLE);
+  try {
+    expect(editor.view.editable).toBe(true);
+    const box = frames[0]?.querySelector("[data-markdown-table-scroll]");
+    expect(box).not.toBeNull();
+    expect(box?.hasAttribute("tabindex")).toBe(false);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a long writable table opens on its first page of 50 rows and builds no model", async () => {
+  const before = markdownTableModelsBuilt();
+  const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+  const reader = userEvent.setup();
+  try {
+    expect(editor.view.editable).toBe(true);
+    expect(frames).toHaveLength(1);
+    const [frame] = frames;
+    const controls = within(frame);
+    expect(frame.hasAttribute("data-markdown-table-first-page")).toBe(true);
+    await controls.findByText("Page 1 of 3");
+    expect(frame.querySelector("[data-markdown-table-projected]")?.hasAttribute("hidden")).toBe(
+      true
+    );
+    await reader.click(controls.getByRole("button", { name: /Next/ }));
+    await controls.findByText("Page 2 of 3");
+    const shown = frame.querySelectorAll("[data-markdown-table-projected] tr");
+    expect(shown).toHaveLength(50);
+    expect(shown[0]?.querySelector("td")?.textContent).toBe("Checkpoint 51");
+    expect(markdownTableModelsBuilt() - before).toBe(0);
+    await reader.click(controls.getByRole("button", { name: "Edit table cells" }));
+    await controls.findByRole("button", { name: "Read by page" });
+    expect(frame.hasAttribute("data-markdown-table-first-page")).toBe(false);
+    expect(frame.hasAttribute("data-markdown-table-active")).toBe(false);
+    expect(controls.queryByText("Page 1 of 3")).toBeNull();
+    await reader.click(controls.getByRole("button", { name: "Read by page" }));
+    await controls.findByText("Page 1 of 3");
+    expect(frame.hasAttribute("data-markdown-table-first-page")).toBe(true);
+    expect(markdownTableModelsBuilt() - before).toBe(0);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a long read-only table opens on its first page of 50 rows and builds no model", async () => {
+  const before = markdownTableModelsBuilt();
+  const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+  try {
+    act(() => editor.view.setProps({ editable: () => false }));
+    expect(editor.view.editable).toBe(false);
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    expect(frame.hasAttribute("data-markdown-table-first-page")).toBe(true);
+    expect(controls.queryByRole("button", { name: "Edit table cells" })).toBeNull();
+    expect(markdownTableModelsBuilt() - before).toBe(0);
   } finally {
     await cleanUp();
   }

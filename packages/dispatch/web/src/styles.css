@@ -799,12 +799,7 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc .milkdown th:not([aria-sort]) [data-markdown-table-sort] > svg {
-  visibility: hidden;
-}
-
-.dispatch-doc .milkdown th:not([aria-sort]) [data-markdown-table-sort]::after {
-  position: absolute;
-  content: "↕";
+  color: var(--color-text-muted);
 }
 
 .dispatch-doc .milkdown th[aria-sort="ascending"] [data-markdown-table-sort] > svg {

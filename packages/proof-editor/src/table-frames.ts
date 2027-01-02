@@ -37,6 +37,7 @@ export interface EditorTableFrame {
   readonly pageSize: number;
   readonly pager: HTMLElement;
   showRows(rows: DocumentFragment | null): void;
+  showAllRows(all: boolean): void;
 }
 
 export type TableFramePress =
@@ -236,7 +237,7 @@ class TableFrames {
       scrollBox.setAttribute("role", "region");
       scrollBox.setAttribute("aria-label", this.label);
     } else {
-      scrollBox.tabIndex = -1;
+      scrollBox.removeAttribute("tabindex");
       scrollBox.removeAttribute("role");
       scrollBox.removeAttribute("aria-label");
     }
@@ -312,6 +313,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
   readonly projected: HTMLTableSectionElement;
   private readonly count: HTMLElement;
   private readonly doc: Document;
+  private allRows = false;
   anchor: HTMLElement | undefined;
 
   constructor(
@@ -332,7 +334,6 @@ class TableFrameView implements NodeView, EditorTableFrame {
     this.search = createButton(doc, { label: "Search and filter", look: "secondary" });
     this.resting.append(this.search);
     this.scrollBox = appendSlot(this.dom, "div", "data-markdown-table-scroll");
-    this.scrollBox.tabIndex = -1;
     this.table = drawn(node, doc) as HTMLTableElement;
     this.scrollBox.append(this.table);
     this.table.replaceChildren();
@@ -371,8 +372,14 @@ class TableFrameView implements NodeView, EditorTableFrame {
   updateInitialPage(): void {
     this.dom.toggleAttribute(
       "data-markdown-table-first-page",
-      !this.editable && this.node.childCount > this.pageSize + 1
+      !this.allRows && this.node.childCount > this.pageSize + 1
     );
+  }
+
+  showAllRows(all: boolean): void {
+    if (this.allRows === all) return;
+    this.allRows = all;
+    this.updateInitialPage();
   }
 
   get headers(): readonly TableFrameHeader[] {

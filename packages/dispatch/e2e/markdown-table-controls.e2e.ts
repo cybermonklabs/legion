@@ -191,18 +191,28 @@ test("a read-only document supports search and filter at the 20-value boundary @
     await page.keyboard.press("Escape");
     await clear.click();
     await table.getByRole("button", { exact: true, name: "Sort by Reference" }).click();
-    const links = table.locator("tr:visible td:last-child a[data-dispatch-href]");
+    const links = table.locator(
+      "tr:visible td:last-child a:is([data-dispatch-ref], [data-dispatch-href])"
+    );
     const order = [first, second, third].flatMap(({ key }) =>
       Array.from({ length: 10 }, () => `dispatch://${key}`)
     );
     const addresses = () =>
-      links.evaluateAll((found) => found.map((link) => link.getAttribute("data-dispatch-href")));
+      links.evaluateAll((found) =>
+        found.map(
+          (link) =>
+            link.getAttribute("data-dispatch-ref") ?? link.getAttribute("data-dispatch-href")
+        )
+      );
     await expect.poll(addresses).toEqual(order);
-    await expect(links.first()).toContainText("Zulu shipment");
-    await expect(links.last()).toContainText("Alpha shipment");
+    await expect(links.first()).toHaveAttribute("aria-label", /Zulu shipment/);
+    await expect(links.last()).toHaveAttribute("aria-label", /Alpha shipment/);
     await expect.poll(addresses).toEqual(order);
     await expect(peerRows).toHaveCount(30);
-    await expect(peerRows.first()).toContainText("Alpha shipment");
+    await expect(peerRows.first().locator("a.dispatch-reference")).toHaveAttribute(
+      "aria-label",
+      /Alpha shipment/
+    );
     await expect(peerChips).toHaveCount(0);
     await frame.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(search).toHaveCount(0);
@@ -259,7 +269,10 @@ test("a sorted document takes no edits and shows peer changes", async ({
     await expect(visible.first()).toHaveText("nine done");
     const clearSort = frame.getByRole("button", { name: /^Sorted by Item, A to Z/ });
     await expect(clearSort).toBeVisible();
-    const sourceCell = table.locator("td:hidden").getByText("nine done", { exact: true });
+    const sourceCell = table
+      .locator("[data-markdown-table-content] td")
+      .filter({ visible: false })
+      .getByText("nine done", { exact: true });
     await expect(sourceCell).toHaveCount(1);
     await page.evaluate(() => navigator.clipboard.writeText("pasted words"));
     for (const key of [
@@ -445,7 +458,7 @@ test("a reader can sort, search and filter four milestone tables in both documen
       await expect(frames).toHaveCount(4);
       for (const [index, size] of milestoneSizes.entries()) {
         await expect(frames.nth(index).locator("tr:visible:has(> td)")).toHaveCount(
-          editable === "true" ? size : Math.min(size, 50)
+          Math.min(size, 50)
         );
         await expect(peerTables.nth(index).locator("tr:visible:has(> td)")).toHaveCount(size);
       }
@@ -583,14 +596,14 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
     await page.goto(`/issues/${editable.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
     await expect(editor).toHaveAttribute("contenteditable", "true");
-    await expect(checkpointCells).toHaveCount(144);
-    await placeCaret(page, "after", "Checkpoint 144", checkpointCells.first());
-    await frame.getByRole("button", { name: "Read by page", exact: true }).click();
     await expect(checkpointCells).toHaveCount(50);
+    await expect(pager.getByText("Page 1 of 3", { exact: true })).toBeVisible();
+    await placeCaret(page, "after", "Checkpoint 144", checkpointCells.first());
     await pager.getByRole("button", { name: /Next/ }).click();
     await expect(checkpointCells.first()).toHaveText("Checkpoint 94");
     const source = table
-      .locator("tr:hidden > td:first-child")
+      .locator("[data-markdown-table-content] > tr > td:first-child")
+      .filter({ visible: false })
       .getByText("Checkpoint 144", { exact: true });
     await expect(source).toHaveCount(1);
     await placeCaret(page, "after", "Checkpoint 144", source);
@@ -598,6 +611,25 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
     await page.keyboard.press("Backspace");
     expect((await editorDocument(editor)).markdown).toBe(original);
     expect((await getArtifactText(editable.primary_artifact_id)).markdown).toBe(before);
+    await frame.getByRole("button", { name: "Edit table cells", exact: true }).click();
+    await expect(checkpointCells).toHaveCount(144);
+    await placeCaret(
+      page,
+      "after",
+      "Checkpoint 100",
+      checkpointCells.getByText("Checkpoint 100", { exact: true })
+    );
+    await page.keyboard.type(" edited");
+    await expect
+      .poll(async () => (await getArtifactText(editable.primary_artifact_id)).markdown)
+      .toContain("| Checkpoint 100 edited |");
+    await page.reload();
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(checkpointCells).toHaveCount(50);
+    await expect(checkpointCells.nth(44)).toHaveText("Checkpoint 100 edited");
+    await expect(
+      frame.getByRole("button", { name: "Edit table cells", exact: true })
+    ).toBeVisible();
   });
 });
 
@@ -751,7 +783,10 @@ test("an inactive document table does today what it did before @phone", async ({
     })
     .toEqual(["Stage now", "Ready kept", "Hold"]);
 
-  const reference = table.locator(`tr:visible a[data-dispatch-href="dispatch://${target.key}"]`);
+  const address = `dispatch://${target.key}`;
+  const reference = table.locator(
+    `tr:visible a:is([data-dispatch-href="${address}"], [data-dispatch-ref="${address}"])`
+  );
   const targetUrl = new RegExp(`/issues/${target.key}(?:[/?#]|$)`, "u");
   for (const view of ["original", "sorted", "filtered"]) {
     await test.step(view, async () => {

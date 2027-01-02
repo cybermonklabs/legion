@@ -1,20 +1,20 @@
 import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
 import { lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
-import type { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
-import { tableColumnKey } from "../../components/markdown-table-cells";
 import {
   type MarkdownTableViews,
   tableViewActive,
   useMarkdownTableViews,
 } from "../../components/markdown-table-state";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import type { MarkdownTableFrames } from "./MarkdownTableFrame";
+import { tableColumnKey } from "./markdown-table-cells";
 
 let controlsCode: Promise<{ readonly default: typeof MarkdownTableFrames }> | undefined;
 
 export function loadEditorTableFrames() {
   controlsCode ??= importWhenOnline(async () => {
     const [controls, engine] = await Promise.all([
-      import("../../components/MarkdownTableFrame"),
+      import("./MarkdownTableFrame"),
       import("../refs/markdown-engine"),
     ]);
     await engine.warmMarkdownRenderer();
@@ -92,15 +92,14 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
   };
 }
 
-function DrawTableFrames({
-  reports,
-  stable,
-  views,
-}: {
+export interface EditorTables {
   readonly reports: FrameReports;
   readonly stable: boolean;
   readonly views: MarkdownTableViews;
-}): ReactNode {
+}
+
+export function EditorTableControls({ tables }: { readonly tables: EditorTables }): ReactNode {
+  const { reports, stable, views } = tables;
   const frames = useSyncExternalStore(reports.subscribe, reports.read, reports.read);
   useSyncExternalStore(views.subscribe, views.revision, views.revision);
   const interactive = frames.some(({ frame, stateKey }) => {
@@ -130,14 +129,11 @@ export function useEditorTableFrames(
   stable = true
 ): {
   readonly openTableFrames: () => TableFrameOptions;
-  readonly tableControls: ReactNode;
+  readonly tables: EditorTables;
 } {
   const views = useMarkdownTableViews();
   return useMemo(() => {
     const reports = reportTables(views, JSON.stringify([artifact, version ?? null]), stable);
-    return {
-      openTableFrames: reports.build,
-      tableControls: <DrawTableFrames reports={reports} stable={stable} views={views} />,
-    };
+    return { openTableFrames: reports.build, tables: { reports, stable, views } };
   }, [artifact, stable, version, views]);
 }

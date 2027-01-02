@@ -5,8 +5,8 @@ import {
   renderedText,
   selectedReferenceCopy,
   writeSelectedReferences,
-} from "../features/refs/copy-references";
-import type { MarkdownEngine } from "../features/refs/markdown-engine";
+} from "../refs/copy-references";
+import type { MarkdownEngine } from "../refs/markdown-engine";
 
 const FORMATTING: Readonly<Record<string, true>> = {
   emphasis: true,

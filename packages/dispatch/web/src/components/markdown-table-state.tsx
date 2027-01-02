@@ -11,9 +11,11 @@ export interface MarkdownTableView {
   readonly filters: ReadonlyMap<string, string | readonly string[]>;
   readonly open: boolean;
   readonly page: TablePage | null;
+  readonly allRows: boolean;
 }
 
 export const EMPTY_VIEW: MarkdownTableView = {
+  allRows: false,
   filters: new Map(),
   open: false,
   page: null,
@@ -58,8 +60,9 @@ function createTableViews(): MarkdownTableViews {
       ) {
         next = { ...next, page: { ...next.page, index: 0 } };
       }
-      if (!next.open && next.page === null && !tableViewActive(next)) views.delete(key);
-      else views.set(key, next);
+      if (!next.open && !next.allRows && next.page === null && !tableViewActive(next)) {
+        views.delete(key);
+      } else views.set(key, next);
       revision += 1;
       for (const listener of listeners) listener();
     },
