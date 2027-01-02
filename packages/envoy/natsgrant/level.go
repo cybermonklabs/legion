@@ -105,6 +105,10 @@ func builderOwner(name, key string) ConsumerOwner {
 		return OSSVFindOwner()
 	case "OSSVFindConsumers":
 		return OSSVFindConsumersOwner()
+	case "LinuxFlush":
+		return LinuxFlushOwner()
+	case "LinuxFlushConsumers":
+		return LinuxFlushConsumersOwner()
 	case "Topology":
 		return TopologyOwner()
 	case writerFanout:

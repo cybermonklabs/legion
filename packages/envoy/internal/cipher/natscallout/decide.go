@@ -253,6 +253,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFind()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumers()
+	case config.NATSLinuxFlush:
+		return natsgrant.LinuxFlush()
+	case config.NATSLinuxFlushConsumers:
+		return natsgrant.LinuxFlushConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
@@ -319,6 +323,10 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.ProofFrontierOwner(entry.Projects)
 	case config.NATSOSSVFind:
 		return natsgrant.OSSVFindOwner()
+	case config.NATSLinuxFlush:
+		return natsgrant.LinuxFlushOwner()
+	case config.NATSLinuxFlushConsumers:
+		return natsgrant.LinuxFlushConsumersOwner()
 	case config.NATSSessionWatch:
 		return natsgrant.SessionWatchOwner()
 	case config.NATSOSSVFindConsumers:

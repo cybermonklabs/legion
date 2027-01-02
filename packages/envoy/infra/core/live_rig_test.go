@@ -241,6 +241,8 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindStepDown, "stepdown/-/*", natscred.StepDownUser, natsgrant.StepDownInbox},
 	{natsgrant.KindOSSVFind, "ossv-find/-/*", natscred.ServiceUser, natsgrant.OSSVFindInbox},
 	{natsgrant.KindOSSVFindConsumers, "ossv-find-consumers/-/*", natscred.ServiceUser, natsgrant.OSSVFindConsumersInbox},
+	{natsgrant.KindLinuxFlush, "linux-flush/-/*", natscred.ServiceUser, natsgrant.LinuxFlushInbox},
+	{natsgrant.KindLinuxFlushConsumers, "linux-flush-consumers/-/*", natscred.ServiceUser, natsgrant.LinuxFlushConsumersInbox},
 	{natsgrant.KindTopology, "topology/-/*", natscred.ServiceUser, natsgrant.TopologyInbox},
 	{natsgrant.KindEdgeListener, "edge-listener/" + rigEdge + "/P1", natscred.ServiceUser, natsgrant.EdgeInboxPrefix(rigEdge)},
 	{natsgrant.KindOperator, "operator/-/*", natscred.ServiceUser, natsgrant.OperatorInbox},

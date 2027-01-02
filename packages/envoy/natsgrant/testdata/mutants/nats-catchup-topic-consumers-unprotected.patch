@@ -3,8 +3,8 @@
 # must fail: TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn
 --- a/packages/envoy/natsgrant/protected.go
 +++ b/packages/envoy/natsgrant/protected.go
-@@ -255,9 +255,6 @@
- 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
+@@ -267,9 +267,6 @@
+ 	pc.add(LinuxFlushDurable, consumerLinuxFlush, "", 0)
  	pc.add(SessionWatchDurable, consumerSessionWatch, "", 0)
  	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
 -	for _, name := range topology.CatchupTopicDurables() {

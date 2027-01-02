@@ -45,6 +45,7 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "listener-ci-repairs", family: "ci-repairs"},
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
+		protectedTestName{name: "linux-podless-flush", family: "linux-flush"},
 		protectedTestName{name: "theorem-session-watch-wake", family: "session-watch"},
 		protectedTestName{name: "catchup-retirements", family: "catchup"},
 	)
@@ -150,6 +151,10 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		return name.family == "ossv-find" && (call == "pull" || call == "ack")
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
+	case "linux-flush":
+		return name.family == "linux-flush" && (call == "pull" || call == "ack")
+	case "linux-flush-consumers":
+		return name.family == "linux-flush" && call == "create"
 	case "topology":
 		return slices.Contains([]string{"provisioned", "fanout", "catchup-old-mail"}, name.family) && call == "create"
 	case "fanout":
@@ -252,6 +257,10 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindOwner(), "ossv-find"
 			case "OSSVFindConsumers()":
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
+			case "LinuxFlush()":
+				owner, kind = natsgrant.LinuxFlushOwner(), "linux-flush"
+			case "LinuxFlushConsumers()":
+				owner, kind = natsgrant.LinuxFlushConsumersOwner(), "linux-flush-consumers"
 			case "Topology()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
 			case "Fanout()":
@@ -350,6 +359,8 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"clickhouse", "", natsgrant.ClickHouseOwner()},
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
+		{"linux-flush", "", natsgrant.LinuxFlushOwner()},
+		{"linux-flush-consumers", "", natsgrant.LinuxFlushConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
 		{"fanout", "", natsgrant.FanoutOwner()},
 		{"catchup-store", "", natsgrant.CatchupStoreOwner()},

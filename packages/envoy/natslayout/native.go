@@ -107,6 +107,7 @@ var nativeAbsent = []string{
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
 	natsgrant.KindCaptureRead, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
+	natsgrant.KindLinuxFlush, natsgrant.KindLinuxFlushConsumers,
 }
 
 func declareNative() (Layout, error) {

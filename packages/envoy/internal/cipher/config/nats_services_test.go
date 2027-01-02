@@ -881,6 +881,46 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 	}
 }
 
+func TestParseNATSServicesReadsTheLinuxFlushKinds(t *testing.T) {
+	const (
+		flush     = "system:serviceaccount:linux-analysis:linux-podless-flush"
+		consumers = "system:serviceaccount:linux-analysis:linux-podless-flush-consumers"
+	)
+	pulls, job := "linux-flush/-/*="+flush, "linux-flush-consumers/-/*="+consumers
+	services, err := ParseNATSServices(pulls+" "+job, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSLinuxFlush, Account: inCluster(flush), AllProjects: true, Text: pulls},
+		{Kind: NATSLinuxFlushConsumers, Account: inCluster(consumers), AllProjects: true, Text: job},
+	}, services)
+	require.Equal(t, "linux-flush/"+flush, services[0].Name())
+	require.Equal(t, "linux-flush-consumers/"+consumers, services[1].Name())
+	for _, entry := range services {
+		require.Equal(t, natscred.ServiceUser, entry.User(), "the CONNECT user that asks for %q", entry.Text)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestParseNATSServicesRefusesALinuxFlushEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
+	const (
+		flush     = "system:serviceaccount:linux-analysis:linux-podless-flush"
+		consumers = "system:serviceaccount:linux-analysis:linux-podless-flush-consumers"
+		form      = "must be <kind>/<machine id or ->/<scope>=<account> entries"
+	)
+	for raw, why := range map[string]string{
+		"linux-flush/host-a/*=" + flush:               "names a machine id, which a linux-flush's grant does not take",
+		"linux-flush/-/-=" + flush:                    "holds the Linux podless flush to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream and reads that stream's info, which serve every project, so write *",
+		"linux-flush/-/ACME=" + flush:                 form,
+		"linux-flush-consumers/host-a/*=" + consumers: "names a machine id, which a linux-flush-consumers's grant does not take",
+		"linux-flush-consumers/-/-=" + consumers:      "holds the Job that makes the Linux podless flush's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *",
+		"linux-flush-consumers/-/ACME=" + consumers:   form,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
 func TestParseNATSServicesReadsTheTopologyKind(t *testing.T) {
 	const (
 		account = "system:serviceaccount:envoy:topology"

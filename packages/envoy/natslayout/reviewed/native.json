@@ -95,7 +95,9 @@
     "consumer-drill",
     "capture-read",
     "session-watch",
-    "wake-advisories"
+    "wake-advisories",
+    "linux-flush",
+    "linux-flush-consumers"
   ],
   "services": [
     {
