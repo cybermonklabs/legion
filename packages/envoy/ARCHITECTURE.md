@@ -4208,7 +4208,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `step.recorded` of a run that an attempt of a task holds names the project whose agents made the run (`agent_project`), since its actor is Dispatch and names none.
   A reader who does not see that project does not get the event, as the reads of the run leave it out.
   The `attempt` of a `step.recorded` is stored as the run's place among all runs of its step.
-  While a project is private, each read counts it again among the runs that its reader sees (`workflowstore.AttemptSeen`), because a count stored for one audience is wrong for another and once a project turns private.
+  While a project is private, each read counts it again among the runs that its reader sees (`workflowstore.IssuesRuns`), because a count stored for one audience is wrong for another and once a project turns private.
   A reader of every project gets the stored number.
 
 - A page's live socket cuts its events by the same function as the lists (`EventCut.apply`, `internal/dispatch/api/core/event_names.go`).

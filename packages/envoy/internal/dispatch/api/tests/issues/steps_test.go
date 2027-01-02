@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -1424,6 +1425,43 @@ func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, nil, writeSignedSightStep, writeForeignSightSteps)
 }
 
+// A run that an attempt of a task holds has an event whose actor is Dispatch, so the project of the run's
+// agents decides who reads it. Where the record and the attempt name two projects, both must be seen.
+func TestPrivateTaskRunRecordFollowsItsIssueAndItsAgents(t *testing.T) {
+	t.Parallel()
+	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, nil, sendSightTaskRun, sendForeignSightTaskRuns)
+}
+
+func sendSightTaskRun(t *testing.T, rig *testserver.PrivateProjectRig, project, issue string) apitest.RecordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
+	return sendSightTaskRunAs(t, rig, project, issue, uuid.NewString(), "default/build")
+}
+
+func sendForeignSightTaskRuns(t *testing.T, rig *testserver.PrivateProjectRig, issue string) []apitest.RecordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
+	imported := uuid.NewString()
+	return []apitest.RecordedEvent[model.StepRecordedEventPayload]{
+		sendSightTaskRunAs(t, rig, apitest.PrivateTestProject, issue, uuid.NewString(), "default/build"),
+		putSignedSightStep(t, rig, apitest.PrivateTestProject, issue, imported, apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.PrivateTestProject))),
+		sendSightTaskRunAs(t, rig, apitest.BrokerTestProject, issue, imported, "default/review"),
+	}
+}
+
+func sendSightTaskRunAs(t *testing.T, rig *testserver.PrivateProjectRig, project, issue, id, task string) apitest.RecordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
+	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: issue, TaskKey: task, Role: "implementer", Type: "implementation", Team: project,
+		Started: apitest.StepStart, Starts: []apitest.TaskRunStart{{Session: "worker-of-" + id, Agent: "implementer"}}})
+	before := len(apitest.StepEventsOf(t, rig.Database, issue))
+	if err := usecases.SendRunRecords(t.Context(), rig.Deps); err != nil {
+		t.Fatal(err)
+	}
+	recorded := apitest.StepEventsOf(t, rig.Database, issue)
+	if len(recorded) != before+1 || recorded[before].Record.ID != id {
+		t.Fatalf("the send added %d events to the %d of %s, want one of the run %s", len(recorded)-before, before, issue, id)
+	}
+	return recorded[before]
+}
+
 func TestPrivatePlanRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
 	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, nil, writeSignedSightPlan, nil)
@@ -1624,7 +1662,7 @@ func writeSignedSightPlan(t *testing.T, rig *testserver.PrivateProjectRig, proje
 func checkOriginalRecord[T any](t *testing.T, row model.Event, stored apitest.RecordedEvent[T]) {
 	t.Helper()
 	if row.ID != stored.ID || row.IssueKey != nil || row.Project != "" || row.Seq != 0 || stored.IssueKey != nil || stored.Seq != 0 ||
-		row.Notify || stored.Notify || !stored.Actor.Proven || stored.Actor.Kind != "session" {
+		row.Notify || stored.Notify || (!stored.Actor.Proven || stored.Actor.Kind != "session") && !reflect.DeepEqual(stored.Actor, legionkit.LaunchExecutionActor) {
 		t.Fatalf("the log changed the ownerless record or its position: event=%+v stored=%+v", row, stored)
 	}
 	encoded, err := json.Marshal(row.Payload)

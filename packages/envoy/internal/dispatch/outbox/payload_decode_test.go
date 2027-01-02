@@ -439,6 +439,8 @@ func TestAStoredPayloadSummaryNamesItsMembers(t *testing.T) {
 			"TEST-1 step recorded: tester step 3 failed, back to step 1"},
 		{"step.recorded", `{"id":"s-1","issue":"TEST-1","step":0,"kind":"retro","role":"implementer","result":"","returned_to":null,"changed":["started_at"]}`,
 			"TEST-1 step recorded: retro started"},
+		{"step.recorded", `{"id":"s-1","issue":"TEST-1","step":3,"kind":"step","role":"tester","result":"","returned_to":null,"changed":["ended_at","result"]}`,
+			"TEST-1 step recorded: tester step 3 no longer has a result"},
 		{"controller.feed", `{"project":"TEST","text":"Created TEST-1: Test issue\nTEST-1 now serves board"}`,
 			"TEST controller feed: Created TEST-1: Test issue"},
 	} {

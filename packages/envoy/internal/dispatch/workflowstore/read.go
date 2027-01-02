@@ -39,22 +39,6 @@ func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visi
 	})), nil
 }
 
-// IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
-// never ran with an empty list. It reads every issue's runs in one statement: the `part_of` tuples
-// into those issues through workflow_tuples_inbound, whose predicate the literal to_kind implies,
-// each joined to its node row, so it costs their own runs and nothing else.
-func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[string][]StepRead, error) {
-	runs, err := readSteps(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
-	reads := make(map[string][]StepRead, len(keys))
-	for _, issue := range keys {
-		reads[issue] = withAttempts(runs[issue])
-	}
-	return reads, nil
-}
-
 type runPlace struct {
 	task, kind string
 	step       int
@@ -328,7 +312,7 @@ func textOrNull(value string) *string {
 // run appends its facts as `value` tuples of the run's node stamped with the write's moment
 // (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
 // written, whatever time it states. It reads the `part_of` tuples into the issue as
-// IssuesStepReads does. A node's write appends no event of the issue (the step.recorded its route appends is a row
+// IssuesRuns does. A node's write appends no event of the issue (the step.recorded its route appends is a row
 // no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
 // asks this beside that column. A run that an attempt of a task holds needs no such question: each
 // write of it appends an event of the issue, which moves that column.

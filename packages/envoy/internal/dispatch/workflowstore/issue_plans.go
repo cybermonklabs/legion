@@ -28,7 +28,7 @@ func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, erro
 
 // NewestPlans answers, by issue, the plan of the newest run of each named issue that has one: the
 // plan node of the issue of the highest generation, as ProjectPlans picks it (MadePlan.newerThan).
-// It reads the `part_of` tuples into the issues as IssuesStepReads does, in one statement, so
+// It reads the `part_of` tuples into the issues as IssuesRuns does, in one statement, so
 // it costs those issues' own plans alone.
 func NewestPlans(ctx context.Context, q store.Queryer, issues []string) (map[string]*Plan, error) {
 	rows, err := q.Query(ctx, `

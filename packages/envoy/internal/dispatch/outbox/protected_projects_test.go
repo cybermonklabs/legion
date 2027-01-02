@@ -124,6 +124,40 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 	}
 }
 
+func TestTheFrameOfATaskRunNamesTheHiddenProjectOfItsAgents(t *testing.T) {
+	t.Parallel()
+	const member = `,"protected_projects":["OTHER"]`
+	for _, test := range []struct {
+		name, visibility string
+		agents           *string
+		member           string
+	}{
+		{name: "the agents of a hidden project", visibility: "private", agents: new("OTHER"), member: member},
+		{name: "a run that names two projects", visibility: "private", agents: new(""), member: member},
+		{name: "the agents of the issue's project", visibility: "private", agents: new("TT")},
+		{name: "a run that a step write alone holds", visibility: "private"},
+		{name: "every project is public", visibility: "public", agents: new("OTHER")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			seedOtherProject(t, database, test.visibility)
+			appendEvent(t, database, events.NewBroker(), model.StepRecorded.New(model.Event{}, model.Actor{Kind: "system", ID: "legion-launch-execution"},
+				model.StepRecordedEventPayload{StepRecord: model.StepRecord{ID: "a-run", Issue: "T-1"}, AgentProject: test.agents, Changed: []string{"issue"}}))
+			publisher := &recordingPublisher{}
+			deps := Deps{Store: database, Publisher: publisher}
+			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+				t.Fatalf("scan the batch: %v", err)
+			}
+			frame := payloadsByTopic(publisher)[contracts.DispatchRecordSubject("TT", "T-1", model.StepRecordedEventType)]
+			if frame == "" || strings.Contains(frame, "protected_projects") != (test.member != "") || !strings.HasSuffix(frame, test.member+"}") {
+				t.Errorf("the record's subject took %q, want a frame that ends with %q", frame, test.member)
+			}
+		})
+	}
+}
+
 func TestAReferenceToAHiddenItemLeavesNoKeyInTheFrame(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

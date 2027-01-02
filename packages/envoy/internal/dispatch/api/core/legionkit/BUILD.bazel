@@ -12,6 +12,7 @@ go_library(
         "plan_facts.go",
         "plan_trees.go",
         "qualified_need_fleet.go",
+        "run_records.go",
         "server_embedding.go",
         "task_dependent_notices.go",
         "task_pull_default.go",

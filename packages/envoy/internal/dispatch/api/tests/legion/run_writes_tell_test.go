@@ -196,7 +196,14 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "the retirement of a start", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			return s.TaskWorkflowRig, send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/1?cancel=true", nil)
+			retire := send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/1?cancel=true", nil)
+			return s.TaskWorkflowRig, func(t *testing.T) {
+				t.Helper()
+				retire(t)
+				if run := apitest.StepOf(t, s.Served, s.Issue.Key, s.attempt); run.EndedAt == nil || run.Result != "stopped" {
+					t.Errorf("the run whose start was retired has the end %v and the result %q, want the time of the retirement and stopped", run.EndedAt, run.Result)
+				}
+			}
 		}},
 		{name: "the retirement of a start without a session", silent: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := taken(t)
