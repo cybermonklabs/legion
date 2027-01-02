@@ -38,11 +38,12 @@ s6_steps() {
   local reopened=false
   step_begin s6
   if [ -n "$sid" ] && reopen_saved s6; then reopened=true; fi
+  if [ "$harness" = true ]; then note agent_restart "$(agent_restart_json)"; fi
   step_end
   [ "$reopened" = true ] || return 0
   if [ "$harness" = true ]; then
     step_begin s6-continue
-    submit "Continue this session and reply."
+    submit "$p6"
     turn "$turn_timeout"
     step_end
   fi

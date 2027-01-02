@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -191,5 +192,46 @@ func TestTapSendsTheAgentSIGTERMWhenItsContextEnds(t *testing.T) {
 	records := readLog(t, log)
 	if last := records[len(records)-1]; last.Dir != "exit" || last.Exit == nil || *last.Exit != 143 {
 		t.Errorf("the last record is %+v, want the agent's exit 143", last)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("client gone") }
+
+func TestTapRecordsALineTheClientDidNotTake(t *testing.T) {
+	t.Parallel()
+	log := filepath.Join(t.TempDir(), "tap.jsonl")
+	code, err := Run(testContext(t), Config{Log: log, Command: agentCommand(t, "stderr")}, strings.NewReader(""), failingWriter{}, io.Discard)
+	if err != nil || code != 0 {
+		t.Fatalf("Run = %d, %v; want 0, nil", code, err)
+	}
+	var a2c []Record
+	for _, r := range readLog(t, log) {
+		if r.Dir == "a2c" {
+			a2c = append(a2c, r)
+		}
+	}
+	if len(a2c) != 1 || a2c[0].Err != "client gone" {
+		t.Errorf("a2c records %+v, want the agent's one line with the client's write error", a2c)
+	}
+}
+
+func TestTapReturnsWhenTheClientStopsReading(t *testing.T) {
+	t.Parallel()
+	log := filepath.Join(t.TempDir(), "tap.jsonl")
+	stalled, out := io.Pipe()
+	defer stalled.Close()
+	start := time.Now()
+	code, err := Run(testContext(t), Config{Log: log, Command: agentCommand(t, "stderr")}, strings.NewReader(""), out, io.Discard)
+	if took := time.Since(start); took >= 3*stopDelay {
+		t.Errorf("Run returned after %v with a client that reads nothing, want under %v", took, 3*stopDelay)
+	}
+	if err != nil || code != 0 {
+		t.Fatalf("Run = %d, %v; want 0, nil", code, err)
+	}
+	records := readLog(t, log)
+	if last := records[len(records)-1]; last.Dir != "exit" || last.Exit == nil || *last.Exit != 0 {
+		t.Errorf("the last record is %+v, want the agent's exit 0", last)
 	}
 }

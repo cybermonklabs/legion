@@ -8,6 +8,7 @@ import (
 	_ "image/png"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -249,6 +250,20 @@ func stream(w http.ResponseWriter, model string, inputBytes int, st Step, step i
 		case "tool_use":
 			send("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "tool_use", "id": b["id"], "name": b["name"], "input": map[string]any{}}})
 			input, _ := json.Marshal(b["input"])
+			if st.SplitInput || st.CutInput {
+				half := len(input) / 2
+				send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(input[:half])}})
+				time.Sleep(300 * time.Millisecond)
+				if st.CutInput {
+					if hijacker, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hijacker.Hijack(); err == nil {
+							_ = conn.Close()
+						}
+					}
+					return
+				}
+				input = input[half:]
+			}
 			send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(input)}})
 		}
 		send("content_block_stop", map[string]any{"index": i})

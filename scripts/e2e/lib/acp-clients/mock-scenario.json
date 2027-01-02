@@ -21,6 +21,21 @@
       "steps": [
         {"text": "kit mock reply: the word is noted"}
       ]
+    },
+    {
+      "name": "draft",
+      "match": "Write the kit draft file with your shell tool.",
+      "steps": [
+        {"text": "Writing the draft.", "split_input": true, "calls": [{"name": "bash", "input": {"command": "true draftmarkcommit and the draft is complete"}}]},
+        {"text": "kit draft written"}
+      ]
+    },
+    {
+      "name": "draftcut",
+      "match": "Start a kit draft that breaks off.",
+      "steps": [
+        {"cut_input": true, "calls": [{"name": "bash", "input": {"command": "true draftmarkcut then this draft never finishes"}}]}
+      ]
     }
   ]
 }

@@ -15,11 +15,13 @@ func (t *tap) clientToAgent(clientIn io.Reader, agentIn io.WriteCloser) {
 		line, err := readLine(r, buf)
 		buf = line
 		if len(line) > 0 {
+			t.inMu.Lock()
 			at := t.now()
 			frame := bytes.TrimSuffix(line, []byte("\n"))
 			t.noteRequest(frame)
-			_, _ = agentIn.Write(line)
-			t.logLine(at, dirClientToAgent, frame)
+			_, werr := agentIn.Write(line)
+			t.logLine(at, dirClientToAgent, frame, werr)
+			t.inMu.Unlock()
 		}
 		if err != nil {
 			return
@@ -36,12 +38,12 @@ func (t *tap) agentToClient(agentOut io.Reader, clientOut io.Writer) {
 		if len(line) > 0 {
 			at := t.now()
 			frame := bytes.TrimSuffix(line, []byte("\n"))
-			_, _ = clientOut.Write(line)
-			t.logLine(at, dirAgentToClient, frame)
+			_, werr := clientOut.Write(line)
+			t.logLine(at, dirAgentToClient, frame, werr)
 			for _, f := range t.firedBy(frame) {
 				at := t.now()
-				_, _ = clientOut.Write(append(f[:len(f):len(f)], '\n'))
-				t.write(Record{TNs: at, Dir: dirInjected, Frame: f}, false)
+				_, werr := clientOut.Write(append(f[:len(f):len(f)], '\n'))
+				t.write(Record{TNs: at, Dir: dirInjected, Frame: f, Err: errText(werr)}, false)
 			}
 		}
 		if err != nil {

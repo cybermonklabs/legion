@@ -41,6 +41,7 @@ pair_setup() {
   p2="Reply with the word ok-$n1."
   p3="Run sleep 20 with your shell tool, then reply done-$n1."
   p3b="Also reply extra-$n1."
+  p6="Reply with the word again-$KIT_NONCE."
   submit_keys=${ACP_KIT_SUBMIT_KEY:-$(client_keys_submit)}
   busy=''
   if has client_busy_pattern; then busy=$(client_busy_pattern); fi
@@ -53,12 +54,13 @@ pair_steps() {
   if [ "$harness" = true ]; then definition_check; fi
   quit_step s6-quit
   sid=$(session_id)
-  if [ "$harness" = true ]; then legion_catalog; fi
+  if [ "$harness" = true ]; then legion_catalog || exit 1; fi
   catalog_step
   s6_steps
   if [ "$harness" = true ] && [[ $client == nori || $client == acp-tui ]]; then
     s7_step
     s8_steps
   fi
+  if [ "$harness" = true ]; then s9_steps; fi
   s5_steps
 }

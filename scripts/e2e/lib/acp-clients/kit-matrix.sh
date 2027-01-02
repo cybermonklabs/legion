@@ -48,8 +48,8 @@ publish_table() {
   jq -r '
     def cell: {"PASS": "PASS", "FAIL": "**FAIL**", "UNKNOWN": "UNKNOWN", "NA": "NA"}[.] // .;
     "# ACP client matrix", "",
-    "| Client | Version | Agent | " + ([range(1; 19) | "C\(.)"] | join(" | ")) + " |",
-    "| --- | --- | --- | " + ([range(1; 19) | "---"] | join(" | ")) + " |",
+    "| Client | Version | Agent | " + ([range(1; 20) | "C\(.)"] | join(" | ")) + " |",
+    "| --- | --- | --- | " + ([range(1; 20) | "---"] | join(" | ")) + " |",
     (group_by([.client, .agent])[] | sort_by(.item | ltrimstr("C") | tonumber)
       | "| \(.[0].client) | \(.[0].client_version) | \(.[0].agent) | " + (map(.result | cell) | join(" | ")) + " |"),
     "", "## Observed", "",

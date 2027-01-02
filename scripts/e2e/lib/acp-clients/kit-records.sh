@@ -129,5 +129,5 @@ session_id() {
     | (first($r[] | select(.dir == "c2a" and .frame.method == "session/new")) // null) as $n
     | (if $n then first($r[] | select(.dir == "a2c" and .file == $n.file and .frame.id == $n.frame.id) | .frame.result.sessionId // empty) else empty end)
       // first($r[] | select(.dir == "c2a" and .frame.method == "session/prompt") | .frame.params.sessionId)
-      // empty' "$pair/steps/s1.records.jsonl" "$pair/steps/s2.records.jsonl" | head -n 1
+      // empty' "$pair/steps/s1.records.jsonl" "$pair/steps/s2.records.jsonl" | sed -n 1p
 }

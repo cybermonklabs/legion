@@ -4,13 +4,19 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
+      - .github/actions/setup-bun/**
       - .github/workflows/harness-acp-clients.yaml
       - packages/daemon/cmd/legion-harness/**
+      - packages/daemon/cmd/legion-toolwrap/**
       - packages/daemon/internal/agentsession/acptap/**
       - packages/daemon/internal/agentsession/agentdef/testdata/agents/**
+      - packages/daemon/internal/agentsession/driver/**
       - packages/daemon/internal/agentsession/e2e/mockmodel/**
+      - packages/daemon/internal/agentsession/executor/**
       - packages/daemon/internal/agentsession/gateway/**
       - packages/daemon/internal/agentsession/sessionlog/**
+      - packages/daemon/internal/agentsession/toolwrap/**
+      - packages/envoy/legionacp/**
       - scripts/e2e/harness-acp-clients.sh
       - scripts/e2e/lib/acp-clients/**
   workflow_dispatch:
@@ -72,7 +78,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: acp-client-kit-${{ matrix.client }}
+          name: acp-client-kit-${{ matrix.client }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/acp-kit
             !${{ runner.temp }}/acp-kit/bin

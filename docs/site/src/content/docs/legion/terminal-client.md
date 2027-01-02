@@ -68,21 +68,28 @@ Nori's resume list comes from Nori's own store, so reopen from the same director
 
 ## acp-tui 0.12.0
 
+acp-tui needs Bun 1.3.14 or later on your `PATH`.
+
 ```sh
 npm install --prefix ~/.local/share/acp-tui acp-tui@0.12.0
+export PATH="$HOME/.local/share/acp-tui/node_modules/.bin:$PATH"
 acp-tui "$PWD" -- legion-harness run --stdio --config ~/.config/legion/harness.yaml
 ```
 
-Put `~/.local/share/acp-tui/node_modules/.bin` and Bun 1.3.14 or later on your `PATH`.
-
-To reopen, give the Legion session id that acp-tui printed when you quit:
+To reopen, use the Legion session id that acp-tui printed when you quit:
 
 ```sh
-acp-tui --resume=<Legion session id> -- legion-harness run --stdio --config ~/.config/legion/harness.yaml
+session='<Legion session id>'
+acp-tui "--resume=$session" -- legion-harness run --stdio --config ~/.config/legion/harness.yaml
 ```
 
 Enter sends a message, also during a turn, where it joins the running turn.
 Esc twice cancels the turn, and Ctrl+D quits.
+
+## In a conversation
+
+`/compact` compacts the conversation, `/state` shows its state and `/history` reads a range of its recorded events.
+Legion's own events, such as a compaction or a subagent's messages, appear as plain text.
 
 ## Reopen after a restart
 

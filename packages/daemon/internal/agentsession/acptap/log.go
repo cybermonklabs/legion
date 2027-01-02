@@ -21,12 +21,27 @@ type tap struct {
 
 	injMu   sync.Mutex
 	injects []*pendingInject
+
+	inMu sync.Mutex
 }
 
 func (t *tap) now() int64 { return time.Since(t.start).Nanoseconds() }
 
-func (t *tap) logLine(at int64, dir string, line []byte) {
-	r := Record{TNs: at, Dir: dir}
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func (t *tap) err() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.logErr
+}
+
+func (t *tap) logLine(at int64, dir string, line []byte, err error) {
+	r := Record{TNs: at, Dir: dir, Err: errText(err)}
 	if utf8.Valid(line) && json.Valid(line) {
 		r.Frame = line
 	} else {

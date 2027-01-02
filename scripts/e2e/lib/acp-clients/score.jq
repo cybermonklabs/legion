@@ -17,8 +17,8 @@
      row("C1"; "UNKNOWN"; {why: "no c2a line in run 1's tap logs", bad_lines: $bad, agent_error: agent_error($run1; $e.agent_stderr)}; $bad)
    else
      ($init.frame.params.clientCapabilities // null) as $caps
-     | row("C1"; (if $init != null and $new != null then "PASS" else "FAIL" end);
-         {initialize: ($init != null), session_new: ($new != null), bad_lines: $bad,
+     | row("C1"; (if $init != null and $new != null and $newAnswer.frame.result != null then "PASS" else "FAIL" end);
+         {initialize: ($init != null), session_new: ($new != null), session_new_error: ($newAnswer.frame.error // null), bad_lines: $bad,
           capabilities: (if $caps == null then null else
             {fs: $caps.fs, terminal: $caps.terminal, session: $caps.session, subagents: $caps.subagents,
              elicitation: ($caps.elicitation != null), meta: ($caps._meta // {} | keys)} end)};
@@ -109,10 +109,12 @@
      | ($e.steps.s6.notes.catalog_before_selection // null) as $before
      | ($e.steps.s6.notes.local_picker_excludes_catalog_probe == true) as $local
      | ($rs | frames | requests("initialize")) as $inits
+     | (($harness | not) or ($e.steps.s6.notes.agent_restart.restarted == true
+         and ($e.agent != "legion-split" or $e.restart.restarted == true))) as $restarted
      | if ($mine | length) == 0 and ($inits | length) > 0 and ([$inits[] | answer(.; $rs)] | map(select(. != null)) | length) == 0 then
          row("C8"; "UNKNOWN"; {why: "the agent answered no initialize in S6, so there was no agent to load the session into"};
            ($inits | map(at)) + [pane_ref("s6")])
-       else row("C8"; (if any($mine[]; answer(.; $rs).frame.result != null) then "PASS" else "FAIL" end);
+       else row("C8"; (if any($mine[]; answer(.; $rs).frame.result != null) and $lists == 0 and $restarted then "PASS" else "FAIL" end);
          {path: (if $path == "picker" and $local then "picker through its own store"
                  elif $path == "picker" then (if $lists > 0 then "picker with an ACP catalog request" else "picker, source not confirmed" end)
                  elif $path == "flag" then "flag" elif $path == "store" then "own store" else "none: no attach form and no picker" end),
@@ -120,7 +122,8 @@
           catalog_requests: $lists, catalog_requests_before_selection: $before,
           local_picker_excludes_catalog_probe: $local,
           other_loads: ($loads - $mine | map(.frame.params.sessionId)),
-          new_sessions: ($rs | frames | requests("session/new") | length)};
+          new_sessions: ($rs | frames | requests("session/new") | length),
+          restart: {client_agent: ($e.steps.s6.notes.agent_restart // null), parts: ($e.restart // null)}};
          ($loads | map(at)) + [pane_ref("s6")])
        end
    end),
@@ -167,10 +170,10 @@
   | ($quits | map(select(.client_already_exited != true and .agents > 0 and .client_exited_s != null))) as $tried
   | ($quits | map(select(.client_already_exited != true and .client_exited_s == null) | .step)) as $stuck
   | (if ran("s6") | not then row("C11"; "UNKNOWN"; {why: "S6 did not run"}; [])
-     elif ($tried | length) == 0 then
+     elif ($tried | length) == 0 and ($stuck | length) == 0 then
        row("C11"; "UNKNOWN"; {why: "no quit ended a running client that had an agent to watch", quits: $quits}
          + (if ($stuck | length) > 0 then {not_quit: "the quit keys did not end the client in \($stuck | join(", "))"} else {} end); [])
-     else row("C11"; (if ($tried | all(.agent_gone_s != null and .agent_gone_s <= 5)) then "PASS" else "FAIL" end); {quits: $quits}
+     else row("C11"; (if ($stuck | length) == 0 and ($tried | all(.agent_gone_s != null and .agent_gone_s <= 5 and .exit_record_s != null)) then "PASS" else "FAIL" end); {quits: $quits}
          + (if ($stuck | length) > 0 then {not_quit: "the quit keys did not end the client in \($stuck | join(", "))"} else {} end);
        [$e.steps | to_entries[] | select(.value.notes.quit != null) | .value.records[] | select(.dir == "exit") | at]
          + [$stuck[] | "panes/\(.).txt"])

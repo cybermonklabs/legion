@@ -32,6 +32,7 @@ type Record struct {
 	Dir   string          `json:"dir"`
 	Frame json.RawMessage `json:"frame,omitempty"`
 	Bad   []byte          `json:"bad,omitempty"`
+	Err   string          `json:"err,omitempty"`
 	Exit  *int            `json:"exit,omitempty"`
 }
 
@@ -69,22 +70,55 @@ func Run(ctx context.Context, cfg Config, clientIn io.Reader, clientOut, stderr 
 		return 1, fmt.Errorf("start %s: %w", cfg.Command[0], err)
 	}
 
-	go t.clientToAgent(clientIn, agentIn)
+	inDone := make(chan struct{})
+	go func() {
+		defer close(inDone)
+		t.clientToAgent(clientIn, agentIn)
+	}()
 	outDone := make(chan struct{})
 	go func() {
 		defer close(outDone)
 		t.agentToClient(agentOut, clientOut)
 	}()
 	_ = cmd.Wait()
-	select {
-	case <-outDone:
-	case <-time.After(stopDelay):
+	if !within(outDone, stopDelay) {
 		agentOut.Close()
-		<-outDone
+		within(outDone, stopDelay)
 	}
+	release := t.holdInput(inDone)
 	code := exitStatus(cmd.ProcessState)
 	t.write(Record{TNs: t.now(), Dir: dirExit, Exit: &code}, true)
-	return code, t.logErr
+	release()
+	return code, t.err()
+}
+
+func within(done <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func (t *tap) holdInput(inDone <-chan struct{}) func() {
+	deadline := time.Now().Add(stopDelay)
+	for {
+		select {
+		case <-inDone:
+			return func() {}
+		default:
+		}
+		if t.inMu.TryLock() {
+			return t.inMu.Unlock
+		}
+		if time.Now().After(deadline) {
+			return func() {}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func exitStatus(state *os.ProcessState) int {

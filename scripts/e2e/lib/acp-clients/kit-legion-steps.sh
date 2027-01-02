@@ -17,7 +17,35 @@ legion_catalog() {
   esac
   legion_list "$pair" "$work" ||
     echo "harness-acp-clients: $client-$agent: session/list failed; see $pair/session-list.stderr" >&2
-  [ "$agent" != legion-split ] || { legion_stop_parts "$pair" && legion_start_parts "$pair" "$work"; }
+  if [ "$agent" = legion-split ]; then
+    legion_restart_parts "$pair" "$work" ||
+      { echo "harness-acp-clients: $client-$agent: the restart of the driver and the executor failed" >&2 && return 1; }
+  fi
+}
+
+agent_pids() {
+  local name
+  for name in $(run_names "$1"); do cut -d' ' -f1 "$pair/pids/$name.agent"; done | jq -sc .
+}
+
+agent_restart_json() {
+  local name gone=true old new
+  for name in $(run_names run1); do ! alive "$pair/pids/$name.agent" || gone=false; done
+  old=$(agent_pids run1) && new=$(agent_pids s6) || return 1
+  jq -nc --argjson o "$old" --argjson n "$new" --argjson g "$gone" '{layout: "direct-process", old: $o, old_exited: $g, new: $n,
+    restarted: ($g and ($o | length) > 0 and ($n | length) > 0 and (($n - $o) | length) == ($n | length))}'
+}
+
+s9_steps() {
+  step_begin s9
+  launch_ready s9 '' "$(client_launch "$agent_cmd" "$work")"
+  wait_session 120 || true
+  submit "Write the kit draft file with your shell tool."
+  turn "$turn_timeout"
+  submit "Start a kit draft that breaks off."
+  turn 120
+  step_end
+  quit_step s9-quit
 }
 
 catalog_step() {

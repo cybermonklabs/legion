@@ -32,7 +32,9 @@ legion_pg_start() {
 
 legion_model_start() {
   local dir=$1 url=''
-  "$ACP_KIT_MOCKMODEL" --scenario "${ACP_KIT_MOCK_SCENARIO:-$KIT_LIB/mock-scenario.json}" --listen 127.0.0.1:0 \
+  jq --arg n "$KIT_NONCE" '.rules = [{name: "again", match: "Reply with the word again-", steps: [{text: ("kit again reply: again-" + $n)}]}] + .rules' \
+    "${ACP_KIT_MOCK_SCENARIO:-$KIT_LIB/mock-scenario.json}" >"$dir/scenario.json" || return 1
+  "$ACP_KIT_MOCKMODEL" --scenario "$dir/scenario.json" --listen 127.0.0.1:0 \
     --record "$dir/model-requests.jsonl" >"$dir/model.out" 2>"$dir/model.err" &
   echo "$!" "$(starttime "$!")" >"$dir/model.pid"
   for _ in $(seq 1 100); do
@@ -78,7 +80,8 @@ legion_clean_env() {
 }
 
 legion_agent_lines() {
-  local mode=$1 pair=$2 work=$3 home=$2/agent-home command=run clean
+  local mode=$1 pair=$2 work=$3 home=$2/agent-home command=run clean agent_flag=(--agent "$KIT_DEFAULT_AGENT")
+  [ "${ACP_KIT_NO_DEFAULT_AGENT:-}" != 1 ] || agent_flag=()
   mkdir -p "$home"/{home,records,output} || return 1
   legion_pair_db "$pair" || return 1
   local tools=(--record-dir "$home/records" --output-dir "$home/output")
@@ -90,7 +93,7 @@ legion_agent_lines() {
   mapfile -t clean < <(legion_clean_env "$pair")
   printf 'set --'
   printf ' %q' "${clean[@]}" "$ACP_KIT_HARNESS_LEGION" "$command" --stdio --stdio-actor "$KIT_ACTOR" \
-    --postgres-dsn-file "$home/dsn" --agent "$KIT_DEFAULT_AGENT" --executor-id kit \
+    --postgres-dsn-file "$home/dsn" "${agent_flag[@]}" --executor-id kit \
     --models-file "$LEGION_KIT_DIR/models.yaml" --agents-dir "$(legion_client_definitions)" "${tools[@]}"
   printf '\n'
 }
@@ -125,7 +128,8 @@ legion_start_parts() {
 }
 
 legion_stop_parts() {
-  local pair=$1 role file pid deadline
+  local pair=$1 role file pid deadline status
+  : >"$pair/split-stop.txt"
   for role in driver executor; do
     file=$pair/pids/harness-$role.agent-part
     read -r pid _ <"$file" || return 1
@@ -137,6 +141,26 @@ legion_stop_parts() {
         sleep 0.1
       done
     fi
-    wait "$pid" || return 1
+    status=0
+    wait "$pid" || status=$?
+    echo "$role $pid $status" >>"$pair/split-stop.txt"
   done
+}
+
+legion_restart_parts() {
+  local pair=$1 work=$2 role pid old new
+  legion_stop_parts "$pair" || { echo "harness-acp-clients: the old driver or executor of $pair did not exit" >&2 && return 1; }
+  legion_start_parts "$pair" "$work" || { echo "harness-acp-clients: the new driver or executor of $pair did not start" >&2 && return 1; }
+  sleep 1
+  for role in driver executor; do
+    alive "$pair/pids/harness-$role.agent-part" || { echo "harness-acp-clients: the new $role of $pair exited" >&2 && return 1; }
+  done
+  old=$(jq -Rnc '[inputs | split(" ") | {role: .[0], pid: (.[1] | tonumber), status: (.[2] | tonumber)}]' <"$pair/split-stop.txt") || return 1
+  new=$(for role in driver executor; do
+    read -r pid _ <"$pair/pids/harness-$role.agent-part" && jq -nc --arg r "$role" --argjson p "$pid" '{role: $r, pid: $p}'
+  done | jq -sc .) || return 1
+  jq -n --argjson old "$old" --argjson new "$new" '{layout: "split", old: $old, new: $new, new_serving: true,
+    restarted: (($old | length) == 2 and ($new | length) == 2 and (([$new[].pid] - [$old[].pid]) | length) == 2)}' >"$pair/restart.json"
+  jq -e .restarted "$pair/restart.json" >/dev/null ||
+    { echo "harness-acp-clients: no new driver and executor in place of the old: $(cat "$pair/restart.json")" >&2 && return 1; }
 }

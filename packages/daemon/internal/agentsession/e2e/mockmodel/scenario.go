@@ -45,6 +45,9 @@ type Step struct {
 	DelayMS int    `yaml:"delay_ms"`
 	Fail    string `yaml:"fail"`
 	Stop    string `yaml:"stop"`
+
+	SplitInput bool `yaml:"split_input"`
+	CutInput   bool `yaml:"cut_input"`
 }
 
 // Call is one tool call: the tool's name and its input object, where {{step}} in a string stands

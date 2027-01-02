@@ -6,7 +6,7 @@
   {"client":"acp-tui","agent":"legion","item":"C5","result":"PASS","observed":{"class":"steer"}},
   {"client":"acp-tui","agent":"legion","item":"C6","result":"PASS"},
   {"client":"acp-tui","agent":"legion","item":"C7","result":"PASS"},
-  {"client":"acp-tui","agent":"legion","item":"C8","result":"PASS","observed":{"path":"flag","method":"session/load","new_sessions":0}},
+  {"client":"acp-tui","agent":"legion","item":"C8","result":"PASS","observed":{"path":"flag","method":"session/load","new_sessions":0,"catalog_requests":0}},
   {"client":"acp-tui","agent":"legion","item":"C9","result":"PASS"},
   {"client":"acp-tui","agent":"legion","item":"C10","result":"PASS"},
   {"client":"acp-tui","agent":"legion","item":"C11","result":"PASS"},
@@ -16,6 +16,7 @@
   {"client":"acp-tui","agent":"legion","item":"C16","result":"PASS"},
   {"client":"acp-tui","agent":"legion","item":"C17","result":"PASS"},
   {"client":"acp-tui","agent":"legion","item":"C18","result":"PASS"},
+  {"client":"acp-tui","agent":"legion","item":"C19","result":"PASS"},
   {"client":"acp-tui","client_version":"0.12.0","agent":"legion-split","item":"C1","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C2","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C3","result":"PASS"},
@@ -23,7 +24,7 @@
   {"client":"acp-tui","agent":"legion-split","item":"C5","result":"PASS","observed":{"class":"steer"}},
   {"client":"acp-tui","agent":"legion-split","item":"C6","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C7","result":"PASS"},
-  {"client":"acp-tui","agent":"legion-split","item":"C8","result":"PASS","observed":{"path":"flag","method":"session/load","new_sessions":0}},
+  {"client":"acp-tui","agent":"legion-split","item":"C8","result":"PASS","observed":{"path":"flag","method":"session/load","new_sessions":0,"catalog_requests":0}},
   {"client":"acp-tui","agent":"legion-split","item":"C9","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C10","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C11","result":"PASS"},
@@ -32,5 +33,6 @@
   {"client":"acp-tui","agent":"legion-split","item":"C15","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C16","result":"PASS"},
   {"client":"acp-tui","agent":"legion-split","item":"C17","result":"PASS"},
-  {"client":"acp-tui","agent":"legion-split","item":"C18","result":"PASS"}
+  {"client":"acp-tui","agent":"legion-split","item":"C18","result":"PASS"},
+  {"client":"acp-tui","agent":"legion-split","item":"C19","result":"PASS"}
 ]

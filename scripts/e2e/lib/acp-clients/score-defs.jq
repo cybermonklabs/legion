@@ -31,7 +31,7 @@ def row($item; $result; $observed; $evidence): {item: $item, result: $result, ob
 def rests_on: {C1: ["s1"], C2: ["s1"], C3: ["s1", "s2"], C4: ["s1", "s2"], C5: ["s3"], C6: ["s4"],
   C7: ["s5a", "s5a-next"], C8: ["s6"], C9: ["s6", "s5b"], C10: ["s5a", "s5b"],
   C11: ["s6-quit", "s6-end", "s5a-quit", "s5b-quit"], C12: ["s7"], C13: ["s6-continue"], C14: ["s6-catalog"],
-  C15: ["s8-crash", "s8"], C16: ["s3"], C17: ["s8-continue", "s8-end"], C18: ["s2"]};
+  C15: ["s8-crash", "s8"], C16: ["s3"], C17: ["s8-continue", "s8-end"], C18: ["s2"], C19: ["s9"]};
 
 def loaded($rs; $sid):
   [$rs[] | select(.dir == "c2a" and .frame.method == "session/load" and .frame.params.sessionId == $sid)

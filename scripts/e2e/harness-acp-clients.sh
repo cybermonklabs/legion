@@ -80,6 +80,7 @@ mkdir -p "$cache"
 mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
 KIT_ACTOR=${ACP_KIT_ACTOR:-person:terminal-kit@example.com}
+KIT_NONCE=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 [ ${#dropped[@]} -eq 0 ] || echo "the run dropped these variables of the caller's environment: ${dropped[*]}" >>"$out/notes.txt"
 
 for lib in kit-agents kit-pane kit-records kit-quit kit-reopen kit-steps kit-legion-steps kit-recovery kit-evidence kit-matrix kit-pair; do
@@ -111,6 +112,7 @@ run_pair() {
   [ ! -e "$pair" ] || { echo "harness-acp-clients: $pair already holds a run" >&2 && return 1; }
   mkdir -p "$pair"/{panes,steps,pids,client,work,agent-home}
   echo 'set-option -g history-limit 100000' >"$pair/tmux.conf"
+  set +e
   (
     set -euo pipefail
     trap pair_cleanup EXIT
@@ -123,8 +125,11 @@ run_pair() {
     pair_cleanup
     write_evidence
     kit_score "$pair/evidence.json" >"$pair/rows.json"
+    report_live_input "$pair/rows.json"
     definition_gate
-  ) || rc=$?
+  )
+  rc=$?
+  set -e
   [ -n "$keep" ] || [ ! -d "$pair/client" ] || rm -rf -- "$pair/client"
   return $rc
 }
@@ -140,7 +145,11 @@ failed=()
 for c in "${clients[@]}"; do
   for a in "${agents[@]}"; do
     echo "harness-acp-clients: $c with $a into $out/$c-$a" >&2
-    run_pair "$c" "$a" || { rc=$?; [ "$rc" -ne 130 ] || exit 130; failed+=("$c-$a"); }
+    set +e
+    run_pair "$c" "$a"
+    rc=$?
+    set -e
+    [ "$rc" -eq 0 ] || { [ "$rc" -ne 130 ] || exit 130; failed+=("$c-$a"); }
   done
 done
 [ -z "$rescore" ] || rescore_all || exit 1

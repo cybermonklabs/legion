@@ -15,18 +15,24 @@ def c12($harness):
 
 def c13($harness; $sid):
   . as $e
+  | ($e.prompts.s6_continue // "") as $prompt
+  | ($e.tokens.again // "") as $token
   | if $harness | not then row("C13"; "NA"; {why: "requires the Legion harness"}; [])
     elif $sid == null or (ran("s6-continue") | not) then row("C13"; "UNKNOWN"; {why: "no original session or continuation attempt"}; [])
     else recs("s6-continue") as $rs
+      | recs("s6") as $s6
+      | [$s6[] | select(.dir == "c2a" and (.frame.method | IN("session/load", "session/resume")) and .frame.params.sessionId == $sid)] as $reopens
+      | any($reopens[]; answer(.; $s6).frame.result != null) as $reopened
       | ($rs | requests("session/prompt")) as $prompts
       | ($prompts[0] // null) as $p
       | (if $p then answer($p; $rs) else null end) as $a
       | ([$rs[] | select(.dir == "a2c" and .frame.method == "session/update" and .frame.params.sessionId == $sid)] | reply(.)) as $text
-      | row("C13"; (if ($prompts | length) == 1 and $p.frame.params.sessionId == $sid and
-            $a.frame.result.stopReason == "end_turn" and ($text | contains("kit continuation confirmed")) and
-            ($e.steps["s6-continue"].pane | squash | contains("kitcontinuationconfirmed"))
+      | shows_reply($e.steps["s6-continue"].pane // ""; $prompt; $token; $text) as $shown
+      | row("C13"; (if $reopened and ($prompts | length) == 1 and $p.frame.params.sessionId == $sid and
+            $a.frame.result.stopReason == "end_turn" and $token != "" and ($text | contains($token)) and $shown.shown
           then "PASS" else "FAIL" end);
-          {same_session: ($p.frame.params.sessionId == $sid), stop_reason: $a.frame.result.stopReason, reply: $text};
+          {reopened: $reopened, same_session: ($p.frame.params.sessionId == $sid), stop_reason: $a.frame.result.stopReason,
+           token: $token, reply: $text, shown: $shown};
           ([$p, $a] | map(select(. != null) | at)) + [pane_ref("s6-continue")])
     end;
 
@@ -115,5 +121,38 @@ def c18($harness; $sid):
         ["definition-state.jsonl"])
     end;
 
+def c19($harness):
+  . as $e
+  | recs("s9") as $rs
+  | [$rs[] | select(.dir == "a2c" and .frame.method == "session/update") | .frame.params.update
+      | select(.sessionUpdate == "tool_call" or .sessionUpdate == "tool_call_update")] as $u
+  | ($e.steps.s9.pane // "" | split("\n")) as $lines
+  | [$lines[] | select(test("draftmark"))] as $shown
+  | "\($e.client) \($e.client_version)" as $who
+  | if $harness | not then row("C19"; "NA"; {why: "requires the Legion harness"}; [])
+    elif ran("s9") | not then row("C19"; "UNKNOWN"; {why: "S9 did not run", client: $who}; [])
+    elif any($u[]; .sessionUpdate == "tool_call" and .status == "pending" and .rawInput != null) | not then
+      row("C19"; "UNKNOWN"; {why: "the gateway sent no draft tool_call (pending, with rawInput): needs #23238 on main", client: $who}; [pane_ref("s9")])
+    else [($u | map(.toolCallId) | unique)[] as $id | [$u[] | select(.toolCallId == $id)] as $us
+        | {id: $id, entries: ([$us[] | select(.sessionUpdate == "tool_call")] | length),
+           updates: ([$us[] | select(.sessionUpdate == "tool_call_update")] | length),
+           first_status: ($us[0].status // null), last_status: ([$us[] | .status // empty] | last // null),
+           marker: (last($us[] | .rawInput // empty | tostring | capture("(?<m>draftmark[a-z]+)").m) // null)}] as $calls
+      | [$calls[] | select(.marker == "draftmarkcommit")] as $commit
+      | [$calls[] | select(.marker == "draftmarkcut")] as $cut
+      | [$lines | to_entries[] | select(.value | test("draftmarkcut")) | .key] as $cutAt
+      | any($cutAt[]; . as $k | $lines[$k:$k + 3] | any(.[]; test("(?i)fail|error|✗|✘|×"))) as $failedShown
+      | [$rs[] | select(.dir == "c2a" and .frame.error != null) | .frame.error] as $clientErrors
+      | any($lines[]; test("(?i)panic|traceback|uncaught|unhandled")) as $crashShown
+      | (($commit | length) == 1 and ($cut | length) == 1 and all($calls[]; .entries == 1 and .first_status == "pending")
+          and $commit[0].updates >= 2 and $commit[0].last_status == "completed" and $cut[0].last_status == "failed"
+          and ($e.steps.s9.pane | count("draftmarkcommit")) == 1 and ($e.steps.s9.pane | count("draftmarkcut")) == 1
+          and $failedShown and ($clientErrors | length) == 0 and ($crashShown | not)) as $pass
+      | row("C19"; (if $pass then "PASS" else "FAIL" end);
+          {client: $who, calls: $calls, shown: $shown[:12], failed_shown: $failedShown, client_errors: $clientErrors, crash_shown: $crashShown};
+          [pane_ref("s9")])
+    end;
+
 def legion_rows($harness; $sid):
-  c12($harness), c13($harness; $sid), c14($harness; $sid), c15($harness; $sid), c16($harness), c17($harness; $sid), c18($harness; $sid);
+  c12($harness), c13($harness; $sid), c14($harness; $sid), c15($harness; $sid), c16($harness), c17($harness; $sid), c18($harness; $sid),
+  c19($harness);
