@@ -17,7 +17,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
