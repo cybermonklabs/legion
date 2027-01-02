@@ -1,0 +1,83 @@
+diff --git a/packages/daemon/internal/daemon/listed_writes.go b/packages/daemon/internal/daemon/listed_writes.go
+index cc06fc8f2a874..799c14b7f987c 100644
+--- a/packages/daemon/internal/daemon/listed_writes.go
++++ b/packages/daemon/internal/daemon/listed_writes.go
+@@ -583,6 +583,15 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
+ 			return nil, unread
+ 		}
+ 	}
++	if atTodo {
++		reaches, err := w.ownStopReachesBeneath(ctx, recorded, listed, missed)
++		if err != nil {
++			return nil, err
++		}
++		if reaches {
++			return nil, unread
++		}
++	}
+ 	var events []intake.IssueHint
+ 	for _, event := range missed {
+ 		if notice := event.Notice; notice != nil {
+@@ -606,6 +615,40 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
+ 	return passed, err
+ }
+ 
++func (w *workflowRuntime) ownStopReachesBeneath(ctx context.Context, root record.Issue, listed intake.DispatchIssue, missed []intake.TaskMissedEvent) (bool, error) {
++	own := false
++	for _, event := range missed {
++		if notice := event.Notice; notice != nil {
++			if notice.Fact.Seq > root.ReadmittedSeq {
++				return false, nil
++			}
++			continue
++		}
++		life := event.Lifecycle
++		if life.Hint.Revision > root.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel) && (!life.Change.SessionResume || listed.TaskBound) {
++			own = true
++		}
++	}
++	if !own {
++		return false, nil
++	}
++	beneath, err := store.ReadOnly(ctx, w.pool, "read the issues recorded beneath a root whose listed todo follows a stop", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
++		return recordedBeneath(ctx, tx, w.dispatchProject, root.Key)
++	})
++	return len(beneath) > 0, err
++}
++
++func (w *workflowRuntime) missedStopReachesBeneath(ctx context.Context, read eventPageRead, root record.Issue, listed intake.DispatchIssue) (bool, error) {
++	if listed.Parent == "" {
++		return false, nil
++	}
++	missed, _, err := intake.ReadTaskMissedStops(ctx, read, root.Key, root.LastDispatchSeq, listed.Seq, intake.IssueHint{})
++	if err != nil {
++		return false, err
++	}
++	return w.ownStopReachesBeneath(ctx, root, listed, missed)
++}
++
+ func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
+ 	if listed.Status != "todo" || recorded.StoppedBy != "" || !recorded.Behind(listed.Seq) {
+ 		return false
+diff --git a/packages/daemon/internal/daemon/task_admission.go b/packages/daemon/internal/daemon/task_admission.go
+index 03b11ad7dc089..ddcfd36263fd3 100644
+--- a/packages/daemon/internal/daemon/task_admission.go
++++ b/packages/daemon/internal/daemon/task_admission.go
+@@ -207,7 +207,16 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
+ 					continue
+ 				}
+ 				recoverClose = closed.Event != 0
+-				if !recoverClose {
++				leavesClose := false
++				if recoverClose {
++					if leavesClose, err = w.missedStopReachesBeneath(ctx, readLog, *recorded, fact); err != nil {
++						w.log.Warn("could not read whether the root's missed stop reaches an issue beneath it before its missed close is taken", "issue", fact.Key, "error", err)
++						w.taskIssues.deferAdmissionRead(fact.Key)
++						continue
++					}
++					recoverClose = !leavesClose
++				}
++				if !recoverClose && !leavesClose {
+ 					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
+ 					if err != nil {
+ 						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)

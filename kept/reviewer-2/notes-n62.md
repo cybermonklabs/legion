@@ -33,3 +33,10 @@
 - Read: the difference to `5156c804590c` is the term, its four rows, two texts and the shorter close step. No finding.
 - Running: `./after62.sh 3dbf24e6af255eafef840a8da41c8d090ca8ae98 f10` (W, X, Y, Z from `rv2_all62.go.txt`). Expected: no row differs from `r-f6-ab87.txt`, `r-f7-ab87.txt`, `r-f8-ab87.txt` and `r-f9-try.txt`. If it does not finish, start it again, then send the architect the verdict.
 - Decided by the architect: a bound root with the controller's park, `todo`, a person's `backlog` and `todo`, all late, resumes its old run. It goes to the third pull request.
+
+## Verdict at `3dbf24e6af255eafef840a8da41c8d090ca8ae98`: approve (2 January, 11:55Z)
+
+- `r-f10-3dbf.txt`: all 1,490 rows on the commit alone, none differs from the expected ends.
+- `r-f11a.txt` (Y) and `r-f11b.txt` (W, X, Z): the same rows with `10181a958c0b` applied on top (`both62.sh`, `own-1018.diff`), none differs.
+- It goes into #17956's push as a commit of its own; reviewer 1 approves that pull request on GitHub. Open: compare its part of the pushed head with this commit if the architect asks.
+- Next: #17989's next commit (V, P and S).
