@@ -84,8 +84,8 @@ func partNodeSQL(kind ItemKind) string {
 }
 
 // partTies is the edge of each of parts, rows of standingPartSQL or of heldPartsSQL, to its item, as rows g of graph_ties.
-// A read takes them beside the view and leaves out the view's own, which come from comment_blocks and ask_blocks: the view is
-// read by the address of a node, and no index of text_editions has the address of a part.
+// nodeEdges takes them in place of the view's own, which come from comment_blocks and ask_blocks: the view is read by the
+// address of a node, and no index of text_editions has the address of a part.
 func partTies(tables itemTables, parts string) string {
 	return `(select '` + tables.kind.BlockKind() + `', ` + partNodeSQL(tables.kind) + `, 'part_of', '` + string(tables.kind) + `', b.item::text,
 			coalesce(` + partTimeSQL(tables, "part_made") + `, ` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text

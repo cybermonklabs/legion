@@ -23,6 +23,8 @@ var nodeEdgesReads = []nodeEdgesRead{
 	{"from", "ask", []string{"anchored_to artifact", "owned_by artifact", "followed_by session"}},
 	{"from", "comment", []string{"anchored_to artifact", "owned_by artifact", "replies_to comment", "replies_to ask",
 		"replies_to comment_block", "replies_to ask_block", "answers comment"}},
+	{"from", "ask_block", []string{"part_of ask"}},
+	{"from", "comment_block", []string{"part_of comment"}},
 	{"from", "artifact", []string{"attached_to issue"}},
 	{"from", "component", []string{"part_of component", "depends_on component"}},
 	{"to", "artifact", []string{"anchored_to ask", "anchored_to comment"}},
