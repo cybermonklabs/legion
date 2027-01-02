@@ -13,11 +13,8 @@ import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import { RefreshFailed } from "../../../components/RefreshFailed";
 import { useKeymapScope } from "../../../hooks/keymap";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { RowReadsProvider, useShownRowReads } from "../../../hooks/row-reads";
-=======
 import { compareTimestamps } from "../../../lib/timestamps";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";

@@ -520,7 +520,6 @@ describe("live updates (R14)", () => {
     }
   });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const NO_RETRIES = {
     defaultOptions: {
       queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
@@ -543,7 +542,6 @@ describe("live updates (R14)", () => {
             status: down && answer.includes("first route") ? 503 : 404,
           })
         ),
-        http.get("/api/v1/messages/:id", () => Response.json(message404Body, { status: 404 })),
         http.get("/api/v1/comments/:id", async () => {
           reads += 1;
           if (down) return Response.json(comment404Body, { status: 503 });
@@ -632,10 +630,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a thread between agents whose message lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
-=======
   test("a thread between agents whose comment lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {

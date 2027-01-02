@@ -3137,9 +3137,7 @@ async function expectAgentsListTheirThreads(
       route.fulfill({ json: { code: "TEST_REFUSED", error: "test refusal" }, status })
     );
     const panel = page.locator("#issue-threads-panel");
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     const retry = panel.getByRole("button", { exact: true, name: "Retry" });
-    const drawnMessages = seeded.messages.slice(0, 20).map(replyRowId);
     for (const [ending, retries] of [
       [403, 0],
       [503, 1],
@@ -3148,18 +3146,9 @@ async function expectAgentsListTheirThreads(
       await page.reload();
       await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
       await expect(retry, `Retry after a ${ending} ${at}`).toHaveCount(retries);
-      await expect
-        .poll(() => rowKeys(page), `the agents' messages stay after a ${ending} ${at}`)
-        .toEqual(drawnMessages);
     }
     await page.unroute(agentComments);
     await retry.click();
-    const oldestDrawn = keys.indexOf(drawnMessages[drawnMessages.length - 1] ?? "");
-=======
-    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
-    await page.unroute(agentComments);
-    await panel.getByRole("button", { exact: true, name: "Retry" }).click();
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     await expect
       .poll(() => rowKeys(page), `the newest 20 rows come back after Retry ${at}`)
       .toEqual(keys.slice(0, 20));
@@ -3178,22 +3167,14 @@ async function expectAgentsListTheirThreads(
 }
 
 // SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a read with no answer and none for a refused one, and All holds none of them, at 1440 px", async ({
-=======
-test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a failed read, and All holds none of them, at 1440 px", async ({
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a read with no answer and none for a refused one, and All holds none of them, at 1440 px", async ({
   browser,
 }) => {
   await expectAgentsListTheirThreads(browser, { height: 900, width: 1440 });
 });
 
 // SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a read with no answer and none for a refused one, and All holds none of them, at 390 px", async ({
-=======
-test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a failed read, and All holds none of them, at 390 px", async ({
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a read with no answer and none for a refused one, and All holds none of them, at 390 px", async ({
   browser,
 }) => {
   await expectAgentsListTheirThreads(browser, { height: 844, width: 390 });

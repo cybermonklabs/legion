@@ -1,19 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type {
   Agent,
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   AuthenticatedUser,
-=======
   CommentDelivery,
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   Message,
   MessageDelivery,
   UserAgentStates,
 } from "@legion/contracts";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-=======
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import type { BroadcastExclusion, BroadcastRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -312,16 +306,11 @@ test("a stranded recipient's Retry says so and keeps the keyboard focus while it
   const user = userEvent.setup();
   const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
   const page = renderBroadcast(broadcast([stranded]));
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  const refused = Promise.withResolvers<MessageDelivery>();
-  const delivered = Promise.withResolvers<MessageDelivery>();
-  page.createMessageDelivery
+  const refused = Promise.withResolvers<CommentDelivery>();
+  const delivered = Promise.withResolvers<CommentDelivery>();
+  page.createCommentDelivery
     .mockImplementationOnce(() => refused.promise)
     .mockImplementation(() => delivered.promise);
-=======
-  const delivered = Promise.withResolvers<CommentDelivery>();
-  page.createCommentDelivery.mockImplementation(() => delivered.promise);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     const retry = within(row).getByRole("button", { name: "Retry" });
@@ -332,18 +321,14 @@ test("a stranded recipient's Retry says so and keeps the keyboard focus while it
     });
     expect(retry).toBeEnabled();
     expect(retry).toHaveAttribute("aria-busy", "true");
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     await act(async () => refused.reject(new ApiError(409, { error: "Planner is gone." })));
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
     expectWords(retry, { words: "Retry" });
 
     await user.click(retry);
-    await waitFor(() => expect(page.createMessageDelivery).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(page.createCommentDelivery).toHaveBeenCalledTimes(2));
     expect(retry).toHaveAttribute("aria-disabled", "true");
-    await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
-=======
     await act(async () => delivered.resolve(retried("sent")));
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
   } finally {
     page.view.unmount();

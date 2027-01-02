@@ -31,11 +31,8 @@ import { HttpResponse, http } from "msw";
 import { type ReactNode, use, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { appQueryClient } from "../../__tests__/app-query-client";
-=======
 import { movedThreadPage } from "../../__tests__/comment-fixture";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
@@ -623,7 +620,6 @@ type ThreadsRead =
   | "comments"
   | "handoffs"
   | "inbox"
-  | "messages"
   | "unread";
 
 const NO_THREADS = { before: null, remaining: 0, threads: [] };
@@ -662,14 +658,8 @@ function stubThreadsReads(failing: readonly ThreadsRead[], replies: readonly MyR
       read(
         "comments",
         query?.person === "none"
-          ? NO_THREADS
+          ? { ...NO_THREADS, threads: AGENT_THREADS }
           : { ...NO_THREADS, threads: [commentThread("only-comment", 0)] }
-      )
-    ),
-    spyOn(api, "listMessageThreads").mockImplementation((_key, query) =>
-      read(
-        "messages",
-        query?.person === "none" ? { ...NO_THREADS, threads: AGENT_MESSAGES } : NO_THREADS
       )
     ),
     spyOn(api, "listHandoffs").mockImplementation(() =>
@@ -755,7 +745,7 @@ const RETRIES: ThreadsRetry[] = [
   {
     after: ["reply:only-comment"],
     during: [],
-    failing: ["comments", "messages"],
+    failing: ["comments", "asks"],
     half: ["reply:only-comment"],
     message: "Couldn't load some of this issue's threads.",
     name: "All list",
@@ -785,7 +775,7 @@ const RETRIES: ThreadsRetry[] = [
   {
     after: ["handoff:handoff-back", "reply:a92a5f53-93cf-41d1-adc0-76b5ad7eb56c"],
     during: [],
-    failing: ["handoffs", "messages"],
+    failing: ["handoffs", "comments"],
     half: ["handoff:handoff-back"],
     message: "Couldn't load some of this issue's threads.",
     name: "Agents list",
@@ -873,11 +863,11 @@ test.each(RETRIES)(
   }
 );
 
-test("All says that the whole list failed while all three of its reads have failed, and its Retry keeps the focus as one read answers and the line comes to name a part", async () => {
+test("All says that the whole list failed while both of its reads have failed, and its Retry keeps the focus as one read answers and the line comes to name a part", async () => {
   const user = userEvent.setup();
   const whole = "Couldn't load this issue's threads.";
   const part = "Couldn't load some of this issue's threads.";
-  const reads = stubThreadsReads(["comments", "messages", "asks"]);
+  const reads = stubThreadsReads(["comments", "asks"]);
   const { control: retry, main } = await drawThreadsWith("Retry");
   const lines = () => [whole, part].filter((line) => screen.queryByText(line) !== null);
   expect(lines()).toEqual([whole]);
@@ -885,7 +875,7 @@ test("All says that the whole list failed while all three of its reads have fail
 
   act(() => retry.focus());
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(reads.asked()).toMatchObject({ asks: 2, comments: 2, messages: 2 }));
+  await waitFor(() => expect(reads.asked()).toMatchObject({ asks: 2, comments: 2 }));
   await afterFrameAndTasks();
   expectHeld(retry, "Retry", "Retrying…");
   expect(lines()).toEqual([whole]);
@@ -901,14 +891,13 @@ test("All says that the whole list failed while all three of its reads have fail
   expect(lines()).toEqual([part]);
   expectHeld(retry, "Retry", "Retrying…");
 
-  await reads.answerThird("messages");
   await reads.answerThird("asks");
   await waitFor(() => expect(retry.isConnected).toBe(false));
   await afterFrameAndTasks();
   expect(lines()).toEqual([]);
   expect(threadRowIds()).toEqual(["reply:only-comment"]);
   expect(main.contains(document.activeElement)).toBe(true);
-  expect(reads.asked()).toMatchObject({ asks: 3, comments: 3, messages: 3 });
+  expect(reads.asked()).toMatchObject({ asks: 3, comments: 3 });
 });
 
 test("a failed refresh of the list beside failed roots stands in one line, and its Retry reads both", async () => {
@@ -1064,7 +1053,9 @@ test("Show more pressed while a refresh is out is held from the press until its 
     comments.mock.calls.filter(([, query]) => query?.before !== undefined).length;
   refreshing = true;
   act(() => {
-    void client.invalidateQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    void client.invalidateQueries({
+      queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    });
   });
   await afterFrameAndTasks();
   expect(more).not.toHaveAttribute("aria-disabled");
@@ -1104,7 +1095,9 @@ test("Retry of a refresh that failed is held from the press until the list answe
     throw timedOut();
   };
   await act(() =>
-    client.refetchQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey })
+    client.refetchQueries({
+      queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    })
   );
   await screen.findByText(line);
   await pressHeld(user, more, {
@@ -1170,7 +1163,7 @@ test("the handoff Retry of Agents keeps the agent row and the focus while its re
   expect(threadRowIds()).toEqual([AGENT_ROW]);
   const row = agentRow();
   const asked = reads.asked();
-  expect([asked.messages, asked.handoffs]).toEqual([1, 1]);
+  expect([asked.comments, asked.handoffs]).toEqual([1, 1]);
 
   act(() => onlineManager.setOnline(false));
   act(() => retry.focus());
@@ -1215,22 +1208,20 @@ test("the handoff Retry of Agents keeps the agent row and the focus while its re
   expect(reads.asked()).toEqual({ ...asked, handoffs: 3 });
 });
 
-test("the Retry of the three failed Agents reads keeps the focus as the threads answer before the handoffs, and leaves it on View once the handoffs arrive", async () => {
+test("the Retry of both failed Agents reads keeps the focus as the threads answer before the handoffs, and leaves it on View once the handoffs arrive", async () => {
   const user = userEvent.setup();
   const whole = "Couldn't load this issue's threads.";
   const part = "Couldn't load some of this issue's threads.";
-  const reads = stubThreadsReads(["messages", "comments", "handoffs"]);
+  const reads = stubThreadsReads(["comments", "handoffs"]);
   const { control: retry } = await drawThreadsWith("Retry", "&section=agents");
   expect(screen.queryAllByText(whole)).toHaveLength(1);
   expect(threadRowIds()).toEqual([]);
   const asked = reads.asked();
-  expect([asked.messages, asked.handoffs]).toEqual([1, 1]);
+  expect([asked.comments, asked.handoffs]).toEqual([1, 1]);
 
   act(() => retry.focus());
   await user.keyboard("{Enter}");
-  await waitFor(() =>
-    expect(reads.asked()).toEqual({ ...asked, comments: 2, handoffs: 2, messages: 2 })
-  );
+  await waitFor(() => expect(reads.asked()).toEqual({ ...asked, comments: 2, handoffs: 2 }));
   await afterFrameAndTasks();
   expectHeld(retry, "Retry", "Retrying…");
   expect(screen.queryAllByText(whole)).toHaveLength(1);
@@ -1242,8 +1233,7 @@ test("the Retry of the three failed Agents reads keeps the focus as the threads 
     name: "Retry",
     sent: () => (reads.asked().handoffs ?? 0) - 2,
   });
-  expect(reads.asked()).toEqual({ ...asked, comments: 3, handoffs: 3, messages: 3 });
-  await reads.answerThird("messages");
+  expect(reads.asked()).toEqual({ ...asked, comments: 3, handoffs: 3 });
   await reads.answerThird("comments");
   await waitFor(() => expect(threadRowIds()).toEqual([AGENT_ROW]));
   await afterFrameAndTasks();
@@ -1253,7 +1243,7 @@ test("the Retry of the three failed Agents reads keeps the focus as the threads 
   expectHeld(retry, "Retry", "Retrying…");
   expectNothingActsAtOnce();
   await user.keyboard("{Enter}");
-  expect(reads.asked()).toEqual({ ...asked, comments: 3, handoffs: 3, messages: 3 });
+  expect(reads.asked()).toEqual({ ...asked, comments: 3, handoffs: 3 });
 
   await reads.answerThird("handoffs");
   await waitFor(() => expect(retry.isConnected).toBe(false));
@@ -1263,7 +1253,7 @@ test("the Retry of the three failed Agents reads keeps the focus as the threads 
   expect(agentRow() === row).toBe(true);
   expect(focusedName(screen.getByRole("button", { name: "View" }), "View")).toBe("View");
   expectNothingActsAtOnce();
-  expect(reads.asked()).toEqual({ ...asked, comments: 3, handoffs: 3, messages: 3 });
+  expect(reads.asked()).toEqual({ ...asked, comments: 3, handoffs: 3 });
 });
 
 test("Agents holds the issue's handoffs among its agent threads by the time each was written, and All holds none", () => {
@@ -1577,7 +1567,6 @@ test("rows a refetch pushes past the loaded pages come back with the next page, 
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 test("the next page that a refetch calls for is asked once while the network is away, and read once when it is back", async () => {
   const next = spyOn(api, "listCommentThreads").mockResolvedValue({
     before: null,
@@ -1585,7 +1574,7 @@ test("the next page that a refetch calls for is asked once while the network is 
     threads: [commentThread("c-3", 3)],
   });
   restores.push(next);
-  const { queryKey } = issueCommentThreadsQuery(ISSUE.key);
+  const { queryKey } = issueCommentThreadsQuery(ISSUE.key, { person: "in" });
   const client = seededClient({});
   client.setQueryData(
     queryKey,
@@ -1620,12 +1609,8 @@ test("the next page that a refetch calls for is asked once while the network is 
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
 });
 
-test("Agents draws its handoffs when its message read fails, and its messages when its handoff read fails", async () => {
-  const lostMessages = spyOn(api, "listMessageThreads").mockRejectedValue(absent());
-=======
 test("Agents draws its handoffs when its thread read fails, and its threads when its handoff read fails", async () => {
   const lostThreads = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   try {
     const client = seededClient({ handoffs: [handoff("handoff-kept", "2026-11-26T12:00:00Z")] });
     client.removeQueries({
@@ -3341,49 +3326,9 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 test("after a refresh of the cached list that failed, an older page that is refused takes no row, and the line offers Retry", async () => {
   const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
     throw input?.before === undefined ? unavailable() : absent();
-=======
-for (const [refresh, older, retries] of [
-  ["refused", "answered", 0],
-  ["failed", "refused", 1],
-  ["refused", "failed", 0],
-] as const) {
-  test(`after a refresh of the cached list that was ${refresh} and an older page that was ${older}, the line ${retries === 1 ? "offers" : "offers no"} Retry`, async () => {
-    const answers = { failed: unavailable, refused: absent };
-    const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
-      if (input?.before === undefined) throw answers[refresh]();
-      if (older !== "answered") throw answers[older]();
-      return { before: null, remaining: 0, threads: [commentThread("c-2", 2)] };
-    });
-    try {
-      const client = seededClient({
-        comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
-        more: true,
-      });
-      readSeeds(client);
-      drawThreads(client);
-      await rowDrawn("reply:c-4");
-      const key = issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey;
-      await act(() => client.invalidateQueries({ queryKey: key }));
-      const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
-        "[role=alert]"
-      ) as HTMLElement;
-      act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-      await waitFor(() =>
-        expect(reads.mock.calls.some(([, input]) => input?.before === CURSOR)).toBe(true)
-      );
-      await waitFor(() => expect(client.isFetching()).toBe(0));
-      if (older === "answered") await rowDrawn("reply:c-2");
-      await waitFor(() =>
-        expect(inside(line).queryAllByRole("button", { name: "Retry" })).toHaveLength(retries)
-      );
-    } finally {
-      reads.mockRestore();
-    }
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   });
   try {
     const client = seededClient({
@@ -3393,7 +3338,7 @@ for (const [refresh, older, retries] of [
     readSeeds(client);
     drawThreads(client);
     await rowDrawn("reply:c-4");
-    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    const key = issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey;
     await act(() => client.invalidateQueries({ queryKey: key }));
     const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
       "[role=alert]"
@@ -3414,23 +3359,13 @@ for (const [refresh, older, retries] of [
 const POST_LISTS = {
   comments: {
     method: "listCommentThreads",
-    queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey,
-  },
-  messages: {
-    method: "listMessageThreads",
-    queryKey: issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
   },
   questions: { method: "listAskThreads", queryKey: issueAskThreadsQuery(ISSUE.key).queryKey },
 } as const;
 
 function clientOfEveryList(): QueryClient {
   const client = seededClient({ comments: [commentThread("comments", 4)] });
-  const [first] = MESSAGES_IN;
-  if (first === undefined) throw new Error("the recorded page holds no message thread");
-  client.setQueryData(
-    POST_LISTS.messages.queryKey,
-    page([{ ...first, message: { ...first.message, id: "messages" } }], false)
-  );
   client.setQueryData(POST_LISTS.questions.queryKey, page([othersAsk("questions", 3)], false));
   return client;
 }
@@ -3581,15 +3516,9 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 test("under Agents, the handoffs stay in the list while they are read again, an answer takes out the one it lacks, and the row in focus keeps its place", async () => {
-  const message = AGENT_MESSAGES[0];
-  if (message === undefined) throw new Error("the recorded page holds no agent thread");
-=======
-test("under Agents, a lost connection takes only the handoffs out of the list until they are read again, and the row in focus keeps its place", async () => {
   const thread = AGENT_THREADS[0];
   if (thread === undefined) throw new Error("the recorded page holds no agent thread");
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const again = Promise.withResolvers<HandoffSummary[]>();
   const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
   try {
@@ -3611,12 +3540,7 @@ test("under Agents, a lost connection takes only the handoffs out of the list un
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    expect(await rowDrawn(`reply:${message.message.id}`)).toBe(row);
-=======
-    expect(screen.queryByText("Loading threads…")).toBeNull();
     expect(await rowDrawn(`reply:${thread.comment.id}`)).toBe(row);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     expect(row).toHaveFocus();
   } finally {
     reads.mockRestore();
@@ -3636,12 +3560,8 @@ test("under Agents, an open handoff stays while the handoffs are read again and 
     expect(records()).toContain("handoff-5");
 
     act(() => refreshQueries(client, lostConnectionReads));
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
     expect(records()).toContain("handoff-5");
-=======
-    expect(records()).toEqual(AGENT_THREADS.map((thread) => thread.comment.id));
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     expect(list.current.pending).toBe(false);
 
     await act(async () => again.reject(absent()));
@@ -3656,26 +3576,14 @@ const NEWEST_HANDOFFS = Array.from({ length: 20 }, (_, index) =>
   handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
 );
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-for (const [name, { empty, messages = true, search = "" }] of Object.entries<{
+for (const [name, { empty, search = "", threads = true }] of Object.entries<{
   readonly empty: string;
-  readonly messages?: boolean;
-=======
-for (const [name, { empty, handoffs, search = "", threads = true }] of Object.entries<{
-  readonly empty: string;
-  readonly handoffs: readonly HandoffSummary[];
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   readonly search?: string;
   readonly threads?: boolean;
 }>({
   "a list of nothing but handoffs": {
     empty: "No thread between agents on this issue.",
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-    messages: false,
-=======
-    handoffs: NEWEST_HANDOFFS.slice(0, 1),
     threads: false,
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   },
   "a search that only a handoff matches": {
     empty: "Nothing matches this text",
@@ -4628,7 +4536,7 @@ for (const section of ["Mine", "Agents"]) {
   test(`beside the list, the open thread stays under its stale line when the reader goes to ${section} and neither the list's comments nor the thread's own next read gets an answer`, async () => {
     const page = await drawKeyedThreads(1_440, { record: "c-4" });
     page.client.removeQueries({
-      queryKey: issueCommentThreadsQuery(ISSUE.key, undefined, "none").queryKey,
+      queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
     });
     const reads = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
     restores.push(
@@ -4636,10 +4544,8 @@ for (const section of ["Mine", "Agents"]) {
       spyOn(api, "getAsk").mockRejectedValue(absent()),
       spyOn(api, "getComment").mockRejectedValue(unavailable()),
       spyOn(api, "getHandoff").mockRejectedValue(absent()),
-      spyOn(api, "getMessage").mockRejectedValue(absent()),
       spyOn(api, "listAskThreads").mockResolvedValue(NO_THREADS),
-      spyOn(api, "listHandoffs").mockResolvedValue([]),
-      spyOn(api, "listMessageThreads").mockResolvedValue(NO_THREADS)
+      spyOn(api, "listHandoffs").mockResolvedValue([])
     );
     const says = () => screen.queryByTestId("inbox-pane-scroller")?.textContent ?? "no pane";
     const words = "The list should name";
@@ -5624,8 +5530,7 @@ for (const lost of ["read again", "not read again"] as const) {
       answerRequests(
         http.get("/api/v1/handoffs/:id", () => HttpResponse.json(read)),
         http.get("/api/v1/asks/:id", notFound),
-        http.get("/api/v1/comments/:id", notFound),
-        http.get("/api/v1/issues/:key/messages/:id", notFound)
+        http.get("/api/v1/comments/:id", notFound)
       );
       const client = seededClient({ handoffs: [newest] });
       client.setQueryData(handoffQuery(newest.id).queryKey, read);

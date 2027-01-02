@@ -261,18 +261,13 @@ function drawThreadsTab({
   });
   const withdrawn = new Map<string, Promise<CommentRead>>();
   const client = seededClient(asks);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   if (waiting !== undefined) {
     client.setQueryData(inboxQuery().queryKey, waiting.map(inboxRow));
   }
   const section = waiting === undefined ? "" : "&section=waiting";
-  const cached = (): CommentThreadPage => {
-    const listed = client.getQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey)?.pages[0];
-=======
   const cached = (person: "in" | "none"): CommentThreadPage => {
     const listed = client.getQueryData(issueCommentThreadsQuery(ISSUE.key, { person }).queryKey)
       ?.pages[0];
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     if (listed === undefined) throw absent();
     return listed;
   };
@@ -299,11 +294,7 @@ function drawThreadsTab({
       if (ask === undefined) throw absent();
       return askRead(ask);
     }),
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getMessage").mockRejectedValue(absent()),
-=======
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     spyOn(api, "getHandoff").mockRejectedValue(absent()),
   ];
   undo.push(() => {

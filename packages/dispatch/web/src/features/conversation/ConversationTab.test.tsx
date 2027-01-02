@@ -2591,13 +2591,15 @@ test("a handoff's opened text stays when a later read of it gets no answer, and 
   }
 });
 
-test("a sent message whose list gets no answer after it leaves the line that the messages could not be refreshed, over the turns already drawn", async () => {
+test("a sent reply whose list gets no answer after it leaves the line that the comments could not be refreshed, over the turns already drawn", async () => {
   const user = userEvent.setup();
-  const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
-  const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;
-  const createMessage = spyOn(api, "createMessage").mockImplementation(async () => {
+  const stub = stubLists({
+    comments: movedThreads([thread(message("message-a", { body: "Message A" }))]),
+  });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const createComment = spyOn(api, "createComment").mockImplementation(async () => {
     list.mockRejectedValue(noAnswer());
-    return message("message-b", { body: "Sent once", in_reply_to: "message-a" });
+    return comment("message-b", { body: "Sent once", reply_to: "message-a" });
   });
   const client = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -2611,23 +2613,25 @@ test("a sent message whose list gets no answer after it leaves the line that the
     await user.clear(field);
     await user.paste("Sent once");
     await user.click(composer.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(lines()).toEqual([`${failedRefresh("messages")}Retry`]));
-    expect(createMessage).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(lines()).toEqual([`${failedRefresh("comments")}Retry`]));
+    expect(createComment).toHaveBeenCalledTimes(1);
     expect(field.value).toBe("");
     expect(screen.queryByText("Sent once")).not.toBeInTheDocument();
     expect(screen.getByText("Message A")).toBeInTheDocument();
   } finally {
     view.unmount();
     client.clear();
-    createMessage.mockRestore();
+    createComment.mockRestore();
     stub.restore();
   }
 });
 
-test("questions, messages and handoffs that get no answer again each say so in a line over the turns that stay", async () => {
-  const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
+test("questions, comments and handoffs that get no answer again each say so in a line over the turns that stay", async () => {
+  const stub = stubLists({
+    comments: movedThreads([thread(message("message-a", { body: "Message A" }))]),
+  });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
-  const lists = [api.listHandoffs, api.listIssueAskThreads, api.listIssueMessages] as const;
+  const lists = [api.listHandoffs, api.listIssueAskThreads, api.listCommentThreads] as const;
   const client = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, client));
   try {
@@ -2637,7 +2641,7 @@ test("questions, messages and handoffs that get no answer again each say so in a
     await act(() => client.invalidateQueries());
     expect(screen.getAllByRole("alert").map((line) => line.textContent)).toEqual([
       `${failedRefresh("questions")}Retry`,
-      `${failedRefresh("messages")}Retry`,
+      `${failedRefresh("comments")}Retry`,
       `${failedRefresh("handoffs")}Retry`,
     ]);
     expect(screen.getByText("Message A")).toBeInTheDocument();
@@ -5460,7 +5464,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 test.each([
   {
     beside: ["Use BTW instead", "Use Send instead"],
@@ -5480,36 +5483,41 @@ test.each([
     name: "Use Send instead",
     state: "failed",
   },
-  { beside: ["Send again as BTW"], busy: "Sending again…", name: "Send again", state: "sent" },
   {
-    beside: ["Send again"],
+    beside: ["Send again as BTW", "Send again as Send"],
+    busy: "Sending again…",
+    name: "Send again",
+    state: "sent",
+  },
+  {
+    beside: ["Send again", "Send again as Send"],
     busy: "Sending again as BTW…",
     name: "Send again as BTW",
     state: "sent",
   },
 ] as const)(
-  "$name of a targeted message alone says $busy while its send is out, and has its own words again once Dispatch refuses it",
+  "$name of a comment's delivery alone says $busy while its send is out, and has its own words again once Dispatch refuses it",
   async ({ beside, busy, name, state }) => {
     const user = userEvent.setup();
     const stub = stubLists({
       agents: [agent("s1", "Planner", ["aside", "btw", "steer"])],
-      messages: [
-        thread(
-          message("message-1", {
-            deliveries: [
-              attempt({
-                delivery: "aside",
-                error: state === "failed" ? `${NO_LIVE_SESSION} s1` : null,
-                state,
-              }),
-            ],
-            target: "session:s1",
-          })
-        ),
+      comments: [
+        comment("delivery-comment", {
+          deliveries: [
+            mentionAttempt({
+              comment_id: "delivery-comment",
+              delivery: "aside",
+              error: state === "failed" ? `${NO_LIVE_SESSION} s1` : null,
+              session_id: "s1",
+              state,
+              target: "session:s1",
+            }),
+          ],
+        }),
       ],
     });
-    const refused = Promise.withResolvers<MessageDelivery>();
-    const send = spyOn(api, "createMessageDelivery").mockReturnValue(refused.promise);
+    const refused = Promise.withResolvers<CommentDelivery>();
+    const send = spyOn(api, "createCommentDelivery").mockReturnValue(refused.promise);
     const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
     try {
       const pressed = await screen.findByRole("button", { name });
@@ -5534,7 +5542,7 @@ test.each([
     }
   }
 );
-=======
+
 test("a comment keeps each target's attempts but offers Retry only on its latest failed one", async () => {
   const failed = (session: string, attempt: number) =>
     mentionAttempt({
@@ -5571,7 +5579,6 @@ test("a comment keeps each target's attempts but offers Retry only on its latest
     stub.restore();
   }
 });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 
 for (const location of ["root", "reply"] as const) {
   for (const [control, mode] of [

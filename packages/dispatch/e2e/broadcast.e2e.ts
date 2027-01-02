@@ -16,11 +16,8 @@ import {
 } from "./agents";
 import {
   createBroadcast,
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  devSignInPath,
-=======
   createDirectPost,
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+  devSignInPath,
   getBroadcast,
   listBroadcasts,
   replyToDirectPost,

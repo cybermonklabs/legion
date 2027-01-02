@@ -4903,16 +4903,7 @@ describe("an address lands as its table says", () => {
 interface HistoryPart {
   readonly entry: string;
   readonly key: readonly unknown[];
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-  readonly list:
-    | "listComments"
-    | "listHandoffs"
-    | "listIssueAsks"
-    | "listIssueMessages"
-    | "listSteps";
-=======
-  readonly list: "listComments" | "listIssueAsks";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+  readonly list: "listComments" | "listHandoffs" | "listIssueAsks" | "listSteps";
   readonly notRefreshed: string;
   readonly own: () => unknown;
   readonly unread: string;

@@ -45,11 +45,8 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { ReplacingError } from "../../__tests__/replacing-error";
-=======
 import { statesOf } from "../../__tests__/registry-states";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
@@ -66,21 +63,15 @@ import { abortOnReaderAct } from "../../components/reader-acts";
 import { useKeymapScope } from "../../hooks/keymap";
 import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { focusPageMain } from "../../lib/page-main";
-import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import { momentOnPage } from "../agents/delivery-fixture";
 import {
   answeredWithErrorGuidance,
   keptForRoleWait,
   queuedWait,
-  safeRetryGuidance,
+  retryGuidance,
 } from "../conversation/delivery";
-=======
-import { focusPageMain } from "../../lib/roving";
-import { momentOnPage } from "../agents/delivery-fixture";
-import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
 import { runningAgent } from "../credentials/agent-fixture";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
@@ -2229,7 +2220,6 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   }
 });
 
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 test("Retry of one failed delivery is the one Retry that says that it retries while its write is out, and says Retry again once Dispatch refuses it", async () => {
   const known = stubKnownSessions();
   const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
@@ -2273,7 +2263,9 @@ test("Retry of one failed delivery is the one Retry that says that it retries wh
     createCommentDelivery.mockRestore();
     states.mockRestore();
     known.mockRestore();
-=======
+  }
+});
+
 test("the facts of a comment say what each mention's Retry is and offer its other modes, until its agent has the post", async () => {
   const deliveries = [
     attempt("session:planner", { error: "no live session planner", state: "failed" }),
@@ -2376,7 +2368,6 @@ test("the facts of a comment hold each mode its agent does not take, and say so"
   } finally {
     facts.unmount();
     agents.mockRestore();
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   }
 });
 

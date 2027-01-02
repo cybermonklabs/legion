@@ -430,13 +430,9 @@ test("a refresh of the comments that failed says so beside the old rows, and its
     await expect(turn(page, "Sent during the fault")).toHaveCount(0);
 
     reads = "held";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     const retry = conversation.getByRole("button", {
-      name: /^Retry(ing…)? loading the messages$/u,
+      name: /^Retry(ing…)? loading the comments$/u,
     });
-=======
-    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();

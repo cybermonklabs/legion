@@ -1868,12 +1868,8 @@ test.each([
     which: "message's",
   },
   {
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     busy: "Retrying…",
-    drawn: ["Retry", "Use BTW instead"],
-=======
     drawn: ["Retry", "Use Aside instead", "Use BTW instead"],
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     exchange: {
       message: message("Can this ship?"),
       replies: [
@@ -1933,18 +1929,13 @@ test.each([
       act(() => pressed.focus());
       await onClock.keyboard("{Enter}");
       await tick(0);
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-      expect(page.createMessageDelivery).toHaveBeenCalledWith(retried, mode, keyedAttempt);
-      expect(row(drawnWhileHeld)).toEqual(held);
-=======
       expect(page.createCommentDelivery).toHaveBeenCalledWith(
         retried,
         "session:planner-session",
         mode,
         keyedAttempt
       );
-      expect(row()).toEqual(held);
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+      expect(row(drawnWhileHeld)).toEqual(held);
       await pressAgain();
       expect(page.createCommentDelivery).toHaveBeenCalledTimes(1);
 
@@ -6638,7 +6629,7 @@ test.each([
       const retry = await within(planner).findByRole("button", { name: "Retry" });
       act(() => retry.focus());
       await savePriority(page.queryClient);
-      page.listAgentMessages.mockRejectedValue(refusal());
+      page.listAgentComments.mockRejectedValue(refusal());
       page.getMyAgentState.mockRejectedValue(refusal());
       await act(() => page.queryClient.invalidateQueries({ queryKey }));
       await within(planner).findByText("Could not load this conversation.");
@@ -6658,7 +6649,7 @@ test("Retry of an agent's exchanges that never loaded stays, held and with the f
     listedAgents: steerCapableAgents(),
     queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
   });
-  page.listAgentMessages.mockRejectedValue(noAnswer());
+  page.listAgentComments.mockRejectedValue(noAnswer());
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
@@ -6666,7 +6657,7 @@ test("Retry of an agent's exchanges that never loaded stays, held and with the f
     const error = words.closest<HTMLElement>('[role="alert"]');
     if (error === null) throw new Error("the failed conversation stands in no alert");
     const retry = within(error).getByRole("button", { name: "Retry" });
-    page.listAgentMessages.mockImplementation(() => new Promise<never>(() => {}));
+    page.listAgentComments.mockImplementation(() => new Promise<never>(() => {}));
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();

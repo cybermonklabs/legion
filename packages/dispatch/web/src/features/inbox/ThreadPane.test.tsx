@@ -26,11 +26,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
-<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
-import { agentMessagesQuery, askThreadQuery } from "../../api/queries";
-=======
-import { agentCommentsQuery } from "../../api/queries";
->>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
+import { agentCommentsQuery, askThreadQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentCommentRow } from "../../api/read-shapes";
 import { PaintMark } from "../../components/list/paint-mark";
