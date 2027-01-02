@@ -58,7 +58,9 @@ export function ListboxSearch(props: ListboxSearchProps) {
   );
 }
 
-const HEAD_IN_POPUP = "sticky -top-1 z-(--layer-popup) -mx-1 -mt-1 bg-surface px-1";
+const HEAD_STUCK = "sticky -top-1 z-(--layer-popup) bg-surface";
+
+const HEAD_IN_POPUP = `${HEAD_STUCK} -mx-1 -mt-1 px-1`;
 
 export function ListboxHead({
   children,
@@ -74,7 +76,7 @@ export function ListboxHead({
   return (
     <label
       {...usePaletteMark()}
-      className={`block py-1 any-pointer-coarse:pointer-fine:py-2 ${inline ? "relative" : HEAD_IN_POPUP}`}
+      className={`block py-1 any-pointer-coarse:pointer-fine:py-2 ${inline ? HEAD_STUCK : HEAD_IN_POPUP}`}
       htmlFor={htmlFor}
       ref={ref}
     >

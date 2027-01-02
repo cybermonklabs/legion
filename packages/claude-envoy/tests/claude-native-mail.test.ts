@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, onTestFinished, setSystemTime, spyOn, test } from "bun:test"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -15,6 +15,7 @@ import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
 import { Timeline } from "@legion/envoy-client/test/timeline"
@@ -958,6 +959,47 @@ test.each([
   },
 )
 
+test("a removal by Dispatch from before a follow that was made before the list came leaves the topic after a restart on the relay", async () => {
+  const first = await startUnlisted()
+  const askedAt = Date.now() - 60_000
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  await first.process.kill()
+  const envoy = new StandInEnvoy("legacy")
+  const { process } = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  envoy.relay.emitRelay(SESSION, {
+    subject: legacyAgentSubject(SESSION),
+    seq: 1,
+    reply: "_INBOX.removal",
+    storedAt: new Date(askedAt).toISOString(),
+    raw: removalNotice([ISSUE_MESSAGE_TOPIC], askedAt),
+  })
+  expect(await envoy.relay.settled("_INBOX.removal")).toBe("done")
+  expect(process.session.topics()).toContain(ISSUE_MESSAGE_TOPIC)
+})
+
+test("a removal by Dispatch from before the follow leaves the topic after a restart on the relay with a clock that is behind", async () => {
+  onTestFinished(() => setSystemTime())
+  const followedAt = Date.now()
+  const first = await startSession({ envoy: new StandInEnvoy("legacy") })
+  await relayOpens(first.envoy)
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+  await first.process.kill()
+  setSystemTime(new Date(followedAt - 30 * 60_000))
+  const envoy = new StandInEnvoy("legacy")
+  const { process } = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  envoy.relay.emitRelay(SESSION, {
+    subject: legacyAgentSubject(SESSION),
+    seq: 1,
+    reply: "_INBOX.removal",
+    raw: removalNotice([ISSUE_TOPIC], followedAt - 10 * 60_000),
+  })
+  expect(await envoy.relay.settled("_INBOX.removal")).toBe("done")
+  expect(process.session.topics()).toContain(ISSUE_TOPIC)
+})
+
 test.each([
   { when: "in one program", isRestarted: false },
   { when: "after a restart", isRestarted: true },
@@ -1600,6 +1642,139 @@ test("a session that a resume leaves stays at Envoy, and the next one takes its 
   expect(envoy.library.wanted[0]).toEqual({ role: "releaser", previous: SESSION })
   expect(envoy.requests.at(-1)?.replaces).toBeUndefined()
   expect([old.isClosed, old.hasEnded]).toEqual([true, false])
+})
+
+describe("a person's unsubscribe that a session gets after a restart on the native path", () => {
+  const MINUTE = 60_000
+  const ROUTES = ["as a message", "in Dispatch's list"] as const
+  beforeEach(() => {
+    const clock = spyOn(systemClock, "now").mockImplementation(() => Date.now())
+    onTestFinished(() => {
+      clock.mockRestore()
+      setSystemTime()
+    })
+  })
+
+  const listed = async ({ library }: NativeRun["envoy"], topics: readonly string[]) => {
+    const answered = library.changes.splice(0).map(({ id }) => id)
+    await library.save({ answered, list: { topics, leavesOut: [], at: LISTED_AT } })
+  }
+  const restarted = async (
+    first: NativeRun,
+    route: (typeof ROUTES)[number],
+    askedAt: number,
+  ): Promise<NativeRun> => {
+    const { machine } = first
+    await first.process.kill()
+    setSystemTime(new Date(Date.now() + 10 * MINUTE))
+    const { open, reports } = unsubscribeRequests(machine)
+    if (route === "in Dispatch's list") {
+      const requested_at = new Date(askedAt).toISOString()
+      open.push({ event_id: REMOVAL, topics: [ISSUE_TOPIC], requested_at })
+    }
+    const run = await startNative({ machine })
+    const { library } = run.envoy
+    if (route === "as a message") {
+      const notice = removalNotice([ISSUE_TOPIC], askedAt)
+      expect(await library.give("m-1", notice)).toBe("handled")
+    } else {
+      await until("the request to be settled", () => reports.length + library.changes.length > 0)
+    }
+    return run
+  }
+
+  test.each(ROUTES)("leaves what the agent followed after it, %s", async (route) => {
+    const askedAt = Date.now() - MINUTE
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    await listed(first.envoy, topics)
+    const run = await restarted(first, route, askedAt)
+    expect(topics).toHaveLength(2)
+    expect(issueTopicsOf(run)).toEqual(topics)
+  })
+
+  test.each(ROUTES)("ends what the agent had followed before it, %s", async (route) => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await listed(first.envoy, issueTopicsOf(first))
+    expect(issueTopicsOf(await restarted(first, route, Date.now() + MINUTE))).toEqual([])
+  })
+
+  test.each([
+    [ISSUE_TOPIC, FULL_ISSUE_TOPIC],
+    [FULL_ISSUE_TOPIC, ISSUE_TOPIC],
+  ])(
+    "leaves %s where the agent followed %s after it, though Envoy refused that one",
+    async (kept, refused) => {
+      const first = await startNative()
+      await tool(first, "envoy_subscribe", { topics: [kept] })
+      const topics = issueTopicsOf(first)
+      await listed(first.envoy, topics)
+      const askedAt = Date.now() + MINUTE
+      setSystemTime(new Date(Date.now() + 2 * MINUTE))
+      await tool(first, "envoy_subscribe", { topics: [refused] })
+      await refusesWhatItWasAsked(first)
+      await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+      expect(issueTopicsOf(first)).toEqual(topics)
+      expect(issueTopicsOf(await restarted(first, "as a message", askedAt))).toEqual(topics)
+    },
+  )
+
+  test("leaves what the agent followed after it, where the same program went to another session and back", async () => {
+    const run = await startNative()
+    const { envoy, process } = run
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(run)
+    await listed(envoy, topics)
+    for (const session of [ELSEWHERE, SESSION]) {
+      const { library } = envoy
+      await process.change(session, "resume")
+      await until("the session's path to open", () => envoy.library !== library)
+    }
+    const notice = removalNotice([ISSUE_TOPIC], Date.now() - MINUTE)
+    expect(await envoy.library.give("m-1", notice)).toBe("handled")
+    expect(issueTopicsOf(run)).toEqual(topics)
+  })
+
+  test("leaves what the agent followed after it, where Envoy had given no list before the restart", async () => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    expect(issueTopicsOf(await restarted(first, "as a message", Date.now() - MINUTE))).toEqual(
+      topics,
+    )
+  })
+
+  test.each([
+    ["had given a list", startNative],
+    ["had given no list", startUnlisted],
+  ])(
+    "ends what the agent followed while the clock ran ahead, where the person asks after the start and Envoy %s",
+    async (_list, begin) => {
+      const now = Date.now()
+      setSystemTime(new Date(now + 60 * MINUTE))
+      const first = await begin()
+      await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      if (begin === startNative) await listed(first.envoy, issueTopicsOf(first))
+      setSystemTime(new Date(now))
+      await first.process.kill()
+      const run = await startNative({ machine: first.machine })
+      expect(issueTopicsOf(run)).toHaveLength(2)
+      setSystemTime(new Date(now + 5 * MINUTE))
+      const notice = removalNotice([ISSUE_TOPIC], Date.now())
+      expect(await run.envoy.library.give("m-1", notice)).toBe("handled")
+      expect(issueTopicsOf(run)).toEqual([])
+    },
+  )
+
+  test("ends a topic that came with Envoy's list after it", async () => {
+    const first = await startNative()
+    await listed(first.envoy, [ISSUE_TOPIC.slice(0, -2), ISSUE_TOPIC])
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(first)).toHaveLength(2)
+    expect(issueTopicsOf(await restarted(first, "as a message", Date.now() - MINUTE))).toEqual([])
+  })
 })
 
 test("a message that the relay has open when the path moves goes back, and runs on the native path", async () => {

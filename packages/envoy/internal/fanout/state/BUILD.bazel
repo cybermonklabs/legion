@@ -123,7 +123,7 @@ _CONTROLS = [
     ("renewal-first-number", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
     ("renewal-writer-id", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
     ("request-without-limit", "TestARequestWithoutAnAnswerEndsAtTheClientsLimit/a_write", "still waits after 10s, with a client's limit of 300ms"),
-    ("rewrite-answered-by-an-earlier-write", "TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost", "want a new number"),
+    ("rewrite-answered-by-an-earlier-write", "TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost/its_answer_was_lost", "want a new number"),
     ("row-ttl-as-copy-age", "TestARowStandsUntil144HoursAfterItsLastWrite", "no row of copied 73h0m0s after the first write:"),
     ("trust-refusal", "TestUnknownKeyWriteSettledBeforeNextWrite", "own write not settled:"),
 ]
