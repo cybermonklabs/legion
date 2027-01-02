@@ -491,13 +491,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
 		}
 	}
-	notices, noticeErr := workspace.RecoveryPromptNotices(workDir, spec.Issue)
-	if noticeErr != nil {
-		r.log.Warn("read workspace recovery", "issue", spec.Issue, "workspace", workDir, "error", noticeErr)
-	}
-	if len(notices) != 0 {
-		prompt += "\n\n" + strings.Join(notices, "\n\n") + "\n"
-	}
 	resumedByID := spec.ResumeSession
 	if backend == runtime.BackendCodex {
 		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")

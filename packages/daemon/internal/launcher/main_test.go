@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -42,7 +41,6 @@ var guardKeep []string
 var runWithSandboxScratch func() error
 
 func TestMain(m *testing.M) {
-	fixturegit.RunRecoveryObserver()
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)

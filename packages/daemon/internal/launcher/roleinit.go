@@ -352,17 +352,16 @@ func (c RoleCover) requiredUnder(root string) []string {
 // environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
-	Role              string    `json:"role"`
-	Generation        uint64    `json:"generation"`
-	StatusFD          int       `json:"statusFd"`
-	Argv              []string  `json:"argv"`
-	MicroVM           bool      `json:"microVM"`
-	OwnHome           bool      `json:"ownHome,omitempty"`
-	Preloads          bool      `json:"preloads,omitempty"`
-	WorkspaceRecovery bool      `json:"workspaceRecovery,omitempty"`
-	Stdout            io.Writer `json:"-"`
-	Stderr            io.Writer `json:"-"`
-	launch            roleInitLauncher
+	Role       string    `json:"role"`
+	Generation uint64    `json:"generation"`
+	StatusFD   int       `json:"statusFd"`
+	Argv       []string  `json:"argv"`
+	MicroVM    bool      `json:"microVM"`
+	OwnHome    bool      `json:"ownHome,omitempty"`
+	Preloads   bool      `json:"preloads,omitempty"`
+	Stdout     io.Writer `json:"-"`
+	Stderr     io.Writer `json:"-"`
+	launch     roleInitLauncher
 }
 
 type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
@@ -376,9 +375,6 @@ const (
 
 	OwnHomeFlag      = "own-home"
 	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
-
-	WorkspaceRecoveryFlag      = "workspace-recovery"
-	WorkspaceRecoveryFlagUsage = "append recovery notices from the selected task working copy to the role's prompt"
 )
 
 func launcherUIDMap(text string) bool {
@@ -542,9 +538,6 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	if cfg.Preloads {
 		argv = append(argv, "--"+PreloadsFlag)
-	}
-	if cfg.WorkspaceRecovery {
-		argv = append(argv, "--"+WorkspaceRecoveryFlag)
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

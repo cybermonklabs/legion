@@ -1183,16 +1183,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
-	if prompt, present := command.Files[runtime.SystemPromptFile]; present && !m.deferWorkspaceRecovery(command, env) {
-		workdir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
-		if command.Agent != nil {
-			workdir = cmp.Or(command.Agent.Directory, workdir)
-		}
-		if notices := workspaceRecoveryText(workdir, shimwire.EnvValue(env, "LEGION_ISSUE"), m.stderr); notices != "" {
-			command.Files = maps.Clone(command.Files)
-			command.Files[runtime.SystemPromptFile] = prompt + notices
-		}
-	}
 	dir, err := m.writeFiles(command)
 	if err != nil {
 		return refuse(err)
@@ -1500,23 +1490,6 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 	m.requests[id] = request{body: body, result: result}
 }
 
-func (m *manager) deferWorkspaceRecovery(start shimwire.LauncherStart, env []string) bool {
-	_, hasPrompt := start.Files[runtime.SystemPromptFile]
-	return m.namespaced && hasPrompt && (shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable) != "" ||
-		shimwire.EnvValue(env, workspace.TaskWorktreeHeadVariable) != "")
-}
-
-func workspaceRecoveryText(dir, issue string, stderr io.Writer) string {
-	notices, err := workspace.RecoveryPromptNotices(dir, issue)
-	if err != nil {
-		fmt.Fprintf(stderr, "launcher: read workspace recovery of %s: %v\n", dir, err)
-	}
-	if len(notices) == 0 {
-		return ""
-	}
-	return "\n\n" + strings.Join(notices, "\n\n") + "\n"
-}
-
 // command is the process of a start. preloads says that role-init starts Oh My Pi itself, with no shim that would
 // give it the preload.
 func (m *manager) command(start shimwire.LauncherStart, env []string, preloads bool) (*roleProcess, error) {
@@ -1524,8 +1497,8 @@ func (m *manager) command(start shimwire.LauncherStart, env []string, preloads b
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			launch: m.cfg.roleInitLaunch, MicroVM: m.cfg.MicroVM, Preloads: preloads,
-			WorkspaceRecovery: m.deferWorkspaceRecovery(start, env),
+			launch:  m.cfg.roleInitLaunch,
+			MicroVM: m.cfg.MicroVM, Preloads: preloads,
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err

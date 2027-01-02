@@ -75,55 +75,6 @@ func taskVolume(t *testing.T) (v *issueVolume, ws, branch, task, head string) {
 	return v, ws, branch, task, head
 }
 
-func TestManagedWorkingCopyGitDiffTakesTwoFullCommitIDs(t *testing.T) {
-	t.Parallel()
-	v, issue, branch, _, head := taskVolume(t)
-	if code, _, stderr := v.workingCopy("--branch", branch); code != 0 {
-		t.Fatalf("provision the separate copy: exit %d: %s", code, stderr)
-	}
-	base := v.remoteCommit(t, "refs/heads/main")
-	gitDir := filepath.Join(v.clone(), ".git")
-	view := t.TempDir()
-	if err := writeCodexWorkingCopyGit(view, gitDir, v.env["WINIT_REAL_GIT"], os.Args[0], "https://github.com/acme/widgets", workspace.GitOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	invoke := func(args ...string) ([]byte, error) {
-		argv := append([]string{"--git-dir=" + gitDir, "--work-tree=" + issue}, args...)
-		cmd := exec.CommandContext(t.Context(), filepath.Join(view, "git"), argv...)
-		cmd.Dir = issue
-		return cmd.CombinedOutput()
-	}
-	diff := func(first, second string) ([]byte, error) {
-		return invoke("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", first, second, "--")
-	}
-	if body, err := diff(base, head); err != nil || !bytes.Contains(body, []byte("+the task\n")) {
-		t.Fatalf("diff of the two exact commits = %q, %v", body, err)
-	}
-	destination := filepath.Join(t.TempDir(), "unexpected")
-	for _, args := range [][2]string{{"--output=" + destination, head}, {base, "--output=" + destination}, {base[:12], head}} {
-		if body, err := diff(args[0], args[1]); err == nil {
-			t.Errorf("diff accepted %q as full commit IDs: %s", args, body)
-		}
-	}
-	paths := []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, head, "--"}
-	if body, err := invoke(append(slices.Clone(paths), "task.txt")...); err != nil || string(body) != "task.txt\x00" {
-		t.Errorf("the managed name-only diff = %q (%v), want the task path and a NUL", body, err)
-	}
-	if body, err := invoke(append(slices.Clone(paths), ":(glob)*.txt")...); err != nil || len(body) != 0 {
-		t.Errorf("the managed diff treated a literal path as a glob: %q (%v)", body, err)
-	}
-	for _, path := range []string{"../task.txt", "/task.txt", ".git/HEAD", ".jj/repo", "path/../task.txt"} {
-		body, err := invoke(append(slices.Clone(paths), path)...)
-		var refused *exec.ExitError
-		if !errors.As(err, &refused) || refused.ExitCode() != 2 {
-			t.Errorf("the managed wrapper did not refuse %q: %q (%v)", path, body, err)
-		}
-	}
-	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the unsupported diff argument created %s, stat: %v", destination, err)
-	}
-}
-
 func TestManagedWorkingCopyReopensWithItsUnpublishedWork(t *testing.T) {
 	t.Parallel()
 	v, issue, branch, task, _ := taskVolume(t)
@@ -163,48 +114,28 @@ func TestManagedWorkingCopyReopensWithItsUnpublishedWork(t *testing.T) {
 	}
 }
 
-func TestManagedWorkingCopyReplaysCompatibleUnpublishedEdit(t *testing.T) {
+func TestManagedWorkingCopyCommandKeepsItsRecordedRevisionAndFiles(t *testing.T) {
 	t.Parallel()
-	v, _, branch, task, head := taskVolume(t)
+	v, _, branch, task, _ := taskVolume(t)
 	if code, _, stderr := v.workingCopy("--branch", branch); code != 0 {
 		t.Fatalf("provision the separate copy: exit %d: %s", code, stderr)
 	}
-	write := func(path, body string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(task, path), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	v.jj(t, "commit", "-m", "unpublished task parent", "-R", task)
+	before, parent := v.commitAt(t, task, "@"), v.commitAt(t, task, "@-")
+	writer := filepath.Join(t.TempDir(), "writer")
+	v.jj(t, "workspace", "add", "--name", "parent-writer", "-r", parent, writer, "-R", task)
+	v.jj(t, "edit", parent, "-R", writer)
+	if err := os.WriteFile(filepath.Join(writer, "upstream.txt"), []byte("a file from the rewrite\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	const (
-		nonce     = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-		original  = "the task\n"
-		edit      = "unpublished task edit\n"
-		inherited = "file from the compatible update\n"
-		later     = "file committed after the update\n"
-	)
-	v.jj(t, "status", "-R", task)
-	before, oldOp := v.commitAt(t, task, "@"), v.lastOperation(t, task)
-	write("task.txt", edit)
-	v.jj(t, "--config=legion.recovery="+workspace.TOMLString(nonce), "status", "-R", task)
-	saved := v.commitAt(t, task, "@")
-	if saved == before {
-		t.Fatal("the fixture did not snapshot the unpublished edit")
+	v.jj(t, "describe", "-m", "rewritten task parent", "-R", writer)
+	if got := v.commitAt(t, task, "@"); got == before {
+		t.Fatal("the sibling did not rewrite the task revision")
 	}
-	v.jj(t, "new", head, "-R", task)
-	write("inherited.txt", inherited)
-	v.jj(t, "commit", "-m", "compatible update", "-R", task)
-	updated, updateOp := v.commitAt(t, task, "@"), v.lastOperation(t, task)
-	write("later.txt", later)
-	v.jj(t, "commit", "-m", "unrelated work after the update", "-R", task)
-	current := v.commitAt(t, task, "@")
-	if updated == before || current == updated || current == saved {
-		t.Fatalf("the fixture needs distinct revisions for the update and later work: before %s, saved %s, updated %s, current %s", before, saved, updated, current)
+	const edit = "unpublished task edit\n"
+	if err := os.WriteFile(filepath.Join(task, "task.txt"), []byte(edit), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != original {
-		t.Fatalf("before replay, task.txt on disk = %q (%v), want %q", body, err, original)
-	}
-	write(".jj/legion-stale-pending", strings.Join([]string{oldOp, before, nonce, updateOp, updated}, "\n")+"\n")
-	write(".jj/legion-stale-updated-"+nonce, updated+"\n")
 
 	origin := fixturegit.NewHTTPOrigin(t, v.env["WINIT_REMOTE"], winitRepo, provisionToken)
 	view := t.TempDir()
@@ -231,19 +162,14 @@ func TestManagedWorkingCopyReplaysCompatibleUnpublishedEdit(t *testing.T) {
 	if code != 0 || stdout != task+"\n" {
 		t.Fatalf("managed legion working-copy: exit %d, stdout %q, stderr %q; want the task directory %s", code, stdout, stderr, task)
 	}
+	if got := v.commitAt(t, task, "@"); got != before {
+		t.Errorf("the managed command reopened at %s, want the recorded revision %s", got, before)
+	}
 	if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != edit {
-		t.Fatalf("managed replay left task.txt on disk as %q (%v), want %q; stderr %q", body, err, edit, stderr)
+		t.Errorf("task.txt on disk = %q (%v), want %q", body, err, edit)
 	}
-	if got := v.commitAt(t, task, "@"); got != current {
-		t.Errorf("managed replay moved the compatible revision from %s to %s", current, got)
-	}
-	for path, want := range map[string]string{"inherited.txt": inherited, "later.txt": later} {
-		if body, err := os.ReadFile(filepath.Join(task, path)); err != nil || string(body) != want {
-			t.Errorf("after managed replay, %s on disk = %q (%v), want %q", path, body, err, want)
-		}
-	}
-	if notices, err := workspace.RecoveryNotices(task, workingCopyIssue); err != nil || len(notices) != 0 || strings.Contains(stderr, "saved edits from working copy") {
-		t.Errorf("managed replay reported a fallback: notices %q (%v), stderr %q", notices, err, stderr)
+	if _, err := os.Lstat(filepath.Join(task, "upstream.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rewritten parent's file appeared in the retained copy: %v", err)
 	}
 }
 

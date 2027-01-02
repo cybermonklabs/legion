@@ -310,7 +310,11 @@ func writeCodexWorkingCopyGit(view, gitDir, git, legion, url string, origin work
 			return err
 		}
 	}
-	script := "#!/bin/sh\nreal=" + shellprefix.Word(git) + "\nview=" + shellprefix.Word(view) + "\n" + codexCopyGitScript
+	clone, err := filepath.EvalSymlinks(gitDir)
+	if err != nil {
+		return err
+	}
+	script := "#!/bin/sh\nreal=" + shellprefix.Word(git) + "\nview=" + shellprefix.Word(view) + "\nclone=" + shellprefix.Word(clone) + "\n" + codexCopyGitScript
 	return os.WriteFile(filepath.Join(view, "git"), []byte(script), 0o700)
 }
 
@@ -362,59 +366,43 @@ while [ "$#" -gt 0 ]; do
       --work-tree=*) worktree=$1; shift ;;
       -c) case "$2" in core.fsmonitor=false|submodule.recurse=false) shift 2 ;; *) exit 2 ;; esac ;;
       --no-replace-objects) shift ;;
-      --literal-pathspecs) [ "${2-}" = "diff" ] || exit 2; shift ;;
       *) break ;;
     esac
 done
 full_commit() {
-    case "$1" in *[!0-9a-f]*|"") return 1 ;; esac
+    case "$1" in ""|*[!0-9a-f]*) return 1 ;; esac
     [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
 }
-replay_diff() {
-    [ "$#" -ge 8 ] && [ "$2" = "--no-ext-diff" ] &&
-      [ "$3" = "--no-textconv" ] && [ "$4" = "--no-renames" ] || return 1
-    shift 4
-    case "$1" in
-      --binary) shift ;;
-      --name-only) [ "$#" -ge 5 ] && [ "$2" = "-z" ] || return 1; shift 2 ;;
-      *) return 1 ;;
-    esac
-    full_commit "$1" && full_commit "$2" && [ "$3" = "--" ] || return 1
-    shift 3
-    for path do
-        case "$path" in
-          ""|/*|.|./*|*/.|*/./*|..|../*|*/..|*/../*|*//*|*/|.git|.git/*|.jj|.jj/*) return 1 ;;
-        esac
-    done
+own_worktree() {
+    [ -n "$worktree" ] || return 1
+    case "$gitdir" in "$clone"/worktrees/*) entry=${gitdir#"$clone"/worktrees/} ;; *) return 1 ;; esac
+    case "$entry" in ""|.|..|*/*) return 1 ;; esac
 }
+physical_git() {
+    GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" ${worktree:+"$worktree"} -c core.hooksPath=/dev/null \
+      -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+}
+if [ "${1-}" = rev-parse ] && [ "$#" -eq 3 ] && [ "$2" = --verify ] && [ "$3" = HEAD ] && own_worktree; then
+    physical_git "$@"
+fi
 case "${1-}" in
     worktree|read-tree)
       [ -n "$gitdir" ] || exit 2
-      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" ${worktree:+"$worktree"} -c core.hooksPath=/dev/null \
-        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
-      ;;
-    diff)
-      [ -n "$gitdir" ] && [ -n "$worktree" ] && replay_diff "$@" || exit 2
-      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" "$worktree" -c core.hooksPath=/dev/null \
-        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false --literal-pathspecs "$@"
-      ;;
-    apply)
-      [ -n "$gitdir" ] && [ -n "$worktree" ] || exit 2
-      case "$#" in
-        3) [ "$2" = "--whitespace=nowarn" ] && [ "$3" = "-" ] || exit 2 ;;
-        4) [ "$2" = "--check" ] && [ "$3" = "--whitespace=nowarn" ] && [ "$4" = "-" ] || exit 2 ;;
-        5) [ "$2" = "--reverse" ] && [ "$3" = "--check" ] &&
-             [ "$4" = "--whitespace=nowarn" ] && [ "$5" = "-" ] || exit 2 ;;
-        *) exit 2 ;;
-      esac
-      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" "$worktree" -c core.hooksPath=/dev/null \
-        -c apply.ignoreWhitespace=no -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      physical_git "$@"
       ;;
     update-ref)
-      [ -n "$gitdir" ] && [ -n "$worktree" ] && [ "$#" -eq 3 ] &&
-        [ "$2" = "refs/legion/workspace-recovery/$3" ] && full_commit "$3" || exit 2
-      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" "$worktree" -c core.hooksPath=/dev/null \
-        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      case "$#" in
+        3)
+          [ "$gitdir" = "$clone" ] && [ -z "$worktree" ] && full_commit "$3" || exit 2
+          case "$2" in refs/legion/keep/*) name=${2#refs/legion/keep/} ;; *) exit 2 ;; esac
+          case "$name" in ""|.*|*..*|*.lock|*[!a-zA-Z0-9._-]*) exit 2 ;; esac
+          ;;
+        4)
+          [ "$2" = --no-deref ] && [ "$3" = HEAD ] && full_commit "$4" && own_worktree || exit 2
+          ;;
+        *) exit 2 ;;
+      esac
+      physical_git "$@"
       ;;
     ls-remote|remote|rev-parse|for-each-ref|rev-list|cat-file|fetch|push)
       GIT_ALLOW_PROTOCOL=https exec "$real" --git-dir="$view" -c core.hooksPath=/dev/null \
@@ -426,24 +414,10 @@ esac
 
 func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProcess, budget time.Duration, tools map[string]string, dir, branch string) (string, error) {
 	run := ws.runner(budget, tools)
-	printed := make(map[string]bool)
-	log := func(line string) {
-		printed[line] = true
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), line)
-	}
+	log := func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
 	task, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, log)
 	if err != nil {
 		return "", fmt.Errorf("make the working copy of %s: %w", branch, err)
-	}
-	issue, _, _ := strings.Cut(strings.TrimPrefix(branch, "legion/"), ".")
-	notices, noticeErr := workspace.RecoveryNotices(task.Dir, issue)
-	if noticeErr != nil {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), noticeErr)
-	}
-	for _, notice := range notices {
-		if !printed[notice] {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), notice)
-		}
 	}
 	return task.Dir, nil
 }

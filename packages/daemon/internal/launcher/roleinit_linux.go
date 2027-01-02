@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
@@ -78,32 +76,12 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 		}
 	}
-	if cfg.WorkspaceRecovery {
-		appendRoleWorkspaceRecovery(cfg)
-	}
 	if err := runRoleShim(stop, cfg, exits); errors.Is(err, ErrRoleLeft) {
 		return err
 	} else if err != nil {
 		return endFailedSetup(cfg, err)
 	}
 	return nil
-}
-
-func appendRoleWorkspaceRecovery(cfg RoleInitConfig) {
-	notices := workspaceRecoveryText(os.Getenv("LEGION_WORKSPACE"), os.Getenv("LEGION_ISSUE"), os.Stderr)
-	if notices == "" {
-		return
-	}
-	dir := generationDir(filepath.Join(cfg.FixedRoot, RolePrivateDir), cfg.Generation)
-	path := filepath.Join(dir, runtime.SystemPromptFile)
-	file, err := rolefile.OpenFile(path, unix.O_WRONLY|unix.O_APPEND, 0)
-	if err == nil {
-		_, err = io.WriteString(file, notices)
-		err = errors.Join(err, file.Close())
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "role-init: append workspace recovery to %s: %v\n", path, err)
-	}
 }
 
 func roleWorkspace(ctx context.Context) error {

@@ -145,12 +145,10 @@ type agentHost struct {
 	m          *manager
 	generation uint64
 	active     *child
-	files      map[string]string
 }
 
 func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.File, error) {
-	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv, Files: h.files},
-		cmd.Environment, h.active.agent != "")
+	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment, h.active.agent != "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -303,7 +301,7 @@ const volumeCommandBound = 30 * time.Second
 // only where a role can write. Oh My Pi keeps its state in the role's state home only where its directory
 // exists there, and else in the home directory, so its role makes that one too.
 // A launcher in a tmux pane makes none of them.
-func (h *agentHost) prepareVolume(ctx context.Context, program string, env []string, openWorkspace bool) error {
+func (h *agentHost) prepareVolume(ctx context.Context, program string, env []string) error {
 	if h.m.inPane() {
 		return nil
 	}
@@ -319,10 +317,7 @@ func (h *agentHost) prepareVolume(ctx context.Context, program string, env []str
 	}
 	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir), others...)
 	if argv == nil {
-		if !openWorkspace {
-			return nil
-		}
-		argv = []string{"/bin/true"}
+		return nil
 	}
 	bound := cmp.Or(h.m.cfg.volumeCommandBound, volumeCommandBound)
 	bounded, cancel := context.WithTimeout(ctx, bound)
@@ -924,8 +919,8 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			close(active.runEnded)
 		}
 	}()
-	host := &agentHost{m: m, generation: command.Generation, active: active, files: command.Files}
-	if err := host.prepareVolume(life, command.Agent.Program, env, m.deferWorkspaceRecovery(command, env)); err != nil {
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if err := host.prepareVolume(life, command.Agent.Program, env); err != nil {
 		return err
 	}
 	warm := shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1"

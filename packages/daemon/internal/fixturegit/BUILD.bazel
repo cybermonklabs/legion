@@ -25,7 +25,6 @@ go_library(
         "layout.go",
         "packedrefs.go",
         "pinned.go",
-        "recovery.go",
         "subcommands.go",
     ],
     data = [":jj_rows"],  # keep
@@ -38,7 +37,6 @@ go_library(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/programfile",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@org_golang_x_sys//unix",
     ],
 )
 

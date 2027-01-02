@@ -70,7 +70,6 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	fixturegit.RunRecoveryObserver()
 	if startedAsTheAgentProgram() {
 		agentruntest.Main()
 	}
@@ -1159,44 +1158,6 @@ func hasKillPane(argvs [][]string) bool {
 		}
 	}
 	return false
-}
-
-func TestRealTmuxWorkerFindsALateWriteInItsRecoveryArchive(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	r.stateDir = filepath.Join(r.stateDir, `archive "\ path`)
-	ctx := testwait.Context(t)
-	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
-	dir, err := WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := fixturegit.NewDisplacedFile(t, dir)
-	if notices, err := workspace.RecoveryNotices(dir, spec.Issue); err != nil || len(notices) != 0 {
-		t.Fatalf("the fixture should start with a matching archived preimage, got %q (%v)", notices, err)
-	}
-	worker := filepath.Join(r.dir, "omp-recovery")
-	reader, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := "#!/bin/sh\nset -e\n" + fixturegit.ObserveRecoveryPrompt +
-		"observe_recovery_prompt " + shellprefix.Word(held.Exchange) + " " + shellprefix.Word(reader) + ` "$@"` + "\n" +
-		"exec " + shellprefix.Word(r.omp) + ` "$@"` + "\n"
-	if err := os.WriteFile(worker, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	rt := r.newRuntime(func(opts *Options) { opts.Launchers = ompOnly(shellprefix.Word(worker)) })
-	loc, err := rt.Spawn(ctx, spec)
-	if err != nil {
-		t.Fatalf("spawn the tmux role: %v", err)
-	}
-	held.WriteBeforePrompt()
-	r.daemon.awaitReady(t, spec.BootToken)
-	held.CheckPrompt("You are the stand-in tester.")
-	if err := rt.Stop(ctx, loc); err != nil {
-		t.Fatalf("stop the tmux role: %v", err)
-	}
 }
 
 func TestRealTmuxLifecycle(t *testing.T) {

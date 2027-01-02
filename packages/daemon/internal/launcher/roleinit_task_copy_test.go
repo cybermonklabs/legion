@@ -202,13 +202,59 @@ func TestARestartedTaskKeepsItsCopysUnpushedWork(t *testing.T) {
 	if unpushed == "" {
 		t.Fatal("the first start left no unpushed commit to preserve")
 	}
+	recorded := p.layout.Do(p.copyA.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id")
+	writerDir := filepath.Join(p.layout.Root, "task-parent-writer")
+	p.layout.Do(p.copyA.Dir, "jj", "workspace", "add", "--name", "task-parent-writer", "-r", unpushed, writerDir)
+	p.layout.Do(writerDir, "jj", "edit", unpushed)
+	if err := os.WriteFile(filepath.Join(writerDir, "same.txt"), []byte("rewritten parent\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.layout.Do(writerDir, "jj", "describe", "-m", "rewrite the task parent")
+	if head := p.layout.Do(p.copyA.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id"); head == recorded {
+		t.Fatal("the sibling must rewrite the task copy's recorded commit")
+	}
+	path := filepath.Join(p.copyA.Dir, "same.txt")
+	writer, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	inode, err := writer.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := p.start(p.nameB, p.headB, "-"); err != nil || dir != p.copyB.Dir {
+		t.Fatalf("task B started in %q (%v), want %s", dir, err, p.copyB.Dir)
+	}
+	if err := os.WriteFile(filepath.Join(p.copyB.Dir, "other.txt"), []byte("another task's file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherHead := p.layout.Do(p.copyB.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id")
+	issueHead := p.layout.Do(p.issue.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id")
 	if err := os.WriteFile(filepath.Join(p.copyA.Dir, "unsaved.txt"), []byte("unsaved\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if dir, err := p.start(p.nameA, p.headA, "-"); err != nil || dir != p.copyA.Dir {
 		t.Fatalf("the restarted task started in %q (%v), want its copy %s", dir, err, p.copyA.Dir)
 	}
-	for name, want := range map[string]string{"same.txt": "task A\n", "unpushed.txt": "unpushed\n", "unsaved.txt": "unsaved\n"} {
+	if head := p.layout.Do(p.copyA.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id"); head != recorded {
+		t.Errorf("the restarted task reopened at %s, want its recorded commit %s", head, recorded)
+	}
+	if current, err := os.Stat(path); err != nil || !os.SameFile(inode, current) {
+		t.Fatalf("the restart replaced the file held open by the editor: %v", err)
+	}
+	if _, err := writer.WriteString("late editor write\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.file(p.copyB.Dir, "other.txt"); got != "another task's file\n" {
+		t.Errorf("the other task's file = %q after A restarted", got)
+	}
+	for dir, want := range map[string]string{p.copyB.Dir: otherHead, p.issue.Dir: issueHead} {
+		if head := p.layout.Do(dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id"); head != want {
+			t.Errorf("restarting A moved %s to %s, want %s", dir, head, want)
+		}
+	}
+	for name, want := range map[string]string{"same.txt": "task A\nlate editor write\n", "unpushed.txt": "unpushed\n", "unsaved.txt": "unsaved\n"} {
 		if got := p.file(p.copyA.Dir, name); got != want {
 			t.Errorf("after the restart %s holds %q, want %q", name, got, want)
 		}
@@ -246,114 +292,6 @@ func TestASharedTaskStartsInTheSharedCopy(t *testing.T) {
 	}
 }
 
-func newTaskCopyFleet(t *testing.T, role string) *fleet {
-	t.Helper()
-	f := newFleetDialedIn(t, Config{StopGrace: waitBound(t)}, namespaceScratch(t, ""), role)
-	f.role(role).acknowledge()
-	return f
-}
-
-func TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice(t *testing.T) {
-	t.Parallel()
-	p := newTaskCopyPod(t)
-	if dir, err := p.start(p.nameA, p.headA, "-"); err != nil || dir != p.copyA.Dir {
-		t.Fatalf("the assigned checkout opened in %q (%v), want %s", dir, err, p.copyA.Dir)
-	}
-	issueHead := p.layout.Head(claim.IssueBranch(p.issueID))
-	for _, record := range []struct{ dir, commit string }{{p.issue.Dir, issueHead}, {p.copyA.Dir, p.headA}} {
-		path := filepath.Join(record.dir, ".jj", "legion-stale-recovery-"+record.commit)
-		if err := os.WriteFile(path, []byte(record.commit+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	const role, generation = "tester", 1
-	const original = "Read the assigned files.\nKeep the existing edits."
-	f := newTaskCopyFleet(t, role)
-	conn := f.role(role)
-	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
-	start := conn.start(shimwire.LauncherStart{
-		ID: "start-assigned", Generation: generation,
-		Argv: []string{"/bin/sh", "-ec", `pwd -P > /tmp/checkout; /bin/cat "$2" > /tmp/prompt`,
-			"capture-role-prompt", "--append-system-prompt", promptFile},
-		Env: []string{
-			"PATH=" + p.path, "HOME=" + filepath.Join(p.layout.Root, "home"),
-			"LEGION_ISSUE=" + p.issueID, "LEGION_WORKSPACE=" + p.issue.Dir,
-			workspace.TaskDefaultBranchVariable + "=main",
-			workspace.TaskWorktreeNameVariable + "=" + p.nameA,
-			workspace.TaskWorktreeHeadVariable + "=" + p.headA,
-		},
-		Files: map[string]string{runtime.SystemPromptFile: original},
-	})
-	if !start.OK {
-		t.Fatalf("start of the assigned task = %+v; launcher's log: %s", start, f.stderr.String())
-	}
-	if exit := conn.awaitExit(generation); exit.Code != 0 || exit.Signal != "" {
-		t.Fatalf("the assigned role exited as %+v; launcher's log: %s", exit, f.stderr.String())
-	}
-	if got := f.roleFile(f.roleTmp(role, "checkout")); got != p.copyA.Dir+"\n" {
-		t.Fatalf("the role started in %q, want the assigned checkout %s", got, p.copyA.Dir)
-	}
-	got := f.roleFile(f.roleTmp(role, "prompt"))
-	if !strings.HasPrefix(got, original+"\n\n") ||
-		strings.Count(got, "jj diff -r ") != 1 ||
-		!strings.Contains(got, "jj diff -r "+p.headA) ||
-		!strings.Contains(got, p.copyA.Dir) ||
-		strings.Contains(got, issueHead) {
-		t.Fatalf("the role's prompt = %q, want the original prompt and only the recovery notice for task checkout %s at %s (issue checkout has %s)",
-			got, p.copyA.Dir, p.headA, issueHead)
-	}
-}
-
-func TestASandboxTaskFindsALateWriteInItsRecoveryArchive(t *testing.T) {
-	t.Parallel()
-	p := newTaskCopyPod(t)
-	if dir, err := p.start(p.nameA, p.headA, "-"); err != nil || dir != p.copyA.Dir {
-		t.Fatalf("the assigned checkout opened in %q (%v), want %s", dir, err, p.copyA.Dir)
-	}
-	held := fixturegit.NewDisplacedFile(t, p.copyA.Dir)
-	if notices, err := workspace.RecoveryNotices(p.copyA.Dir, p.issueID); err != nil || len(notices) != 0 {
-		t.Fatalf("the fixture should start with a matching archived preimage, got %q (%v)", notices, err)
-	}
-	issueHead := p.layout.Head(claim.IssueBranch(p.issueID))
-	if err := os.WriteFile(filepath.Join(p.issue.Dir, ".jj", "legion-stale-recovery-"+issueHead), []byte(issueHead+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	const role, generation = "tester", 1
-	const original = "Read the assigned files."
-	f := newTaskCopyFleet(t, role)
-	conn := f.role(role)
-	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
-	reader, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := conn.start(shimwire.LauncherStart{
-		ID: "start-assigned", Generation: generation,
-		Argv: []string{"/bin/sh", "-ec", fixturegit.ObserveRecoveryPrompt + `observe_recovery_prompt "$@"`,
-			"capture-role-prompt", held.Exchange, reader, "--append-system-prompt", promptFile},
-		Env: []string{
-			"PATH=" + p.path, "HOME=" + filepath.Join(p.layout.Root, "home"),
-			"LEGION_ISSUE=" + p.issueID, "LEGION_WORKSPACE=" + p.issue.Dir,
-			workspace.TaskDefaultBranchVariable + "=main",
-			workspace.TaskWorktreeNameVariable + "=" + p.nameA,
-			workspace.TaskWorktreeHeadVariable + "=" + p.headA,
-		},
-		Files: map[string]string{runtime.SystemPromptFile: original},
-	})
-	if !start.OK {
-		t.Fatalf("start of the assigned task = %+v; launcher's log: %s", start, f.stderr.String())
-	}
-	held.WriteBeforePrompt()
-	if exit := conn.awaitExit(generation); exit.Code != 0 || exit.Signal != "" {
-		t.Fatalf("the assigned role exited as %+v; launcher's log: %s", exit, f.stderr.String())
-	}
-	if got := held.CheckPrompt(original); strings.Contains(got, issueHead) {
-		t.Fatalf("the assigned role's prompt included the issue checkout's recovery commit %s: %q", issueHead, got)
-	}
-}
-
 func (p *taskCopyPod) agent(cfg Config) (*agentLive, shimwire.LauncherStart) {
 	p.t.Helper()
 	a := newNamespacedAgentLiveOf(p.t, cfg)
@@ -372,7 +310,7 @@ func (p *taskCopyPod) agent(cfg Config) (*agentLive, shimwire.LauncherStart) {
 	return a, order
 }
 
-func readTaskCopyAgentSession(t *testing.T, a *agentLive, method string) (string, string) {
+func readTaskCopyAgentDirectory(t *testing.T, a *agentLive, method string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(a.state, "requests"))
 	if err != nil {
@@ -381,91 +319,28 @@ func readTaskCopyAgentSession(t *testing.T, a *agentLive, method string) (string
 	for line := range strings.Lines(string(body)) {
 		var request struct {
 			Method string
-			Params struct {
-				Cwd  string
-				Meta struct {
-					SystemPrompt struct{ Append string }
-				} `json:"_meta"`
-			}
+			Params struct{ Cwd string }
 		}
 		if err := json.Unmarshal([]byte(line), &request); err != nil {
 			t.Fatal(err)
 		}
 		if request.Method == method {
-			return request.Params.Cwd, request.Params.Meta.SystemPrompt.Append
+			return request.Params.Cwd
 		}
 	}
 	t.Fatalf("the started adapter received no %s request", method)
-	return "", ""
-}
-
-type publishArchiveOnStart struct {
-	agentrun.Host
-	staged, record string
-}
-
-func (h publishArchiveOnStart) Start(ctx context.Context, cmd agentrun.Command) (agentrun.Process, error) {
-	if err := os.Rename(h.staged, h.record); err != nil {
-		return nil, err
-	}
-	return h.Host.Start(ctx, cmd)
-}
-
-func TestASandboxACPTaskReadsRecoveryRecordedAtProgramStart(t *testing.T) {
-	t.Parallel()
-	p := newTaskCopyPod(t)
-	if _, err := p.start(p.nameA, p.headA, "-"); err != nil {
-		t.Fatal(err)
-	}
-	fixturegit.NewDisplacedFile(t, p.copyA.Dir)
-	records, err := filepath.Glob(filepath.Join(p.copyA.Dir, ".jj", "legion-stale-archive-*"))
-	if err != nil || len(records) != 1 {
-		t.Fatalf("archive record fixture: %v (%v)", records, err)
-	}
-	staged := filepath.Join(filepath.Dir(records[0]), "late-archive-fixture")
-	if err := os.Rename(records[0], staged); err != nil {
-		t.Fatal(err)
-	}
-	if notices, err := workspace.RecoveryPromptNotices(p.copyA.Dir, p.issueID); err != nil || len(notices) != 0 {
-		t.Fatalf("recovery records before the agent's start = %q (%v), want none", notices, err)
-	}
-
-	startedHost := make(chan *agentHost, 1)
-	a, order := p.agent(Config{runAgent: func(ctx context.Context, settings agentrun.Settings, program agentrun.Program,
-		host agentrun.Host, daemon agentrun.Daemon, dispatch agentrun.Dispatch) error {
-		startedHost <- host.(*agentHost)
-		return agentrun.Run(ctx, settings, program, publishArchiveOnStart{Host: host, staged: staged, record: records[0]}, daemon, dispatch)
-	}})
-	if result := a.conn.start(order); !result.OK {
-		t.Fatalf("start of the ACP task: %s\n%s", result.Error, a.log.String())
-	}
-	a.conversation(t)
-	_, prompt := readTaskCopyAgentSession(t, a, "session/new")
-	archive, err := os.ReadFile(records[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(p.copyA.Dir, ".jj", strings.TrimSpace(string(archive)), "removed")
-	if !strings.Contains(prompt, "Read the assigned files.") || strings.Count(prompt, want) != 1 {
-		t.Fatalf("the adapter's system prompt = %q, want the role instructions and one notice naming %s", prompt, want)
-	}
-
-	host := <-startedHost
-	var out, said bytes.Buffer
-	oldAssignment := mergeEnv(order.Env, []string{workspace.TaskWorktreeHeadVariable + "=invalid-revision"})
-	if err := host.m.Beside(t.Context(), roleCommand{Argv: []string{"/bin/pwd"},
-		Env: oldAssignment, Generation: order.Generation, Stdout: &out, Stderr: &said}); err != nil {
-		t.Fatalf("the command beside the started adapter reopened the assignment: %v\n%s", err, &said)
-	}
-	if directory := strings.TrimSpace(out.String()); directory != p.copyA.Dir {
-		t.Errorf("the command beside the started adapter used %q, want %s", directory, p.copyA.Dir)
-	}
+	return ""
 }
 
 func TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	p := newTaskCopyPod(t)
-	a, order := p.agent(Config{})
+	hosts := make(chan *agentHost, 1)
+	a, order := p.agent(Config{runAgent: func(ctx context.Context, settings agentrun.Settings, program agentrun.Program,
+		host agentrun.Host, daemon agentrun.Daemon, dispatch agentrun.Dispatch) error {
+		hosts <- host.(*agentHost)
+		return agentrun.Run(ctx, settings, program, host, daemon, dispatch)
+	}})
 	for i, method := range []string{"session/new", "session/load"} {
 		order.ID = method
 		order.Generation = uint64(i + 1)
@@ -474,8 +349,18 @@ func TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy(t *testing.T) {
 			t.Fatalf("%s start of the ACP task: %s\n%s", method, result.Error, a.log.String())
 		}
 		conversation := a.conversation(t)
-		if cwd, _ := readTaskCopyAgentSession(t, a, method); cwd != p.copyA.Dir {
+		if cwd := readTaskCopyAgentDirectory(t, a, method); cwd != p.copyA.Dir {
 			t.Errorf("%s working directory = %q, want %s", method, cwd, p.copyA.Dir)
+		}
+		host := <-hosts
+		var out, said bytes.Buffer
+		oldAssignment := mergeEnv(order.Env, []string{workspace.TaskWorktreeHeadVariable + "=invalid-revision"})
+		if err := host.m.Beside(t.Context(), roleCommand{Argv: []string{"/bin/pwd"},
+			Env: oldAssignment, Generation: order.Generation, Stdout: &out, Stderr: &said}); err != nil {
+			t.Fatalf("the command beside the started adapter reopened the assignment: %v\n%s", err, &said)
+		}
+		if directory := strings.TrimSpace(out.String()); directory != p.copyA.Dir {
+			t.Errorf("the command beside the started adapter used %q, want %s", directory, p.copyA.Dir)
 		}
 		if method == "session/new" {
 			if answer, ok := a.prompt(t, order.Generation, conversation, "Remember the assigned working copy").(launcherwire.TurnStarted); !ok {

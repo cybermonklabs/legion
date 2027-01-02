@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func TestProvisionBoundsEachCommandByItsOwnBudget(t *testing.T) {
 				}
 				continue
 			}
-			if commandWith(call.Argv, "jj", "workspace", "update-stale") {
+			if slices.Contains(call.Argv, "--ignore-working-copy") && slices.Contains(call.Argv, "edit") {
 				stale++
 			}
 			if call.Timeout != testTimeout {
@@ -78,7 +79,7 @@ func TestProvisionBoundsEachCommandByItsOwnBudget(t *testing.T) {
 		t.Errorf("provisioning ran %d checkouts over the two rounds, want the fresh workspace's one", checkouts)
 	}
 	if stale != 1 {
-		t.Errorf("provisioning ran %d `jj workspace update-stale` over the two rounds, want the stale workspace's one", stale)
+		t.Errorf("provisioning edited the working-copy revision %d times over the two rounds, want one edit for the stale workspace", stale)
 	}
 }
 

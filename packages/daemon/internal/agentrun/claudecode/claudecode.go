@@ -69,6 +69,7 @@ type Settings struct {
 // Claude is Claude Code behind its adapter, for one run.
 type Claude struct {
 	settings Settings
+	roleText string
 	route    claudelaunch.ModelRouteSettings
 
 	mu       sync.Mutex
@@ -78,7 +79,6 @@ type Claude struct {
 	children map[acp.SessionId]bool
 	mode     string
 	model    string
-	roleText string
 	jobs     []agentrun.Job
 	unread   []agentrun.Job
 	missed   int
@@ -97,16 +97,18 @@ type Claude struct {
 	disk    rows.Disk
 }
 
-// Prepare validates the path to the role's text and gives the program for one run.
+// Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Claude, error) {
 	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open the text of the role: %w", err)
 	}
-	if err := file.Close(); err != nil {
-		return nil, fmt.Errorf("close the text of the role: %w", err)
+	defer file.Close()
+	text, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -185,17 +187,7 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 	c.mu.Lock()
 	c.tasks, c.taskEnded = 0, false
 	c.mu.Unlock()
-	file, err := rolefile.OpenFile(c.settings.RoleText, unix.O_RDONLY, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open the text of the role: %w", err)
-	}
-	text, err := io.ReadAll(file)
-	if err = errors.Join(err, file.Close()); err != nil {
-		return nil, fmt.Errorf("read the text of the role: %w", err)
-	}
-	roleText := string(text)
-	options := c.meta(roleText)
-	meta, err := acp.NewMeta(options)
+	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +199,7 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 	if id == "" {
 		session, err = conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: meta})
 	} else {
-		session, err = conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: options})
+		session, err = conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: c.meta()})
 	}
 	if errors.Is(err, acpclient.ErrNoSession) {
 		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
@@ -227,13 +219,10 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 		c.spent = max(c.spent, spent)
 		c.mu.Unlock()
 	}
-	c.mu.Lock()
-	c.roleText = roleText
-	c.mu.Unlock()
 	return session, nil
 }
 
-func (c *Claude) meta(roleText string) map[string]any {
+func (c *Claude) meta() map[string]any {
 	plugins := make([]map[string]any, len(c.settings.Plugins))
 	for i, plugin := range c.settings.Plugins {
 		plugins[i] = map[string]any{"type": "local", "path": plugin}
@@ -254,7 +243,7 @@ func (c *Claude) meta(roleText string) map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": roleText + stopText, "snapshot": false},
+		"systemPrompt": map[string]any{"append": c.roleText + stopText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{
@@ -274,7 +263,7 @@ func (c *Claude) meta(roleText string) map[string]any {
 // such a copy, so they are off too.
 func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
 	c.mu.Lock()
-	model, roleText := c.model, c.roleText
+	model := c.model
 	c.mu.Unlock()
 	quiet, err := claudelaunch.WithoutHooks(c.route.Inline)
 	if err != nil {
@@ -293,7 +282,7 @@ func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclie
 		options["model"] = model
 	}
 	meta, err := acp.NewMeta(map[string]any{
-		"systemPrompt": map[string]any{"append": roleText},
+		"systemPrompt": map[string]any{"append": c.roleText},
 		"claudeCode":   map[string]any{"options": options},
 	})
 	if err != nil {
