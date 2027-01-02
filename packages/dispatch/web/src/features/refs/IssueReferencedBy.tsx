@@ -3,7 +3,7 @@ import { type ComponentProps, type ReactNode, useRef } from "react";
 
 import type { ListMoreValue } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
-import { ListDrawing, type ListPlace, type RowAt } from "./ReferencedBy";
+import { ListDrawing, type ListFooter, type ListPlace, rowAt } from "./ReferencedBy";
 import { useNewIssuePageFreshness } from "./reference-target";
 import { referencedByDrawing } from "./referenced-by-drawing";
 import {
@@ -40,54 +40,57 @@ export function IssueReferencedBy({
   const { press } = usePressAndFocus();
   const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
+  const section = useRef<HTMLElement>(null);
 
-  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
+  const pressNext = (read: () => Promise<boolean>) =>
     press({
       focusTarget: (answer, pressed) => {
         if (answer === false) return nextRetry.current;
         if (answer !== true) return undefined;
-        return rowAt(drawn.rows) ?? (pressed?.isConnected === false ? rowAt(-1) : undefined);
+        return (
+          rowAt(section.current, drawn.rows) ??
+          (pressed?.isConnected === false ? rowAt(section.current, -1) : undefined)
+        );
       },
       read,
     });
+  const onMore = () => pressNext(list.press);
+  const more = drawn.footer?.kind === "more" ? drawn.footer : undefined;
+  const footer: ListFooter =
+    drawn.footer?.kind === "retry"
+      ? {
+          held: drawn.footer.busy,
+          kind: "retry",
+          onRetry: () => void pressNext(list.retry),
+          retryRef: nextRetry,
+        }
+      : pages === undefined
+        ? {
+            fetching: more?.disabled === true,
+            hasMore: more !== undefined,
+            kind: "app",
+            onFetch: onMore,
+          }
+        : {
+            kind: "details",
+            more:
+              more === undefined
+                ? null
+                : { held: more.disabled, left: more.left, onMore, words: pages.words },
+          };
   return (
     <ListDrawing
       {...drawing}
       edges={edges}
       empty={drawn.empty}
       filling={drawn.filling}
+      listRef={section}
       loading={drawn.loading}
       page={pages !== undefined}
       part={{
+        footer,
         rows: drawn.rows,
         sizeOf: (key) => sources.get(key),
-        under: (rowAt) => {
-          const footer = drawn.footer;
-          if (footer?.kind === "retry") {
-            return {
-              held: footer.busy,
-              kind: "retry",
-              onRetry: () => void pressNext(rowAt, list.retry),
-              retryRef: nextRetry,
-            };
-          }
-          const onMore = () => pressNext(rowAt, list.press);
-          if (pages !== undefined) {
-            return {
-              kind: "details",
-              more:
-                footer === undefined
-                  ? null
-                  : { held: footer.disabled, left: footer.left, onMore, words: pages.words },
-            };
-          }
-          return {
-            fetching: footer?.disabled === true,
-            hasMore: footer !== undefined,
-            kind: "app",
-            onFetch: onMore,
-          };
-        },
       }}
       retry={list.retry}
       unavailable={drawn.unavailable}

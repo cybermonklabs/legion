@@ -63,7 +63,10 @@ function namedBy(call: AgentStreamToolCallView | undefined): string | undefined 
       return call.query;
     case "fetch":
       return call.url ?? call.query;
-    default:
+    case "plan":
+    case "question":
+    case "subagent":
+    case undefined:
       return undefined;
   }
 }

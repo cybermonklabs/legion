@@ -137,7 +137,7 @@ export function reorder(current: readonly string[], dragged: string, before: str
 export function useTableLayout(
   layoutKey: string,
   columns: LayoutColumns,
-  keptInSight?: RefObject<string | null>
+  keptInSightRef?: RefObject<string | null>
 ): TableLayoutModel {
   const saved = useMemo(() => readLayout(layoutKey, columns), [layoutKey, columns]);
   const [sizing, setSizing] = useState<ColumnSizingState>(saved.sizing);
@@ -300,7 +300,7 @@ export function useTableLayout(
     const box = scrollRef.current;
     if (!box) return;
     const height = boxHeightNow(box);
-    const key = keptInSight?.current;
+    const key = keptInSightRef?.current;
     const kept =
       key == null || height >= box.getBoundingClientRect().height
         ? null
@@ -311,7 +311,7 @@ export function useTableLayout(
     else if (box.style.height !== "") box.style.height = `${height}px`;
     if (inSight) box.scrollTop += Math.max(0, kept.bottom - foot());
     setBoxHeight(height);
-  }, [boxHeightNow, keptInSight, rowAttribute]);
+  }, [boxHeightNow, keptInSightRef, rowAttribute]);
   const measure = useCallback(() => {
     const box = scrollRef.current;
     if (!box) return;

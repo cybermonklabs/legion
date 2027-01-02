@@ -485,7 +485,7 @@
       "count": 88
     },
     "react-hooks/set-state-in-effect": {
-      "count": 3
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/ask-body/card-line-fit.test.tsx": {
@@ -1066,11 +1066,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/issue-page/contents-frame.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx": {
     "react-hooks/preserve-manual-memoization": {
       "count": 1
@@ -1570,11 +1565,8 @@
     "react-hooks/immutability": {
       "count": 3
     },
-    "react-hooks/preserve-manual-memoization": {
-      "count": 1
-    },
     "react-hooks/set-state-in-effect": {
-      "count": 2
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/project/IssueQueryTable.tsx": {
@@ -1918,11 +1910,6 @@
     }
   },
   "packages/dispatch/web/src/features/writes/useSendMarkOnce.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/writes/write-store.ts": {
     "react-hooks/refs": {
       "count": 1
     }

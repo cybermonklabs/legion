@@ -381,7 +381,7 @@ export function SpecFilterBody({
     tree.current?.querySelector<HTMLElement>(nodeRowSelectorOf(request.id))?.focus();
   }, [request, takeRequest]);
   const drawn = useMemo(() => statements.map((node) => node.id).join(" "), [statements]);
-  const landingHold = useAddressLanding({
+  const landingHoldRef = useAddressLanding({
     acts: addressActs,
     drawn,
     id: readsSettled ? reveal : undefined,
@@ -391,11 +391,11 @@ export function SpecFilterBody({
   const keyInTree = useRef<globalThis.KeyboardEvent | undefined>(undefined);
   const holdFocusedItem = (item: HTMLElement) => {
     if (editingRow !== undefined && item.dataset.rowKey === editingRow) return;
-    landingHold.current?.abort();
-    landingHold.current = abortOnReaderAct();
+    landingHoldRef.current?.abort();
+    landingHoldRef.current = abortOnReaderAct();
     return holdWhereItStands(
       item.querySelector<HTMLElement>(CELL_WORDS) ?? item,
-      landingHold.current,
+      landingHoldRef.current,
       { stays: () => item.contains(document.activeElement) }
     );
   };

@@ -71,7 +71,7 @@ function RowThreadHead({
           />
         </Suspense>
       ),
-    [issueKey]
+    [issueKey, setChoosing]
   );
   const head = (
     <ThreadHead

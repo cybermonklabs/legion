@@ -47,6 +47,11 @@ function answerControlNear(
   return undefined;
 }
 
+function MenuSection({ close, threadId }: { close: () => void; threadId: string }): ReactNode {
+  const menuSection = useContext(HeadMenuSectionContext);
+  return menuSection(threadId, close);
+}
+
 export function AskMoreMenu({
   acts,
   askId,
@@ -98,10 +103,13 @@ export function AskMoreMenu({
       shutAndHandOn(undefined);
     }
   };
-  const section = sectionOf === undefined ? null : menuSection(sectionOf, closeMenu);
+  const sectioned =
+    sectionOf !== undefined && menuSection(sectionOf, () => undefined) !== null
+      ? sectionOf
+      : undefined;
   const empty =
     (acts === undefined || headActs(acts.of) === null) &&
-    section === null &&
+    sectioned === undefined &&
     assign === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
@@ -192,9 +200,9 @@ export function AskMoreMenu({
             {headActs(acts.of, () => shutAndHandOn(undefined))}
           </span>
         )}
-        {!open || section === null ? null : (
+        {!open || sectioned === undefined ? null : (
           <span className="flex flex-col empty:hidden" data-head-menu-section="">
-            {section}
+            <MenuSection close={closeMenu} threadId={sectioned} />
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (

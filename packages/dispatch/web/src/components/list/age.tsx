@@ -57,6 +57,14 @@ export function useRelativeTimeTick(enabled = true): void {
   }, [enabled]);
 }
 
+export function useClockReading<T extends boolean | string | undefined>(
+  read: (now: number) => T,
+  enabled = true
+): T {
+  const readNow = () => read(Date.now());
+  return useSyncExternalStore(enabled ? subscribe : noTick, readNow, readNow);
+}
+
 export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
@@ -92,8 +100,10 @@ export function Timestamp({
   const tooltips = useTooltips();
   const page = usePageWords();
   const date = new Date(at);
-  const readWords = () => wordsAt(date, now ?? Date.now(), shortUnder !== undefined);
-  const words = useSyncExternalStore(now === undefined ? subscribe : noTick, readWords, readWords);
+  const words = useClockReading(
+    (clock) => wordsAt(date, now ?? clock, shortUnder !== undefined),
+    now === undefined
+  );
   const shownClassName =
     page === null
       ? className

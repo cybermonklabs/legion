@@ -37,8 +37,6 @@ export function useWriteSelection<R>(
     readonly groups: readonly (readonly Write[])[];
     readonly value: R;
   }>(undefined);
-  const pick = useRef(select);
-  pick.current = select;
   const read = (): R => {
     const groups = picks.map((each) => store.picked(each));
     const before = last.current;
@@ -50,7 +48,7 @@ export function useWriteSelection<R>(
     ) {
       return before.value;
     }
-    const value = pick.current(together(groups));
+    const value = select(together(groups));
     const same =
       before !== undefined &&
       (Object.is(before.value, value) ||

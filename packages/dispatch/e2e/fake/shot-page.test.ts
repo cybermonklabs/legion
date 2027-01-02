@@ -3,10 +3,10 @@ import { statSync } from "node:fs";
 import type { CDPSession, Page, Request } from "@playwright/test";
 
 import { failures } from "./shot";
-import { eachSize, useShotFixture } from "./shot-fixture";
+import { eachSize, serveShotFixture } from "./shot-fixture";
 import { LIMITS, type Pages, SIZES, shoot } from "./shot-page";
 
-const fixture = useShotFixture();
+const fixture = serveShotFixture();
 
 test("a page that settles, answered and on the contract, passes at both sizes with a PNG each", async () => {
   const taken = await fixture.shot("/ok.html");

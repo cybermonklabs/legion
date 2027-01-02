@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { Component, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import { AnchoringHold } from "../../lib/native-anchoring";
 import { movesTheReader } from "../doc/readers-scroll";
@@ -98,8 +98,27 @@ function readersPlace(replies: HTMLElement): ReadersPlace {
   };
 }
 
+interface PlaceBeforeRepliesProps {
+  readonly count: number;
+  readonly order: ThreadOrder;
+  readonly see: () => void;
+}
+
+export class PlaceBeforeReplies extends Component<PlaceBeforeRepliesProps> {
+  getSnapshotBeforeUpdate(previous: Readonly<PlaceBeforeRepliesProps>): null {
+    if (this.props.order === "newest" && this.props.count > previous.count) this.props.see();
+    return null;
+  }
+
+  componentDidUpdate(): void {}
+
+  render(): null {
+    return null;
+  }
+}
+
 export function useRepliesPlace(
-  area: RefObject<HTMLElement | null>,
+  areaRef: RefObject<HTMLElement | null>,
   {
     count,
     mine,
@@ -115,7 +134,7 @@ export function useRepliesPlace(
     sent: boolean;
     unread: boolean;
   }
-): void {
+): () => void {
   const placed = useRef<{
     readonly count: number;
     readonly open: boolean;
@@ -123,13 +142,13 @@ export function useRepliesPlace(
   }>({ count, open: false, order });
   const held = useRef<HeldPlace | null>(null);
   const stood = useRef<ReadersPlace | null>(null);
-  if (open && order === "newest" && count > placed.current.count && area.current !== null) {
-    stood.current = readersPlace(area.current);
-  }
+  const seePlace = useCallback(() => {
+    if (areaRef.current !== null) stood.current = readersPlace(areaRef.current);
+  }, [areaRef]);
   useLayoutEffect(() => {
     const was = placed.current;
     placed.current = { count, open, order };
-    const replies = area.current;
+    const replies = areaRef.current;
     const content = replies?.firstElementChild;
     if (!open || replies == null || content == null) {
       held.current?.letGo();
@@ -167,9 +186,10 @@ export function useRepliesPlace(
       }
     }
     held.current?.keep();
-  }, [area, count, mine, open, order, sent]);
+  }, [areaRef, count, mine, open, order, sent]);
   useLayoutEffect(() => {
     if (unread) held.current?.keep();
   }, [unread]);
   useEffect(() => () => held.current?.letGo(), []);
+  return seePlace;
 }
