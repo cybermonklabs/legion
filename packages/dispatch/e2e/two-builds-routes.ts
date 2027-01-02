@@ -43,7 +43,7 @@ export const lazyPieces = {
     "and the pending-edit store (features/doc/connection.ts)",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, and the post table frame " +
-    "(features/refs/markdown-table-part.ts), which Markdown routes warm at boot " +
+    "(features/refs/markdown-table-post-host.ts), which Markdown routes warm at boot " +
     "(features/refs/markdown-engine.ts, features/refs/markdown-engine-code.ts)",
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
