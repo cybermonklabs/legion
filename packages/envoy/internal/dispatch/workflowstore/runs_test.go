@@ -327,7 +327,7 @@ func TestARunNamesTheDocumentOfThePlanVersionItBeganWith(t *testing.T) {
 	}
 	reads := map[string][]StepRead{"the runs of many issues": append(runs[issue], runs[other]...)}
 	for _, key := range []string{issue, other} {
-		native, _, err := IssueNativeRuns(t.Context(), pool, key, "LEG", nil, plans[key].Versions, func(string) bool { return true })
+		native, _, err := IssueNativeRuns(t.Context(), pool, key, nil, plans[key].Versions, func(string) bool { return true })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -363,7 +363,7 @@ func TestIssuesRunsShowsARunWhosePlanIsGone(t *testing.T) {
 	}
 }
 
-func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
+func TestAnImportedRunWithAHiddenNodeIsLeftOut(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{key: "LEG-1", status: "todo"})
@@ -383,12 +383,13 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 	both(hiddenAttempt, "PRIV", daemon)
 	team := seedAttempt(t, pool, "LEG-1", seededAttempt{role: "tester", team: "PRIV", started: minute(1), launches: launches})
 	for _, test := range []struct {
-		name string
-		sees func(string) bool
-		want map[string]string
+		name    string
+		sees    func(string) bool
+		visible []string
+		want    map[string]string
 	}{
-		{"everybody", func(string) bool { return true }, map[string]string{hiddenNode: ResultStopped, hiddenAttempt: ResultStopped, team: ResultStopped}},
-		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, map[string]string{hiddenAttempt: ""}},
+		{"everybody", func(string) bool { return true }, nil, map[string]string{hiddenNode: ResultStopped, hiddenAttempt: ResultStopped, team: ResultStopped}},
+		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, []string{"LEG"}, map[string]string{hiddenAttempt: ""}},
 	} {
 		runs, err := IssuesRuns(t.Context(), pool, []string{"LEG-1"}, test.sees)
 		if err != nil {
@@ -400,6 +401,13 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 		}
 		if fmt.Sprint(got) != fmt.Sprint(test.want) || len(runs["LEG-1"]) != len(test.want) {
 			t.Errorf("%s reads %v, want %v", test.name, got, test.want)
+		}
+		plans, err := PlansOfIssues(t.Context(), pool, []string{"LEG-1"}, test.visible)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plans) != 1 || plans[0].Attempts != len(test.want) {
+			t.Errorf("the plans that %s reads are %+v, want %d runs", test.name, plans, len(test.want))
 		}
 	}
 }

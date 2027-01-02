@@ -133,49 +133,23 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	kept, err := workflowstore.ReadReportAnswer(r.Context(), pool, owner, key)
-	undecided := errors.Is(err, pgx.ErrNoRows)
-	if undecided {
-		kept, err = workflowstore.ReadUndecidedReport(r.Context(), pool, owner, key)
-	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
-	}
-	requested, err := core.RunReportTargetOf(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
-	}
-	writer, err := s.RequestWriter(r, nil)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return true
-	}
-	if writer.Caller.ID != kept.Session {
-		s.WriteHandlerError(w, r, core.ErrReportSession)
-		return true
-	}
-	sameSubmission := digest == kept.Digest
-	if !sameSubmission && len(kept.Submission) != 0 {
-		submissionDigest, err := reportSubmissionDigest(r)
+		undecided, err := workflowstore.ReadUndecidedReport(r.Context(), pool, owner, key)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return true
 		}
-		sameSubmission = subtle.ConstantTimeCompare(submissionDigest, kept.Submission) == 1
+		return s.refuseAnotherReport(w, r, undecided.ReportedStart, undecided.Submission, false)
 	}
-	if requested != (core.RunReportTarget{Issue: kept.Issue, Run: kept.Run}) || core.V2Body[report.Submission](r).Launch != uint64(kept.Launch) || !sameSubmission {
-		if sent, _, err := core.RequestKeyHeader(r); err == nil {
-			sent.Echo(w)
-		}
-		s.WriteHandlerError(w, r, core.Errorf(apicode.KeyReused, "this report key holds a different request: send the changed request under a new key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	if undecided {
-		return false
+	if s.refuseAnotherReport(w, r, kept.ReportedStart, kept.Submission, digest == kept.Digest) {
+		return true
 	}
 	if sent, _, err := core.RequestKeyHeader(r); err == nil {
 		sent.Echo(w)
@@ -187,6 +161,39 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	}
 	code, _ := apicode.ByName(kept.Refusal.Code)
 	core.WriteError(w, r, code, kept.Refusal.Reason)
+	return true
+}
+
+func (s *Server) refuseAnotherReport(w http.ResponseWriter, r *http.Request, held workflowstore.ReportedStart, submission []byte, sameRequest bool) bool {
+	requested, err := core.RunReportTargetOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return true
+	}
+	writer, err := s.RequestWriter(r, nil)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return true
+	}
+	if writer.Caller.ID != held.Session {
+		s.WriteHandlerError(w, r, core.ErrReportSession)
+		return true
+	}
+	if !sameRequest && len(submission) != 0 {
+		sent, err := reportSubmissionDigest(r)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return true
+		}
+		sameRequest = subtle.ConstantTimeCompare(sent, submission) == 1
+	}
+	if requested == (core.RunReportTarget{Issue: held.Issue, Run: held.Run}) && core.V2Body[report.Submission](r).Launch == uint64(held.Launch) && sameRequest {
+		return false
+	}
+	if sent, _, err := core.RequestKeyHeader(r); err == nil {
+		sent.Echo(w)
+	}
+	s.WriteHandlerError(w, r, core.Errorf(apicode.KeyReused, "this report key holds a different request: send the changed request under a new key"))
 	return true
 }
 

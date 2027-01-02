@@ -131,6 +131,16 @@ func AttemptStarted(issue, id string) string {
 // LaunchStarted is the SQL condition that a session took up launch, a row of workflow_run_launches.
 func LaunchStarted(launch string) string { return launch + `.session <> ''` }
 
+// ShownLaunch is the SQL query of columns of the start that the run id of issue shows, as shown, a row
+// of workflow_run_launches: the one that the run's report names, else the newest that a session took up.
+// reported is the number that the report names, or null. It answers no row for an attempt that no session
+// started.
+func ShownLaunch(columns, issue, id, reported string) string {
+	return `select ` + columns + ` from workflow_run_launches shown
+		where shown.issue_key = ` + issue + ` and shown.run_id = ` + id + ` and ` + LaunchStarted("shown") + `
+		order by shown.launch = ` + reported + ` desc nulls last, shown.launch desc limit 1`
+}
+
 // RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
 // that no session started and for a run that no attempt holds.
 func RunTask(ctx context.Context, q store.Queryer, issue, run string) (string, error) {

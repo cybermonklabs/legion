@@ -53,10 +53,9 @@ var workflowChangesStatement = `
 		select l.issue_key, l.run_id, l.ended_at, true
 		from workflow_run_launches l
 		left join workflow_run_reports r on r.issue_key = l.issue_key and r.run_id = l.run_id and r.state in ('accepted', 'applied')
-		where l.ended_at >= $1 and l.ended_at < $2 and l.launch = coalesce(r.launch, (
-			select max(newest.launch) from workflow_run_launches newest
-			where newest.issue_key = l.issue_key and newest.run_id = l.run_id and ` + workflowstore.LaunchStarted("newest") + `
-		)) and not exists (
+		where l.ended_at >= $1 and l.ended_at < $2 and l.launch = (
+			` + workflowstore.ShownLaunch("shown.launch", "l.issue_key", "l.run_id", "r.launch") + `
+		) and not exists (
 			select from events e
 			where e.issue_key = l.issue_key and e.type = '` + report.Event + `' and e.payload ->> 'receipt' = r.id::text
 		)

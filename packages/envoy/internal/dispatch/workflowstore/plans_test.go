@@ -1400,16 +1400,18 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 		runs     int
 		agents   int
 		end      *time.Time
+		imported bool
 	}{
-		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, 1, first},
-		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, 1, first},
-		{"the newest start with a session goes on", []seededLaunch{{session: "one", ended: first}, {session: "two"}}, nil, 1, 1, nil},
+		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, 1, first, false},
+		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, 1, first, false},
+		{"the newest start with a session goes on", []seededLaunch{{session: "one", ended: first}, {session: "two"}}, nil, 1, 1, nil, false},
 		{"a start before the newest one reported", []seededLaunch{{session: "one", ended: first}, {ended: second}},
-			&seededReport{launch: 1, decision: report.TaskPass}, 1, 1, first},
-		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, 0, nil},
-		{"the newest start names no agent", []seededLaunch{{session: "one", ended: first}, {session: "two", agent: new("")}}, nil, 1, 0, nil},
+			&seededReport{launch: 1, decision: report.TaskPass}, 1, 1, first, false},
+		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, 0, nil, false},
+		{"the newest start names no agent", []seededLaunch{{session: "one", ended: first}, {session: "two", agent: new("")}}, nil, 1, 0, nil, false},
 		{"the start that reported names no agent", []seededLaunch{{session: "one", agent: new(""), ended: first}, {session: "two", ended: second}},
-			&seededReport{launch: 1, decision: report.TaskPass}, 1, 0, first},
+			&seededReport{launch: 1, decision: report.TaskPass}, 1, 0, first, false},
+		{"an import brought the run, whose start was retired with no end time", []seededLaunch{{session: "one", retired: true}}, nil, 1, 1, nil, true},
 	}
 	issues, keys := make([]seededIssue, len(rows)), make([]string, len(rows))
 	for i := range rows {
@@ -1418,7 +1420,13 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 	}
 	seedIssues(t, pool, "LEG", issues...)
 	for i, row := range rows {
-		seedAttempt(t, pool, keys[i], seededAttempt{role: "tester", team: "LEG", started: minute(1), launches: row.launches, report: row.report})
+		id := uuid.NewString()
+		if row.imported {
+			node := startOf(implementer(id), minute(1))
+			node.Issue, node.Agent = keys[i], nil
+			put(t, pool, node, minute(1))
+		}
+		seedAttempt(t, pool, keys[i], seededAttempt{id: id, role: "tester", team: "LEG", started: minute(1), launches: row.launches, report: row.report})
 	}
 
 	tx, err := pool.Begin(t.Context())

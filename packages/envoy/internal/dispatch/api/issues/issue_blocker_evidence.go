@@ -161,8 +161,8 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 			byGeneration[step.Generation] = startedAt
 		}
 		pull := step.PullRequest
-		if pull == nil && len(step.PullRequests) > 0 {
-			pull = &step.PullRequests[len(step.PullRequests)-1]
+		for at := len(step.Starts) - 1; pull == nil && at >= 0; at-- {
+			pull = step.Starts[at].PullRequest
 		}
 		if step.Kind == workflowstore.StepKindMerge && pull != nil {
 			merges = append(merges, issueBlockerMerge{

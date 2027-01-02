@@ -98,10 +98,16 @@ func KeepsReportAnswer(ctx context.Context, q store.Queryer, owner, key string) 
 	return kept, err
 }
 
-// ReadUndecidedReport reads what Dispatch remembers of a report that it could not decide yet: its start, its
-// session and its submission, with no refusal and no receipt. It answers pgx.ErrNoRows for a key with none.
-func ReadUndecidedReport(ctx context.Context, q store.Queryer, owner, key string) (ReportAnswer, error) {
-	var report ReportAnswer
+// UndecidedReport is what Dispatch remembers of a report that it could not decide yet. Submission is the
+// digest that an answer keeps too (ReportAnswer).
+type UndecidedReport struct {
+	ReportedStart
+	Submission []byte
+}
+
+// ReadUndecidedReport reads the undecided report of a key. It answers pgx.ErrNoRows for a key with none.
+func ReadUndecidedReport(ctx context.Context, q store.Queryer, owner, key string) (UndecidedReport, error) {
+	var report UndecidedReport
 	err := q.QueryRow(ctx, `
 		select issue_key, run_id::text, launch, submitter_session, submission_digest
 		from workflow_run_report_notices where key_owner = $1 and request_key = $2 and pending

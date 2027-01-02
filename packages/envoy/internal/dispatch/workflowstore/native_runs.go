@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// IssueNativeRuns reads every native attempt of an issue of project that a reader who sees the projects
-// that visible admits may see. It reads each table once for the whole issue, and q is one snapshot. It
+// IssueNativeRuns reads every native attempt of an issue that a reader who sees the projects that
+// visible admits may see. It reads each table once for the whole issue, and q is one snapshot. It
 // refuses to leave an attempt out: one without a launch, without a session or without a plan is a run with
 // those members empty, one that its task let go before any launch, or whose task left the plan then, is a
 // stopped run, and an attempt that names no task or no role fails the read. IssueNativeSteps lists fewer.
@@ -28,48 +28,41 @@ import (
 // the plan. undated names, by the id of a run, the members of its record whose value at the cut no record
 // gives: of a run that is left out, its end, its model and its result, where its launch had ended by then,
 // is retired or is not the only one.
-func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) (runs []StepRead, undated map[string][]string, err error) {
+func IssueNativeRuns(ctx context.Context, q store.Queryer, issue string, cut *time.Time, plans []MadePlan, visible func(string) bool) (runs []StepRead, undated map[string][]string, err error) {
 	facts, err := readNativeRunFacts(ctx, q, issue, cut)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the native runs of %s: %w", issue, err)
 	}
-	attempts := make(map[string]*TaskAttempt, len(facts.runs))
-	for i := range facts.runs {
-		run := &facts.runs[i]
-		run.project = project
-		attempts[run.attempt.ID] = &run.attempt
-	}
-	stored := slices.DeleteFunc(slices.Clone(facts.runs), func(run storedTaskRun) bool { return !run.seen(visible) })
+	stored := slices.DeleteFunc(facts.runs, func(run storedTaskRun) bool { return !run.seen(visible) })
 	for _, run := range stored {
 		if attempt := run.attempt; attempt.Task == "" || attempt.Definition.Role == "" {
 			return nil, nil, fmt.Errorf("the native run %s of %s names the task %q and the role %q, and a run needs both", attempt.ID, issue, attempt.Task, attempt.Definition.Role)
 		}
 	}
 	placeInPlans(stored, plans)
-	runs = numberedRuns(stored)
+	numbered := numberedRuns(stored)
 	if cut == nil {
-		return runs, nil, nil
+		return numbered, nil, nil
 	}
-	undated = make(map[string][]string, len(runs))
-	for index := range runs {
-		run := &runs[index]
+	runs, undated = make([]StepRead, 0, len(numbered)), make(map[string][]string, len(numbered))
+	for index, run := range numbered {
+		attempt := &stored[index].attempt
 		if run.EndedAt != nil && run.EndedAt.After(*cut) {
 			run.EndedAt = nil
 		}
-		attempt := attempts[run.ID]
 		unreported := attempt.Report == nil
 		if unreported && facts.continued[run.ID] {
 			undated[run.ID] = nativeRunUnknowns{latestLaunch: run.Ended() || len(attempt.Launches) > 1}.members()
 			continue
 		}
-		delete(facts.continued, run.ID)
 		undated[run.ID] = nativeRunUnknowns{
 			launch: unreported && len(attempt.Launches) > 0, latestLaunch: unreported && len(attempt.Launches) > 1,
 			report: facts.undatedReports[run.ID], model: run.Model != "",
 			result: !unreported || run.Result == ResultStopped || len(attempt.Launches) == 0,
 		}.members()
+		runs = append(runs, run)
 	}
-	return slices.DeleteFunc(runs, func(run StepRead) bool { return facts.continued[run.ID] }), undated, nil
+	return runs, undated, nil
 }
 
 type nativeRunFacts struct {

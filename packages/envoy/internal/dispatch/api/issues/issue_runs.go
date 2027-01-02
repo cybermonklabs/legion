@@ -140,7 +140,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 			}
 		}
 		read.viewing = ctx
-		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
+		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, at); err != nil {
 			return err
 		}
 		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
@@ -160,7 +160,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 	return read, err
 }
 
-func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
+func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key string, at *time.Time) (IssueRuns, error) {
 	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx))
 	if err != nil {
 		return IssueRuns{}, err
@@ -173,7 +173,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	if err := RedactVisiblePlanVersions(ctx, tx, versions); err != nil {
 		return IssueRuns{}, err
 	}
-	native, undated, err := workflowstore.IssueNativeRuns(ctx, tx, key, project, at, versions, core.ReferenceSeen(ctx))
+	native, undated, err := workflowstore.IssueNativeRuns(ctx, tx, key, at, versions, core.ReferenceSeen(ctx))
 	if err != nil {
 		return IssueRuns{}, err
 	}

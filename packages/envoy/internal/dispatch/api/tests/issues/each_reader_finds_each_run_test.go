@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/issuerecords"
@@ -530,4 +533,36 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 		f.requireRuns(t, "the page with the run that just began", page(t, f.insider), want)
 		f.requireRuns(t, "the export since the run began", export(t, issuerecords.Options{Projects: []string{f.project(), f.teamProject()}, Since: before}), want)
 	})
+}
+
+func TestTheEvidenceOfABlockerNamesThePullRequestOfAMergesNewestStart(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	run := uuid.NewString()
+	apitest.SeedExec(t, rig.Database, "a merge", `
+		with slot as (
+			insert into workflow_task_slots (issue_key, task_key, task_id, attempt) values ($1, $3, 'work', $2::uuid)
+		)
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		values ($1, $2::uuid, $3, 'work', gen_random_uuid(), $4, '', 0, '{"id": "work", "role": "merger"}', now())`,
+		rig.Issue.Key, run, "generated/merger/1/default/work", rig.Project(t))
+	pulls := []int{7, 8, 7, 0}
+	for i, pull := range pulls {
+		placement := report.Placement{Workspace: "issue", PlaceKey: "place", Repository: apitest.SettlementRepo, Revision: apitest.HeadCommit, PullRequest: pull}
+		apitest.SeedExec(t, rig.Database, "a start of the merge", `
+			insert into workflow_run_launches
+				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired)
+			values ($1, $2::uuid, $3, $2, 'task', 0, $3, 'session-of-the-merge', gen_random_uuid(), 'merger', $4, $5)`,
+			rig.Issue.Key, run, i+1, placement, i+1 < len(pulls))
+	}
+	read := apitest.DecodeBody[struct {
+		Evidence struct {
+			Merges []struct {
+				Number int `json:"number"`
+			} `json:"merges"`
+		} `json:"blocker_evidence"`
+	}](t, apitest.WantStatus(t, "read the evidence", rig.Call(t, http.MethodGet, "?include=blocker_evidence", rig.Daemon, nil), http.StatusOK))
+	if merges := read.Evidence.Merges; len(merges) != 1 || merges[0].Number != 7 {
+		t.Errorf("the merge started for the pull requests %v, and the evidence names %+v, want 7", pulls, merges)
+	}
 }

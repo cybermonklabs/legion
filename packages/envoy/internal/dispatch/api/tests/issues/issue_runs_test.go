@@ -850,15 +850,21 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	var kept []workflowstore.StepPullRequest
-	seen, _, err := workflowstore.IssueNativeSteps(t.Context(), rig.Database.Pool, rig.Issue.Key, plans[rig.Issue.Key].Versions,
-		func(project string) bool { return project != hidden },
-		func(run workflowstore.StepRead) { kept = append(kept, *run.PullRequest) })
+	seen, err := workflowstore.IssueNativeSteps(t.Context(), rig.Database.Pool, rig.Issue.Key, plans[rig.Issue.Key].Versions,
+		func(project string) bool { return project != hidden })
 	if err != nil {
 		t.Fatal(err)
 	}
+	every, err := workflowstore.IssuesRuns(t.Context(), rig.Database.Pool, []string{rig.Issue.Key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []workflowstore.StepPullRequest
+	for _, run := range every[rig.Issue.Key] {
+		kept = append(kept, *run.PullRequest)
+	}
 	if want := []workflowstore.StepPullRequest{{Repo: apitest.SettlementRepo, Number: 7}}; len(seen) != 0 || !reflect.DeepEqual(kept, want) {
-		t.Errorf("for a reader who does not see the team the read shows %v and keeps back the pull requests %v, want no run and %v", seen, kept, want)
+		t.Errorf("for a reader who does not see the team the read shows %v, and Dispatch holds the pull requests %v, want no run and %v", seen, kept, want)
 	}
 }
 
