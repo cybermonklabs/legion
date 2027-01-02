@@ -32,7 +32,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	},
 	"POST /api/v2/issues/{key}/check-in/reports": {
 		postCall: postCall{succeeds: true},
-		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 			t.Helper()
 			checkIn := checkInOn(t, rig, fixture.issue)
 			return apitest.BearerRequest(t, rig.Handler, method, fixture.Path(pattern), map[string]any{"check_in_id": checkIn,
@@ -42,7 +42,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 })
 
 // checkInOn turns on a check-in of issue for the session s1 in a new thread, due a day ago.
-func checkInOn(t *testing.T, rig *testserver.StoreWriterRig, issue string) string {
+func checkInOn(t *testing.T, rig *locksteps.StoreWriterRig, issue string) string {
 	t.Helper()
 	remark := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "Report here on what moved."}, "alice")
