@@ -634,7 +634,7 @@ func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	case err != nil:
 		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
 	}
-	if s.Deps.RoleHolders == nil {
+	if s.Deps.RoleHolders == nil || s.Deps.Envoy != nil {
 		return buildRouteRoster(sessions)
 	}
 	held, err := s.Deps.RoleHolders.Holders(ctx)
