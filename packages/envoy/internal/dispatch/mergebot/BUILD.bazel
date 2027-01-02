@@ -69,6 +69,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchsettings",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",

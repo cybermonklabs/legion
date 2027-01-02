@@ -3,18 +3,39 @@
 #   The first process of a container. It runs as root of a user namespace of its own, with mount and
 #   process namespaces, and becomes the container's command as user 1000.
 #   CONTAINER_DIR/mounts has one line for each mount: source, path, ro or rw, with tabs between.
+#   Each directory of the image is an overlay of its own, since no overlay may stand on a directory
+#   with mounts below it, such as /. What the container writes outside its volumes is in memory.
 set -eu
 export LIBMOUNT_FORCE_MOUNT2=always
 dir=$1
 root=$dir/root
 tab=$(printf '\t')
-mkdir -p "$dir/work" "$root" "$dir/upper/.node" "$dir/upper/dev" "$dir/upper/proc" "$dir/upper/sys" "$dir/upper/tmp"
-chmod 1777 "$dir/upper/tmp"
+mkdir -p "$root"
+mount -t tmpfs root "$root"
+mkdir "$root/.layers" "$root/.node" "$root/dev" "$root/proc" "$root/sys" "$root/tmp" "$root/root"
+chmod 0755 "$root"
+chmod 1777 "$root/tmp"
+cp -rP --preserve=mode,timestamps /etc "$root/etc" 2>/dev/null || [ -e "$root/etc/passwd" ]
+for one in /*; do
+  name=${one#/}
+  if [ -L "$one" ]; then
+    cp -P "$one" "$root/$name"
+  elif [ -d "$one" ] && [ ! -d "$root/$name" ]; then
+    mkdir "$root/$name"
+    mountpoint -q "$one" || mkdir -p "$root/.layers/$name/upper" "$root/.layers/$name/work"
+  fi
+done
 while IFS=$tab read -r source path _; do
-  path=$dir/upper$(realpath -m "$path")
+  path=$(realpath -m "$path")
+  rest=${path#/}
+  name=${rest%%/*}
+  if [ -d "$root/.layers/$name" ]; then path=$root/.layers/$name/upper${path#"/$name"}; else path=$root$path; fi
   if [ -d "$source" ]; then mkdir -p "$path"; else mkdir -p "${path%/*}" && : >"$path"; fi
 done <"$dir/mounts"
-mount -t overlay overlay -o "lowerdir=/,upperdir=$dir/upper,workdir=$dir/work" "$root"
+for one in "$root"/.layers/*; do
+  name=${one##*/}
+  mount -t overlay overlay -o "lowerdir=/$name,upperdir=$one/upper,workdir=$one/work" "$root/$name"
+done
 cd "$root"
 /usr/sbin/pivot_root . .node
 cd /

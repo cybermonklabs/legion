@@ -1,5 +1,6 @@
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 
 export type Start = {
@@ -35,6 +36,15 @@ export const answers = (url: string, init?: RequestInit) => async () => {
   if (!answer.ok) throw new Error(`${url} answered ${answer.status}`);
   return true;
 };
+
+/** The address of this machine that is no loopback address. */
+export function ownAddress(): string {
+  const [own] = Object.values(networkInterfaces())
+    .flatMap((each) => each ?? [])
+    .filter(({ family, internal }) => family === "IPv4" && !internal);
+  if (!own) throw new Error("this machine has no address of its own");
+  return own.address;
+}
 
 export function freePort(host = "127.0.0.1"): Promise<number> {
   return new Promise((resolve, reject) => {

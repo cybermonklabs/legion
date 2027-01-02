@@ -9,12 +9,24 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentConversationRead } from "@legion/contracts";
+import type {
+  Agent,
+  AgentConversationRead,
+  AgentPodRow,
+  IssueSummary,
+  Message,
+  MessageDelivery,
+  MessageDeliveryMode,
+  SessionAskCount,
+  UserAgentState,
+  UserAgentStates,
+} from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   NO_LIVE_SESSION,
 } from "@legion/contracts/dispatch-api-limits";
+import type { BroadcastCreated, CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   onlineManager,
@@ -52,19 +64,6 @@ import {
 } from "../../api/client";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
-import type {
-  Agent,
-  AgentPodRow,
-  BroadcastCreated,
-  CreateBroadcastV2Input,
-  IssueSummary,
-  Message,
-  MessageDelivery,
-  MessageDeliveryMode,
-  SessionAskCount,
-  UserAgentState,
-  UserAgentStates,
-} from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
