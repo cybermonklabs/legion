@@ -672,11 +672,8 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 	return answer, started
 }
 
-// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk holds a server whose vector arms are on
-// over a finished meaning_vectors fill, as every server here is, to the answers it would give were
-// the hidden project's rows never written. Before that a search walks the graphs of embeddings,
-// which hold every project's windows, so a hidden row can change which readable items it finds, and
-// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what it still owes the reader.
+// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk holds a server to the answers it would give were
+// the hidden project's rows never written.
 //
 // The reads of one test run beside each other inside its own -parallel slot (apitest.SideBySide), on
 // one fixture and its twin, each through servers of its own (walkTwinWorld.beside). Documents and

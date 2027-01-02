@@ -680,22 +680,22 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 // TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow searches comments that hold one
 // word, the newest first in the keyword list. Only those past the hundredth place have a window, as
 // many as the walk over own windows reads. A hundred comments without the word are nearer to the
-// query. With the vector arms off, each comment past the hundredth place adds its place among the
-// windows of the comments that words find. With every arm on, the arm reaches the project and its
+// query. With the arms of issues and asks alone, each comment past the hundredth place adds its place
+// among the windows of the comments that words find. With every arm on, the arm reaches the project and its
 // list of comments holds the hundred nearer ones alone, so each comment past the hundredth place,
 // which that list does not hold, adds its place by its own window after them: the list by meaning
 // is one list by similarity, and a row that words find and that list does not hold yet goes into it
 // by its own similarity (searchOwnWindowLegs). A second project holds two documents that hold another
 // word, each with one window farther from the query than a hundred documents without the word: with
-// the arms off each adds its place among the documents that words find, with every arm on its place
-// after the hundred that the arm lists.
+// the arms of issues and asks alone each adds its place among the documents that words find, with every
+// arm on its place after the hundred that the arm lists.
 func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testing.T) {
 	t.Parallel()
 	const project, pages, first, comments = "OWNL", "OWND", contracts.SearchKindDepth, contracts.SearchKindDepth + searchkit.SearchOwnWindowCommentWindows
 	for _, arms := range []bool{true, false} {
-		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
+		t.Run(fmt.Sprintf("every vector arm %t", arms), func(t *testing.T) {
 			t.Parallel()
-			run := core.MeaningVectorArmsOff
+			run := core.MeaningVectorArmsOn
 			if arms {
 				run = core.MeaningVectorArmsAll
 			}

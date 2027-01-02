@@ -123,7 +123,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 			t.Fatalf("read the numeric fixture's ranking: %v", err)
 		}
 		(*searchkit.SearchParametersBuiltinForTest(&parameters)), (*searchkit.SearchParametersMissingIndexesForTest(&parameters)) = read.Builtin, read.Missing
-		world.meaning = searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchParametersStatementsForTest(parameters))
+		world.meaning = searchkit.SearchStatementsMeaningForTest(searchkit.SearchParametersStatementsForTest(parameters))
 	}
 	world.keyword = searchkit.SearchParametersKeywordStatementForTest(parameters)
 	if arm.historical {

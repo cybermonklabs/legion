@@ -36,14 +36,15 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	deps.Store = database
 	ctx := context.Background()
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "cached meaning", Project: "CACHE", Limit: 5, Viewer: apitest.EveryProjectViewer})
-	arguments := testserver.PresentMeaningArguments(t, ctx, database, parameters, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
-	tx, err := api.ServerBeginMeaningScanForTest(testserver.DirectServer(deps), ctx)
+	direct, statement := testserver.DirectServer(deps), searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))
+	arguments := testserver.PresentQueueArguments(t, ctx, direct, database, parameters, statement, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
+	tx, err := api.ServerBeginMeaningScanForTest(direct, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))); err != nil {
+	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, statement); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())

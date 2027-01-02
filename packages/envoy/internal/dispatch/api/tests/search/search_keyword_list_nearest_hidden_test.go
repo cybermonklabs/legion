@@ -15,7 +15,7 @@ import (
 )
 
 // TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList adds documents and comments to a project that the
-// reader may not read, with the vector arms on. Their vectors are nearer to the query than every other
+// reader may not read. Their vectors are nearer to the query than every other
 // row's, they are more than an arm keeps, and none holds the word of the search. So the order by words is
 // the same before and after, and the test holds it so. The joined list of words and meaning must then
 // hold the same row with the same rank at each place, with the one keyword list and with a list for each

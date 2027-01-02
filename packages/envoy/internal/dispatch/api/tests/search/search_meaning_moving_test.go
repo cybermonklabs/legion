@@ -113,7 +113,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeNoneForTest)
 				}
 			} else {
-				requireVectorArms(t, form.target, shape, true)
+				requireMeaningQueueRan(t, form.target, shape)
 			}
 		}
 		return answers

@@ -235,6 +235,9 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 	t.Run("a leg its grace ends while it waits for a slot", func(t *testing.T) {
 		t.Parallel()
 		c := newCrossProjectLegCase(t, "LEGSLOT", "LEGSLOTO")
+		if fill := searchkit.ServerMeaningVectorsFillOnForTest(c.srv.Server, t.Context(), c.database.Pool); fill != core.FillDone {
+			t.Fatalf("the fill of meaning_vectors reads %v, want done: the check below counts one read of its clock for this state", fill)
+		}
 		var reads atomic.Int64
 		api.ServerDepsForTest(c.srv).Clock = clocktest.WithNow(c.clock, func() time.Time {
 			at := c.clock.Now()
@@ -249,9 +252,9 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		testcleanup.Add(t, release)
 		answered := c.check(true)
 		testwait.Receive(t, "the check's call of the embedder, in the last internal place", called)
-		testwait.Until(t, "the keyword stage's answer, the check's third read of its clock", func() (int64, bool) {
+		testwait.Until(t, "the keyword stage's answer, the check's fourth read of its clock after its start, its stages' start and its meaning stage's read of the fill", func() (int64, bool) {
 			read := reads.Load()
-			return read, read >= 3
+			return read, read >= 4
 		})
 		later := make(chan error, 1)
 		go func() { later <- places.Acquire(t.Context(), 1) }()

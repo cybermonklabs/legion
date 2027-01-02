@@ -34,8 +34,6 @@ const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
 
-const MeaningOneProjectJoinedForTest = meaningOneProjectJoined
-
 type MeaningProjectScopeForTest = meaningProjectScope
 
 func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
@@ -224,15 +222,9 @@ const SearchSinceForTest = searchSince
 
 func SearchStatementsKeywordForTest(v *searchStatements) string { return v.keyword }
 
-func SearchStatementsMeaningEveryForTest(v *searchStatements) string { return v.meaningEvery }
-
-func SearchStatementsMeaningScopedForTest(v *searchStatements) string { return v.meaningScoped }
+func SearchStatementsMeaningForTest(v *searchStatements) string { return v.meaning }
 
 func SearchStatementsMeaningSeveralForTest(v *searchStatements) string { return v.meaningSeveral }
-
-func SearchStatementsMeaningSeveralJoinedForTest(v *searchStatements) string {
-	return v.meaningSeveralJoined
-}
 
 const SearchTotalCapForTest = searchTotalCap
 

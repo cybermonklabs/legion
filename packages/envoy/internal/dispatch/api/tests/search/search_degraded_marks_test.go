@@ -103,8 +103,8 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 		{name: "an unmarked answer", shape: "meaning-every"},
 		{name: "one missing graph", noted: [][2]string{{"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a held graph, then a cold one", noted: [][2]string{{"meaning_partial", "graph_held"}, {"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
-		{name: "a cold graph of a search that asked for the vector arms", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: core.MeaningVectorArmsOn, uncounted: true},
-		{name: "a meaning timeout at a past time of a search that asked for the vector arms", answered: "meaning_timeout", reason: "meaning_timeout", vectorArms: core.MeaningVectorArmsOn, versions: &store.TextVersions{}},
+		{name: "a cold graph of a search that asked for every vector arm", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: core.MeaningVectorArmsAll, uncounted: true},
+		{name: "a meaning timeout at a past time of a search that asked for every vector arm", answered: "meaning_timeout", reason: "meaning_timeout", vectorArms: core.MeaningVectorArmsAll, versions: &store.TextVersions{}},
 		{name: "a cold graph, then a held one", noted: [][2]string{{"meaning_partial", "graph_cold"}, {"meaning_partial", "graph_held"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
 		{name: "a short walk, a failed reach, then a missing graph", noted: [][2]string{{"meaning_partial", "filter_budget"}, {"meaning_partial", "reach_failed"}, {"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
@@ -183,7 +183,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 		{"no embedder", "embedder_unavailable", "no_embedder"},
 		{"embedding canceled", "embedder_unavailable", "embed_cancelled"},
 		{"meaning timeout", "meaning_timeout", ""},
-		{"meaning timeout with the arms off", "meaning_timeout", ""},
 		{"indexes building", "indexes_building", ""},
 		{"missing document graph", "meaning_partial", "graph_missing"},
 		{"cold document graph", "meaning_partial", "graph_cold"},
@@ -210,8 +209,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				options.Embedder = nil
 			case "embedding fails":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingFails}}
-			case "meaning timeout with the arms off":
-				options.MeaningVectorArms = core.MeaningVectorArmsOff
 			case "embedding timeout", "embedding canceled":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
 			}
@@ -256,10 +253,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 					return []string{`select pg_sleep(60)`}
 				}
-			case "meaning timeout with the arms off":
-				(*api.ServerSearchBoundForTest(served)) = 2 * time.Second
-				(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-				apitest.HoldMeaningStatements(t, database)
 			case "indexes building":
 				apitest.SeedExec(t, database, "drop a search index", `drop index public.search_items_kind_written_at`)
 				served.SearchReadSettled.Store(nil)

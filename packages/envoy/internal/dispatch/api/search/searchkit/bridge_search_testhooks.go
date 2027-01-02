@@ -32,25 +32,17 @@ import (
 
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
+var JoinMeaningSearchArmsForTest = joinMeaningSearchArms
+
 const CrossProjectGraceForTest = crossProjectGrace
 
 var ErrSearchWithoutOriginForTest = errSearchWithoutOrigin
 
 var ErrSearchWithoutViewerForTest = errSearchWithoutViewer
 
-var JoinMeaningSearchArmsForTest = joinMeaningSearchArms
-
 var MarkSnippetForTest = markSnippet
 
-func MeaningProjectScopeCandidateProjectFuncForTest(v meaningProjectScope) func(column string) string {
-	return v.candidateProject
-}
-
 var MeaningStatementAtACutForTest = meaningStatementAtACut
-
-var MeaningStatementForForTest = meaningStatementFor
-
-var MeaningStatementForSeveralForTest = meaningStatementForSeveral
 
 func NewRelatedExclusionForTest(f core.RelatedExclusionFieldsForTest) *RelatedExclusion {
 	return &RelatedExclusion{artifactID: f.ArtifactID, issueKey: f.IssueKey}
@@ -66,10 +58,6 @@ func NewSearchBM25ReadForTest(f core.SearchBM25ReadFieldsForTest) *searchBM25Rea
 
 func NewSearchEngineForTest(f core.SearchEngineFieldsForTest) *searchEngine {
 	return &searchEngine{ranked: f.Ranked}
-}
-
-func NewSearchStatementsForTest(f core.SearchStatementsFieldsForTest) *searchStatements {
-	return &searchStatements{keyword: f.Keyword, meaningEvery: f.MeaningEvery, meaningJoined: f.MeaningJoined, meaningScoped: f.MeaningScoped}
 }
 
 func NewSearchStepClockForTest(f core.SearchStepClockFieldsForTest) *searchStepClock {
@@ -90,9 +78,13 @@ const SearchWordsParamForTest = searchWordsParam
 
 var RelatedKeywordStatementForTest = relatedKeywordStatement
 
-const RelatedMatchBudgetForTest = relatedMatchBudget
+var (
+	RelatedMeaningPlainForTest          = relatedMeaningBoundStatement.plain
+	RelatedMeaningExcludingForTest      = relatedMeaningBoundStatement.excluding
+	RelatedOtherProjectsBoundSQLForTest = relatedOtherProjectsBoundSQL
+)
 
-var RelatedOtherProjectsSQLForTest = relatedOtherProjectsSQL
+const RelatedMatchBudgetForTest = relatedMatchBudget
 
 type RelatedPickFieldsForTest struct {
 	Ready   chan struct{}
@@ -188,11 +180,7 @@ func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet
 			continue
 		}
 		keywordPages = append(keywordPages, pages.keyword, pages.keywordSeveral, pages.keywordUntil, pages.keywordSeveralUntil)
-		for _, forms := range []*searchMeaningForms{&pages.searchMeaningForms, pages.bound} {
-			for _, form := range forms.forms() {
-				meaningPages = append(meaningPages, *form.text)
-			}
-		}
+		meaningPages = append(meaningPages, pages.meaning, pages.meaningSeveral, pages.meaningUntil, pages.meaningSeveralUntil)
 	}
 	return reads, keywordPages, meaningPages
 }
@@ -383,8 +371,6 @@ func SearchParametersAuthorForTest(v *SearchParameters) *string { return &v.Auth
 
 var SearchParametersBuiltinReadForTest = SearchParameters.builtinRead
 
-var SearchParametersFilteredForTest = SearchParameters.filtered
-
 var SearchParametersKeywordStatementForTest = SearchParameters.keywordStatement
 
 func SearchParametersKeywordsOnlyForTest(v *SearchParameters) *bool { return &v.KeywordsOnly }
@@ -473,14 +459,10 @@ func SearchStatementsKeywordSeveralUntilForTest(v *searchStatements) string {
 
 func SearchStatementsKeywordUntilForTest(v *searchStatements) string { return v.keywordUntil }
 
-func SearchStatementsMeaningJoinedForTest(v *searchStatements) string { return v.meaningJoined }
+func SearchStatementsMeaningUntilForTest(v *searchStatements) string { return v.meaningUntil }
 
-func SearchStatementsMeaningJoinedUntilForTest(v *searchStatements) string {
-	return v.meaningJoinedUntil
-}
-
-func SearchStatementsMeaningSeveralJoinedUntilForTest(v *searchStatements) string {
-	return v.meaningSeveralJoinedUntil
+func SearchStatementsMeaningSeveralUntilForTest(v *searchStatements) string {
+	return v.meaningSeveralUntil
 }
 
 var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
@@ -619,8 +601,6 @@ var (
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
 	RelatedMatchKeywordsForTest              = relatedMatchKeywords
 	RelatedMatchesArgumentsForTest           = RelatedMatches.arguments
-	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
-	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*RelatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
@@ -798,6 +778,8 @@ func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.
 
 func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
 
+var MeaningVectorParamsNextForTest = meaningVectorParams.next
+
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
@@ -912,17 +894,7 @@ var QueryEmbeddingVectorForForTest = (*QueryEmbedding).vectorFor
 
 var RelatedMeaningSlotTakeForTest = (*relatedMeaningSlot).take
 
-func SearchMeaningFormsMeaningEveryForTest(v *searchMeaningForms) string { return v.meaningEvery }
-
-func SearchMeaningFormsMeaningScopedForTest(v *searchMeaningForms) string { return v.meaningScoped }
-
 var SearchParametersBoundClockForTest = SearchParameters.boundClock
-
-func SearchStatementsBoundForTest(v *searchStatements) *searchMeaningForms { return v.bound }
-
-func SearchStatementsSearchMeaningFormsForTest(v *searchStatements) *searchMeaningForms {
-	return &v.searchMeaningForms
-}
 
 func SearchTraceIdForTest(v *SearchTrace) string { return v.id }
 
@@ -930,10 +902,6 @@ var SearchTraceNoteDegradedForTest = (*SearchTrace).noteDegraded
 
 var ServerMeaningGraphKindOfForTest = func(s *core.Server, arm *meaningVectorArmKind) apistore.MeaningGraphKind {
 	return Of(s).meaningGraphKindOf(arm)
-}
-
-var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked core.MeaningVectorArms) core.FillState {
-	return Of(s).meaningVectorArmsFill(ctx, q, asked)
 }
 
 var ServerMeaningVectorsFillOnForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer) core.FillState {
@@ -957,14 +925,13 @@ var CrossProjectDropReasonForTest = crossProjectDropReason
 var ErrMeaningSlotWaitForTest = errMeaningSlotWait
 
 var MeaningArmColumnNamesForTest = meaningArmColumnNames
+var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
 const MeaningArmsExportFailedLineForTest = meaningArmsExportFailedLine
 
 const MeaningArmsLockWaitForTest = meaningArmsLockWait
-
-var MeaningArmsUnreadSQLForTest = meaningArmsUnreadSQL
 
 const MeaningCandidatesItemForTest = meaningCandidatesItem
 
@@ -1071,8 +1038,6 @@ type SearchHelpersForTest = searchHelpers
 var SearchMeaningUnreadBoundForTest = searchMeaningUnreadBound
 
 var SearchOutcomeForTest = searchOutcome
-
-var SearchParamsUnreadForTest = searchParamsUnread
 
 const SearchShapeVectorsForTest = searchShapeVectors
 

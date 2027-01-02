@@ -163,9 +163,9 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
 }
 
-func requireVectorArms(t *testing.T, target, shape string, on bool) {
+func requireMeaningQueueRan(t *testing.T, target, shape string) {
 	t.Helper()
-	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+	if want := !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
 		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
 	}
 }
@@ -543,7 +543,7 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
 	t.Helper()
 	parameters := searchkit.SearchParameters{Text: query, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-	statement := searchkit.SearchMeaningFormsMeaningScopedForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
+	statement := searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 	arguments := testserver.PresentQueueArguments(t, t.Context(), w.served, w.database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
 	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: statement, Args: arguments},
 		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),
@@ -555,15 +555,14 @@ func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project strin
 }
 
 // TestAVectorArmLeavesOutADeletedDocument holds the document vector arm to the delete rule every
-// other search path applies (the arm over embeddings, the keyword arms' owner filter): once the
+// other search path applies (the keyword arms' owner filter): once the
 // database holds the notes marked deleted in artifact_deletions, as a build of the marked delete
 // leaves them in a database this build serves (markDeleted: no route of this build writes the
-// mark), a search with the arms on no longer answers them. The mark's write deletes the notes'
+// mark), a search no longer answers them. The mark's write deletes the notes'
 // copies at its commit (meaning_vectors_document_marked), so the walk finds none ("deleted"); with
 // the mark's trigger disabled, as a write it missed would leave the copies, the arm's live-row
 // re-check leaves them out just the same ("re-check"). The control is the same search before the
-// mark, which answers the notes by meaning alone; TestTheSearchArmsLeaveOutADeletedDocument,
-// whose server has the arms off, never reaches this arm.
+// mark, which answers the notes by meaning alone.
 func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

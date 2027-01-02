@@ -552,6 +552,13 @@ func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("before the delete, the comment %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
 		}
 	}
+	requireNoKeywordHit(t, handler, "q=wibbleflorp")
+	messagePage := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	for _, id := range []string{deletedMessage, keptMessage} {
+		if hit := searchHit(t, messagePage, "message", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
+			t.Fatalf("before the delete, the message %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
+		}
+	}
 
 	comment := apitest.DeleteThreadComment(t, handler, deletedComment, "alice")
 	message := apitest.DeleteIssueMessage(t, handler, deletedMessage, "alice")

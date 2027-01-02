@@ -178,7 +178,7 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 	*searchkit.SearchParametersBuiltinForTest(&builtin) = true
 	builtinRead, _ := searchkit.SearchParametersBuiltinReadForTest(builtin)
 	reads, builtins := &apitest.ReportedPlans{Sent: apitest.SentAs(read)}, &apitest.ReportedPlans{Sent: apitest.SentAs(builtinRead)}
-	meanings := &apitest.ReportedPlans{Sent: apitest.SentAs(searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchParametersStatementsForTest(parameters)))}
+	meanings := &apitest.ReportedPlans{Sent: apitest.SentAs(searchkit.SearchStatementsMeaningForTest(searchkit.SearchParametersStatementsForTest(parameters)))}
 	deps.Store = apitest.ExplainedStore(t, ctx, database, func(conn *pgconn.PgConn, notice *pgconn.Notice) {
 		reads.Notice(conn, notice)
 		builtins.Notice(conn, notice)
