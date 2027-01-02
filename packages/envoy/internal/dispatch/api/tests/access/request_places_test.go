@@ -328,9 +328,11 @@ func TestARequestThatHoldsNoConnectionHoldsNobodyBack(t *testing.T) {
 	bounds := connwait.Bounds{First: 5 * time.Second, Later: 5 * time.Second}
 	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, store.WithRequestShare(0.01))
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Register: apptest.RegisterModules})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	reads := url.Values{}
 	for _, title := range []string{"Lamp oil", "Harbour pilots", "Fog signal"} {
-		reads.Add("read", "/api/v2/issues/"+apitest.CreateInteractionIssue(t, handler, "CORE", title, "The spec.").Key)
+		issue := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": title, "spec": "The spec."}, "alice")
+		reads.Add("read", "/api/v2/issues/"+issue.Key)
 	}
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
