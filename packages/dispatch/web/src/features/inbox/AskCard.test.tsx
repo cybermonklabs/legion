@@ -1772,7 +1772,7 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
     act(() => chevron.focus());
     selectWordsOf(within(question).getByText(openQuestion.question));
     await user.click(chevron);
-    expect(defineItem()).toHaveAttribute("aria-disabled", "false");
+    expect(defineItem()).not.toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Escape}");
     await user.keyboard("d");
     expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
@@ -1804,7 +1804,7 @@ async function expectDefineOffered(
     await user.click(chevron);
     expect(
       within(document.body).getByRole("menuitem", { name: "Define selected words" })
-    ).toHaveAttribute("aria-disabled", "false");
+    ).not.toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Escape}");
     await user.keyboard("d");
     expect(defineWords).toHaveBeenCalledTimes(1);

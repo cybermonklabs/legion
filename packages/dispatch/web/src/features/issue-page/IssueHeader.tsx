@@ -217,7 +217,6 @@ export function IssueHeader({
                 data-issue-action="reopen"
                 onClick={() => writes.requestStatus("backlog")}
                 pending={reopening}
-                size="compact"
                 variant="ghost"
                 {...pageChrome}
               >

@@ -11,7 +11,7 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
@@ -346,16 +346,18 @@ export function AskRecipients({
       }}
     >
       {disclosure ? (
-        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with a chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
+        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControlStart: 8 px inset, 28 px tall, 36 px on touch) with a chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
           aria-expanded={opened}
-          className={`${dsGhostControl} -ml-2 align-top ${textMutedOnSurface}`}
+          className={`${dsGhostControlStart} align-top ${textMutedOnSurface}`}
           data-ask-reaches=""
           onClick={() => setOpened((shown) => !shown)}
           ref={reachesRef}
           type="button"
         >
-          <PeopleIcon className="hidden max-md:block" />
+          <span className="hidden max-md:contents">
+            <Icon name="people" />
+          </span>
           <span className="grid tabular-nums *:col-start-1 *:row-start-1 max-md:sr-only">
             <span className="whitespace-nowrap">{heading}</span>
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
@@ -406,7 +408,6 @@ export function AskRecipients({
                   ).onClick
                 }
                 pending={unfollowHeld}
-                variant="secondary-compact"
               >
                 {unfollow.isPending && unfollowing === follower.session_id
                   ? "Unfollowing…"
@@ -479,7 +480,6 @@ export function AskRecipients({
                       ).onClick
                     }
                     pending={unsubscribeHeld}
-                    variant="secondary-compact"
                   >
                     {unsubscribe.isPending && unsubscribing === subscriber.session_id
                       ? UNSUBSCRIBE_SENDING

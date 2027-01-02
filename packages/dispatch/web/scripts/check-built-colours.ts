@@ -109,6 +109,7 @@ const LIST_ROW_PALETTE: Palette = {
 };
 const POINTED_ROW_PALETTE: Palette = { "surface-hover": "surface-muted-strong" };
 const OPEN_IN_ROW_PALETTE: Palette = { "ink-muted": "ink-muted", "surface-hover": "surface-hover" };
+const CHIP_IN_ROW_PALETTE: Palette = { "surface-hover": "surface-hover" };
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
 type Expect = (role: string, colour: string) => readonly [property: string, value: string];
 const ownColour: Expect = (role, colour) => [`--color-${role}`, `var(--color-${colour})`];
@@ -121,6 +122,7 @@ const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect:
   "[data-list-row]": [LIST_ROW_PALETTE, ownColour],
   "@media(hover:hover){[data-list-row]:hover": [POINTED_ROW_PALETTE, ownColour],
   "[data-list-row][role=listbox]": [OPEN_IN_ROW_PALETTE, appColour],
+  "[data-list-row][data-chip]:not([data-palette])": [CHIP_IN_ROW_PALETTE, appColour],
   [APP_ROLES]: [
     { ...PAGE_PALETTE, ...OPEN_IN_ROW_PALETTE },
     (role) => [`--app-${role}`, `var(--color-${role})`],
@@ -226,8 +228,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 196)
-  throw new Error(`Expected 196 preserved colour roles, got ${names.length}`);
+if (names.length !== 195)
+  throw new Error(`Expected 195 preserved colour roles, got ${names.length}`);
 const differences = [
   ...strayColours(withoutComments(css)),
   ...paletteDifferences(withoutComments(css)),

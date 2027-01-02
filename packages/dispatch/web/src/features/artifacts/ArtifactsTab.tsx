@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts";
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Sign } from "@legion/design/forms";
-import { Button, DisclosureButton } from "@legion/design/ui";
+import { Button, ChipText, DisclosureButton } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -19,7 +19,8 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import type { BarActionProps } from "../../components/BarAction";
+import type { BarActionRefusal } from "../../components/bar-action-choice";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { useReadPress } from "../../components/held-press";
@@ -29,7 +30,6 @@ import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { badgePrimary } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -126,13 +126,14 @@ function ArtifactOwner({
 function ReferencesDisclosure({
   children,
   count,
-  label,
+  direction,
 }: {
   children: ReactNode;
   count: number;
-  label: "References" | "Referenced by";
+  direction: ReferenceDirection;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const label = direction === "out" ? "References" : "Referenced by";
   return (
     <div className={`rounded-lg border p-3 ${borderDefault}`}>
       <div className={`grid grid-cols-1 text-sm font-semibold ${textSecondaryOnSurface}`}>
@@ -140,7 +141,11 @@ function ReferencesDisclosure({
           {`${label} (${count})`}
         </DisclosureButton>
       </div>
-      {open ? children : null}
+      {open ? (
+        <section aria-label={label} className="mt-3 space-y-2">
+          {children}
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -252,27 +257,25 @@ function MemberReferences({
     return null;
   }
   return (
-    <ReferencesDisclosure count={members.length} label="References">
-      <section aria-label="References" className="mt-3 space-y-2">
-        <ul className="space-y-2">
-          {members.map(({ artifact, depth, via }) => (
-            <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
-              <Link
-                className={`font-medium underline ${linkText} ${linkHoverText}`}
-                to={artifactPath(artifact)}
-              >
-                {artifact.name}
-              </Link>
-              <p className={textMutedOnSurface}>
-                <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
-              </p>
-            </li>
-          ))}
-        </ul>
-        {references.truncated ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
-        ) : null}
-      </section>
+    <ReferencesDisclosure count={members.length} direction="out">
+      <ul className="space-y-2">
+        {members.map(({ artifact, depth, via }) => (
+          <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
+            <Link
+              className={`font-medium underline ${linkText} ${linkHoverText}`}
+              to={artifactPath(artifact)}
+            >
+              {artifact.name}
+            </Link>
+            <p className={textMutedOnSurface}>
+              <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {references.truncated ? (
+        <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
+      ) : null}
     </ReferencesDisclosure>
   );
 }
@@ -289,12 +292,12 @@ const References = memo(function References({
     return (
       <div className="space-y-3" key={issueKey}>
         {references.references_count > 0 ? (
-          <ReferencesDisclosure count={references.references_count} label="References">
+          <ReferencesDisclosure count={references.references_count} direction="out">
             <PagedReferences direction="out" issueKey={issueKey} />
           </ReferencesDisclosure>
         ) : null}
         {references.referenced_by_count > 0 ? (
-          <ReferencesDisclosure count={references.referenced_by_count} label="Referenced by">
+          <ReferencesDisclosure count={references.referenced_by_count} direction="in">
             <PagedReferences direction="in" issueKey={issueKey} />
           </ReferencesDisclosure>
         ) : null}
@@ -312,35 +315,31 @@ const References = memo(function References({
   return (
     <div className="space-y-3">
       {sections.references.length === 0 ? null : (
-        <ReferencesDisclosure count={sections.references.length} label="References">
-          <section aria-label="References" className="mt-3">
-            <ul className="space-y-2">
-              {sections.references.map(({ alsoReferences, row }) => (
-                <ReferenceLinkRow
-                  alsoReferences={alsoReferences}
-                  key={graphNodeKey(row.node)}
-                  near="via"
-                  row={row}
-                />
-              ))}
-            </ul>
-          </section>
+        <ReferencesDisclosure count={sections.references.length} direction="out">
+          <ul className="space-y-2">
+            {sections.references.map(({ alsoReferences, row }) => (
+              <ReferenceLinkRow
+                alsoReferences={alsoReferences}
+                key={graphNodeKey(row.node)}
+                near="via"
+                row={row}
+              />
+            ))}
+          </ul>
         </ReferencesDisclosure>
       )}
       {sections.referencedBy.length === 0 ? null : (
-        <ReferencesDisclosure count={sections.referencedBy.length} label="Referenced by">
-          <section aria-label="Referenced by" className="mt-3">
-            <ul className="space-y-2">
-              {sections.referencedBy.map((row) => (
-                <ReferenceLinkRow
-                  alsoReferences={false}
-                  key={graphNodeKey(row.node)}
-                  near="to"
-                  row={row}
-                />
-              ))}
-            </ul>
-          </section>
+        <ReferencesDisclosure count={sections.referencedBy.length} direction="in">
+          <ul className="space-y-2">
+            {sections.referencedBy.map((row) => (
+              <ReferenceLinkRow
+                alsoReferences={false}
+                key={graphNodeKey(row.node)}
+                near="to"
+                row={row}
+              />
+            ))}
+          </ul>
         </ReferencesDisclosure>
       )}
     </div>
@@ -356,7 +355,6 @@ function PagedReferences({
 }): ReactNode {
   const page = useInfiniteQuery(issueReferencesPageQuery(issueKey, direction));
   const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
-  const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
     const byKey = new Map<string, ReferenceDisclosureItem>();
     for (const answer of page.data?.pages ?? []) {
@@ -365,7 +363,7 @@ function PagedReferences({
     return [...byKey.values()];
   }, [page.data]);
   return (
-    <section aria-label={label} className="mt-3 space-y-2">
+    <>
       {rows.length > 0 ? (
         <ul className="space-y-2">
           {rows.map(({ row, also_references }) => (
@@ -394,7 +392,7 @@ function PagedReferences({
           Show more references
         </Button>
       ) : null}
-    </section>
+    </>
   );
 }
 
@@ -462,13 +460,7 @@ function ArtifactRow({
         </div>
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
-        {artifact.primary ? (
-          <span
-            className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
-            Primary
-          </span>
-        ) : null}
+        {artifact.primary ? <ChipText label="Primary" tone="info" /> : null}
         <ApprovalChip artifact={artifact} />
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">

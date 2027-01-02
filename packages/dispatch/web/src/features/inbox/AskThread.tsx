@@ -9,6 +9,7 @@ import { holdReadThrough } from "../../api/read-bound";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -92,7 +93,6 @@ import {
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
-import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
@@ -462,7 +462,7 @@ export function AskReplyComposer({
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
               className={reaches === undefined ? "self-start" : "ml-auto"}
               held={held}
-              look={inFoot ? "card-action" : "secondary-compact"}
+              look={inFoot ? "card" : "secondary-compact"}
               onRefusedPress={refusedPress.reply}
               refusal={refusal}
               refusalShownBy={reasonId.reply}
@@ -616,7 +616,6 @@ export function AskThread({
   const fold = (
     <EarlierReplies
       count={folded.length}
-      framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
     >

@@ -27,7 +27,7 @@ export function HandoffPane({ handoff }: { handoff: HandoffHead }): ReactNode {
             >
               {handoffTitle(handoff)}
             </h2>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 xl:any-pointer-coarse:gap-4">
               <CopyRefButton
                 route={{ handoffId: handoff.id, key: handoff.issue_key, kind: "handoff" }}
               />

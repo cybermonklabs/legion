@@ -1,13 +1,13 @@
+import { EmptyState } from "@legion/design/compositions";
+import { ChipText } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";
-import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
 import { foldPerson } from "../../lib/fold-person";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -81,7 +81,11 @@ export function PersonPage(): ReactNode {
                     <EditedMark at={row.edited_at} deleted={deleted} />
                   </span>
                   {(row.relations ?? []).map((relation) => (
-                    <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
+                    <ChipText
+                      key={relation}
+                      label={RELATION_LABELS[relation] ?? relation}
+                      tone="label"
+                    />
                   ))}
                 </div>
                 <PostPreview

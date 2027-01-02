@@ -41,9 +41,7 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
           >
             {said}
           </p>
-          <Button onClick={() => copy(text)} variant="secondary-compact">
-            Copy text
-          </Button>
+          <Button onClick={() => copy(text)}>Copy text</Button>
         </div>
       )}
     </li>

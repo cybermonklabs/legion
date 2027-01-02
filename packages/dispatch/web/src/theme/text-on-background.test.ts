@@ -938,7 +938,7 @@ test("no element composes two distinct colour utilities of one property under on
 
 describe("the one-colour-per-property scan", () => {
   const imports = [
-    'import { controlHoverBorder, selectedCardBorder } from "../../theme/classes";',
+    'import { borderStrongHover, selectedCardBorder } from "../../theme/classes";',
     'import { borderDefault, borderStrong, card, surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";',
   ].join("\n");
   const scanOf = (body: string) =>
@@ -964,7 +964,7 @@ describe("the one-colour-per-property scan", () => {
   test("reads a resting colour and a hover colour as two variant chains", () => {
     const scan = scanOf(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literals these are.
-      "export const Box = () => <div className={`border ${borderDefault} ${controlHoverBorder}`} />;"
+      "export const Box = () => <div className={`border ${borderDefault} ${borderStrongHover}`} />;"
     );
     expect(scan.elements).toEqual([]);
   });

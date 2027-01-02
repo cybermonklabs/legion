@@ -125,7 +125,8 @@ export function pressFaults(control: Locator, neighbours: string): Promise<strin
       }
       let read = 0;
       for (const near of document.querySelectorAll(neighbours)) {
-        if (near.contains(element) || element.contains(near) || !near.checkVisibility()) continue;
+        if (near.contains(element) || element.contains(near)) continue;
+        if (!near.checkVisibility({ visibilityProperty: true })) continue;
         const box = near.getBoundingClientRect();
         if (box.width === 0 || box.height === 0) continue;
         read += 1;
@@ -250,7 +251,7 @@ export async function designFindings(
         element.matches("a") && getComputedStyle(element).display === "inline";
       const labelled = (element: Element) =>
         element.matches("input, select, textarea") &&
-        element.parentElement?.matches("label.ds-control, .bar-control") === true;
+        element.parentElement?.matches("label.ds-control, [data-search-frame]") === true;
       const markInput = (element: Element) =>
         element.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"]');
 
