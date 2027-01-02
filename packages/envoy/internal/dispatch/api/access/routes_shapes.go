@@ -38,7 +38,6 @@ type PrioritiesQuery struct {
 type eventLogQuery struct {
 	After int    `query:"after"`
 	Limit int    `query:"limit"`
-	View  string `query:"view" enum:"ids"`
 	AsOf  string `query:"as_of"`
 }
 

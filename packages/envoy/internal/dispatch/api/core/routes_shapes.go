@@ -19,7 +19,6 @@ type StatusBody struct {
 type RouteShape struct {
 	Status             int
 	Response           any
-	Views              map[string]any
 	Headers            map[string]string
 	Nullable           bool
 	Also               []RouteAnswer

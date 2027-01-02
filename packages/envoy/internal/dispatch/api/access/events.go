@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -58,11 +57,6 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	view := query.Get("view")
-	if view != "" && view != "ids" {
-		core.WriteError(w, r, apicode.InvalidQuery, "view must be ids")
-		return
-	}
 	after, err := core.ParseNonNegativeInt(query.Get("after"), "after")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -85,15 +79,6 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		through = min(through, newest)
-	}
-	if view == "ids" {
-		ids, err := s.readEventIDs(r.Context(), who, after, through, limit)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, ids)
-		return
 	}
 	events, err := s.ReadEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"net/url"
 
 	"strings"
-	"time"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,37 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
-
-type inboxAskKey struct {
-	ID           string            `json:"id"`
-	IssueKey     *string           `json:"issue_key"`
-	ArtifactID   *string           `json:"artifact_id"`
-	ArtifactSlug string            `json:"artifact_slug,omitempty"`
-	Project      string            `json:"project"`
-	Kind         string            `json:"kind" enum:"approval,question"`
-	CreatedAt    time.Time         `json:"created_at"`
-	EditedAt     *string           `json:"edited_at" format:"date-time"`
-	AskedOfAt    *string           `json:"asked_of_at,omitempty" format:"date-time"`
-	Revision     int               `json:"revision"`
-	Approval     *inboxApprovalKey `json:"approval,omitempty"`
-	asks.ApprovalRequestKey
-}
-
-type inboxEmpty struct {
-	Status string `json:"status" enum:"none_waiting"`
-}
-
-type inboxApprovalKey struct {
-	ArtifactID string                     `json:"artifact_id"`
-	Version    int                        `json:"version"`
-	Documents  []inboxApprovalDocumentKey `json:"documents"`
-}
-
-type inboxApprovalDocumentKey struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-	Slug       string `json:"slug,omitempty"`
-}
 
 type InboxAsk struct {
 	displaymodel.ShapedAsk
@@ -126,10 +94,9 @@ func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
 
 type inboxFilters struct {
 	apiaccess.AskProjectScope
-	assignee           *string
-	unassigned         bool
-	kind, waitingOn    string
-	keys, confirmEmpty bool
+	assignee        *string
+	unassigned      bool
+	kind, waitingOn string
 }
 
 func (filters inboxFilters) narrowed() bool {
@@ -142,20 +109,6 @@ func (s *Server) inboxFilters(r *http.Request, query url.Values, caller model.Ac
 		Project: apiaccess.AskProjectKeys(query["project"]), ExcludeProject: apiaccess.AskProjectKeys(query["exclude_project"]),
 		ExcludeQuestionPrefix: query.Get("exclude_question_prefix"),
 	}, waitingOn: query.Get("waiting_on")}
-	switch view := query.Get("view"); view {
-	case "keys":
-		filters.keys = true
-	case "":
-	default:
-		return filters, core.Errorf(apicode.InvalidQuery, "view must be keys")
-	}
-	switch query.Get("confirm_empty") {
-	case "true":
-		filters.confirmEmpty = true
-	case "", "false":
-	default:
-		return filters, core.Errorf(apicode.InvalidQuery, "confirm_empty must be true or false")
-	}
 	switch filters.waitingOn {
 	case "", "human", "agent":
 	default:
@@ -203,15 +156,6 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	waiting := filters.waiting(credential)
-	if filters.keys {
-		keys, err := s.readInboxKeys(ctx, waiting)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		writeInboxResult(w, keys, filters.confirmEmpty)
-		return
-	}
 	trees := texttrees.Wanted(r)
 	reader := s.ReadDisplayTrees(ctx, trees)
 	asks, err := s.readInboxAsks(ctx, caller, waiting, filters.narrowed(), trees, reader)
@@ -234,41 +178,7 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	accesslog.NoteInboxGated(ctx, gated)
 	accesslog.NoteInboxQuoted(ctx, 0)
-	writeInboxResult(w, asks, filters.confirmEmpty)
-}
-
-func writeInboxResult[T any](w http.ResponseWriter, asks []T, confirmEmpty bool) {
-	if confirmEmpty && len(asks) == 0 {
-		core.WriteJSON(w, http.StatusOK, inboxEmpty{Status: "none_waiting"})
-		return
-	}
 	core.WriteJSON(w, http.StatusOK, asks)
-}
-
-func (s *Server) readInboxKeys(ctx context.Context, waiting asks.Case) ([]inboxAskKey, error) {
-	statement, args := asks.WaitingKeysStatement(ctx, waiting)
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, err
-	}
-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (inboxAskKey, error) {
-		var ask inboxAskKey
-		var editedAt, askedOfAt, requestedAt *time.Time
-		var requestSeq *int
-		if err := row.Scan(&ask.ID, &ask.IssueKey, &ask.ArtifactID, &ask.ArtifactSlug, &ask.Project, &ask.Kind,
-			&ask.CreatedAt, &editedAt, &askedOfAt, &ask.Revision, &ask.Approval, &requestedAt, &requestSeq); err != nil {
-			return inboxAskKey{}, err
-		}
-		ask.CreatedAt = ask.CreatedAt.UTC()
-		ask.EditedAt = apiform.TimestampPtr(editedAt)
-		ask.AskedOfAt = apiform.TimestampPtr(askedOfAt)
-		ask.ApprovalRequestKey = asks.ApprovalRequestOf(requestedAt, requestSeq)
-		return ask, nil
-	})
-	if keys == nil && err == nil {
-		keys = []inboxAskKey{}
-	}
-	return keys, err
 }
 
 func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, waiting asks.Case, narrowed, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {

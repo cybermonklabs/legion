@@ -739,31 +739,6 @@ func (p sessionPersonRig) checkEventFeeds(t *testing.T, readers []sessionPersonF
 			written.check(t, reader.name+" on "+route, reader.sees, read, events)
 		}
 	}
-	var message, reply, marker int64
-	if err := p.rig.Database.Pool.QueryRow(t.Context(), `
-		select (select id from events where type in ('message.created', 'comment.created') and payload->>'id' = $1),
-		       (select id from events where type in ('message.answered', 'comment.created') and payload->>'id' = $2),
-		       (select id from events where type = 'issue.created' and issue_key = $3)
-	`, written.message, written.replyID, written.marker).Scan(&message, &reply, &marker); err != nil {
-		t.Fatalf("read the fixture's direct conversation and marker event IDs: %v", err)
-	}
-	path := fmt.Sprintf("/api/v1/events/log?after=%d&view=ids", after)
-	type eventID struct {
-		ID int64 `json:"id"`
-	}
-	for _, reader := range readers {
-		rows := apitest.AwaitHorizonRead(t, p.rig.Database, reader.name+" on "+path, func() []eventID {
-			response := apitest.WantStatus(t, reader.name+" reads "+path, p.rig.Serve(reader.request(t, http.MethodGet, path)), http.StatusOK)
-			return apitest.DecodeBody[[]eventID](t, response)
-		}, func(rows []eventID) bool {
-			return slices.ContainsFunc(rows, func(row eventID) bool { return row.ID == marker })
-		}, func(rows []eventID) string { return fmt.Sprintf("%d event IDs", len(rows)) })
-		for _, id := range []int64{message, reply} {
-			if sees := slices.ContainsFunc(rows, func(row eventID) bool { return row.ID == id }); sees != reader.sees {
-				t.Errorf("%s sees direct conversation event ID %d = %t, want %t", reader.name, id, sees, reader.sees)
-			}
-		}
-	}
 }
 
 type sessionPersonFeedReader struct {
