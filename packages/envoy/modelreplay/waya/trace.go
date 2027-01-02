@@ -18,20 +18,26 @@
 //     TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain in lost_bucket_live_test.go.
 //   - take, dropTaken, loseIndex and rowLandsNoNumber are states inside a server that a test cannot bring about at a
 //     step. Of the same kind are fill (TestFullStoreEndsTheCopyAndHoldsItsSession in hold_live_test.go of
-//     internal/fanout/copywrite), damage (TestADamagedNewestCopyGivesItsSessionAGapAndStopsNoSlice in
-//     loss_live_test.go) and leaderLag (TestARefusalOfALaggingLeaderIsRepeatedOnTheOwnNumber in slice_live_test.go).
+//     internal/fanout/copywrite), damage (TestASessionGoesOnBehindANewestCopyThatNobodyCanRead in
+//     damaged_copy_live_test.go) and leaderLag (TestARefusalOfALaggingLeaderIsRepeatedOnTheOwnNumber in
+//     slice_live_test.go).
 //   - resend: TestALateCopyIsRefusedAfterItsSecondWrite in unanswered_live_test.go of internal/fanout/copywrite.
 //   - close, loseP, readList and barrier concern private projects. A slice is given who may see a message.
 //   - writeKeys and storeRest belong to an owner that writes its keys in one batch, which fan-out does not do.
 //   - reconnectAt and readIds are carried out only for a process that then takes the slice, and tick only as 72 hours in
 //     which no slice runs: the servers and a running slice have clocks of their own.
+//   - expire, expireCopy, loseStart, unreadable, readable, repair, room, catchUp and takeBackup, a rowBack to an
+//     earlier row, and numberedGap and unheardCopy of module wayAStays are not carried out either, and this comment
+//     names no test for them.
 //
-// The replay does not compare times, what a slice keeps in memory, what it reads (followTail shows only in the place
-// that comes after it), or the look at the log that a place records. A row or a place that changes no number of the
-// model lands at once. The slice writes the two numbers of its place together and the model one after the other, so each
-// step compares its own number, and a place below it may land first. The model of a recovery has no step for a row or a
-// place, and its copies keep the identity under which the log stored the message, which the real ones do not say: there
-// the test waits for the row and the place, and compares the log numbers of the copies.
+// The replay does not compare times, the body and the message id of a copy, what a slice keeps in memory, what it reads
+// (followTail shows only in the place that comes after it), or the look at the log that a place records. A row or a
+// place that changes no number of the model lands at once. The slice writes the two numbers of its place together and
+// the model one after the other, so each step compares its own number, and a place below it may land first. Before a
+// copy, a gap or a row lands, the slice has the time for its next looks at the log, and no place that it sends may pass
+// what is not stored yet. The model of a recovery has no step for a row or a place, and its copies keep the identity
+// under which the log stored the message, which the real ones do not say: there the test waits for the row and the
+// place, and compares the log numbers of the copies.
 //
 // The design promises that a session owed a gap for its row and a gap for mail that ended is told of both before its
 // next mail, and no order between the two. The model fixes one only because it writes one entry per step, so the replay
@@ -460,7 +466,7 @@ func DecodeAs[S any](raw modelreplay.Trace) (TraceOf[S], error) {
 }
 
 // Pick reads what the model chose for name in this step.
-func Pick[T, S any](step StepOf[S], name string) (T, error) {
+func Pick[T any](step Step, name string) (T, error) {
 	var picked T
 	variant, ok := step.Picks[name].(modelreplay.Variant)
 	if !ok || variant.Tag != "Some" {
