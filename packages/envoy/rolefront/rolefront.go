@@ -17,6 +17,12 @@
 // A role is the part of a group address that the server's <SERVER>_ROLE_GROUP setting leaves to
 // it: under access-dispatch-{role}@example.com, the group access-dispatch-admin@example.com is the
 // role admin. A group that is not of that form names no role.
+//
+// A workload principal is a service account that the front maps a workload's projected token to,
+// whose name begins with the server's <SERVER>_ROLE_PRINCIPAL_PREFIX setting. It acts only through
+// that mapping: a server that verifies a Google-issued credential itself refuses one whose address
+// is a workload principal (Front.WorkloadPrincipal), since the front's roles are then the roles of
+// an account that nobody may sign in as.
 package rolefront
 
 import (
@@ -73,16 +79,19 @@ func malformed(header, why string) error {
 }
 
 var (
-	roleShape      = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	addressShape   = regexp.MustCompile(`^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
-	principalShape = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*@([a-z0-9-]+\.)+gserviceaccount\.com$`)
+	roleShape            = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	addressShape         = regexp.MustCompile(`^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+	principalShape       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*@([a-z0-9-]+\.)+gserviceaccount\.com$`)
+	principalPrefixShape = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
-// Front is a server's role front as its settings give it: whether the server honours Header, and
-// the group address of each role. The zero Front is off.
+// Front is a server's role front as its settings give it: whether the server honours Header, the
+// group address of each role, and the prefix of its workload principals' names. The zero Front is
+// off.
 type Front struct {
-	enforce        bool
-	prefix, suffix string
+	enforce         bool
+	prefix, suffix  string
+	principalPrefix string
 }
 
 // SettingError is Load's refusal of one setting: Setting names it, and Err says why without
@@ -96,11 +105,12 @@ func (e *SettingError) Error() string { return e.Err.Error() }
 
 func (e *SettingError) Unwrap() error { return e.Err }
 
-// Load reads a server's role front from two settings: modeSetting, unset, off or enforce, and
-// groupSetting, the group address of a role with RolePlace where the role goes, required under
-// enforce. An error is a *SettingError that names the setting and never holds another setting's
-// value.
-func Load(getenv func(string) string, modeSetting, groupSetting string) (Front, error) {
+// Load reads a server's role front from three settings: modeSetting, unset, off or enforce;
+// groupSetting, the group address of a role with RolePlace where the role goes; and
+// principalSetting, the lowercase start of every workload principal's name, such as wp-. The
+// group and principal settings are required under enforce. An error is a *SettingError that names
+// the setting and never holds another setting's value.
+func Load(getenv func(string) string, modeSetting, groupSetting, principalSetting string) (Front, error) {
 	var front Front
 	switch mode := strings.TrimSpace(getenv(modeSetting)); mode {
 	case "", "off":
@@ -110,30 +120,41 @@ func Load(getenv func(string) string, modeSetting, groupSetting string) (Front, 
 		return Front{}, &SettingError{modeSetting, fmt.Errorf("%s must be off or enforce, or unset for off; got a value of %d characters", modeSetting, len(mode))}
 	}
 	form := strings.TrimSpace(getenv(groupSetting))
-	if form == "" {
-		if front.enforce {
-			return Front{}, &SettingError{groupSetting, fmt.Errorf("%s is required when %s is enforce: it gives the group address of each role, such as access-server-%s@example.com", groupSetting, modeSetting, RolePlace)}
+	switch {
+	case form == "" && front.enforce:
+		return Front{}, &SettingError{groupSetting, fmt.Errorf("%s is required when %s is enforce: it gives the group address of each role, such as access-server-%s@example.com", groupSetting, modeSetting, RolePlace)}
+	case form != "":
+		prefix, suffix, found := strings.Cut(form, RolePlace)
+		if !found || strings.Contains(suffix, RolePlace) || strings.Contains(prefix, "@") || !strings.Contains(suffix, "@") ||
+			!addressShape.MatchString(prefix+"role"+suffix) {
+			return Front{}, &SettingError{groupSetting, fmt.Errorf("%s must be one lowercase group address with %s once in the part before @, such as access-server-%s@example.com", groupSetting, RolePlace, RolePlace)}
 		}
-		return front, nil
+		front.prefix, front.suffix = prefix, suffix
 	}
-	prefix, suffix, found := strings.Cut(form, RolePlace)
-	if !found || strings.Contains(suffix, RolePlace) || strings.Contains(prefix, "@") || !strings.Contains(suffix, "@") ||
-		!addressShape.MatchString(prefix+"role"+suffix) {
-		return Front{}, &SettingError{groupSetting, fmt.Errorf("%s must be one lowercase group address with %s once in the part before @, such as access-server-%s@example.com", groupSetting, RolePlace, RolePlace)}
+	principalPrefix := strings.TrimSpace(getenv(principalSetting))
+	switch {
+	case principalPrefix == "" && front.enforce:
+		return Front{}, &SettingError{principalSetting, fmt.Errorf("%s is required when %s is enforce: it is the start of every workload principal's name, such as wp-, so that the server refuses a Google-issued credential of one", principalSetting, modeSetting)}
+	case principalPrefix != "" && !principalPrefixShape.MatchString(principalPrefix):
+		return Front{}, &SettingError{principalSetting, fmt.Errorf("%s must be the lowercase start of a service account's name, letters, digits and hyphens, such as wp-", principalSetting)}
 	}
-	front.prefix, front.suffix = prefix, suffix
+	front.principalPrefix = principalPrefix
 	return front, nil
 }
 
-// Enforce is a front that enforces, whose role group addresses are of form (Load's groupSetting).
-// It is for tests and for servers built in code.
-func Enforce(form string) (Front, error) {
+// Enforce is a front that enforces, whose role group addresses are of form (Load's groupSetting)
+// and whose workload principals' names begin with principalPrefix (Load's principalSetting). It is
+// for tests and for servers built in code.
+func Enforce(form, principalPrefix string) (Front, error) {
 	return Load(func(name string) string {
-		if name == "mode" {
+		switch name {
+		case "mode":
 			return "enforce"
+		case "group":
+			return form
 		}
-		return form
-	}, "mode", "group")
+		return principalPrefix
+	}, "mode", "group", "principal")
 }
 
 // Enforced reports whether the server honours Header: its mode setting is enforce.
@@ -145,6 +166,28 @@ func (f Front) Group(role string) string {
 		return ""
 	}
 	return f.prefix + role + f.suffix
+}
+
+// WorkloadPrincipal reports whether address is one of the server's workload principals: a
+// service-account address, in any case, whose name begins with the front's principal prefix. Name
+// is the rest of the name, in lower case. A server refuses a Google-issued credential (an access
+// token, an identity token or a signed JWT) whose address is a workload principal. It answers from
+// the prefix alone, whatever the front's mode, so a server asks Enforced first; a front with no
+// principal prefix names no workload principal.
+func (f Front) WorkloadPrincipal(address string) (name string, ok bool) {
+	if f.principalPrefix == "" {
+		return "", false
+	}
+	address = strings.ToLower(address)
+	if !principalShape.MatchString(address) {
+		return "", false
+	}
+	local, _, _ := strings.Cut(address, "@")
+	name, ok = strings.CutPrefix(local, f.principalPrefix)
+	if !ok || name == "" {
+		return "", false
+	}
+	return name, true
 }
 
 // Roles reads the roles that Header in h gives (RolesFrom).
