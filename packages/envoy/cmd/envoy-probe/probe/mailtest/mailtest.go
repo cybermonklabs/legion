@@ -4,6 +4,7 @@
 package mailtest
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -27,8 +29,13 @@ type Service struct {
 	session string
 
 	mu      sync.Mutex
-	list    *native.SessionList
+	list    *mailrules.List
 	lists   uint64
+	moves   uint64
+	isMoved bool
+	moved   []string
+	refused map[string]string
+	lost    *mailrules.Gap
 	copies  []native.SessionMailCopy
 	gaps    []native.SessionMailPageGap
 	place   uint64
@@ -37,14 +44,41 @@ type Service struct {
 
 // New is a service with no list of session and no mail for it.
 func New(t testing.TB, session string) *Service {
-	return &Service{t: t, session: session}
+	return &Service{t: t, session: session, refused: map[string]string{}}
 }
 
-// Follows stores a list of topics, as the move of a session to the native path does.
+// Follows stores a list of topics.
 func (s *Service) Follows(topics ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writes(topics)
+	s.writes(mailrules.List{TopicList: mailrules.TopicList{Topics: slices.Clone(topics)}, LogID: logID, ListID: listID(1), Kind: "list", CameBy: s.moves})
+}
+
+// Moves brings the session to the native path with the topics that it had on the other one. No list
+// stands after it: the first whole list of the session takes these topics in.
+func (s *Service) Moves(topics ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.moves++
+	s.isMoved, s.moved = true, slices.Clone(topics)
+	if s.list != nil {
+		s.list.BeforeMove = true
+	}
+}
+
+// Refuses lets the session follow no topic of this name, for reason.
+func (s *Service) Refuses(topic, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused[topic] = reason
+}
+
+// LosesList loses the stored list. The answer that stores the next one names a gap in the mail since since.
+func (s *Service) LosesList(gapID string, since time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.list = nil
+	s.lost = &mailrules.Gap{ID: gapID, Kind: native.SessionMailGapKindLost, Session: s.session, MailboxID: mailboxID, LastLost: 1, Since: since.UnixMilli()}
 }
 
 // Topics is the stored list.
@@ -64,12 +98,10 @@ func (s *Service) Handled() uint64 {
 	return s.place
 }
 
-func (s *Service) writes(topics []string) {
+func (s *Service) writes(list mailrules.List) {
 	s.lists++
-	s.list = &native.SessionList{
-		SessionListBase: native.SessionListBase{LogID: logID, ListSeq: s.lists, Write: fmt.Sprintf("%032x", s.lists)},
-		ListID:          "list-1", Topics: slices.Clone(topics), TakenOff: map[string][]string{},
-	}
+	list.Name, list.WriteID = s.lists, fmt.Sprintf("%032x", s.lists)
+	s.list = &list
 }
 
 // Stores puts a message whose text is body into the mailbox and returns its live text for a session
@@ -109,18 +141,17 @@ func (s *Service) Mail() *native.HeartbeatMail {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	mail := &native.HeartbeatMail{
-		State: native.HeartbeatMailStateKnown, MailboxID: mailboxID, LogID: logID, ListRead: s.list != nil,
+		State: native.HeartbeatMailStateKnown, MailboxID: mailboxID, LogID: logID, ListSeq: mailrules.HeartbeatListSequence(s.list), ListWrite: mailrules.HeartbeatListWrite(s.list),
 		Newest: map[string]uint64{s.session: uint64(len(s.copies))}, TakenOff: map[string][]string{}, Gaps: len(s.gaps) > 0,
 	}
-	if s.list != nil {
-		mail.ListSeq, mail.ListWrite = new(s.list.ListSeq), s.list.Write
-	}
+	mail.ListRead = mail.ListSeq != nil
 	return mail
 }
 
-// Answers answers the call that subject names, list, mail or receipt. It reports false for any other,
-// a heartbeat among them, which the caller answers with Mail.
-func (s *Service) Answers(subject string, body []byte) (answer []byte, known bool) {
+// Answers answers the call that subject names, list, mail, receipt or refuse. It reports false for any other,
+// a heartbeat among them, which the caller answers with Mail. Each of them has to state the rights of the
+// session in one header, without which the read service refuses the call.
+func (s *Service) Answers(subject string, header nats.Header, body []byte) (answer []byte, known bool) {
 	s.t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,34 +173,76 @@ func (s *Service) Answers(subject string, body []byte) (answer []byte, known boo
 		if r, err = native.DecodeSessionReceiptRequest(body); err == nil {
 			answer, err = native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: r.RequestID, Result: s.confirms(r)})
 		}
+	case native.SessionCallVerbRefuse:
+		var r native.SessionRefuseRequest
+		if r, err = native.DecodeSessionRefuseRequest(body); err == nil {
+			answer, err = native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{RequestID: r.RequestID, Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}})
+		}
 	default:
 		return nil, false
 	}
 	if err != nil {
 		s.t.Errorf("answer %s on %s: %v", body, subject, err)
 	}
+	if stated := header.Values(native.RoleAuthorityHeader); len(stated) != 1 {
+		s.t.Errorf("the call on %s states the rights %d times, want once", subject, len(stated))
+	}
 	return answer, true
 }
 
 func (s *Service) states(r native.SessionListRequest, contextID string) *native.SessionListResult {
-	switch {
-	case r.End != "":
-		s.list = nil
-		return &native.SessionListResult{Status: native.SessionListStatusEnded}
-	case s.list == nil && !r.Whole:
-		return &native.SessionListResult{Status: native.SessionListStatusNoList}
-	case s.list != nil && (r.Base == nil || *r.Base != s.list.SessionListBase):
-		return &native.SessionListResult{Status: native.SessionListStatusChanged, List: s.list, ContextID: contextID}
+	change := mailrules.ListChange{
+		LastWrite: r.LastWrite, CameBy: r.CameBy, Add: r.Add, Remove: r.Remove, Saved: r.Saved, Whole: r.Whole, Start: r.Start,
+		NewSession: r.NewSession, End: r.End != "", ListID: r.End,
 	}
-	var topics []string
+	if r.Base != nil {
+		change.Base, change.BaseWrite = &mailrules.LogPosition{LogID: r.Base.LogID, LogSeq: r.Base.ListSeq}, r.Base.Write
+	}
+	facts := mailrules.ListFacts{
+		Current: s.list, LogID: logID, NewListID: listID(s.lists + 1), AllSlicesPlaced: true, At: time.Now().UnixMilli(),
+		OldTopics: s.moved, FirstAfterMove: s.isMoved, CameBy: s.moves, ContextID: contextID, BaseLost: s.lost != nil, Gap: s.lost,
+	}
 	if s.list != nil {
-		topics = s.list.Topics
+		facts.LastWrite = s.list.WriteID
 	}
-	topics = slices.DeleteFunc(slices.Concat(topics, r.Add), func(t string) bool { return slices.Contains(r.Remove, t) })
-	slices.Sort(topics)
-	s.writes(slices.Compact(topics))
-	return &native.SessionListResult{Status: native.SessionListStatusStored, List: s.list}
+	var verdicts []mailrules.TopicVerdict
+	for _, topic := range slices.Concat(r.Add, s.moved) {
+		verdicts = append(verdicts, mailrules.TopicVerdict{Topic: topic, Reason: s.refused[topic]})
+	}
+	d := mailrules.ChangeList(facts, change, verdicts)
+	if d.Write {
+		s.writes(*d.List)
+	}
+	result := &native.SessionListResult{Status: d.Status}
+	switch d.Status {
+	case native.SessionListStatusNoList:
+		result.LastWrite, result.CameBy = d.LastWrite, d.CameBy
+		return result
+	case native.SessionListStatusEnded:
+		return result
+	case native.SessionListStatusChanged:
+		result.ContextID = cmp.Or(d.ContextID, contextID)
+	case native.SessionListStatusStored:
+		s.isMoved, s.moved, result.Added = false, nil, d.Added
+		for _, refusal := range d.Refused {
+			result.Refused = append(result.Refused, native.SessionTopicRefusal(refusal))
+		}
+	default:
+		s.t.Errorf("the list takes no change: %s", d.Status)
+	}
+	if d.Gap != nil {
+		s.lost = nil
+		result.Gap = &native.SessionMailPageGap{GapID: d.Gap.ID, Kind: d.Gap.Kind, Session: d.Gap.Session, MailboxID: d.Gap.MailboxID, LastLost: d.Gap.LastLost, Since: uint64(d.Gap.Since)}
+		s.gaps = append(s.gaps, *result.Gap)
+	}
+	result.List = &native.SessionList{
+		SessionListBase: native.SessionListBase{LogID: logID, ListSeq: s.list.Name, Write: s.list.WriteID},
+		ListID:          s.list.ListID, Topics: s.list.Topics, TakenOff: map[string][]string{}, CameBy: s.list.CameBy,
+	}
+	return result
 }
+
+func listID(n uint64) string { return fmt.Sprintf("list-%d", n) }
 
 func (s *Service) at(seq uint64) native.SessionPlace {
 	return native.SessionPlace{Seq: seq, LogID: logID, LogSeq: 10 * seq}

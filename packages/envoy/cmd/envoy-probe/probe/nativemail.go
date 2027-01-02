@@ -23,6 +23,10 @@ const (
 	TopicRefused  = "refused"
 )
 
+// GapProject is the code of a gap for the time in which the session of NativeSessionSetting had no right
+// to a project. The code of every other gap is the read service's own word.
+const GapProject = "project"
+
 func (n *nativeSession) saysTopics(mailPath string, topics []string, refusal string) {
 	l := line{Event: "topics", Session: n.id, Topic: n.topic, Topics: slices.Sorted(slices.Values(topics)), MailPath: mailPath, Result: TopicMissing, Code: refusal}
 	switch {
@@ -59,17 +63,32 @@ func (m *nativeMail) Give(_ context.Context, item nativeclient.Item, answer func
 			return nil
 		}})
 	case mail.Gap != nil:
-		gap := line{Event: "gap", Session: m.n.id, MailPath: MailPathNative, Code: mail.Gap.Gap.Kind, At: new(m.n.clock.Now())}
-		if since := mail.Gap.Gap.Since; since != 0 {
-			gap.Since = new(time.UnixMilli(int64(since)).UTC())
-		}
-		m.n.out.write(gap)
+		m.saysGap(mail.Gap.Gap)
 		answer(nativeclient.Handled)
 	case mail.Unreadable != nil:
 		m.n.out.write(line{Event: "unreadable", Session: m.n.id, MailPath: MailPathNative, ID: mail.Unreadable.MessageID, At: new(m.n.clock.Now())})
 		answer(nativeclient.Handled)
 	}
 	return nil
+}
+
+func (m *nativeMail) saysGap(gap native.SessionMailPageGap) {
+	var since time.Time
+	if gap.Since != 0 {
+		since = time.UnixMilli(int64(gap.Since))
+	}
+	m.saysMissing(line{Code: gap.Kind}, since, time.Time{})
+}
+
+func (m *nativeMail) saysMissing(l line, since, until time.Time) {
+	l.Event, l.Session, l.MailPath, l.At = "gap", m.n.id, MailPathNative, new(m.n.clock.Now())
+	if !since.IsZero() {
+		l.Since = new(since.UTC())
+	}
+	if !until.IsZero() {
+		l.Until = new(until.UTC())
+	}
+	m.n.out.write(l)
 }
 
 func (m *nativeMail) Tell(word nativeclient.Word) {
@@ -85,6 +104,12 @@ func (m *nativeMail) Tell(word nativeclient.Word) {
 
 func (m *nativeMail) Save(_ context.Context, news nativeclient.SessionNews, stored func(error)) {
 	defer stored(nil)
+	if news.Gap != nil {
+		m.saysGap(news.Gap.Gap)
+	}
+	for _, missing := range news.Missing {
+		m.saysMissing(line{Code: GapProject, Project: missing.Project}, missing.Since, missing.Until)
+	}
 	isOurs := func(r nativeclient.TopicRefusal) bool { return r.Topic == m.n.topic }
 	if i := slices.IndexFunc(news.Refused, isOurs); i >= 0 {
 		m.n.saysTopics(MailPathNative, nil, news.Refused[i].Reason)
@@ -101,9 +126,8 @@ func (m *nativeMail) Save(_ context.Context, news nativeclient.SessionNews, stor
 }
 
 func (m *nativeMail) WholeList(_ context.Context, answer func([]nativeclient.TopicChange, bool, error)) {
-	m.n.saysTopics(MailPathNative, nil, "")
-	m.asksTopic = true
-	answer([]nativeclient.TopicChange{{ID: id.New(), Topic: m.n.topic, WasFollowed: true}}, true, nil)
+	m.asksTopic = false
+	answer(nil, false, nil)
 }
 
 func (n *nativeSession) change(change nativeclient.TopicChange) {
@@ -145,6 +169,9 @@ func (n *nativeSession) handlesPaths(ctx context.Context) {
 }
 
 func (n *nativeSession) goesToListener(ctx context.Context) (leave func()) {
+	n.mu.Lock()
+	n.topicsSaid = ""
+	n.mu.Unlock()
 	stay, cancel := context.WithCancel(ctx)
 	left := make(chan struct{})
 	go func() {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,23 +19,40 @@ import (
 )
 
 type listenerSession struct {
-	id   string
-	http *http.Client
+	id     string
+	http   *http.Client
+	passes *sync.Mutex
 
 	landed    bool
 	retry     uint64
 	resume    *resumePoint
 	topic     string
 	asksTopic bool
-	movedAway func()
+	movedAway func(ctx context.Context)
 }
 
 func (n *nativeSession) onListener(client *http.Client) *listenerSession {
-	return &listenerSession{id: n.id, http: client, resume: &resumePoint{}, topic: n.topic, movedAway: n.client.Wake}
+	return &listenerSession{id: n.id, http: client, passes: &sync.Mutex{}, resume: &resumePoint{}, topic: n.topic, movedAway: n.asksForItsPath}
+}
+
+func (n *nativeSession) asksForItsPath(ctx context.Context) {
+	ask, cancel := context.WithTimeout(ctx, tradeTimeout)
+	defer cancel()
+	token, err := n.client.Token(ask)
+	if err == nil {
+		n.client.Drop(token)
+		token, err = n.client.Token(ask)
+	}
+	if err == nil {
+		err = n.signedIn(ask, token)
+	}
+	if err != nil && ctx.Err() == nil {
+		n.log.Warn("envoy-probe: the broker has not said which path the third session is on", "session", n.id, "error", err)
+	}
 }
 
 func (p *Probe) dialListenersHub(ctx context.Context, s *listenerSession, options ...bus.DialOption) (*nats.Conn, error) {
-	conn, err := bus.Dial(pluginName, p.settings.NATSURLs, p.lookup, options...)
+	conn, err := bus.DialContext(ctx, pluginName, p.settings.NATSURLs, p.lookup, options...)
 	if err != nil {
 		return nil, fmt.Errorf("dial the hub %s names: %w", NATSURLsSetting, err)
 	}
@@ -83,9 +101,9 @@ func (p *Probe) stayOnListener(ctx context.Context) error {
 	ticker := time.NewTicker(p.heartbeat)
 	defer ticker.Stop()
 	for !conn.IsClosed() {
-		p.passes.Lock()
+		p.third.passes.Lock()
 		p.registerSession(ctx, p.third)
-		p.passes.Unlock()
+		p.third.passes.Unlock()
 		select {
 		case <-ctx.Done():
 			return nil
@@ -119,12 +137,12 @@ func (p *Probe) registerSession(ctx context.Context, s *listenerSession) bool {
 	defer drain(response)
 	if response.StatusCode != http.StatusOK {
 		text := answerText(response)
-		var refusal listenerwire.DeliveryRefusal
-		if s.movedAway != nil && json.Unmarshal([]byte(text), &refusal) == nil && refusal.Reason == listenerwire.CodePathElsewhere {
-			s.movedAway()
-		}
 		p.log.Warn("envoy-probe: the registration was refused; "+p.notLanded(ctx, s), "session", s.id,
 			"status", response.StatusCode, "answer", text)
+		var refusal listenerwire.DeliveryRefusal
+		if s.movedAway != nil && json.Unmarshal([]byte(text), &refusal) == nil && refusal.Reason == listenerwire.CodePathElsewhere {
+			s.movedAway(ctx)
+		}
 		return false
 	}
 	var answer listenerwire.SubscribeResponse

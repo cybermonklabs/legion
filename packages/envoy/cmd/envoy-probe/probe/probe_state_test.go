@@ -407,6 +407,15 @@ func TestTheProbeStateTable(t *testing.T) {
 		r.expect(t, want)
 	})
 
+	t.Run("P0: the third session's last send starts at the probe's start", func(t *testing.T) {
+		t.Parallel()
+		r := newStateRigOn(t, newStubListener(t), http.DefaultTransport, nativeID)
+		r.expect(t, map[string]float64{
+			on(LastSendMetric, PathDirect): 0, on(LastSendMetric, PathRole): 0, on(LastSendMetric, PathNativeSession): seconds(stateStart),
+			on(OldestUnreceivedMetric, PathNativeSession): 0,
+		})
+	})
+
 	t.Run("P1: a receipt 5 s after the send is observed at 5 s and counts no overdue", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)

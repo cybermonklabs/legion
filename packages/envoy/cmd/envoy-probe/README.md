@@ -86,6 +86,7 @@ The hub ends each login after at most ten minutes, and the session dials again a
 The session follows one topic of its own on either side, `notifications.team.envoy-probe.` and its id.
 On each side the probe first reads and writes which topics the session has there, and only then asks for a topic that is missing.
 So the first line `topics` after a move shows whether the move has brought the topic along.
+On the native path that is the session's first list there, into which the read service takes the topics of the move.
 Neither the end of the probe nor a change of the path ends the session's list of topics.
 
 The probe keeps nothing of this session on disk: after a restart the mailbox brings each message that the session has not confirmed, and a message of an earlier run is `foreign`.
@@ -103,16 +104,14 @@ There the session begins with the path `legacy` and gets `native` in this order 
 
 1. The deployment sets `ENVOY_PROBE_NATIVE_SESSION_ID` and names the id in the offer.
    The probe says `not_offered`, and the session takes its mail over the listener.
+   Its first sign-in at the hub for that stores the path `legacy`, without which the move ends with `no_path`.
 
-2. The operator stores the path `legacy` for the session, with `"from": "none"`.
-   The session has never signed in at the hub, so it has no stored path, and without this step the move ends with `no_path`.
+2. The probe's next token request, at most half a token's life later, records that its program can run `native`.
 
-3. The probe's next token request, at most half a token's life later, records that its program can run `native`.
-
-4. The operator moves the session with `envoy-admin session move` ([`deploy/session-move.md`](../../deploy/session-move.md)), which takes its topics and its place in the log along.
+3. The operator moves the session with `envoy-admin session move` ([`deploy/session-move.md`](../../deploy/session-move.md)), which takes its topics and its place in the log along.
    A change of the stored path alone takes neither, so do not move the session by hand.
 
-5. The probe's next token request brings the path, and the session goes over.
+4. The probe's next token request brings the path, and the session goes over.
 
 Until the last step the session is `not_offered`, which raises no alert.
 While a move is open nobody serves the session, so a move that takes longer than the receipt bound raises `envoy_probe_delivery_overdue` for `native_session`.
@@ -120,11 +119,11 @@ While a move is open nobody serves the session, so a move that takes longer than
 ## Series
 
 Every series of the sends is by `path`: `direct`, a message to the probe's session, `role`, a message to its role, `native_session`, a message to the third session, or `other`, which the probe never writes.
-Every series of these lists is served from the start, at 0, and those of `native_session` only by a probe with a third session.
+Every series of these lists is served from the start, at 0 unless the table says otherwise, and those of `native_session` only by a probe with a third session.
 
 | Series | Type | Meaning |
 | --- | --- | --- |
-| `envoy_probe_last_send_timestamp_seconds` | gauge | The probe-clock time of the path's last accepted send, Unix seconds; 0 before the first. |
+| `envoy_probe_last_send_timestamp_seconds` | gauge | The probe-clock time of the path's last accepted send, Unix seconds. Before the first it is 0, and for `native_session` the time at which the probe started. |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | gauge | The send time of the path's oldest accepted message with no receipt; 0 when none. |
 | `envoy_probe_overdue_messages_total` | counter | The path's accepted messages with no receipt the receipt bound after their send, each counted once. |
 | `envoy_probe_overdue_messages` | gauge | The path's accepted messages overdue now; a late receipt lowers it. |
@@ -161,7 +160,7 @@ Each object has `event`; times are RFC 3339 on the probe's clock.
 | `duplicate` | `path`, `mail_path`, `id`, `source_session` | a copy of a received message arrived |
 | `held` | `path`, `id`, `sent_at`, `at`, `copies` | the observation build's control holds a message's first frame; `at` is the age's moment for a hold to an age |
 | `foreign` | `topic`, `mail_path`, `source_session` | a frame of no message of this run was answered |
-| `gap` | `session`, `mail_path`, `code`, `since`, `at` | the read service says that the third session has lost mail since `since`; `code` is the kind of the gap |
+| `gap` | `session`, `mail_path`, `code`, `project`, `since`, `until`, `at` | mail of the third session can be missing since `since`. `code` is the kind of the gap in the read service's word, or `project` for a time in which the session had no right to a project. Then `project` is that project, if anyone can name it, and `until` the end of that time, if it has ended |
 | `unreadable` | `session`, `mail_path`, `id`, `at` | the third session's library could not read a message |
 | `topics` | `session`, `topic`, `topics`, `mail_path`, `result` (`followed`, `missing`, `refused`), `code`, `at` | the third session's topics on the side that it is on, after each change of its path and each change of the list; `topic` is its own, and `result` says whether the list has it. `refused` says that the read service does not let the session follow it, with its reason as `code` |
 | `native` | `session`, `result` (`stands`, `lost`, `refused`, `not_offered`), `code`, `since`, `at`, `detail` | the session on the native path changed, once for each change of `result` or `code`; `since` is the gauge's time, for `lost` and `refused` while the gauge has a sample |

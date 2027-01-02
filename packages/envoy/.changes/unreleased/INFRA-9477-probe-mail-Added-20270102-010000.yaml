@@ -9,8 +9,8 @@ body: |-
   times a bucket that ends at exactly 2 seconds. Only receipts over the native path count in that
   histogram. The probe's lines name the side as `mail_path`, and a line `topics` says after each
   change of the side which topics the session has there.
-  The alert rule `envoy_probe_stopped` watches `native_session` too. It fires once when a deployment
-  gets its first probe with this session, until the first message is accepted.
+  The alert rule `envoy_probe_stopped` watches `native_session` too. When a deployment takes this
+  session away again, the rule fires for about 8 minutes.
 time: 2027-01-02T01:00:00Z
 custom:
     Issue: INFRA-9477

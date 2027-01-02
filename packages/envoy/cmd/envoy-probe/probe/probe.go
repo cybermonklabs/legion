@@ -149,8 +149,8 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 	for i := range p.paths {
 		p.paths[i].pending = map[uint64]*message{}
 	}
-	p.holder = &listenerSession{id: settings.SessionID, resume: &resumePoint{}}
-	p.sender = &listenerSession{id: settings.SenderID}
+	p.holder = &listenerSession{id: settings.SessionID, passes: &p.passes, resume: &resumePoint{}}
+	p.sender = &listenerSession{id: settings.SenderID, passes: &p.passes}
 	if settings.TokenFile != "" {
 		reader := natscred.ServiceFile(settings.TokenFile, TokenFileSetting)
 		if _, err := reader.Read(); err != nil {
@@ -320,8 +320,8 @@ func (p *Probe) registerAll(ctx context.Context) {
 }
 
 func (p *Probe) retryPass(ctx context.Context, s *listenerSession, n uint64) {
-	p.passes.Lock()
-	defer p.passes.Unlock()
+	s.passes.Lock()
+	defer s.passes.Unlock()
 	p.mu.Lock()
 	pending := s.retry == n && ctx.Err() == nil
 	if pending {
@@ -576,6 +576,8 @@ type line struct {
 	Topics        []string   `json:"topics,omitempty"`
 	Code          string     `json:"code,omitempty"`
 	Since         *time.Time `json:"since,omitempty"`
+	Until         *time.Time `json:"until,omitempty"`
+	Project       string     `json:"project,omitempty"`
 }
 
 type output struct {

@@ -1,18 +1,22 @@
 package probe
 
 import (
+	"slices"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result
-// (resultLabel). Every series of the fixed lists is written from the probe's start, at 0, so the
-// overdue counter is an increase from its first overdue message on and the rules read a path that
-// never sent as 0 rather than as absent. PathNativeSession, and the three series of that session's
-// heartbeats, which take no path, are served only by a probe with that session.
+// (resultLabel). Every series of the fixed lists is written from the probe's start, at 0 but for
+// LastSendMetric of PathNativeSession, so the overdue counter is an increase from its first overdue
+// message on and the rules read a path that never sent as 0 rather than as absent. PathNativeSession,
+// and the three series of that session's heartbeats, which take no path, are served only by a probe
+// with that session.
 const (
 	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
-	// Unix seconds, 0 before the first.
+	// Unix seconds. Before the first it is 0, and for PathNativeSession the time at which the probe
+	// started, so that a probe that gets that session has time for its first send.
 	LastSendMetric = "envoy_probe_last_send_timestamp_seconds"
 	// OldestUnreceivedMetric is the send time of the path's oldest accepted message with no
 	// receipt, in Unix seconds, 0 when every accepted message has its receipt.
@@ -102,7 +106,7 @@ type series struct {
 
 func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *series {
 	pathLabel := metrics.Label{Name: "path", Values: served}
-	return &series{
+	s := &series{
 		lastSend: registry.NewFixedGauge(LastSendMetric,
 			"The probe-clock time of the path's last send the listener accepted, in Unix seconds", pathLabel),
 		oldestUnreceived: registry.NewFixedGauge(OldestUnreceivedMetric,
@@ -118,6 +122,10 @@ func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *se
 		duplicates: registry.NewFixedCounter(DuplicatesMetric,
 			"Copies of a message the probe had already received", pathLabel),
 	}
+	if slices.Contains(served, PathNativeSession) {
+		s.lastSend.Set(unixSeconds(clk.Now()), PathNativeSession)
+	}
+	return s
 }
 
 type nativeSeries struct{ heartbeats, changes *metrics.FixedCounter }

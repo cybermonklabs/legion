@@ -68,7 +68,7 @@ type readService struct {
 	heard  chan native.HeartbeatRequest
 }
 
-var sessionCalls = []string{native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt}
+var sessionCalls = []string{native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse}
 
 func startReadService(t *testing.T, hub brokerHub, session, context string) *readService {
 	t.Helper()
@@ -95,7 +95,7 @@ func startReadService(t *testing.T, hub brokerHub, session, context string) *rea
 		t.Fatalf("subscribe the messages to %s: %v", session, err)
 	}
 	answers := func(m *nats.Msg) {
-		if answer, known := s.Answers(m.Subject, m.Data); known {
+		if answer, known := s.Answers(m.Subject, m.Header, m.Data); known {
 			var call struct {
 				RequestID string `json:"request_id"`
 			}
@@ -433,7 +433,7 @@ func TestTheThirdSessionMovesToTheNativePathAndBackWhileMessagesAreUnderWay(t *t
 	p.controlDo(t, "/test/holds", map[string][]string{"paths": {probe.PathNativeSession}})
 	p.step(t, start.Add(2*probe.DefaultInterval))
 	p.await(t, "that it holds the second message", held(probe.PathNativeSession, 2))
-	service.Follows(topic)
+	service.Moves(topic)
 	moved.Store(true)
 	topics(probe.MailPathNative, 2, probe.TopicFollowed)
 	testwait.Until(t, "the native path to bring both messages", func() (int, bool) {

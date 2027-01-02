@@ -318,7 +318,7 @@ func (c *nativeConnection) Send(subject string, header nats.Header, body []byte,
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(subject, native.CatchupPrefix+"heartbeat.") {
+	if !strings.HasPrefix(subject, native.CatchupPrefix+native.HeartbeatVerb+".") {
 		return pending, nil
 	}
 	if request, err := native.DecodeHeartbeatRequest(body, c.n.id); err != nil || request.End != "" {

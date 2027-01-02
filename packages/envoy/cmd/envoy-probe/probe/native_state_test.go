@@ -208,9 +208,9 @@ func encoded(t *testing.T, answer native.HeartbeatAnswer) []byte {
 
 func (c *stubConnection) Close() { c.once.Do(func() { close(c.over) }) }
 
-func (c *stubConnection) Send(subject string, _ nats.Header, body []byte, id string) (nativeclient.Pending, error) {
+func (c *stubConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
 	h := c.hub
-	if answer, known := h.mail.Answers(subject, body); known {
+	if answer, known := h.mail.Answers(subject, header, body); known {
 		p := &stubPending{c: c, id: id, answer: make(chan []byte, 1)}
 		p.answer <- answer
 		return p, nil
@@ -655,6 +655,9 @@ func TestASessionNotOfferedTheNativePathLeavesTodaysProbeAsItIs(t *testing.T) {
 				r.changes(change{NativeNotOffered, row.code, noSince, 0})
 				if r.hub.dials != 0 {
 					t.Errorf("the session dialled the hub %d times, want none: a login stores the session's path for good", r.hub.dials)
+				}
+				if stays, left := r.stays.Load(), r.left.Load(); stays != 1 || left != 0 {
+					t.Errorf("the session went to the listener %d times and left it %d times, want it there", stays, left)
 				}
 			})
 		})
