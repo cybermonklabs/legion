@@ -1,45 +1,79 @@
 /** @stack real the server itself decides who gets the answer of an ended route, where the stubbed
  *  layer answers each request from a recording */
-import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
+import type { APIRequestContext } from "@playwright/test";
+
+import { agentHeaders, baseUrl, dashboardOrigin, userHeaders } from "./api";
 import { expect, test } from "./test";
 
-test("an ended route answers a page's fetch and picture with 410, and a test's own request with its old handler", async ({
+const ended = "/api/v1/agents/not-a-uuid/interrupts";
+const turn = { turn_id: "a-turn" };
+const gone = { code: "API_V1_ENDED", status: 410 };
+
+test("an ended route answers a page's fetch and form with 410, and a test's own request with its old handler", async ({
   browser,
   page,
   playwright,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "An issue with no lens" });
-  const address = `/api/v1/lenses?on=dispatch://${issue.key}`;
   await page.goto("/");
 
-  const fetched = await page.evaluate(async (ended) => {
-    const response = await fetch(ended);
-    const { code } = await response.json();
-    return { code, status: response.status };
-  }, address);
-  expect(fetched).toEqual({ code: "API_V1_ENDED", status: 410 });
+  const fetched = await page.evaluate(
+    async ({ address, body }) => {
+      const response = await fetch(address, {
+        body,
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const { code } = await response.json();
+      return { code, status: response.status };
+    },
+    { address: ended, body: JSON.stringify(turn) }
+  );
+  expect(fetched).toEqual(gone);
 
-  const picture = page.waitForResponse((response) => response.url().endsWith(address));
-  await page.evaluate((ended) => {
-    new Image().src = ended;
-  }, address);
-  expect((await picture).status()).toBe(410);
+  const submitted = page.waitForResponse(
+    (response) => response.url().endsWith(ended) && response.request().isNavigationRequest()
+  );
+  await page.evaluate((address) => {
+    const form = document.createElement("form");
+    form.action = address;
+    form.method = "post";
+    document.body.append(form);
+    form.submit();
+  }, ended);
+  const answer = await submitted;
+  expect({ code: (await answer.json()).code, status: answer.status() }).toEqual(gone);
 
   const signedIn = { baseURL: baseUrl, storageState: await page.context().storageState() };
   const ownContext = await browser.newContext(signedIn);
   const noBrowser = await playwright.request.newContext(signedIn);
+  const byNode = async (headers: Record<string, string>) => {
+    const response = await fetch(new URL(ended, baseUrl), {
+      body: JSON.stringify(turn),
+      headers: { ...headers, "Content-Type": "application/json" },
+      method: "POST",
+    });
+    return { code: (await response.json()).code, status: response.status };
+  };
+  const byPlaywright = async (requests: APIRequestContext) => {
+    const headers = { Origin: dashboardOrigin };
+    const response = await requests.post(ended, { data: turn, headers });
+    return { code: (await response.json()).code, status: response.status() };
+  };
+  const ofTheHandler = { code: "SESSION_ID_INPUT", status: 400 };
   try {
-    const byPage = await page.request.get(address);
-    const url = new URL(address, baseUrl);
     expect({
-      agent: (await fetch(url, { headers: agentHeaders() })).status,
-      context: (await ownContext.request.get(address)).status(),
-      noBrowser: (await noBrowser.get(address)).status(),
-      page: byPage.status(),
-      person: (await fetch(url, { headers: await userHeaders() })).status,
-    }).toEqual({ agent: 200, context: 200, noBrowser: 200, page: 200, person: 200 });
-    expect((await byPage.json()).lenses).toEqual([]);
+      agent: await byNode(agentHeaders()),
+      context: await byPlaywright(ownContext.request),
+      noBrowser: await byPlaywright(noBrowser),
+      page: await byPlaywright(page.request),
+      person: await byNode(await userHeaders()),
+    }).toEqual({
+      agent: { code: "OAUTH_SCOPE_REQUIRED", status: 403 },
+      context: ofTheHandler,
+      noBrowser: ofTheHandler,
+      page: ofTheHandler,
+      person: ofTheHandler,
+    });
   } finally {
     await Promise.all([ownContext.close(), noBrowser.dispose()]);
   }
