@@ -37,22 +37,22 @@ func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 
 const releaseOneTemplateRowsVariable = "DISPATCH_RELEASE_ONE_TEMPLATE_ROWS"
 
-func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExecutable) (alone, migrated storetest.Built) {
+func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExecutable) (alone, migrated builtByProcesses) {
 	t.Helper()
 	migrations, err := storetest.MigrationsDigest()
 	if err != nil {
 		t.Fatalf("digest this tree's migration set: %v", err)
 	}
 	key := "release one's base alone at " + build.commit
-	alone = storetest.Built{Key: key, From: storetest.Template1, Build: func(ctx context.Context, url string) error {
+	alone = builtByProcesses{storetest.Built{Key: key, From: storetest.Template1, Build: func(ctx context.Context, url string) error {
 		bootAndSeedReleaseOneBase(t, url, build)
 		return forgetReleaseOneTemplateProcesses(ctx, url)
-	}}
-	migrated = storetest.Built{Key: key + ", migrated by " + current.stamp + " over the migration set " + migrations, From: &alone,
+	}}}
+	migrated = builtByProcesses{storetest.Built{Key: key + ", migrated by " + current.stamp + " over the migration set " + migrations, From: &alone.built,
 		Build: func(ctx context.Context, url string) error {
 			runReleaseOneMigrateStep(t, url, current)
 			return forgetReleaseOneTemplateProcesses(ctx, url)
-		}}
+		}}}
 	return alone, migrated
 }
 
@@ -116,9 +116,9 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 	t.Helper()
 	alone, onto := releaseOneTemplates(t, build, current)
 	if !migrated {
-		return openBuiltByProcesses(t, alone)
+		return alone.open(t)
 	}
-	return openBuiltByProcesses(t, onto)
+	return onto.open(t)
 }
 
 var makingReleaseOneTemplates bool
