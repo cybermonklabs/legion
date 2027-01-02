@@ -188,31 +188,21 @@ func changedSession() *Error {
 }
 
 func (c *Client) try(ctx context.Context, method, path string, payload []byte, output any) (Session, error) {
-	conn, err := new(net.Dialer).DialContext(ctx, "unix", c.options.Path)
+	open, err := c.answered(ctx)
 	if err != nil {
-		return Session{}, errConnectionLost
-	}
-	defer conn.Close()
-	deadline, _ := ctx.Deadline()
-	if err := conn.SetDeadline(deadline); err != nil {
-		return Session{}, errConnectionLost
-	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	tracked := &countedConn{Conn: conn}
-	reader := bufio.NewReader(conn)
-	var session Session
-	if err := exchange(ctx, tracked, reader, c.options.UserAgent, http.MethodGet, "/session", nil, &session); err != nil {
 		return Session{}, err
 	}
-	if _, ok := agentsession.SessionID(session.Session); !ok {
+	defer open.close()
+	session := open.session
+	owner, ok := agentsession.SessionID(session.Session)
+	if !ok {
 		return Session{}, fmt.Errorf("%w: %q is not a session id", agentsession.ErrInvalidSocketSession, session.Session)
 	}
-	if c.shared.owner != "" && c.shared.owner != session.Session {
+	if c.shared.owner != "" && c.shared.owner != owner {
 		c.shared.changed = true
 		return Session{}, changedSession()
 	}
-	c.shared.owner = session.Session
+	c.shared.owner = owner
 	if c.check != nil {
 		if err := c.check(session); err != nil {
 			return Session{}, err
@@ -226,7 +216,72 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 			return Session{}, err
 		}
 	}
-	return session, exchange(ctx, tracked, reader, c.options.UserAgent, method, path, payload, output)
+	return session, exchange(ctx, open.tracked, open.reader, c.options.UserAgent, method, path, payload, output)
+}
+
+type opened struct {
+	tracked *countedConn
+	reader  *bufio.Reader
+	stop    func() bool
+	session Session
+	err     error
+}
+
+func (o *opened) close() {
+	if o.tracked != nil {
+		o.stop()
+		_ = o.tracked.Close()
+	}
+}
+
+func (c *Client) answered(ctx context.Context) (*opened, error) {
+	results := make(chan *opened)
+	done := make(chan struct{})
+	defer close(done)
+	dial := func() {
+		o := c.open(ctx)
+		select {
+		case results <- o:
+		case <-done:
+			o.close()
+		}
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	go dial()
+	for {
+		select {
+		case o := <-results:
+			switch {
+			case o.err == nil:
+				return o, nil
+			case !errors.Is(o.err, errConnectionLost):
+				o.close()
+				return nil, o.err
+			}
+			o.close()
+		case <-ticker.C:
+			go dial()
+		case <-ctx.Done():
+			return nil, errConnectionLost
+		}
+	}
+}
+
+func (c *Client) open(ctx context.Context) *opened {
+	conn, err := new(net.Dialer).DialContext(ctx, "unix", c.options.Path)
+	if err != nil {
+		return &opened{err: errConnectionLost}
+	}
+	o := &opened{tracked: &countedConn{Conn: conn}, reader: bufio.NewReader(conn)}
+	o.stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		o.err = errConnectionLost
+		return o
+	}
+	o.err = exchange(ctx, o.tracked, o.reader, c.options.UserAgent, http.MethodGet, "/session", nil, &o.session)
+	return o
 }
 
 type countedConn struct {
