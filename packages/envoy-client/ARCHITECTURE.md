@@ -2030,12 +2030,14 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   The listener still says who the recipient of a message is, since the session itself reads no other session's record.
   It has two seconds for that.
   Without its answer the message is stored all the same, and the agent reads that nobody looked.
-  A message to a session that Envoy does not know goes to the listener where Legion takes it on.
+  A message to a session whose messages Legion takes on goes to the listener, whether Envoy knows that session or not.
+  A call under a key that the session used before for the same recipient goes to the library at once, which answers for the earlier message, so the two never go different ways.
   Of a message that the session keeps, the agent hears again only if it cannot be sent.
 
 - A session that closes still stores what it keeps, for as long as the library tries.
-  `SendingSessions` holds each session of the program until then.
-  A program that ends gives all of them one short time, and names each message that is not stored, for the person and in its log.
+  `SendingSessions` is the program's one list of them, and decides who hears of a message that is not stored: its agent while the program runs, and the program's log once it ends or where the agent did not get the line.
+  A program that ends gives all of its sessions one short time.
+  Its log takes these lines to the last moment, also where the program's other lines stop at the start of its end.
 
 - The function that is given to `change` calls the library's `change` before it returns: a wait in it would let the next `save` overtake the changes.
 

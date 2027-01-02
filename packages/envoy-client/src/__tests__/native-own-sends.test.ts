@@ -243,7 +243,7 @@ test("a second call with the key of a message is that message, also while it wai
   b.turns.push("is silent");
   const first = b.links.sends.send(named);
   const waiting = await b.sent(named, 10_500);
-  expect(waiting).toBe(await first);
+  expect(waiting).toEqual({ ...(await first), repeat: true });
   expect(waiting.outcome).toBe("kept");
   await b.run(2_000);
   expect(b.tries).toHaveLength(2);
@@ -281,10 +281,12 @@ test("a message that waits keeps its key, however many other ones are refused", 
   const b = await started();
   b.turns.push("is silent");
   const named = { ...toPeer(), key: "once" };
+  expect(b.links.sends.isRepeat(named.to, "once")).toBe(false);
   const waiting = await b.sent(named, 10_500);
+  expect(b.links.sends.isRepeat(named.to, "once")).toBe(true);
   for (let number = 0; number < 1_001; number += 1)
     await b.links.sends.send({ ...toPeer(" "), key: `refused ${number}` });
-  expect(await b.sent(named)).toBe(waiting);
+  expect(await b.sent(named)).toEqual({ ...waiting, repeat: true });
   await b.run(2_000);
   expect(b.stored).toHaveLength(1);
 });
@@ -312,7 +314,7 @@ test("a message that may be stored keeps that answer under its key, and a refuse
   const word = lastWord(await b.sent(named, 10_500));
   await b.run(2_000);
   expect(word.end).toMatchObject({ outcome: "refused", may_be_stored: true });
-  expect(await b.sent(named)).toEqual(word.end as SendEnd);
+  expect(await b.sent(named)).toEqual({ ...(word.end as SendEnd), repeat: true });
   expect(b.tries).toHaveLength(3);
 });
 

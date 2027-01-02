@@ -30,6 +30,7 @@ export class StandInSends implements SessionSends {
   readonly asked: SendRequest[] = [];
   readonly closedWithin: (number | undefined)[] = [];
   readonly #closed = Promise.withResolvers<void>();
+  #isKeeping = false;
   answer: (request: SendRequest) => SendAnswer | Promise<SendAnswer> = () => ({
     id: "send-1",
     outcome: "stored",
@@ -37,6 +38,7 @@ export class StandInSends implements SessionSends {
   repeats: (key: string) => boolean = () => false;
 
   keepUntilClosed(id: string): void {
+    this.#isKeeping = true;
     this.answer = ({ to }) => {
       const lost = { id, outcome: "given-up", to, reason: "unavailable" } as const;
       const later = this.#closed.promise.then(() => lost);
@@ -56,6 +58,7 @@ export class StandInSends implements SessionSends {
   async close(withinMs?: number): Promise<readonly GivenUpSend[]> {
     this.closedWithin.push(withinMs);
     if (withinMs !== undefined) this.#closed.resolve();
+    else if (this.#isKeeping) await this.#closed.promise;
     return [];
   }
 }

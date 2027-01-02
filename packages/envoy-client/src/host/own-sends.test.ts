@@ -239,6 +239,7 @@ describe("a message that the session keeps", () => {
     sends.answer = () => ({ ...kept(later.promise), repeat: true });
     await open.send(request);
     later.resolve(lost);
+    await Bun.sleep(0);
     expect(await sessions.finish(1_000)).toEqual([]);
     expect(noted).toEqual([expect.stringContaining("Your message send-5")]);
     expect(logged).toEqual([]);
@@ -252,14 +253,15 @@ describe("a message that the session keeps", () => {
     expect(logged).toEqual([...lines]);
   });
 
-  test("of a session that the program left is named at the program's end, until it is stored", async () => {
-    const later = Promise.withResolvers<SendEnd>();
-    const { sessions, sends, open, noted } = program(kept(later.promise));
+  test("of a session that the program left is named at the program's end", async () => {
+    const { sessions, sends, open, noted } = program(kept(Promise.resolve(lost)));
+    sends.keepUntilClosed("send-5");
     await open.send(request);
     open.left();
-    const end = sessions.finish(1_000);
-    later.resolve(lost);
-    expect(await end).toEqual([expect.stringContaining("session ses_left: Your message send-5")]);
+    await Bun.sleep(0);
+    expect(await sessions.finish(1_000)).toEqual([
+      expect.stringContaining("session ses_left: Your message send-5"),
+    ]);
     expect(sends.closedWithin).toEqual([undefined, 1_000]);
     expect(noted).toEqual([]);
   });
