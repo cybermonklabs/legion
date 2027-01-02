@@ -406,7 +406,7 @@ export function GanttChart({
           />
         </div>
       </div>
-      {strips.map((strip) => (
+      {strips.map((strip, index) => (
         <div
           className={`${CHART_COLUMNS} items-stretch border-t max-[761px]:flex max-[761px]:flex-col max-[761px]:items-stretch max-[761px]:border-0 ${pageLineBorder}`}
           data-plan-strip={strip}
@@ -415,12 +415,12 @@ export function GanttChart({
           <div className="min-w-0 px-3 py-2 text-sm max-[761px]:px-0">
             {draw({ kind: "label", strip })}
           </div>
-          <div className="relative min-h-[54px] min-w-0 max-[761px]:h-10">
+          <div className="relative min-h-[54px] min-w-0 max-[761px]:min-h-10">
             <AxisGrid axis={axis} />
             {draw({ kind: "track", strip })}
             <TimeMarks
               axis={axis}
-              band={false}
+              band={index === 0}
               due={due}
               dueDate={dueDate}
               finish={finish}
@@ -430,9 +430,10 @@ export function GanttChart({
         </div>
       ))}
       <div aria-label={CONTROL_LABELS.tree} className="min-w-0" onBlur={blur} role="tree">
-        {places.map((place) => (
+        {places.map((place, index) => (
           <BarRow
             axis={axis}
+            band={strips.length === 0 && index === 0}
             bars={place.line}
             due={due}
             dueDate={dueDate}
@@ -506,6 +507,7 @@ export function GanttChart({
  */
 function BarRow({
   axis,
+  band,
   bars,
   children: draw,
   due,
@@ -521,6 +523,7 @@ function BarRow({
   tabStop,
 }: {
   axis: GanttAxis;
+  band: boolean;
   bars: GanttBars;
   children: GanttChartProps["children"];
   due: number | undefined;
@@ -627,7 +630,7 @@ function BarRow({
           />
         )}
         {draw({ kind: "track", row })}
-        <TimeMarks axis={axis} due={due} dueDate={dueDate} finish={finish} now={now} />
+        <TimeMarks axis={axis} band={band} due={due} dueDate={dueDate} finish={finish} now={now} />
       </div>
     </div>
   );

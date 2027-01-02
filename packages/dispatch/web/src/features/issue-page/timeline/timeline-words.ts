@@ -112,10 +112,8 @@ export const TIMELINE_WORDS = {
     unseen > 0
       ? ` No expected end: ${unseen} of its tasks ${unseen === 1 ? "is" : "are"} not on this timeline.`
       : " No expected end: some of its tasks have no date.",
-  milestone_done: (day: string, late: number, due: string | undefined) =>
-    late > 0 && due !== undefined
-      ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} after the due day, ${due}.`
-      : `Done ${day}.`,
+  milestone_done: (day: string, late: number) =>
+    late > 0 ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} late.` : `Done ${day}.`,
   milestone_finished: "All tasks finished, not marked done.",
   milestone_empty: "No tasks in the plan.",
   milestone_tasks: (done: number, of: number) => `${done} of ${of} tasks finished`,
@@ -127,6 +125,10 @@ export const TIMELINE_WORDS = {
   milestone_range: (early: string, last: string) => `Expected between ${early} and ${last}.`,
   milestone_set_by: (who: string, day: string) => `Due day set by ${who} on ${day}.`,
   milestone_diamond: (name: string, due: string) => `${name}: due ${due}`,
+  milestone_phone_due: (due: string) => `Due ${due}`,
+  milestone_due_key: "Milestone due day",
+  milestone_after_due_key: "After a milestone's due day",
+  milestone_outside: "Tasks in no milestone",
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",

@@ -104,8 +104,21 @@ import {
   longInStatus,
   STATUS_LIMIT,
 } from "./timeline-children";
-import { type MilestoneItem, milestoneItems, outsideMilestones } from "./timeline-milestone-rows";
-import { milestoneParts } from "./timeline-milestones";
+import {
+  firstOpenMilestone,
+  type MilestoneHeading,
+  type MilestoneItem,
+  milestoneArrows,
+  milestoneItems,
+  OUTSIDE_MILESTONES,
+  outsideMilestones,
+} from "./timeline-milestone-rows";
+import {
+  headingParts,
+  milestoneKeyEntries,
+  milestoneParts,
+  milestonesExpect,
+} from "./timeline-milestones";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface TimelineProps {
@@ -264,7 +277,8 @@ function keyOf(
   late: boolean,
   now: number,
   closes: boolean,
-  idle: boolean
+  idle: boolean,
+  extra: readonly { readonly look: string; readonly shown: boolean; readonly words: string }[] = []
 ): readonly { readonly look: string; readonly words: string }[] {
   const runs = tasks.flatMap((task) => task.runs);
   const every = [
@@ -331,6 +345,7 @@ function keyOf(
         columns?.some((column) => column.merged === 0 && column.documents > 0) === true,
       words: TIMELINE_WORDS.document_key,
     },
+    ...extra,
   ].filter((entry) => entry.shown);
 }
 
@@ -350,7 +365,14 @@ interface OutputsItem {
   readonly key: string;
 }
 
-type Row = ChildFold | ChildItem | Fold | MilestoneItem | OutputsItem | TimelineTask;
+type Row =
+  | ChildFold
+  | ChildItem
+  | Fold
+  | MilestoneHeading
+  | MilestoneItem
+  | OutputsItem
+  | TimelineTask;
 
 const OUTPUTS_ROW = "+outputs";
 
@@ -501,6 +523,7 @@ function TimelineChart({
     [all, clock, milestones, now, only, own, planned, ratio]
   );
   const unmilestoned = useMemo(() => outsideMilestones(own, milestoneRows), [milestoneRows, own]);
+  const firstOpen = useMemo(() => firstOpenMilestone(milestoneRows, now), [milestoneRows, now]);
   const children = useMemo(
     () => (only === undefined ? read.child_issues : []),
     [only, read.child_issues]
@@ -677,7 +700,8 @@ function TimelineChart({
     setOpened((held) => (held.has(landFold) ? held : new Set(held).add(landFold)));
     setShut((held) => (held.has(landFold) ? without(held, landFold) : held));
   }, [landFold]);
-  const unfolded = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
+  const unfolded = (key: string) =>
+    !shut.has(key) && (opened.has(key) || key === landFold || key === firstOpen);
   const rows = useMemo((): readonly Row[] => {
     const childFolds: readonly ChildFold[] = [
       ...(groups.waiting.length === 0
@@ -687,11 +711,15 @@ function TimelineChart({
         ? []
         : [{ children: groups.finished, group: "finished" as const, key: FINISHED_FOLD }]),
     ];
-    const shown = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
+    const shown = (key: string) =>
+      !shut.has(key) && (opened.has(key) || key === landFold || key === firstOpen);
     return [
       ...milestoneRows.flatMap((item): readonly Row[] =>
         shown(item.key) ? [item, ...item.tasks] : [item]
       ),
+      ...(milestoneRows.length > 0 && unmilestoned.length > 0
+        ? [{ bare: true as const, heading: true as const, key: OUTSIDE_MILESTONES }]
+        : []),
       ...folds.flatMap((row): readonly Row[] =>
         "tasks" in row && shown(row.key) ? [row, ...row.tasks] : [row]
       ),
@@ -701,7 +729,17 @@ function TimelineChart({
       ),
       ...(outputs.length === 0 ? [] : [{ bare: true as const, key: OUTPUTS_ROW }]),
     ];
-  }, [folds, groups, landFold, milestoneRows, opened, outputs.length, shut]);
+  }, [
+    firstOpen,
+    folds,
+    groups,
+    landFold,
+    milestoneRows,
+    opened,
+    outputs.length,
+    shut,
+    unmilestoned,
+  ]);
   const rowOf = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
@@ -810,15 +848,17 @@ function TimelineChart({
     [late, planned, rows]
   );
   const arrows = useMemo(
-    () =>
-      needArrows(own, planned).map((arrow) => ({
+    () => [
+      ...needArrows(own, planned).map((arrow) => ({
         from: arrow.from,
         fromAt: arrow.at,
         rest: arrow.last,
         to: arrow.to,
         toAt: arrow.start,
       })),
-    [own, planned]
+      ...milestoneArrows(milestoneRows),
+    ],
+    [milestoneRows, own, planned]
   );
   const layout: GanttLayout = useMemo(
     () => ({
@@ -863,6 +903,7 @@ function TimelineChart({
       return { ...base, "aria-expanded": String(unfolded(key)), "data-timeline-fold": "" };
     }
     if ("child" in row) return { ...base, "data-timeline-child": row.child.key };
+    if ("heading" in row) return { ...base, "data-timeline-heading": "" };
     if ("bare" in row) return { ...base, "data-timeline-outputs": "" };
     return frame.cut !== undefined && !changedAfter(taskTimes(row), frame.cut)
       ? { ...base, "data-timeline-quiet": "" }
@@ -895,10 +936,9 @@ function TimelineChart({
       if ("milestone" in row) {
         return milestoneParts({
           frame,
-          milestone: row.milestone,
+          item: row,
           onToggle: () => toggle(key),
           open: unfolded(key),
-          standing: row.standing,
         });
       }
       if ("tasks" in row) {
@@ -909,6 +949,7 @@ function TimelineChart({
           open: unfolded(key),
         });
       }
+      if ("heading" in row) return headingParts();
       if ("bare" in row) {
         return outputsParts({ columns, frame, outputs });
       }
@@ -949,11 +990,12 @@ function TimelineChart({
     stripTasks,
     outputs,
     columns,
-    own.some((task) => planned.has(task.key)),
+    own.some((task) => planned.has(task.key)) || milestonesExpect(milestoneRows),
     own.some((task) => late.has(task.key)),
     now,
     closes.length > 0,
-    groups.moving.length > 0
+    groups.moving.length > 0,
+    milestoneKeyEntries(milestoneRows, frame)
   );
   const agentsKnown: AgentsKnown =
     children.length > 0 && read.folded_agent_spans === null
