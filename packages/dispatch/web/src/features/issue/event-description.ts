@@ -9,7 +9,11 @@ import type {
   NodeChangedEventPayload,
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
-import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  isEventType,
+  type WriteReceipt,
+} from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   askQuestionProse,
@@ -25,6 +29,13 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
+
+const WRITE_RECEIPT_LINES: Record<WriteReceipt, string> = {
+  pending: "Agent promised to say whether it saved the post",
+  unconfirmed: "Agent ended before it said whether it saved the post",
+  written: "Post saved in the agent's conversation",
+  not_written: "Post not in the agent's conversation, as the agent reported",
+};
 
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   const changed = payload.changed ?? [];
@@ -355,6 +366,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Post taken as the agent's own turn";
     case "comment.withdrawn":
       return "Post withdrawn from the agent's queue";
+    case "comment.written":
+      return (
+        WRITE_RECEIPT_LINES[event.payload.write_receipt] ??
+        `Write receipt ${event.payload.write_receipt} recorded`
+      );
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":

@@ -173,7 +173,7 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 		done <- next
 	}()
 	<-provider.arrived
-	ended, err := connections.Unlink(t.Context(), auth.Principal{Issuer: c.Issuer, Subject: c.Subject}, nil)
+	ended, err := connections.Unlink(t.Context(), database.Pool, auth.Principal{Issuer: c.Issuer, Subject: c.Subject}, nil)
 	if err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != c.ConnectionGeneration+1 {
 		t.Fatalf("the unlink under the held refresh: %+v, %v", ended, err)
 	}
@@ -300,7 +300,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Run("unlink after commit", func(t *testing.T) {
 		fault.AfterCommit = func() {
 			committed.Store(true)
-			if _, err := connections.Unlink(t.Context(), principal, nil); err != nil {
+			if _, err := connections.Unlink(t.Context(), database.Pool, principal, nil); err != nil {
 				t.Errorf("the unlink after the commit: %v", err)
 			}
 		}
