@@ -1,0 +1,45 @@
+Counter({'same': 11128, 'refused': 1001, 'spread': 51})
+[('ue', 20), ('u2', 20), ('ud', 11)]
+[('X', 15), ('p', 12), ('t', 12), ('Y', 12)]
+[('1', 51)]
+[('quote', 24), ('foot', 9), ('footq', 9), ('qfoot', 9)]
+[('lquote', 39), ('loose', 12)]
+spread | foot | u2 | X | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | foot | u2 | Y | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | foot | u2 | p | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | foot | u2 | t | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | foot | ud | X | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | foot | ue | X | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | foot | ue | Y | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | foot | ue | p | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | foot | ue | t | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | footq | u2 | X | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | footq | u2 | Y | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | footq | u2 | p | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | footq | u2 | t | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | footq | ud | X | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | footq | ue | X | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | footq | ue | Y | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | footq | ue | p | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | footq | ue | t | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | qfoot | u2 | X | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | qfoot | u2 | Y | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | qfoot | u2 | p | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | qfoot | u2 | t | 1 | 1lquote L-i-L-i-i- L-i-L-i-i+
+spread | qfoot | ud | X | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | qfoot | ue | X | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | qfoot | ue | Y | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | qfoot | ue | p | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | qfoot | ue | t | 1 | 1lquote L-i-L-i- L-i-L-i+
+spread | quote | u2 | X | 2 | 1loose L+i-L-i-i-i- L-i-L-i-i-i- | 1lquote L-i-L-i-i- L-i-L+i-i-
+spread | quote | u2 | Y | 2 | 1loose L+i-L-i-i-i- L-i-L-i-i-i- | 1lquote L-i-L-i-i- L-i-L+i-i-
+spread | quote | u2 | p | 2 | 1loose L+i-L-i-i-i- L-i-L-i-i-i- | 1lquote L-i-L-i-i- L-i-L+i-i-
+spread | quote | u2 | t | 2 | 1loose L+i-L-i-i-i- L-i-L-i-i-i- | 1lquote L-i-L-i-i- L-i-L+i-i-
+spread | quote | ud | X | 2 | 1loose L+i-L-i-i- L-i-L-i-i- | 1lquote L-i-L-i- L-i-L+i-
+spread | quote | ud | Y | 2 | 1loose L+i-L-i+i- L-i-L-i+i- | 1lquote L-i-L-i+ L-i-L+i+
+spread | quote | ud | p | 2 | 1loose L+i-L-i+i- L-i-L-i+i- | 1lquote L-i-L-i+ L-i-L+i+
+spread | quote | ud | t | 2 | 1loose L+i-L-i+i- L-i-L-i+i- | 1lquote L-i-L-i+ L-i-L+i+
+spread | quote | ue | X | 2 | 1loose L+i-L-i-i- L-i-L-i-i- | 1lquote L-i-L-i- L-i-L+i-
+spread | quote | ue | Y | 2 | 1loose L+i-L-i-i- L-i-L-i-i- | 1lquote L-i-L-i- L-i-L+i-
+spread | quote | ue | p | 2 | 1loose L+i-L-i-i- L-i-L-i-i- | 1lquote L-i-L-i- L-i-L+i-
+spread | quote | ue | t | 2 | 1loose L+i-L-i-i- L-i-L-i-i- | 1lquote L-i-L-i- L-i-L+i-

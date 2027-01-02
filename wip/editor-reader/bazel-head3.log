@@ -1,0 +1,3 @@
+legion-remote-test: class build-nosandbox-spot, picked for --bazel: under gVisor, a Bazel action that gets a network namespace of its own fails
+legion-remote-test: no .github/ci-images.yaml at aac15d22e1b9129c68ab90775959fc5aef2767d8: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at aac15d22e1b9129c68ab90775959fc5aef2767d8, each held to its sha256

@@ -1,6 +1,6 @@
 # pair.py <head rows> <base rows> : judge.py's counts over rows too large for memory: both files hold the same texts in the same order
 import collections,gzip,json,sys
-sys.path.insert(0,'x')
+sys.path[:0]=['x','.']
 from judge import judge,norm
 from kinds import refused_ask
 op=lambda p: (gzip.open if p.endswith('.gz') else open)(p,'rt')
