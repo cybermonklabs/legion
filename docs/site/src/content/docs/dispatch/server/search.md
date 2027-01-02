@@ -784,7 +784,8 @@ The words of a long document stand outside its row, and PostgreSQL counts no cos
 Where many documents hold the words of a search, the whole table therefore looks cheaper than the word index, and the search would read the words of every document.
 So the read of the documents at a past time has one more condition (`searchAsOfPriceOfWords`), a `case` whose dear branch never runs, because no version has a number below zero, and which lets every row pass.
 It stands there for its price alone: PostgreSQL counts it for each row of the whole table, but only for the rows that the word index finds.
-The price is about what PostgreSQL counts for reading the three pages of a long document's words.
+The price stands for what reading the words of a long document costs: about three pages, each fetched alone, at the 4 units that PostgreSQL counts for such a page (`random_page_cost`).
+It comes from the `generate_series` in the dear branch: PostgreSQL does not know its end, so it expects 1,000 rows and counts 12.5 units for them.
 A much lower price is no help: PostgreSQL takes two plans that differ by less than 1 % for equal, and the look-up of each found document in `artifacts` is most of the cost of both, so the difference between the whole table and the word index would be lost in that 1 %.
 Where PostgreSQL expects the words in more than about 97 of 100 documents, or the search only leaves words out, it still takes the whole table.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.

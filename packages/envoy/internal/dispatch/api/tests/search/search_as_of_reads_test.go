@@ -783,17 +783,22 @@ const documentsMostlyOfTheSameWords = `
 
 // TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex: Postgres counts no cost for reading the
 // words of a long document, which stand outside its row. So where many documents hold the words of a
-// search, it takes the whole table for cheaper than the word index, and reads the words of every
-// document. The statement gives each row that a scan reads a price, so that it takes the index.
+// search, it takes the whole table for as cheap as the word index, and reads the words of every
+// document. The statement gives each row that a scan reads a price, so that it takes the index, as it
+// does for a word that one document holds. A search of a project with few documents still starts from
+// those, and opens the words of no other.
 func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWI", "Stow the rigging", "The stowage notes.")
+	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The capstan lies aft.\n")
 	apitest.CreateTestProject(t, w.handler, "ASWO")
+	apitest.CreateTestProject(t, w.handler, "ASWS")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	apitest.SeedExec(t, w.database, "documents of which three in four hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute), 75)
+	apitest.SeedExec(t, w.database, "documents of which most hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute), 75)
+	apitest.SeedExec(t, w.database, "a few documents that all hold the words", documentsMostlyOfTheSameWords, "ASWS", 5, cut.Time().Add(-10*time.Minute), 100)
 	apitest.SeedExec(t, w.database, "the words of those documents", `
 		with made as (
 		  update artifact_versions set search = document_version_words(markdown)
@@ -812,9 +817,19 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		}
 		return ways
 	}
-	for _, project := range []string{"", "ASWO"} {
-		query := meaning(`"locker holds"`)
-		query.Set("project", project)
+	const common, rare = `"locker holds"`, "capstan"
+	byWords := []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}
+	for _, search := range []struct {
+		words, project string
+		ways           []string
+	}{
+		{common, "", byWords},
+		{common, "ASWO", byWords},
+		{rare, "", byWords},
+		{common, "ASWS", []string{"Index Scan using document_search_pkey on document_search"}},
+	} {
+		query := meaning(search.words)
+		query.Set("project", search.project)
 		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
 			func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfPriceOfWordsForTest) },
 			func(answer displaymodel.SearchResponse) string {
@@ -823,13 +838,16 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 				}
 				return ""
 			})
-		if ways := waysToDocuments(sent); !slices.Equal(ways, []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}) {
-			t.Errorf("a search of project %q finds its documents by %q, want the word index", project, ways)
+		if ways := waysToDocuments(sent); !slices.Equal(ways, search.ways) {
+			t.Errorf("a search of project %q for %s finds its documents by %q, want %q", search.project, search.words, ways, search.ways)
+		}
+		if search.words != common || search.project == "ASWS" {
+			continue
 		}
 		unpriced := sent
 		unpriced.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfPriceOfWordsForTest, "")
-		if ways := waysToDocuments(unpriced); !slices.Equal(ways, []string{"Seq Scan on document_search"}) {
-			t.Errorf("a search of project %q with no price for the words finds its documents by %q, want the whole table, or this test shows nothing", project, ways)
+		if ways := waysToDocuments(unpriced); slices.Equal(ways, byWords) {
+			t.Errorf("a search of project %q with no price for the words finds its documents by the word index too, so this test shows nothing", search.project)
 		}
 	}
 }
