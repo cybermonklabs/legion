@@ -901,6 +901,17 @@ The six share one module, which pins their dependency versions, and one image; t
 - `RepairIssueAsksOf` (`internal/dispatch/api/issues/issuekit/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stands in `api/issues/issuekit`, since `api/issues` and `api/usecases` both call it, although what touches an ask and a document at once is a use case elsewhere.
   It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
 
+- `internal/dispatch/agreements` alone writes the table `agreements`, which holds what each person agreed with: an answer to an ask, or a decision.
+  A person has one row for an answer, and for a decision one for each text of it that they agreed with.
+  So another person's agreement takes none away, and neither does a change of the text.
+  A row names the token or the session of the agent that agreed for the person.
+  The person's own agreement takes the place of one that an agent made, and never the other way round; the person takes back both, and an agent only what an agent made.
+  Each other package reads the table through what this one gives it (`OnAnswers`, `OnDecisions`, `Standing`), and a decision shows the newest agreement with its present words, or the newest of all where none has them (`Kept`).
+
+- For a build that does not know `agreements`, the database keeps what such a build reads and writes: the view `answer_agreements`, and for decisions the table `decision_keeps`, the link `kept_by` and the value `kept_text_sum` of the graph.
+  Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
+  No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
