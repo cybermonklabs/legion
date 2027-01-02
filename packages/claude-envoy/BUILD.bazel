@@ -1109,3 +1109,41 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_rest_%d" % n,
+        size = "small",
+        srcs = _NATIVE_MAIL_TESTS,
+        bun_args = [
+            "-t",
+            "'^(?!%s)'" % _NATIVE_MAIL_PERSON_ROWS,
+        ],
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:1"],
+        tmpdir_left_empty = True,
+    )
+    for n in range(16)
+]
+
+[
+    bun_test(
+        name = "measure_retention_%d" % n,
+        size = "small",
+        srcs = ["tests/retention-claude-live.test.ts"],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            "tests/retention-claude-live.test.ts",
+        ],
+        data = _TEST_DATA,
+        script = None,
+        services = ["nats"],
+        tags = ["cpu:1"],
+        tools = ["claude"],
+    )
+    for n in range(24)
+]
