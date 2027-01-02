@@ -36,10 +36,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The answer's stuck says the cut, the rule of movement in words, the number of stuck lines of the whole " +
 			"list and the facts the records lack. Every figure of state=stuck comes from Dispatch's own records. " +
 			"view=hours answers the chart: the answer's hours names the whole UTC hours the window touches, from the " +
-			"hour that holds from to the hour that holds the cut, and each row's hours gives the agents at once in " +
-			"each of those hours (the work time of the issue's agent sessions in the hour over the hour, the hour " +
-			"that holds the request's clock over its part before the clock), their peak, the agent hours, the end of " +
-			"the last hour with work, the agents at work in the hours that touch the last " +
+			"hour that holds from to the hour that holds the cut, and each row's hours gives the agents at work at once " +
+			"in each of those hours (the work time, model and tool_work, of the issue's agent sessions in the hour " +
+			"over the hour, the hour that holds the request's clock over its part before the clock), their peak, the " +
+			"agent hours, the same per hour and in hours for the waiting part (message_wait, parked, poll_loop) and " +
+			"the unknown part (unknown_tool_kind, unknown_async and any state the reader does not name), which a page " +
+			"draws as its own band and never counts as work, the end of the last hour with work, the agents running " +
+			"(with work or unknown time) in the hours that touch the last " +
 			fmt.Sprintf("%g hours", activity.HoursNowSpan.Hours()) + " before the cut by role, and the merges, closes " +
 			"and asks of the issue in the window as marks. hours.scope gives the same agent figures for the whole " +
 			"scope, each session counted once, with the agent hours of each role. The agent figures come from the " +

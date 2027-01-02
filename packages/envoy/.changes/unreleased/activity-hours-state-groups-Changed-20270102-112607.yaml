@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Activity chart (`view=hours`) counts only `model` and `tool_work` as work. `unknown_tool_kind`,
+  `unknown_async` and any state the reader does not name are the unknown part, and
+  `message_wait`, `parked` and `poll_loop` the waiting part. Each row and `hours.scope` give the
+  new `waiting_agents`, `unknown_agents`, `waiting_hours` and `unknown_hours` beside the work
+  figures, and a session with unknown time in the last hours still counts as running now. One
+  shared grouping of states serves every reader.
+time: 2027-01-02T11:26:07Z

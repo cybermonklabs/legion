@@ -112,7 +112,7 @@ func exampleRows() []activity.IssueHour {
 		hourRow("HRS-1", "s1", "implementer", "", 8, map[string]int64{"model": 2_400_000, "tool_work": 1_200_000}),
 		hourRow("HRS-1", "s1", "implementer", "", 8, map[string]int64{"model": 2_400_000, "tool_work": 1_200_000}),
 		hourRow("HRS-1", "s2", "implementer", "task", 8, map[string]int64{"tool_work": 1_500_000, "unknown_async": 300_000}),
-		hourRow("HRS-1", "s3", "reviewer", "", 10, map[string]int64{"unknown_tool_kind": 900_000, "stalled": 600_000}),
+		hourRow("HRS-1", "s3", "reviewer", "", 10, map[string]int64{"model": 450_000, "unknown_tool_kind": 450_000, "stalled": 600_000}),
 		hourRow("HRS-3", "s1", "implementer", "", 8, map[string]int64{"model": 2_400_000, "tool_work": 1_200_000}),
 		hourRow("HRS-3", "s4", "reviewer", "", 4, map[string]int64{"stalled": 3_600_000, "poll_loop": 1}),
 	}
@@ -169,20 +169,26 @@ func TestTheChartAnswersTheExampleScopeWithTheNumbersAHandCountGives(t *testing.
 	wantPage := activity.HoursPage{HourMs: 3_600_000, FirstHour: chartAt(2, 0), Count: 9, NowFrom: chartAt(7, 30), Through: new(wrote),
 		MissingHours: []time.Time{}, Coverage: activity.CoverageListedSessions,
 		Scope: activity.HoursTotals{
-			Agents: known(0, 0.5, 0, 0, 0, 0, 1.5, 0, 0.5), Peak: new(1.5), AgentHours: new(2.25), LastWorkAt: new(chartNow),
+			Agents: known(0, 0.5, 0, 0, 0, 0, 1.42, 0, 0.25), WaitingAgents: known(0, 0.17, 0, 0, 0, 0, 0, 0, 0),
+			UnknownAgents: known(0, 0, 0, 0, 0, 0, 0.08, 0, 0.25), Peak: new(1.42), AgentHours: new(2.042),
+			WaitingHours: new(0.167), UnknownHours: new(0.208), LastWorkAt: new(chartNow),
 			Now: &activity.HoursNow{Agents: 3, Roles: []activity.RoleNow{
 				{Role: "implementer", Agents: 1, Subagents: 1}, {Role: "reviewer", Agents: 1}}},
-			AgentHoursByRole: []activity.RoleHours{{Role: "implementer", AgentHours: 2}, {Role: "reviewer", AgentHours: 0.25}},
+			AgentHoursByRole: []activity.RoleHours{{Role: "implementer", AgentHours: 1.917}, {Role: "reviewer", AgentHours: 0.125}},
 		}}
 	if got := *page.Hours; !reflect.DeepEqual(got, wantPage) {
 		t.Errorf("the page's hours\n%s\nwant\n%s", show(got), show(wantPage))
 	}
 	wantRows := map[string]activity.HoursRow{
-		"HRS-1": {Agents: known(0, 0.5, 0, 0, 0, 0, 1.5, 0, 0.5), Peak: new(1.5), AgentHours: new(2.25), LastWorkAt: new(chartNow),
+		"HRS-1": {Agents: known(0, 0.5, 0, 0, 0, 0, 1.42, 0, 0.25), WaitingAgents: known(0, 0.17, 0, 0, 0, 0, 0, 0, 0),
+			UnknownAgents: known(0, 0, 0, 0, 0, 0, 0.08, 0, 0.25), Peak: new(1.42), AgentHours: new(2.042),
+			WaitingHours: new(0.167), UnknownHours: new(0.208), LastWorkAt: new(chartNow),
 			Now: &activity.HoursNow{Agents: 3, Roles: []activity.RoleNow{
 				{Role: "implementer", Agents: 1, Subagents: 1}, {Role: "reviewer", Agents: 1}}},
 			Marks: []activity.HoursMark{{Kind: activity.MarkAsk, At: chartAt(5, 0)}, {Kind: activity.MarkMerged, At: chartAt(6, 45)}}},
-		"HRS-3": {Agents: known(0, 0, 0, 0, 0, 0, 1, 0, 0), Peak: new(1.0), AgentHours: new(1.0), LastWorkAt: new(chartAt(9, 0)),
+		"HRS-3": {Agents: known(0, 0, 0, 0, 0, 0, 1, 0, 0), WaitingAgents: known(0, 0, 0, 0, 0, 0, 0, 0, 0),
+			UnknownAgents: known(0, 0, 0, 0, 0, 0, 0, 0, 0), Peak: new(1.0), AgentHours: new(1.0), WaitingHours: new(0.0),
+			UnknownHours: new(0.0), LastWorkAt: new(chartAt(9, 0)),
 			Now:   &activity.HoursNow{Agents: 1, Roles: []activity.RoleNow{{Role: "implementer", Agents: 1}}},
 			Marks: []activity.HoursMark{{Kind: activity.MarkClosed, At: chartAt(9, 10)}}},
 		"HRS-2": {Unknown: activity.NewUnknown(activity.ReasonNoAgentData, "no agent data"), Marks: []activity.HoursMark{}},
@@ -219,9 +225,9 @@ func TestTheChartPagesItsRowsAndKeepsTheScopeFigures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 1 || page.Items[0].Key != "HRS-3" || *page.Total != 3 || *page.Hours.Scope.AgentHours != 2.25 {
+	if len(page.Items) != 1 || page.Items[0].Key != "HRS-3" || *page.Total != 3 || *page.Hours.Scope.AgentHours != 2.042 {
 		t.Errorf("limit 1 offset 1 answers %d rows, first %+v, total %d, scope agent hours %v; want HRS-3 alone of 3 and the "+
-			"whole scope's 2.25", len(page.Items), page.Items, *page.Total, *page.Hours.Scope.AgentHours)
+			"whole scope's 2.042", len(page.Items), page.Items, *page.Total, *page.Hours.Scope.AgentHours)
 	}
 }
 
@@ -335,8 +341,8 @@ func TestTheChartReadsTheProjectInPartsOfHoursAndKeepsTheScopesIssues(t *testing
 			t.Errorf("the chart lists %s, which is not an issue of the scope", item.Key)
 		}
 	}
-	if got := page.Hours.Scope.AgentHours; got == nil || *got != 3.25 {
-		t.Errorf("the scope's agent hours are %s, want 3.25: the 2.25 of the example and the hour at 01:00 the earlier part "+
+	if got := page.Hours.Scope.AgentHours; got == nil || *got != 3.042 {
+		t.Errorf("the scope's agent hours are %s, want 3.042: the 2.042 of the example and the hour at 01:00 the earlier part "+
 			"holds, and nothing of HRS-5, an issue the scope does not name", show(got))
 	}
 
@@ -400,13 +406,18 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 	if page.Telemetry.State != activity.TelemetryConfigured || page.Telemetry.Note == nil || !strings.Contains(*page.Telemetry.Note, "8 of the chart's 9 hours") {
 		t.Errorf("telemetry %s, want configured with a note that names the hour the store refused", show(page.Telemetry))
 	}
-	missing := known(0, 0.5, 0, 0, 0, 0, 0, 0, 0.5)
+	missing := known(0, 0.5, 0, 0, 0, 0, 0, 0, 0.25)
 	missing[6] = nil
+	waiting := known(0, 0.17, 0, 0, 0, 0, 0, 0, 0)
+	waiting[6] = nil
+	unknown := known(0, 0, 0, 0, 0, 0, 0, 0, 0.25)
+	unknown[6] = nil
 	wantPage := activity.HoursPage{HourMs: 3_600_000, FirstHour: chartAt(2, 0), Count: 9, NowFrom: chartAt(7, 30), Through: new(wrote),
 		MissingHours: []time.Time{chartAt(8, 0)}, Coverage: activity.CoverageListedSessions,
 		Scope: activity.HoursTotals{
-			Agents: missing, Peak: new(0.5), AgentHours: new(0.75), LastWorkAt: new(chartNow),
-			AgentHoursByRole: []activity.RoleHours{{Role: "implementer", AgentHours: 0.5}, {Role: "reviewer", AgentHours: 0.25}},
+			Agents: missing, WaitingAgents: waiting, UnknownAgents: unknown, Peak: new(0.5), AgentHours: new(0.625),
+			WaitingHours: new(0.167), UnknownHours: new(0.125), LastWorkAt: new(chartNow),
+			AgentHoursByRole: []activity.RoleHours{{Role: "implementer", AgentHours: 0.5}, {Role: "reviewer", AgentHours: 0.125}},
 		}}
 	if got := *page.Hours; !reflect.DeepEqual(got, wantPage) {
 		t.Errorf("the page's hours\n%s\nwant\n%s", show(got), show(wantPage))
@@ -414,9 +425,11 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 	quiet := known(0, 0, 0, 0, 0, 0, 0, 0, 0)
 	quiet[6] = nil
 	wantRows := map[string]*activity.HoursRow{
-		"HRS-1": {Agents: missing, Peak: new(0.5), AgentHours: new(0.75), LastWorkAt: new(chartNow),
+		"HRS-1": {Agents: missing, WaitingAgents: waiting, UnknownAgents: unknown, Peak: new(0.5), AgentHours: new(0.625),
+			WaitingHours: new(0.167), UnknownHours: new(0.125), LastWorkAt: new(chartNow),
 			Marks: []activity.HoursMark{{Kind: activity.MarkAsk, At: chartAt(5, 0)}, {Kind: activity.MarkMerged, At: chartAt(6, 45)}}},
-		"HRS-3": {Agents: quiet, Peak: new(0.0), AgentHours: new(0.0),
+		"HRS-3": {Agents: quiet, WaitingAgents: quiet, UnknownAgents: quiet, Peak: new(0.0), AgentHours: new(0.0),
+			WaitingHours: new(0.0), UnknownHours: new(0.0),
 			Marks: []activity.HoursMark{{Kind: activity.MarkClosed, At: chartAt(9, 10)}}},
 		"HRS-2": {Unknown: activity.NewUnknown(activity.ReasonHoursMissing, "no agent data in the hours the store gave, and 1 hour is missing"),
 			Marks: []activity.HoursMark{}},
@@ -431,7 +444,7 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(encoded), `"missing_hours":["2027-01-02T08:00:00Z"]`) ||
-		!strings.Contains(string(encoded), `"agents":[0,0.5,0,0,0,0,null,0,0.5]`) {
+		!strings.Contains(string(encoded), `"agents":[0,0.5,0,0,0,0,null,0,0.25]`) {
 		t.Errorf("the page's hours encode as %s, want the refused hour in missing_hours and null in the agents list", encoded)
 	}
 }
@@ -451,6 +464,9 @@ func TestTheChartThatTheStoreRefusesInEachHourSaysSoAndDrawsNoHour(t *testing.T)
 		page.Hours.Scope.Unknown.Reason != activity.ReasonStoreRefused || page.Hours.Scope.Agents != nil || len(page.Hours.MissingHours) != 0 {
 		t.Errorf("telemetry %s and hours %s, want failed, store_refused, no agents list and no missing hour listed",
 			show(page.Telemetry), show(page.Hours))
+	}
+	if page.Hours.Coverage != activity.CoverageListedSessions {
+		t.Errorf("coverage %q, want %q in every answer", page.Hours.Coverage, activity.CoverageListedSessions)
 	}
 	for _, item := range page.Items {
 		if item.Hours.Unknown == nil || item.Hours.Unknown.Reason != activity.ReasonStoreRefused || item.Hours.Agents != nil {
@@ -485,8 +501,12 @@ func TestTheChartStopsAtItsLimitOfStoreReadsAndLeavesOutTheOldestHours(t *testin
 		!strings.Contains(*page.Telemetry.Note, "at most 48 store reads, so its oldest hours are missing") {
 		t.Errorf("telemetry %s, want configured with a note that names the limit on reads", show(page.Telemetry))
 	}
+	if hours.Coverage != activity.CoverageListedSessions {
+		t.Errorf("coverage %q, want %q in every answer", hours.Coverage, activity.CoverageListedSessions)
+	}
 	last := hours.Count - 1
-	if hours.Scope.Unknown != nil || hours.Scope.Agents[0] != nil || hours.Scope.Agents[last] == nil || *hours.Scope.Agents[last] != 0.5 ||
+	if hours.Scope.Unknown != nil || hours.Scope.Agents[0] != nil || hours.Scope.Agents[last] == nil || *hours.Scope.Agents[last] != 0.25 ||
+		hours.Scope.UnknownAgents[last] == nil || *hours.Scope.UnknownAgents[last] != 0.25 ||
 		hours.Scope.Now == nil || hours.Scope.Now.Agents != 3 || hours.Scope.LastWorkAt == nil || !hours.Scope.LastWorkAt.Equal(chartNow) {
 		t.Errorf("scope %s, want the oldest hour null and the newest hours, now and the last work as the hand count gives them",
 			show(hours.Scope))

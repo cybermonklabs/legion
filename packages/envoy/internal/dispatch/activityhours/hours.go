@@ -13,9 +13,11 @@
 // agents, and the reader keeps those of the scope, counting each part as it comes. A private
 // project's chart reads nothing there: the store gives the hours of public projects alone, so each
 // agent figure is null beside the reason private_project. Each (session, hour) counts once in an
-// issue and once in the scope. The agents at once in an hour are the work time of the hour
-// (activity.WorkStates) divided by the hour; the hour that holds the request's clock is divided by
-// its part before that clock. An issue with no hour row has each agent figure null beside the
+// issue and once in the scope. The agents at work at once in an hour are the work time of the hour
+// (activity.GroupWork) divided by the hour; the waiting and unknown parts (activity.GroupWaiting,
+// activity.GroupUnknown) are divided the same way and never count as work, and a session with time
+// of unknown state in the last hours still counts as running now. The hour that holds the
+// request's clock is divided by its part before that clock. An issue with no hour row has each agent figure null beside the
 // reason no_agent_data, never 0, or hours_missing while hours are missing. The issues, their
 // states and the marks come from Dispatch's own PostgreSQL.
 package activityhours
@@ -117,6 +119,8 @@ type session struct {
 
 type tally struct {
 	work     []int64
+	waiting  []int64
+	unknown  []int64
 	held     bool
 	counted  map[sessionHour]bool
 	sessions map[string]session
@@ -124,7 +128,8 @@ type tally struct {
 }
 
 func newTally(count int) *tally {
-	return &tally{work: make([]int64, count), counted: map[sessionHour]bool{}, sessions: map[string]session{}, roles: map[string]int64{}}
+	return &tally{work: make([]int64, count), waiting: make([]int64, count), unknown: make([]int64, count),
+		counted: map[sessionHour]bool{}, sessions: map[string]session{}, roles: map[string]int64{}}
 }
 
 func (t *tally) add(c chart, index int, row activity.IssueHour) {
@@ -134,10 +139,12 @@ func (t *tally) add(c chart, index int, row activity.IssueHour) {
 		return
 	}
 	t.counted[key] = true
-	work := row.WorkMs()
-	t.work[index] += work
-	t.roles[row.WorkerRole] += work
-	if work > 0 && c.isNow(index) {
+	parts := row.Parts()
+	t.work[index] += parts.Work
+	t.waiting[index] += parts.Waiting
+	t.unknown[index] += parts.Unknown
+	t.roles[row.WorkerRole] += parts.Work
+	if parts.Work+parts.Unknown > 0 && c.isNow(index) {
 		if _, seen := t.sessions[row.SessionID]; !seen {
 			t.sessions[row.SessionID] = session{role: row.WorkerRole, subagent: row.AgentName != ""}
 		}
@@ -145,12 +152,16 @@ func (t *tally) add(c chart, index int, row activity.IssueHour) {
 }
 
 type figures struct {
-	agents     []*float64
-	peak       *float64
-	agentHours *float64
-	lastWorkAt *time.Time
-	now        *activity.HoursNow
-	unknown    *activity.Unknown
+	agents        []*float64
+	waitingAgents []*float64
+	unknownAgents []*float64
+	peak          *float64
+	agentHours    *float64
+	waitingHours  *float64
+	unknownHours  *float64
+	lastWorkAt    *time.Time
+	now           *activity.HoursNow
+	unknown       *activity.Unknown
 }
 
 func round(value float64, places int) float64 {
@@ -203,11 +214,32 @@ func (t *tally) figures(c chart, unknown *activity.Unknown) figures {
 		}
 	}
 	hours := round(float64(total)/float64(hour.Milliseconds()), 3)
-	out := figures{agents: agents, peak: &peak, agentHours: &hours, lastWorkAt: last}
+	waitingAgents, waitingHours := c.part(t.waiting)
+	unknownAgents, unknownHours := c.part(t.unknown)
+	out := figures{agents: agents, waitingAgents: waitingAgents, unknownAgents: unknownAgents, peak: &peak, agentHours: &hours,
+		waitingHours: waitingHours, unknownHours: unknownHours, lastWorkAt: last}
 	if !nowMissing {
 		out.now = t.atWorkNow()
 	}
 	return out
+}
+
+func (c chart) part(ms []int64) ([]*float64, *float64) {
+	agents := make([]*float64, c.count)
+	var total int64
+	for index, part := range ms {
+		if c.missing[index] {
+			continue
+		}
+		var value float64
+		if span := c.spanMs(index); span > 0 {
+			value = round(float64(part)/float64(span), 2)
+		}
+		agents[index] = &value
+		total += part
+	}
+	hours := round(float64(total)/float64(hour.Milliseconds()), 3)
+	return agents, &hours
 }
 
 func (t *tally) atWorkNow() *activity.HoursNow {
@@ -347,7 +379,8 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 	items := answerRows(c, issues, counted, marks, unknown)
 	total := len(items)
 	scope := counted.scope.figures(c, unknown)
-	totals := activity.HoursTotals{Agents: scope.agents, Peak: scope.peak, AgentHours: scope.agentHours,
+	totals := activity.HoursTotals{Agents: scope.agents, WaitingAgents: scope.waitingAgents, UnknownAgents: scope.unknownAgents,
+		Peak: scope.peak, AgentHours: scope.agentHours, WaitingHours: scope.waitingHours, UnknownHours: scope.unknownHours,
 		LastWorkAt: scope.lastWorkAt, Now: scope.now, Unknown: scope.unknown}
 	if scope.unknown == nil {
 		totals.AgentHoursByRole = counted.scope.roleHours()
@@ -473,7 +506,8 @@ func answerRows(c chart, issues []issueFacts, counted tallies, marks map[string]
 		}
 		rows = append(rows, placed{hours: f.agentHours, row: activity.IssueRow{
 			Key: issue.key, Title: issue.title, State: issue.state, Parent: issue.parent,
-			Hours: &activity.HoursRow{Agents: f.agents, Peak: f.peak, AgentHours: f.agentHours, LastWorkAt: f.lastWorkAt,
+			Hours: &activity.HoursRow{Agents: f.agents, WaitingAgents: f.waitingAgents, UnknownAgents: f.unknownAgents, Peak: f.peak,
+				AgentHours: f.agentHours, WaitingHours: f.waitingHours, UnknownHours: f.unknownHours, LastWorkAt: f.lastWorkAt,
 				Now: f.now, Unknown: f.unknown, Marks: issueMarks},
 		}})
 	}
