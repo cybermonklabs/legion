@@ -11,7 +11,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { doneIssuesKey, issueCountQuery } from "../api/done-issues";
 import { subscribeReload } from "../api/event-compatibility";
 import {
@@ -2516,6 +2516,61 @@ test("references.published refreshes each read that its document's index can cha
   refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
   const refreshed = reads.filter(([key]) => queryClient.getQueryState(key)?.isInvalidated === true);
   expect(refreshed.map(([key]) => key)).toEqual(reads.slice(0, 8).map(([key]) => key));
+});
+
+test.each([
+  [
+    "references.published",
+    event(
+      "references.published",
+      { artifact_id: "artifact-3", version: 1 },
+      { issue_key: null, project: undefined }
+    ),
+  ],
+  [
+    "artifact.version on an issue's document",
+    event("artifact.version", { artifact_id: "artifact-3" }),
+  ],
+  [
+    "artifact.version on a project's document",
+    event(
+      "artifact.version",
+      { artifact_id: "artifact-3" },
+      { artifact_id: "artifact-3", issue_key: null, project: "CORE" }
+    ),
+  ],
+])("%s reads a block again that its document did not hold yet", async (_name, incoming) => {
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["doc-summary", "CORE", "typed-md"], { id: "artifact-3" });
+  queryClient.setQueryData(["doc-summary", "CORE", "other-md"], { id: "artifact-4" });
+  queryClient.setQueryData(["artifacts", "HOLDS-1"], [{ id: "artifact-3" }]);
+  queryClient.setQueryData(["artifacts", "OTHER-1"], [{ id: "artifact-4" }]);
+  const read = (reference: string): QueryKey => ["references", "to", reference, "node"];
+  const again = [
+    read("dispatch://CORE/artifact/typed-md#b-new"),
+    read("dispatch://CORE/artifact/unread-md#b-new"),
+    read("dispatch://HOLDS-1/spec#b-new"),
+  ];
+  const kept = [
+    read("dispatch://CORE/artifact/other-md#b-new"),
+    read("dispatch://OTHER-1/spec#b-new"),
+    read("dispatch://CORE/artifact/typed-md"),
+  ];
+  const refused = read("dispatch://CORE/artifact/typed-md#b-refused");
+  const failures = [...again, ...kept].map((queryKey) => [queryKey, 404] as const);
+  for (const [queryKey, status] of [...failures, [refused, 403] as const]) {
+    await queryClient.prefetchQuery({
+      queryFn: () => Promise.reject(new ApiError(status, { code: "REFUSED", error: "no block" })),
+      queryKey,
+      retry: false,
+    });
+    queryClient.getQueryCache().find({ exact: true, queryKey })?.setState({ isInvalidated: false });
+  }
+  refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+  const refreshed = [...again, ...kept, refused].filter(
+    (queryKey) => queryClient.getQueryState(queryKey)?.isInvalidated === true
+  );
+  expect(refreshed).toEqual(again);
 });
 
 test.each([

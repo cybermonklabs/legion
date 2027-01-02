@@ -100,15 +100,10 @@ export async function awaitAskReconciliation(
   if (typeof blockId !== "string") throw new Error("the ask control has no source block id");
   expect(asks[0].attrs?.state).toBe("open");
   expect(seed.markdown).toBe(entry.markdown);
-  const markdown = entry.markdown.replace(' state="open"', "");
-  expect(markdown, "the fixture carries the historical open state").not.toBe(entry.markdown);
-  const expectedTree = structuredClone(seed.markdown_tree as Node);
-  walk(expectedTree, (node) => {
-    if (node.type !== "ask") return;
-    expect(node.attrs?.state).toBe("open");
-    if (node.attrs !== undefined) delete node.attrs.state;
-  });
-  const expectedRows = { count: 3, markdown, number: 3 };
+  expect(entry.markdown, "the fixture carries the historical open state").toContain(
+    ' state="open"'
+  );
+  const expectedRows = { count: 2, markdown: entry.markdown, number: 2 };
   const expectedRegistry = [{ block_id: blockId, state: "open" }];
   const reconciliation: Record<string, unknown> = {
     input_markdown: entry.markdown,
@@ -126,44 +121,9 @@ export async function awaitAskReconciliation(
       return { ...rows, asks: live.asks };
     })
     .toEqual({ ...expectedRows, asks: expectedRegistry });
-  const registered = await getArtifactVersion(id, 3, trees);
   const durable = await durableReading(id);
-  reconciliation.reconciled_version = registered;
   reconciliation.reconciled_durable = durable;
-  expect(registered.markdown).toBe(markdown);
-  const reconciled = registered.markdown_tree as Node;
-  expect(withoutIds(reconciled)).toEqual(withoutIds(expectedTree));
-  const ids = reconciledIds(expectedTree, reconciled, blockId);
-  expect(ids.reconciled).toEqual(ids.expected);
   expectFormReading(durable.tree, entry);
-}
-
-function reconciledIds(
-  seeded: Node,
-  reconciled: Node,
-  ask: string
-): { expected: string[]; reconciled: string[] } {
-  let askPath: number[] | undefined;
-  walk(seeded, (node, path) => {
-    if (node.type === "ask") askPath = path;
-  });
-  if (askPath === undefined) throw new Error("the seeded version holds no ask");
-  const holder = askPath;
-  const expected: string[] = [];
-  const found: string[] = [];
-  walk(seeded, (node, path) => {
-    const before = node.attrs?.blockId;
-    const after = at(reconciled, path).attrs?.blockId;
-    if (before === undefined && after === undefined) return;
-    const place = `${path.join(".")} ${node.type}`;
-    const holds =
-      path.length < holder.length && path.every((index, depth) => holder[depth] === index);
-    if (node.type === "ask") expected.push(`${place} ${ask}`);
-    else expected.push(`${place} ${holds ? "derived anew" : String(before)}`);
-    const anew = holds && typeof after === "string" && after !== before;
-    found.push(`${place} ${anew ? "derived anew" : String(after)}`);
-  });
-  return { expected, reconciled: found };
 }
 
 interface TaskBoxQuote {

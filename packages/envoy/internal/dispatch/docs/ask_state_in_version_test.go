@@ -97,6 +97,43 @@ func TestAVersionWithoutTheStateOfAQuestionIsFollowedByOneThatHoldsIt(t *testing
 	requireSavedAt(t, service, artifactID, version+1)
 }
 
+func TestAVersionThatHoldsAStateTypedIntoAnOpenQuestionIsFollowedOnlyWhereTheStateIsWrong(t *testing.T) {
+	t.Parallel()
+	for _, typed := range []struct {
+		state     string
+		followers int
+	}{{asks.StateOpen, 0}, {asks.StateAnswered, 1}} {
+		t.Run(typed.state, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = stagedAhead
+			seedServiceText(t, service, artifactID, askStateSpec)
+			settleCurrentGeneration(t, service, artifactID)
+			withState := strings.Replace(askStateSpec, ` multiple="false"`, ` multiple="false" state="`+typed.state+`"`, 1)
+			tree, err := pmdoc.ParseRendering(withState)
+			if err != nil {
+				t.Fatal(err)
+			}
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
+			version := latestVersionNumber(t, service, artifactID)
+			if _, err := service.store.Pool.Exec(context.Background(), `
+				update artifact_versions set markdown = $2, doc_update_version = doc_update_version - 1 where artifact_id = $1 and number = $3`,
+				artifactID, withState, version); err != nil {
+				t.Fatalf("store the version with the typed state, from before the last update: %v", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			want := withState
+			if typed.followers > 0 {
+				want = askStateSpec
+			}
+			if latest := latestVersionMarkdown(t, service, artifactID); latest != want {
+				t.Errorf("version %d, the newest, reads\n%s\nwant\n%s", latestVersionNumber(t, service, artifactID), latest, want)
+			}
+			requireSavedAt(t, service, artifactID, version+typed.followers)
+		})
+	}
+}
+
 func TestAReopeningAfterAnAnswerSavesAVersionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	service, artifactID, version := answeredInItsVersion(t)

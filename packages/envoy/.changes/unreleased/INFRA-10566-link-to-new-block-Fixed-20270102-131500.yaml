@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Dispatch, a link to a paragraph that a person has just typed works as soon as the document holds the paragraph. Before, a page that read the link too early showed its words with no link until the page was loaded again.
+time: 2027-01-02T13:15:00.000000000Z
+custom:
+  Issue: INFRA-10566
