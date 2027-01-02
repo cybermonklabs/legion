@@ -19,6 +19,7 @@ import (
 )
 
 func TestAHandlersErrorIsAnsweredByTheServersErrorWriter(t *testing.T) {
+	t.Parallel()
 	refused := errors.New("the store is gone")
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/things", nil)
 	request = request.WithContext(WithRequest(request.Context(), &Request{
@@ -40,6 +41,7 @@ func TestAHandlersErrorIsAnsweredByTheServersErrorWriter(t *testing.T) {
 // answer is then the server's plain 500, which both versions name alike, and the log says where it
 // was written and what kind of error it hides, not its text, which can hold a document's.
 func TestAnErrorWithNoMappingAnswersAPlain500(t *testing.T) {
+	t.Parallel()
 	for name, held := range map[string]func(context.Context) context.Context{
 		"no request value":                         func(ctx context.Context) context.Context { return ctx },
 		"a request value that has no error writer": func(ctx context.Context) context.Context { return WithRequest(ctx, &Request{Version: 1}) },
@@ -77,6 +79,7 @@ func TestAnErrorWithNoMappingAnswersAPlain500(t *testing.T) {
 }
 
 func TestATypedHandlersErrorWithNoMappingIsAPlain500(t *testing.T) {
+	t.Parallel()
 	for name, ctx := range map[string]context.Context{
 		"no request value":                    t.Context(),
 		"a request value that has no mapping": WithRequest(t.Context(), &Request{Version: 2}),
@@ -101,6 +104,7 @@ func TestATypedHandlersErrorWithNoMappingIsAPlain500(t *testing.T) {
 }
 
 func TestAnErrorOutsideARequestIsItsOwnStatusAndMessage(t *testing.T) {
+	t.Parallel()
 	refusal := ErrorOf(nil, http.StatusBadRequest, "the operation states no answer")
 	if refusal.GetStatus() != http.StatusBadRequest || refusal.Error() != "the operation states no answer" {
 		t.Errorf("an error with no request is %d %q, want the status and the message given", refusal.GetStatus(), refusal.Error())
@@ -108,6 +112,7 @@ func TestAnErrorOutsideARequestIsItsOwnStatusAndMessage(t *testing.T) {
 }
 
 func TestAGeneratedOperationsHandlerAnswersThroughTheRequestValue(t *testing.T) {
+	t.Parallel()
 	generated := Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}})
 	binding := BindHandler(generated, func(w http.ResponseWriter, r *http.Request) {
 		request, ok := RequestOf(r.Context())

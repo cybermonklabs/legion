@@ -6,6 +6,7 @@ import (
 )
 
 func TestTheClientShapeComparisonSeesWhatAClientReads(t *testing.T) {
+	t.Parallel()
 	differing := []struct {
 		member string
 		a, b   string

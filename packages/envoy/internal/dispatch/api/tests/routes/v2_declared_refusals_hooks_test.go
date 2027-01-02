@@ -274,3 +274,38 @@ func sendHeld(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTe
 	}
 	return response
 }
+
+// TestTheSettingsOfAServerChangeNoRefusalPolicy: the servers of a process share the refusal policy of
+// each route of the table, so a row may state no refusal that one server has and another has not.
+func TestTheSettingsOfAServerChangeNoRefusalPolicy(t *testing.T) {
+	t.Parallel()
+	derived := func(options testserver.TestServerOptions) map[string][2]apicode.Set {
+		_, _, _, served := testserver.NewRegisteredTestServer(t, options)
+		policies := map[string][2]apicode.Set{}
+		note := func(name string, route core.ApiRouteForTest) {
+			if policy := api.RouteRefusalPolicyForTest(route); policy != nil {
+				policies[name] = [2]apicode.Set{policy.HandlerCodes, policy.LayerCodes}
+			}
+		}
+		for _, route := range api.ServerRoutesForTest(served) {
+			note(route.Method+" "+route.Pattern, route)
+			for _, entry := range route.Entries {
+				note(route.Method+" "+route.Pattern+" as "+entry.Name, entry.Route)
+			}
+		}
+		return policies
+	}
+	plain := derived(testserver.TestServerOptions{})
+	other := derived(testserver.TestServerOptions{
+		TestHooks: true, RecipientsAtCommit: true, Relay: true, IdentityCacheOff: true, PrepareOpenAPI: true,
+		ServedOrigins: []string{"https://dispatch.example"}, EnvoyURL: "http://127.0.0.1:1",
+	})
+	if len(plain) < 300 {
+		t.Fatalf("the table holds %d routes with a refusal policy, want each route of /api/v2", len(plain))
+	}
+	for name, policy := range plain {
+		if other[name] != policy {
+			t.Errorf("%s has the refusal policy %v on one server and %v on another", name, policy, other[name])
+		}
+	}
+}

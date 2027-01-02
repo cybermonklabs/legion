@@ -151,10 +151,19 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and not at all where it names none. The second runs before the key is
+// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing.
+//
+// KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
+// did not store. A write whose run is over, or is another person's, is answered from that decision.
+//
+// BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
+// no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
+// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
+// request. digest is the server's digest of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
@@ -162,8 +171,11 @@ type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
+	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 }
 
@@ -562,7 +574,8 @@ type Answer[O any] struct {
 	WriteRecipients json.RawMessage
 }
 
-// Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
+// Decode decodes one answer of op: a refusal as a *Problem error, which is an answer of status 400 and above
+// or a problem of any status, as a repeat is answered whose first answer is not kept; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
 // content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
@@ -573,7 +586,7 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 
 func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
-	if status >= http.StatusBadRequest {
+	if media, _, _ := mime.ParseMediaType(header.Get("Content-Type")); status >= http.StatusBadRequest || media == "application/problem+json" {
 		var refusal refusalform.ErrorBody
 		if err := json.Unmarshal(body, &refusal); err != nil {
 			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)

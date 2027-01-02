@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,8 +14,11 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -25,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -215,13 +220,16 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 		Key  string `path:"key"`
 		Body any
 	}
-	takingStates := func(states ...string) []app.Module {
+	byStates := func(state func(*routing.Policy)) []app.Module {
 		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[byState, testserver.PaintOutput]) {
-			operation.Policy.ApproveOnly, operation.Policy.ApproveStates = true, states
+			state(&operation.Policy)
 			operation.Body = routing.BodyForm{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 				"dry": reflect.TypeFor[testserver.Paint](), "wet": reflect.TypeFor[testserver.Paint](),
 			}}
 		}), testserver.Paints, routing.Hooks{})))
+	}
+	takingStates := func(states ...string) []app.Module {
+		return byStates(func(policy *routing.Policy) { policy.ApproveOnly, policy.ApproveStates = true, states })
 	}
 	for _, refused := range []struct {
 		why     string
@@ -238,6 +246,8 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 		{"a delegated state that its body does not take", stating(func(policy *routing.Policy) {
 			policy.Delegation, policy.DelegationState = routing.DelegationResolve, "resolved"
 		}), paintsAtV2 + " names the state resolved for a delegated write, which it does not declare"},
+		{"a delegated write to each of several operations by state", byStates(func(policy *routing.Policy) { policy.Delegation = routing.DelegationResolve }),
+			paintsAtV2 + " names no state for a delegated write, and takes several operations by state"},
 		{"a delegation read on a write that stores", stating(func(policy *routing.Policy) { policy.DelegationRead = true }),
 			paintsAtV2 + " states a computation read but is no POST computation that stores nothing"},
 	} {
@@ -533,19 +543,33 @@ func TestAnOperationForFullMembersIsServedToNoLimitedMember(t *testing.T) {
 // AuthorizeRequestKey hook before its key is looked up, and AuthorizeStoredSuccess, which gets the
 // stored answer's body, before that answer is given again: what the hook answers is what the caller
 // gets. A refusal of either answers the request and the handler does not run. A write without a key
-// asks neither.
+// asks neither. A write that names a run asks AuthorizeBeforeRun first. One whose run is not its
+// caller's goes on to its key where the server or the module (KeepsDecision) holds an answer under it,
+// and never to the handler.
 func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
 	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
-	var keyRefusal, storedRefusal error
+	var runRefusal, keyRefusal, storedRefusal error
 	var cut []byte
+	var kept bool
 	var asked []string
 	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(nil), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
 		asked = append(asked, "the handler")
 		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
 	}, routing.Hooks{
 		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		AuthorizeBeforeRun: func(_ context.Context, request *routing.Request) error {
+			asked = append(asked, "the run of "+request.PathValue("key")+" for "+request.Body.(testserver.Paint).Colour)
+			return runRefusal
+		},
+		KeepsDecision: func(_ context.Context, request *routing.Request, owner, key string) (bool, error) {
+			if owner == "" {
+				t.Errorf("the hook is asked for the key %q of nobody", key)
+			}
+			asked = append(asked, "a decision under "+key+" of "+request.PathValue("key"))
+			return kept, nil
+		},
 		AuthorizeRequestKey: func(_ context.Context, request *routing.Request) error {
 			asked = append(asked, "the key of "+request.PathValue("key"))
 			return keyRefusal
@@ -568,6 +592,8 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		asked         []string
 		cut           string
 		refused, kept bool
+		decided       bool
+		run           int // the status of a write that names a run which is not its caller's, and 0 for one that names none
 	}{
 		{why: "with no key", asked: []string{"the handler"}},
 		{why: "with a new key", key: "one", asked: []string{"the key of BRK", "the handler"}},
@@ -576,8 +602,12 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		{why: "again, its stored answer refused", key: "one", refuse: &storedRefusal, asked: []string{"the key of BRK", "the stored red of BRK"}, refused: true},
 		{why: "again, its key refused", key: "one", refuse: &keyRefusal, asked: []string{"the key of BRK"}, refused: true},
 		{why: "with another key, refused", key: "two", refuse: &keyRefusal, asked: []string{"the key of BRK"}, refused: true},
+		{why: "with a key that holds another write, for a run that is not its caller's", key: "one", run: http.StatusUnprocessableEntity, asked: []string{"the run of BRK for red", "the key of BRK"}},
+		{why: "with a new key, for such a run", key: "three", run: http.StatusNotFound, asked: []string{"the run of BRK for red", "a decision under three of BRK"}},
+		{why: "with a new key, for such a run, its decision kept", key: "three", run: http.StatusNotFound, decided: true, asked: []string{"the run of BRK for red", "a decision under three of BRK", "the key of BRK"}},
+		{why: "with a new key, for such a run, refused before it", key: "three", run: http.StatusForbidden, refuse: &runRefusal, asked: []string{"the run of BRK for red"}, refused: true},
 	} {
-		asked, keyRefusal, storedRefusal, cut = nil, nil, nil, nil
+		asked, runRefusal, keyRefusal, storedRefusal, cut, kept = nil, nil, nil, nil, nil, sent.decided
 		colour := `"colour":"red"`
 		if sent.cut != "" {
 			cut, colour = []byte(sent.cut), `"colour":"dim"`
@@ -588,6 +618,9 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
 		if sent.key != "" {
 			request.Header.Set("Idempotency-Key", sent.key)
+		}
+		if sent.run != 0 {
+			request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
 		}
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
@@ -600,8 +633,131 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 			}
 			continue
 		}
+		if sent.run != 0 {
+			if response.Code != sent.run || strings.Contains(response.Body.String(), `"colour"`) {
+				t.Errorf("a write sent %s answered %d %s, want %d and no paint", sent.why, response.Code, response.Body, sent.run)
+			}
+			continue
+		}
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), colour) || (response.Header().Get("Idempotency-Replayed") == "?1") != sent.kept {
 			t.Errorf("a write sent %s answered %d %v %s, want the paint's 200, replayed: %t", sent.why, response.Code, response.Header(), response.Body, sent.kept)
+		}
+	}
+}
+
+// TestAKeyedWriteIsAnsweredFromTheDecisionThatItsModuleKeeps: BeforeClaim is asked before the handler runs, with the
+// key of its owner and the digest of the request. A decision that it has kept is the answer, an answer or a refusal,
+// marked as a replay. An error with no decision refuses the request. Neither runs the handler or keeps the key, so a
+// later write under it runs. A repeat of an answered write gets the answer that the server stored.
+func TestAKeyedWriteIsAnsweredFromTheDecisionThatItsModuleKeeps(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
+	var decision routing.Recovered
+	var kept, ran bool
+	var refused error
+	digests := map[string]bool{}
+	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(nil), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		ran = true
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
+	}, routing.Hooks{
+		Project:       func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		KeepsDecision: func(context.Context, *routing.Request, string, string) (bool, error) { return kept, nil },
+		BeforeClaim: func(_ context.Context, request *routing.Request, owner, key, digest string) (routing.Recovered, bool, error) {
+			if owner == "" || key != request.Headers.Get("Idempotency-Key") || digest == "" || request.PathValue("key") != "BRK" {
+				t.Errorf("the hook is asked for the key %q of %q, the digest %q and the project %q", key, owner, digest, request.PathValue("key"))
+			}
+			digests[digest] = true
+			return decision, kept, refused
+		},
+	}))
+	dim := routing.Recovered{Body: testserver.Paint{Colour: "dim"}}
+	made := routing.Recovered{Status: http.StatusCreated, Body: testserver.Paint{Colour: "dim"}}
+	for _, sent := range []struct {
+		why, key string
+		decision routing.Recovered
+		kept     bool
+		refused  error
+		run      bool // it names a run that is not its caller's
+		status   int
+		says     string
+		ran      bool
+		replayed bool
+	}{
+		{why: "with no key and a decision kept", decision: dim, kept: true, status: http.StatusOK, says: `"red"`, ran: true},
+		{why: "with a decision kept", key: "one", decision: dim, kept: true, status: http.StatusOK, says: `"dim"`, replayed: true},
+		{why: "with a decision kept that states its status", key: "one", decision: made, kept: true, status: http.StatusCreated, says: `"dim"`, replayed: true},
+		{why: "with a decision kept that refuses", key: "one", kept: true, refused: refusal, status: http.StatusForbidden, says: refusal.Message, replayed: true},
+		{why: "with a refusal and no decision", key: "one", refused: refusal, status: http.StatusForbidden, says: refusal.Message},
+		{why: "for a run that is not its caller's, with a decision kept", key: "one", decision: dim, kept: true, run: true, status: http.StatusOK, says: `"dim"`, replayed: true},
+		{why: "with no decision", key: "one", status: http.StatusOK, says: `"red"`, ran: true},
+		{why: "again", key: "one", status: http.StatusOK, says: `"red"`, replayed: true},
+	} {
+		decision, kept, refused, ran = sent.decision, sent.kept, sent.refused, false
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+		if sent.key != "" {
+			request.Header.Set("Idempotency-Key", sent.key)
+		}
+		if sent.run {
+			request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.says) || ran != sent.ran {
+			t.Errorf("a write sent %s answered %d %s, and its handler ran: %t, want %d with %s, run: %t", sent.why, response.Code, response.Body, ran, sent.status, sent.says, sent.ran)
+		}
+		if replayed := response.Header().Get("Idempotency-Replayed") == "?1"; replayed != sent.replayed || replayed && response.Header().Get("Idempotency-Key") == "" {
+			t.Errorf("a write sent %s answered with the headers %v, want it marked as a replay: %t, with its key", sent.why, response.Header(), sent.replayed)
+		}
+	}
+	if len(digests) != 2 {
+		t.Errorf("the hook is given %d digests, want one of the write and one of the write that names a run", len(digests))
+	}
+}
+
+// TestAFailedMachineLookupOfAModuleIsTheBrokersRefusal: package access names the error of a lookup that failed at
+// the broker, and the server answers it for a module's handler and for its hook as it does for a row.
+func TestAFailedMachineLookupOfAModuleIsTheBrokersRefusal(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	failed := access.NewBrokerLookupErrorForTest(errors.New("no route to the broker"))
+	var ofHook error
+	operation := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Policy.Refusals = []apicode.Refusal{{Condition: apicode.BrokerUnreachable, Code: apicode.AgentSecretsUnavailable}}
+	})
+	server := served(t, rig.Deps(), routing.Bind(operation, func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		return nil, failed
+	}, routing.Hooks{
+		Project:             func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		AuthorizeRequestKey: func(context.Context, *routing.Request) error { return ofHook },
+	}))
+	for _, by := range []string{"the handler", "the hook"} {
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+		if by == "the hook" {
+			ofHook = failed
+			request.Header.Set("Idempotency-Key", "a-lookup")
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != apicode.AgentSecretsUnavailable.Status() || !strings.Contains(response.Body.String(), `"code":"`+apicode.AgentSecretsUnavailable.Name()+`"`) {
+			t.Errorf("a lookup that failed in %s answered %d %s, want %d %s", by, response.Code, response.Body,
+				apicode.AgentSecretsUnavailable.Status(), apicode.AgentSecretsUnavailable.Name())
+		}
+	}
+}
+
+// TestAServerWithoutTheAPIRoleServesNoOperation: such a server mounts no route of the API.
+func TestAServerWithoutTheAPIRoleServesNoOperation(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	for set, want := range map[roles.Set]string{roles.Set(roles.API): "POST /api/v2/projects/{key}/paints", roles.Set(roles.Rooms): ""} {
+		deps, mux := rig.Deps(), http.NewServeMux()
+		deps.ProcessRoles = set
+		testcleanup.Add(t, app.Build(append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{
+			Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		}))), deps).Mount(mux, t.Context()).Wait)
+		if _, pattern := mux.Handler(httptest.NewRequest(http.MethodPost, "/api/v2/projects/BRK/paints", nil)); pattern != want {
+			t.Errorf("a server of the roles %v serves the operation at %q, want %q", set, pattern, want)
 		}
 	}
 }
