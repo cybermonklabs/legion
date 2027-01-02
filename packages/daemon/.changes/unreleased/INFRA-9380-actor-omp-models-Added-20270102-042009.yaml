@@ -2,15 +2,17 @@ kind: Added
 body: |-
   An Oh My Pi role in an Agent Substrate actor now gets the operator's model routes. The new key
   runtime.actors.model_routes_file names the operator's Oh My Pi models.yml in the daemon's pod, the
-  file a pod mounts in Oh My Pi's agent directory. It is required while a role runs Oh My Pi. The
-  daemon reads it at boot, and refuses to start while the file is missing, names no provider, names
-  a provider with no baseUrl, or names a baseUrl whose host and port are not
-  runtime.actors.egress.model_gateway.
+  file a pod mounts in Oh My Pi's agent directory. Every actors project needs it, because only
+  Oh My Pi may run the architect. The daemon reads it at boot, and refuses to start while the file
+  is missing, names no provider, names a provider with no baseUrl, or names a baseUrl whose host
+  and port are not runtime.actors.egress.model_gateway.
 
   Each Oh My Pi start in an actor writes its own copy to
   /home/legion/.omp/profiles/legion/agent/models.yml in the role's home before Oh My Pi starts. In
   the copy, each provider's and model's apiKey is the command that gets the actor's model-gateway
   token from token_routes.model_gateway, and so is a header whose value was the provider's apiKey.
+  Each Oh My Pi start sets HOME, PI_CONFIG_DIR and OMP_PROFILE itself and drops PI_PROFILE and
+  OMP_CONFIG_ROOT, so Oh My Pi reads the copy there; a spec that sets one of them is refused.
   Before, an actor's Oh My Pi had no route to the model gateway.
 time: 2027-01-02T04:20:09Z
 custom:

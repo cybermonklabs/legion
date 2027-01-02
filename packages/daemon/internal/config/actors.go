@@ -63,7 +63,8 @@ const (
 // the file in the daemon's own pod that holds the operator's Oh My Pi model-routes file
 // (models.yml), which a pod mounts in Oh My Pi's agent directory: the daemon reads it at boot, and
 // each Oh My Pi start in an actor writes its own copy there, with the actor's model-gateway token
-// command as each provider's key. It is empty only where no role runs Oh My Pi.
+// command as each provider's key. Every actors project names it: only Oh My Pi may run the
+// architect, so every project runs Oh My Pi whatever worker_backends says.
 type Actors struct {
 	APIAddress         string
 	APITokenFile       string
