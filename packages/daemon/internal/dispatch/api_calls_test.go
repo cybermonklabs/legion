@@ -882,6 +882,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
 		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
 		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
+		"only a check with a selected join names its input attempt":                 {"WorkflowAttemptRead joined_input_attempt"},
 		"Dispatch may know the merge without its pull request": {
 			"IssueCloseCheckDelivery pull_request", "IssueCloseVerificationDelivery pull_request",
 		},

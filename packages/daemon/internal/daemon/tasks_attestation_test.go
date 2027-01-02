@@ -412,7 +412,8 @@ Test the joined A and C at D's head.
 			t.Fatalf("joined revision %s does not contain %s", joined, input)
 		}
 	}
-	_, pull := attestationPull(r, joinedBranch, joined, base)
+	provider, pull := attestationPull(r, joinedBranch, joined, base)
+	recordRetroCI(t, provider, r.key, joined, joinedBranch, 9300, "success")
 	recordAttestationCheck(r, joined, "pass")
 	checkSet := awaitAttestationCheck(r, client, joined, "yes", "")
 	resultD := d.submit(t, client, report.Facts{Summary: "Joined A and C.", Commit: joined, Body: "{}",
@@ -426,7 +427,7 @@ Test the joined A and C at D's head.
 	}
 
 	reviewD := takeAttestationTask(r, client, "review-d", claim.RoleReviewer, joined, pull)
-	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, 0)
+	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, pull)
 	if inputs := attestationAttempt(t, readTypedPlan(t, client, r.key), testD.start.Run).Inputs; len(inputs) == 0 || inputs[len(inputs)-1].Attempt == resultD.Run {
 		t.Fatalf("Dispatch lists the inputs of test-d as %+v, want the joined input %s before the last", inputs, resultD.Run)
 	}
@@ -484,14 +485,24 @@ Implement B.
 			review := func(targets, attributes string) string {
 				return fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q%s}\nReview the combined changes.\n:::\n", targets, attributes)
 			}
-			artifact := r.document("plan.md", producers+review(inputs, ""))
+			pullAttribute := func(number int) string {
+				return fmt.Sprintf(" pull_request=%q", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number))
+			}
+			provider, componentPull := attestationPull(r, "input-a", headA, base)
+			artifact := r.document("plan.md", producers+review(inputs, pullAttribute(componentPull)))
 			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-				t.Fatalf("register the plan with unjoined inputs = %d %s, want 200", status, body)
+				t.Fatalf("register the plan with the observed component pull = %d %s, want 200", status, body)
 			}
 			approveTypedPlan(r)
 			a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
 			b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
 			a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
+			tag, err := provider.Exec(t.Context(), `update pull_request_heads
+				set verified_head_repository = ''
+				where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`, liveRepo, componentPull, r.key, headA)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record a negative repository observation for the component pull: %d rows (%v)", tag.RowsAffected(), err)
+			}
 			a.worker.endTurn()
 			b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
 			b.worker.endTurn()
@@ -509,7 +520,7 @@ Implement B.
 					}
 					if notice.Role == claim.RoleReviewer && notice.Failure != nil &&
 						notice.Failure.Cause == string(supervise.CauseLaunchRefused) &&
-						strings.Contains(notice.Failure.Detail, `task "review" attests inputs a, b`) {
+						strings.Contains(notice.Failure.Detail, fmt.Sprintf("names no commit of %s#%d", liveRepo, componentPull)) {
 						count++
 					}
 				}
@@ -540,7 +551,8 @@ Implement B.
 			var pull int
 			if explicitPull {
 				_, pull = attestationPull(r, branch, head, base)
-				plan = producers + review(inputs, fmt.Sprintf(" pull_request=%q", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull)))
+				recordRetroCI(t, provider, r.key, head, branch, 9300, "success")
+				plan = producers + review(inputs, pullAttribute(pull))
 			} else {
 				plan = producers + fmt.Sprintf(":::plan_task{#joined role=\"joiner\" needs=%q merges=\"false\" workspace=\"worktree\"}\nJoin A and B.\n:::\n\n", inputs)
 				plan += review(inputs+" "+block+"joined", "")
