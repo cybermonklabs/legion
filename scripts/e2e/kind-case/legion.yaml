@@ -15,6 +15,7 @@ nats_urls: ["nats://${PODS_REACH}:4222"]
 admission_cap: 10
 worker_boot_timeout_seconds: 600
 worker_wakes_per_minute: 0
+model_key_command: echo scripted
 acp_roles: [${ACP_ROLES}]
 projects:
   ${PROJECT}: {}
