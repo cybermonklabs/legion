@@ -1771,8 +1771,8 @@ unsubscribe_refused() {
     row_fail "$row" "$status" "ASSERT_KEPT" "the refused removal of ${target} reached the fake Envoy's unsubscribe endpoint"
     return 0
   fi
-  kept_holds "$row" "/api/v1${reads_path}/events?limit=200" \
-    'length > 0 and all(.[]; .type | startswith("subscription.") | not)' || return 0
+  kept_holds "$row" "/api/v2${reads_path}/events?limit=200" \
+    '(.items | length) > 0 and all(.items[]; .type | startswith("subscription.") | not)' || return 0
   row_pass "$row"
 }
 
