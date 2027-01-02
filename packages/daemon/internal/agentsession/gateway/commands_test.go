@@ -235,3 +235,22 @@ func TestCompactAnswersASetAsideSession(t *testing.T) {
 		t.Fatalf("the log holds %d compaction requests, want only the first", n)
 	}
 }
+
+func TestTheOpenCheckpointEndsNoCompaction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		kind event.Kind
+		body string
+		want bool
+	}{
+		{event.KindCheckpoint, `{"method":"open","covers_to_seq":0}`, false},
+		{event.KindCheckpoint, `{"method":"soft","covers_to_seq":3}`, true},
+		{event.KindCompactionFailed, `{"order":[],"attempts":[],"reason":"nothing_to_compact"}`, true},
+		{event.KindSessionEnded, `{"code":"closed"}`, true},
+		{event.KindTurnEnded, `{"code":"done","turn":1}`, false},
+	} {
+		if got := compactionOutcome(event.Event{Kind: tc.kind, Body: []byte(tc.body)}); got != tc.want {
+			t.Errorf("%s %s ends a compaction: %v, want %v", tc.kind, tc.body, got, tc.want)
+		}
+	}
+}

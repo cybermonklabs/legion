@@ -79,12 +79,19 @@ func (w *outcomeWaiter) resolve(ev event.Event, quarantine string) {
 	})
 }
 
-func compactionOutcome(kind event.Kind) bool {
-	return kind == event.KindCheckpoint || kind == event.KindCompactionFailed || kind == event.KindSessionEnded
+func compactionOutcome(ev event.Event) bool {
+	switch ev.Kind {
+	case event.KindCompactionFailed, event.KindSessionEnded:
+		return true
+	case event.KindCheckpoint:
+		cp, err := event.Decode[event.Checkpoint](ev.Body)
+		return err != nil || cp.Method != event.MethodOpen
+	}
+	return false
 }
 
 func (s *stream) resolveOutcomes(ev event.Event) {
-	if !compactionOutcome(ev.Kind) {
+	if !compactionOutcome(ev) {
 		return
 	}
 	s.mu.Lock()
@@ -126,7 +133,7 @@ func (s *stream) waitCompaction(ctx context.Context, after int64) (event.Event, 
 		if err != nil {
 			return event.Event{}, logError(s.sid, err)
 		}
-		if i := slices.IndexFunc(evs, func(ev event.Event) bool { return compactionOutcome(ev.Kind) }); i >= 0 {
+		if i := slices.IndexFunc(evs, compactionOutcome); i >= 0 {
 			w.resolve(evs[i], "")
 			break
 		}
