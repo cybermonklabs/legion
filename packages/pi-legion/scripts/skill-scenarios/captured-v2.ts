@@ -107,6 +107,10 @@ function v1Form(route: string): V1Form {
         ? { routes, unnamed: "the text of each document" }
         : { routes };
     }
+    case "/me/answers":
+    case "/me/threads":
+      query.delete("sort");
+      return { routes: [v1At(v1, params, query)], unnamed: "the issue of each item" };
     case "/me":
       return { routes: ["/api/v1/whoami"] };
     case "/projects":

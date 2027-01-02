@@ -456,6 +456,21 @@ test("the reads the skills name are answered from the addresses a recording hold
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
   };
+  const document = { name: "Spec", project: "DEMO", slug: "spec" };
+  const unfiled = { ...answered, ask_id: "ask-2", owner: { document }, ref: "ask-2" };
+  const labeled = { ...issue, labels: ["ops"] };
+  const threadRow = {
+    kind: "ask",
+    priority_from: null,
+    ref: answered.ref,
+    reply: { author: alice, created_at: at, first_line: "Yes.", id: "cmt-1", kind: "comment" },
+    resolved_priority: null,
+    subject: "Ship it?",
+    unread: false,
+    unread_count: 0,
+  };
+  const thread = { ...threadRow, issue: answered.owner.issue, thread_id: "thr-1" };
+  const documentThread = { ...threadRow, document, thread_id: "thr-2" };
   const cut = "2026-01-02T00:00:00Z";
   const recorded = (rows: readonly unknown[]) => ({
     rows,
@@ -465,9 +480,13 @@ test("the reads the skills name are answered from the addresses a recording hold
   });
   const held = `project=DEMO&until=${cut}&through_token=no&limit=50&offset=0`;
   await using server = await standIn([
-    capturedAnswer("/api/v1/issues/DEMO-1?referenced_by_count=none", issue),
+    capturedAnswer("/api/v1/issues/DEMO-1?referenced_by_count=none", labeled),
     capturedAnswer("/api/v1/artifacts/art-1/reviews", [review, { ...review, id: "rev-1" }]),
-    capturedAnswer("/api/v1/me/answers?limit=50&offset=0", recorded([answered])),
+    capturedAnswer("/api/v1/me/answers?limit=50&offset=0", recorded([answered, unfiled])),
+    capturedAnswer("/api/v1/me/replies?limit=50&offset=0", {
+      ...recorded([thread, documentThread]),
+      as_of: at,
+    }),
     capturedAnswer(`/api/v1/me/answers?${held}`, recorded([answered])),
     capturedAnswer(`/api/v1/me/reviews?${held}`, recorded([listedReview])),
   ]);
@@ -478,9 +497,17 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/artifacts/art-1/reviews?limit=200")).toEqual(
     page([review, { ...review, id: "rev-1" }], 200)
   );
-  expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
+  const answeredV2 = { ...answered, labels: ["ops"] };
+  expect(await body("/api/v2/me/answers")).toEqual(page([answeredV2, { ...unfiled, labels: [] }]));
+  expect(await body("/api/v2/me/threads")).toEqual({
+    ...page([
+      { ...thread, labels: ["ops"] },
+      { ...documentThread, labels: [] },
+    ]),
+    as_of: at,
+  });
   for (const [name, row] of [
-    ["answers", answered],
+    ["answers", answeredV2],
     ["reviews", listedReview],
   ] as const) {
     expect(
@@ -1450,6 +1477,8 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     ["/api/v2/projects/DEMO/artifacts?slug=spec-md&include=text", "the text of each document"],
     ["/api/v2/asks", "each ask and its issue"],
     ["/api/v2/artifacts/art-1/asks?include=thread", "the thread of each ask"],
+    ["/api/v2/me/answers", "the issue of each item"],
+    ["/api/v2/me/threads", "the issue of each item"],
   ] as const)
     expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(
       `${read} also needs ${needs}, which only its answer names`

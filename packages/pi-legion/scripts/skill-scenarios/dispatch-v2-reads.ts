@@ -860,6 +860,36 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
+// Each row of /api/v2/me/answers and /api/v2/me/threads carries labels, what its issue carries now,
+// and no /api/v1 row does: they are the labels of the recorded issue, and a read whose issue the
+// recording does not hold is not answered.
+function issueLabels(read: Read, key: unknown): unknown[] {
+  const labels = read.issue(key)?.labels;
+  if (!Array.isArray(labels)) throw new Ended(undefined);
+  return labels;
+}
+
+function labeled(page: Json, labelsOf: (row: Json) => unknown[]): Json {
+  return { ...page, items: rows(page.items).map((row) => ({ ...row, labels: labelsOf(row) })) };
+}
+
+// An answer of a document names no issue of its own, only its root, which an item of no issue
+// does not carry: the labels of a document's issue are not in the row.
+function myAnswers(read: Read, template: string): Json {
+  return labeled(personHistory(read, template), ({ owner, root }) => {
+    const issue = isJson(owner) && isJson(owner.issue) ? owner.issue.key : undefined;
+    if (issue !== undefined) return issueLabels(read, issue);
+    if (root === undefined || root === "") return [];
+    throw new Ended(undefined);
+  });
+}
+
+function myThreads(read: Read, template: string): Json {
+  return labeled(movedRead(read, template), ({ issue }) =>
+    isJson(issue) ? issueLabels(read, issue.key) : []
+  );
+}
+
 function checkList(read: Read, template: string): Json {
   const page = movedRead(read, template);
   const comparedNothing = ({ issue_key: key, compared_nothing: reason }: Json) => {
@@ -940,8 +970,9 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/messages": threads,
   "/limit-set": limitSet,
   "/me": me,
-  "/me/answers": personHistory,
+  "/me/answers": myAnswers,
   "/me/reviews": personHistory,
+  "/me/threads": myThreads,
   "/messages/{id}": (read) => postRead(read, "message"),
   "/priorities": priorityList,
   "/projects": projectList,
