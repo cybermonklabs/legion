@@ -318,9 +318,18 @@ func mended(notes [2]NoteRead) roles.Group {
 	return g
 }
 
-func withoutMove(g roles.Group) roles.Group {
+// withoutMove is the group's record once no move is under way. A replica of the role service that gives the stop up writes
+// the same one, so both take the next number.
+//
+// Once the first store is given up, the second one alone gets the record. The first one can have taken another record
+// under the next number before, and it can come back. It has the older one then, since this number is at least the time.
+func (m *mover) withoutMove() roles.Group {
+	g := m.Own
 	g.From, g.StartedAt, g.Goal, g.Read = "", time.Time{}, "", nil
 	g.Number++
+	if m.FirstGone {
+		g.Number = m.nextNumber(m.Own.Number)
+	}
 	return g
 }
 
