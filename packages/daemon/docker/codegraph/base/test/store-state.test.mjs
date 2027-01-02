@@ -63,10 +63,12 @@ test("store-state --json prints, per repository, the counted bytes, the limit an
   const none = run(["store-state", "--json"], e);
   assert.equal(none.code, 3, none.stdout);
   assert.equal(none.json.state, "no-store", "no store is not a clean census");
+  assert.ok(!none.stdout.includes(store), `no-store names no path (the log rule): ${none.stdout}`);
   fs.mkdirSync(store, { recursive: true });
   const empty = run(["store-state", "--json"], e);
   assert.equal(empty.code, 3, empty.stdout);
   assert.equal(empty.json.state, "empty", "a store with no repository is not a clean census");
+  assert.ok(!empty.stdout.includes(store), `empty names no path: ${empty.stdout}`);
 
   fakeBase(store, gen(3), 3, 3 * MiB);
   fakeBase(store, gen(2), 2, 2 * MiB);
@@ -81,6 +83,7 @@ test("store-state --json prints, per repository, the counted bytes, the limit an
   }
   assert.equal(result.code, 0, `${result.stdout}${result.stderr}`);
   assert.equal(result.json.state, "ok");
+  assert.ok(!result.stdout.includes(store), `ok names no path: ${result.stdout}`);
   assert.equal(result.json.repositories.length, 1);
   const [r] = result.json.repositories;
   assert.deepEqual([r.repo, r.repositoryId], [REPO, ID]);
@@ -107,8 +110,8 @@ test("store-state --json prints, per repository, the counted bytes, the limit an
       "a repository it could not read is named, not left out, with a stable reason"
     );
     assert.ok(
-      !stuck.stdout.includes(`${store}/`),
-      `the output names no path in the store (the log rule): ${stuck.stdout}`
+      !stuck.stdout.includes(store),
+      `partial names no path (the log rule): ${stuck.stdout}`
     );
   } finally {
     locker.child.kill("SIGTERM");

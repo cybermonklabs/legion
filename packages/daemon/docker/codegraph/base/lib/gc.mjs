@@ -71,7 +71,6 @@ export async function collectStore(root, { isWithdrawn, waitSeconds, engineHash 
     }
   return {
     state: failed.length > 0 ? "partial" : "ok",
-    store: root,
     repositories,
     failed,
     deleted: repositories.reduce((n, r) => n + r.deleted.length, 0),
@@ -130,10 +129,10 @@ export function runningLoop(root) {
 // setting of c-r5-loop's control pod, and of test rows that run prepare and no loop.
 export function ensureGcLoop(env = process.env, { whenStoreExists = false } = {}) {
   const root = storeRoot(env);
-  if (env.CODEGRAPH_BASES_GC_LOOP === "off") return { state: "off", store: root };
-  if (whenStoreExists && !fs.existsSync(root)) return { state: "idle", store: root };
+  if (env.CODEGRAPH_BASES_GC_LOOP === "off") return { state: "off" };
+  if (whenStoreExists && !fs.existsSync(root)) return { state: "idle" };
   const running = runningLoop(root);
-  if (running) return { state: "running", pid: running.pid, store: root };
+  if (running) return { state: "running", pid: running.pid };
   fs.mkdirSync(root, { recursive: true });
   const child = spawn(
     "flock",
@@ -150,7 +149,7 @@ export function ensureGcLoop(env = process.env, { whenStoreExists = false } = {}
   );
   child.on("error", () => {});
   child.unref();
-  return { state: "started", pid: child.pid, store: root };
+  return { state: "started", pid: child.pid };
 }
 
 async function runLoop(env) {
@@ -232,7 +231,7 @@ export async function main(args, env) {
   }
   const running = runningLoop(storeRoot(env));
   process.stdout.write(
-    `${JSON.stringify(running ? { state: "running", ...running } : { state: "stopped", store: storeRoot(env) })}\n`
+    `${JSON.stringify(running ? { state: "running", ...running } : { state: "stopped" })}\n`
   );
   return running ? 0 : 3;
 }

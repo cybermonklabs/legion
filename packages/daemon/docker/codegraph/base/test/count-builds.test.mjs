@@ -10,6 +10,27 @@ import { fullBuildOf } from "../lib/count.mjs";
 import { HISTORY } from "./flow-helpers.mjs";
 import { checkoutAt, env, FAKE_CLI, repo, run, tmpdir } from "./helpers.mjs";
 
+test("count-full-builds names each checkout by its place among the arguments, never by its path", () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  const first = checkoutAt(dir, commits[0]);
+  const second = checkoutAt(dir, commits[0]);
+  for (const checkout of [first, second])
+    execFileSync(FAKE_CLI, ["init", checkout], { stdio: "ignore" });
+  const since = new Date(Date.now() + 1000).toISOString();
+  const counted = run(["count-full-builds", "--since", since, first, second], e);
+  assert.equal(counted.code, 0, counted.stdout);
+  assert.deepEqual(
+    counted.json.checkouts.map((c) => [c.argument, c.fullBuilds]),
+    [
+      [1, 0],
+      [2, 0],
+    ]
+  );
+  for (const checkout of [first, second])
+    assert.ok(!counted.stdout.includes(checkout), `the census names no path: ${counted.stdout}`);
+});
+
 test("count-full-builds says UNKNOWN for a checkout with a discovered index directory that has no database", () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);

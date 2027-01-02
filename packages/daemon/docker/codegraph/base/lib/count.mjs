@@ -73,11 +73,12 @@ export function countFullBuilds(args, env = process.env) {
   const sinceMs = Date.parse(since ?? "");
   if (!Number.isFinite(sinceMs))
     return { code: 2, result: { total: "UNKNOWN", reason: "--since needs an RFC 3339 time" } };
-  const checkouts = dirs.map((dir) => {
+  // A checkout is named by its place among the arguments (1 for the first), never by its path (the log rule).
+  const checkouts = dirs.map((dir, i) => {
     const indexes = indexDirs(dir, env).map((index) => countIndex(index, sinceMs));
     const unknown = indexes.length === 0 || indexes.some((i) => i.fullBuilds === "UNKNOWN");
     return {
-      checkout: dir,
+      argument: i + 1,
       indexes,
       fullBuilds: unknown ? "UNKNOWN" : indexes.reduce((sum, i) => sum + i.fullBuilds, 0),
     };

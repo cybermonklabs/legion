@@ -54,10 +54,19 @@ test("CODEGRAPH_BASES_STORE names the store over the default roots", () => {
     `CONTROL: without the setting the root is a default (${fallback})`
   );
   assert.equal(storeRoot({ HOME: os.homedir(), CODEGRAPH_BASES_STORE: chosen }), chosen);
-  const e = env({ CODEGRAPH_BASES_STORE: chosen });
+  const e = env({ CODEGRAPH_BASES_STORE: chosen, CODEGRAPH_BASES_GC_LOOP: "off" });
+  fakeBase(chosen, gen(1), 1);
+  const newest = fakeBase(chosen, gen(2), 2);
   const result = run(["gc"], e);
   assert.equal(result.code, 0, result.stderr);
-  assert.equal(result.json.store, chosen, "gc works in the store the setting names");
+  assert.deepEqual(generationsIn(chosen), [newest], "gc works in the store the setting names");
+  // The log rule: gc, the loop's status and --ensure name no path, the store's root included.
+  for (const [name, out] of [
+    ["gc", result.stdout],
+    ["gc-loop", run(["gc-loop"], e).stdout],
+    ["gc-loop --ensure", run(["gc-loop", "--ensure"], e).stdout],
+  ])
+    assert.ok(!out.includes(chosen), `${name} names no path: ${out}`);
   const usage = run(["no-such-command"], e);
   assert.match(usage.stderr, /CODEGRAPH_BASES_STORE/, "the usage text names the setting");
 });
@@ -134,8 +143,8 @@ test("a repository whose gc pass fails is reported, and the pass goes on to the 
       "a repository it could not lock is reported by a stable reason"
     );
     assert.ok(
-      !result.stdout.includes(`${store}/`),
-      `the output names no path in the store (the log rule): ${result.stdout}`
+      !result.stdout.includes(store),
+      `the output names no path, the store's root included (the log rule): ${result.stdout}`
     );
     assert.deepEqual(
       generationsIn(store),

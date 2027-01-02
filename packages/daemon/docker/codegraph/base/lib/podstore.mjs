@@ -444,7 +444,7 @@ export async function collectRepository(
 // bytes of its entries that are no base. state is "ok", "partial" (a repository could not be read, or holds an entry
 // that is no base; it is in failed), "empty" (a store with no repository) or "no-store".
 export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
-  if (!isDir(root)) return { state: "no-store", store: root, repositories: [], failed: [] };
+  if (!isDir(root)) return { state: "no-store", repositories: [], failed: [] };
   const repositories = [];
   const failed = [];
   for (const { repo, repositoryId } of storeRepositories(root))
@@ -487,7 +487,7 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
       failed.push({ repo, repositoryId, error: errorReason(error) });
     }
   const state = failed.length > 0 ? "partial" : repositories.length === 0 ? "empty" : "ok";
-  return { state, store: root, repositories, failed };
+  return { state, repositories, failed };
 }
 
 function wholeBase(stored) {
