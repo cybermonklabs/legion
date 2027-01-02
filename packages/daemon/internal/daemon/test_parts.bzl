@@ -159,9 +159,13 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_plan_version_change_test": "TestPlanVersionsChangeTasksAroundRunningWorkAndCancelOnlyWhatTheyName",
     "daemon_start_once_test": "TestAManagedChildStartsOnceAndOnlyItsManagingArchitectMovesIt",
     "daemon_together_custom_rounds_test": "TestCustomPlanRoundsCountConfirmedCheckersAndReturnEachInputOnce",
     "daemon_together_default_round_test": "TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses",
+    "daemon_together_fresh_cancel_test": "TestTogetherCancelledRoundMemberSuppliesNoPassAndWaivesNoOtherCheck",
+    "daemon_together_fresh_exit_test": "TestTogetherRoundMemberThatExitsRestartsOnlyAfterItsLaunchEnds",
+    "daemon_together_fresh_release_test": "TestTogetherReleasedRoundMemberIsTakenAgainAndItsOldLaunchCannotPass",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
     "daemon_wait_acceptance_story_test": "TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOneWakeEach",
     "daemon_wait_retro_story_test": "TestAParallelRetrosWaitLetsTheMergeAndTheCloseGoAndItsTimeReachesItsStillOpenRun",
@@ -766,7 +770,10 @@ def daemon_test_parts(daemon_test_env):
                 "cpu:4",
                 "x86_64",
             ],
-            tools = ["jj"],
+            tools = [
+                "jj",
+                "tmux",
+            ],
         )
 
     for name, test in _DELIVER_EVENT.items():

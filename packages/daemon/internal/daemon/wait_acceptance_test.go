@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,6 +46,8 @@ type acceptedTaskWaits struct {
 	now        func() time.Time
 	listener   *noticeListener
 	sent       chan acceptedWaitDelivery
+	sendsMu    sync.Mutex
+	sends      []listenerwire.SendRequest
 	workers    map[string]waitWorker
 }
 
@@ -87,6 +90,9 @@ func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...st
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		walk.sendsMu.Lock()
+		walk.sends = append(walk.sends, message)
+		walk.sendsMu.Unlock()
 		if strings.HasPrefix(message.Message, "The time of your wait ") {
 			walk.sent <- acceptedWaitDelivery{request: message, at: now()}
 		}

@@ -16,11 +16,12 @@ import (
 
 // TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses runs the default task
 // graph on real Dispatch with no custom plan. The test and the review of one reported
-// implementation run together on two agents at its exact revision, and both fail there. The
-// implementation does not return at the first failure: it returns once, after both findings, with
-// both of them. On the new work the test passes while the review is held, and acceptance does not
-// start; once the review passes, the architect's acceptance starts, and its brief names each current
-// pass report by its receipt and attempt and names neither earlier failure.
+// implementation run together on two agents at its exact revision: the review is delivered while
+// the test's turn runs. Both fail there. The implementation does not return at the first failure:
+// it returns once, after both findings, with both of them. On the new work the test passes while the
+// review is held, and acceptance does not start; once the review passes, the architect's acceptance
+// starts, and its brief names each current pass report by its receipt and attempt and names neither
+// earlier failure.
 func TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses(t *testing.T) {
 	t.Parallel()
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
@@ -70,6 +71,17 @@ func TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses(t *
 	work.worker.endTurn()
 
 	tester := takeAttestationTask(r, client, "tester", claim.RoleTester, first, 0)
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		r.attach(claim.RoleReviewer)
+		for _, c := range r.claims {
+			if c != tester.worker && c.issue == r.key && c.role == claim.RoleReviewer && len(c.prompts) > 0 {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("the review got no delivery while the test's turn ran on its own agent: reviewer attempts %+v", taskAttempts(view(), "reviewer"))
+	}
 	reviewer := takeAttestationTask(r, client, "reviewer", claim.RoleReviewer, first, pull)
 	together := view()
 	for _, check := range []attestationTask{tester, reviewer} {

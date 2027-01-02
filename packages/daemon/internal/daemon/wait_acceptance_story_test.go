@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type retainedWaitEnd struct {
@@ -26,7 +28,10 @@ type retainedWaitEnd struct {
 // other's news of the ended wait end nothing more. An open wait retained from an imported run of ci's
 // claim, whose id holds slashes, then ends on ci's news of its whole id alone, once across replays,
 // and queues no wake. When the clock passes the hour, other's wait is delivered once and ci's ended
-// wait delivers nothing.
+// wait delivers nothing. After every step the test counts each wait's wakes for its session, attempt,
+// launch and id: its ends by news in Dispatch, or in the retained run, and its deliveries to the
+// session. The count is zero after news that is not the wait's own whole id from its own launch, one
+// after its exact news or its time, and still one after every replay.
 func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOneWakeEach(t *testing.T) {
 	t.Parallel()
 	clock := new(hourClock)
@@ -41,11 +46,18 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 		t.Fatalf("other's wait %+v did not keep its deadline before its declaration", overdue)
 	}
 	w.noDelivery()
+	wakes := w.wakeCounter()
+	wakes.live(overdue, 0)
+	wakes.live(soon, 0)
 	w.applyTimer(overdue)
+	wakes.live(overdue, 1)
+	wakes.live(soon, 0)
 	w.standing(soon)
 	w.noDelivery()
 	clock.pass(max(0, soon.WakeAt.Sub(clock.Now())))
 	w.applyTimer(soon)
+	wakes.live(soon, 1)
+	wakes.live(overdue, 1)
 	w.noDelivery()
 
 	later := clock.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
@@ -56,6 +68,8 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 		w.standing(first)
 		w.standing(second)
 		w.noDelivery()
+		wakes.live(first, 0)
+		wakes.live(second, 0)
 	}
 	for _, news := range []struct{ worker, id string }{
 		{"ci", "checks"}, {"ci", first.ID[:8]}, {"other", first.ID}, {"ci", first.ID + "/ci"}, {"ci", "checks/ci"},
@@ -65,6 +79,8 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 	}
 	w.news("ci", first.ID, true)
 	w.endedByNews(first)
+	wakes.live(first, 1)
+	wakes.live(second, 0)
 	ended := w.read(first.ID)
 	w.standing(second)
 	w.noDelivery()
@@ -73,6 +89,8 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 		if got := w.read(first.ID); !sameTaskWait(got, ended) {
 			t.Fatalf("news from %s for the ended wait %s changed it from %+v to %+v", worker, first.ID, ended, got)
 		}
+		wakes.live(first, 1)
+		wakes.live(second, 0)
 		w.standing(second)
 		w.noDelivery()
 	}
@@ -84,6 +102,7 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 		if end := w.retainedEnd(retained); end.endedAt != nil {
 			t.Fatalf("news of %q ended the retained wait %q: %+v", id, retained, end)
 		}
+		wakes.retained("ci", retained, 0)
 		w.noRetainedWake(retained)
 		w.standing(second)
 		w.noDelivery()
@@ -93,11 +112,13 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 	if end.endedAt == nil || end.cause != "news reached the session" || end.by != "news:"+retained {
 		t.Fatalf("the retained wait after the news of its whole id is %+v, want it ended by that news", end)
 	}
+	wakes.retained("ci", retained, 1)
 	for range 2 {
 		w.news("ci", retained, false)
 		if again := w.retainedEnd(retained); again.endedAt == nil || !again.endedAt.Equal(*end.endedAt) || again.by != end.by {
 			t.Fatalf("a replay of the news of %q changed its end from %+v to %+v", retained, end, again)
 		}
+		wakes.retained("ci", retained, 1)
 		w.noRetainedWake(retained)
 		w.standing(second)
 		w.noDelivery()
@@ -109,6 +130,8 @@ func TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOne
 	if got := w.read(first.ID); !sameTaskWait(got, ended) {
 		t.Fatalf("the time of ci's ended wait %s changed it from %+v to %+v", first.ID, ended, got)
 	}
+	wakes.live(second, 1)
+	wakes.live(first, 1)
 	w.noDelivery()
 }
 
@@ -168,5 +191,61 @@ func (w *acceptedTaskWaits) noRetainedWake(id string) {
 	}
 	if wakes != 0 {
 		t.Fatalf("the retained wait %q queued %d wakes or deadlines, want none", id, wakes)
+	}
+}
+
+type waitWakeCounter struct {
+	w        *acceptedTaskWaits
+	dispatch *store.Pool
+}
+
+func (w *acceptedTaskWaits) wakeCounter() waitWakeCounter {
+	return waitWakeCounter{w: w, dispatch: openGuardedPool(w.t, w.dispatchDB)}
+}
+
+func (c waitWakeCounter) sendsNaming(session, id string) int {
+	c.w.sendsMu.Lock()
+	defer c.w.sendsMu.Unlock()
+	var sends int
+	for _, message := range c.w.sends {
+		if message.TargetSession == session && strings.Contains(message.Message, id) {
+			sends++
+		}
+	}
+	return sends
+}
+
+func (c waitWakeCounter) live(wait report.TaskWait, want int) {
+	t := c.w.t
+	t.Helper()
+	var byNews int
+	if err := c.dispatch.QueryRow(t.Context(), `select count(*) from workflow_task_waits where issue_key = $1 and id = $2::uuid
+		and attempt = $3::uuid and launch = $4 and session = $5 and ended_at is not null and end_reason = 'interrupted'`,
+		c.w.issue, wait.ID, wait.Attempt, int64(wait.Launch), wait.Session).Scan(&byNews); err != nil {
+		t.Fatalf("read the ends of wait %s: %v", wait.ID, err)
+	}
+	sends := c.sendsNaming(wait.Session, wait.ID)
+	if byNews+sends != want {
+		t.Fatalf("wait %s of session %s, attempt %s, launch %d has %d wakes (%d ends by news, %d deliveries to the session), want %d",
+			wait.ID, wait.Session, wait.Attempt, wait.Launch, byNews+sends, byNews, sends, want)
+	}
+}
+
+func (c waitWakeCounter) retained(worker, id string, want int) {
+	t := c.w.t
+	t.Helper()
+	held := c.w.workers[worker].launch
+	var byNews, queued int
+	if err := c.w.pool.QueryRow(t.Context(), `select
+		(select count(*) from retained_runs where issue = $1 and claim = $2 and declared_wait->>'id' = $3
+			and declared_wait->>'session' = $4 and declared_wait->>'endedAt' is not null and declared_wait->>'endedBy' = 'news:' || $3),
+		(select count(*) from outbox_written where issue = $1 and (payload->>'waitId' = $3 or payload->>'id' = $3))`,
+		c.w.issue, string(held.Claim), id, held.Session).Scan(&byNews, &queued); err != nil {
+		t.Fatalf("read the ends of the retained wait %q: %v", id, err)
+	}
+	sends := c.sendsNaming(held.Session, id)
+	if byNews+queued+sends != want {
+		t.Fatalf("the retained wait %q of session %s and claim %s has %d wakes (%d ends by news, %d queued, %d deliveries to the session), want %d",
+			id, held.Session, held.Claim, byNews+queued+sends, byNews, queued, sends, want)
 	}
 }
