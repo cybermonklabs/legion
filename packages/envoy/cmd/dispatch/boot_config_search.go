@@ -21,6 +21,7 @@ type searchBootConfig struct {
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
+	SearchConditionStops     bool
 	SearchIndexJoinsInSteps  bool
 	SearchPagesWarmBytes     int64
 	MeaningVectorsFillPacing api.FillPacing
@@ -64,6 +65,9 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchIndexJoinsSetting, err)
 	boot.SearchPagesWarmBytes, _, err = integerSetting(env, searchPagesWarmBytesSetting)
 	problems.invalid(searchPagesWarmBytesSetting, err)
+	conditionStopOff, err := fillOff(env, searchConditionStopSetting)
+	boot.SearchConditionStops = !conditionStopOff
+	problems.invalid(searchConditionStopSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)

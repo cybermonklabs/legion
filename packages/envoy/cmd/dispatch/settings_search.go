@@ -17,6 +17,7 @@ const (
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
 	searchIndexJoinsSetting            = "DISPATCH_SEARCH_INDEX_JOINS"
 	searchPagesWarmBytesSetting        = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
+	searchConditionStopSetting         = "DISPATCH_SEARCH_CONDITION_STOP"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -58,6 +59,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchIndexJoinsSetting, Default: "`writes`", Required: "no",
 			Description: "Where the `worker` role lets a keyword index of pg_textsearch join its segments. With `writes` a write to `search_items` can join some itself, and the worker writes the indexes out between the steps of its job `search index compaction`, so no write-out runs during a step. With `steps` only those steps join. Before each pass the worker then sets the option `compaction` of every keyword index that lacks it to `manual`, with one short `alter index` for each, and its job `search index write-out` writes the indexes out beside a running step. A step then starts only where enough segments of one size wait, and gives the old pages of a large join back in many short steps. " +
 				"Set it for every worker at once: one with `writes` beside one with `steps` makes more joins than either needs, and no wrong one. Back at `writes` the option stays on the indexes, and the worker's steps make every join. To take it off, run `alter index <name> reset (compaction)` for each. A `REINDEX`, a repack or a restore of an index that has the option leaves it in many segments, so take it off before one, after `writes` is set for every worker or while the lease `search-index-compaction` is held by hand: a worker with `steps` sets it again within seconds. `steps` is meant only with `DISPATCH_SEARCH_KEYWORD_LIST=one`. Read once at boot; any other value stops the boot."},
+		{Name: searchConditionStopSetting, Default: "`on`", Required: "no",
+			Description: fmt.Sprintf("Whether a search of the present with quotes, an `OR` or an excluded word stops looking for the items that meet its condition once it has found %d that the reader may read, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. `on` tests one kind after the other, issues first and documents last, and stops at that number. The kinds that it has tested to their end give their items to the list, and each other kind is read in the order of its score until it has its best %d. `off` tests up to 20,000 items that hold its words, of every kind, before it ranks any. "+
+				"Both values find the same items in the same order with the same total, which is exact up to %d and `total_capped` above. `on` is faster for a phrase that many items hold. Read once at boot; any value but `on` or `off` stops the boot.", contracts.SearchTotalCap+1, contracts.SearchKindDepth, contracts.SearchTotalCap)},
 		{Name: searchPagesWarmBytesSetting, Default: "PostgreSQL's `effective_cache_size`", Required: "no",
 			Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive whole number of bytes, such as 107374182400"},
 			Description: "How many bytes of the pages of `search_items` are read into the memory of the database's machine after each start of the database, at most. With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one process whose roles include `worker` reads them once for each start, so that the first searches with quotes do not wait for the disk: the index of the long texts, the table, the long texts and the index by words, in this order, and the one that no longer fits as far as there is room. " +
