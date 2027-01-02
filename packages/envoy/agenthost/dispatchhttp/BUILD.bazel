@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "dispatchhttp",
+    srcs = ["client.go"],
+    importpath = "github.com/sjawhar/envoy/agenthost/dispatchhttp",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/agenthost/hookkit"],
+)

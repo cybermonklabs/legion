@@ -44,6 +44,10 @@ paths:
   - packages/envoy
   - packages/envoy/acpclient
   - packages/envoy/acprelay
+  - packages/envoy/agenthost/dispatchhttp
+  - packages/envoy/agenthost/dispatchsettings
+  - packages/envoy/agenthost/hook
+  - packages/envoy/agenthost/hookkit
   - packages/envoy/agentloop
   - packages/envoy/awsbody
   - packages/envoy/checknames

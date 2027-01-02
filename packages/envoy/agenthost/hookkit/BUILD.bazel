@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hookkit",
+    srcs = [
+        "held.go",
+        "js.go",
+        "jsonparse.go",
+        "jsvalue.go",
+        "parse.go",
+        "zod.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/hookkit",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "hookkit_test",
+    srcs = [
+        "jsonparse_test.go",
+        "zod_test.go",
+    ],
+    embed = [":hookkit"],
+)
