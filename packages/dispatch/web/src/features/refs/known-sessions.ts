@@ -37,10 +37,8 @@ function flush(): void {
       chunk.flatMap((id) => (taken.get(id) ?? []).map((waiting) => waiting.context))
     );
     readingAs(context, () => api.getKnownSessions(chunk)).then(
-      (answer) => {
-        const found = new Map(
-          (answer.sessions ?? []).map((session) => [session.session_id, session])
-        );
+      (sessions) => {
+        const found = new Map(sessions.map((session) => [session.session_id, session]));
         for (const id of chunk) {
           const session = found.get(id);
           const reply = { known: session !== undefined, title: session?.title ?? undefined };
