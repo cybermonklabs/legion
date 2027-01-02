@@ -7,6 +7,11 @@ func dispatchConfig() Declaration {
 		Tool: "dispatch_config",
 		Commands: []Command{
 			{
+				Path:     []string{"project", "update"},
+				Operands: []Operand{{Name: "KEY", Binding: "project", Required: true}},
+				Examples: []string{"dispatch project update DSP --default-assignee alice"},
+			},
+			{
 				Path:     []string{"setting", "list"},
 				Fixed:    map[string]json.RawMessage{"action": json.RawMessage(`"list"`)},
 				Examples: []string{"dispatch setting list --project DSP"},
@@ -60,7 +65,8 @@ func dispatchConfig() Declaration {
 			},
 			{
 				Name: "list-spec-source", Role: Main,
-				Route:     Route{Method: "GET", Path: "/api/v2/projects/{key}/spec-sources", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Route:     Route{Method: "GET", Path: "/api/v1/projects/{key}/spec-sources", Document: Unlisted},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/projects/{key}/spec-sources", Document: Public, QueryKeys: []string{"limit", "offset"}}},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/projects/{key}", Document: Public}},
 				Condition: "Once for each page when listing a project's settings or viewing spec-sources.",
 			},
@@ -71,15 +77,15 @@ func dispatchConfig() Declaration {
 				Condition: "When listing settings or viewing new-issue.",
 			},
 			{
-				Writes: true,
-				Name:   "set-legion-daemon", Role: Main,
+				Writes: true, Keyless: true,
+				Name: "set-legion-daemon", Role: Main,
 				Route:     Route{Method: "PUT", Path: "/api/v2/projects/{key}/legion/daemon", Document: Public, BodyMembers: []string{"actor", "state_url"}},
 				Final:     []Route{{Method: "PATCH", Path: "/api/v2/projects/{key}", Document: Public, BodyMembers: []string{"actor", "legion_daemon"}}},
 				Condition: "When setting legion-daemon.",
 			},
 			{
-				Writes: true,
-				Name:   "delete-legion-daemon", Role: Main,
+				Writes: true, Keyless: true,
+				Name: "delete-legion-daemon", Role: Main,
 				Route:     Route{Method: "DELETE", Path: "/api/v2/projects/{key}/legion/daemon", Document: Public, BodyMembers: []string{"actor"}},
 				Final:     []Route{{Method: "PATCH", Path: "/api/v2/projects/{key}", Document: Public, BodyMembers: []string{"actor", "legion_daemon"}}},
 				Condition: "When deleting legion-daemon.",

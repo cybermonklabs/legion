@@ -130,6 +130,36 @@ func (d *document) queryKeys(pathItem map[string]json.RawMessage, op operation) 
 	return keys, nil
 }
 
+func (d *document) headers(pathItem map[string]json.RawMessage, op operation) (map[string]bool, error) {
+	var all []json.RawMessage
+	if shared, ok := pathItem["parameters"]; ok {
+		if err := json.Unmarshal(shared, &all); err != nil {
+			return nil, err
+		}
+	}
+	all = append(all, op.Parameters...)
+	names := map[string]bool{}
+	for _, raw := range all {
+		var p parameter
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.Ref != "" {
+			resolved, err := d.resolve(raw, p.Ref)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(resolved, &p); err != nil {
+				return nil, err
+			}
+		}
+		if p.In == "header" {
+			names[strings.ToLower(p.Name)] = true
+		}
+	}
+	return names, nil
+}
+
 func (d *document) members(raw json.RawMessage, into map[string]bool, depth int) error {
 	if depth > 32 {
 		return fmt.Errorf("the request body schema nests too deep")
@@ -233,6 +263,14 @@ func checkRoutes(decls []tools.Declaration, docs map[tools.Document]*document) (
 					errs = append(errs, fmt.Errorf("%s: the document %s declares no body member %q", where, step.Route.Document, member))
 				}
 			}
+			headers, err := doc.headers(pathItem, op)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: read the headers: %v", where, err))
+				continue
+			}
+			if step.Writes && step.Keyless == headers["idempotency-key"] {
+				errs = append(errs, fmt.Errorf("%s: keyless is %t, and Idempotency-Key in the document %s is %t", where, step.Keyless, step.Route.Document, headers["idempotency-key"]))
+			}
 			checked++
 		}
 	}
@@ -294,6 +332,11 @@ func TestTheRouteCheckNamesEachFaultPlantedInTheCatalogue(t *testing.T) {
 			decls[i].Steps[j].Route.BodyMembers = append(decls[i].Steps[j].Route.BodyMembers, "no_such_member")
 			return decls
 		}, `body member "no_such_member"`},
+		{"keyless mark of a keyed write", func(t *testing.T, decls []tools.Declaration) []tools.Declaration {
+			i, j := firstStep(t, decls, func(s tools.Step) bool { return s.Writes && !s.Keyless && s.Route.Document == tools.Public })
+			decls[i].Steps[j].Keyless = true
+			return decls
+		}, "keyless is true"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

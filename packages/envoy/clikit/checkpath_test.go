@@ -32,7 +32,10 @@ func TestCheckPathNamesEachWrongPath(t *testing.T) {
 			t.Errorf("CheckPath(dispatch, %q) = %v, want an error naming %q", tc.path, err, tc.want)
 		}
 	}
-	if err := clikit.CheckPath("envoy", []string{"check", "create"}); err == nil || !strings.Contains(err.Error(), "check must be a fixed grouping noun") {
-		t.Errorf("CheckPath(envoy, check create) = %v, want check refused where the program does not take it as a grouping noun", err)
+	if err := clikit.CheckPath("cipher", []string{"run", "create"}); err == nil || !strings.Contains(err.Error(), "run must be a fixed grouping noun") {
+		t.Errorf("CheckPath(cipher, run create) = %v, want a root verb refused as a grouping noun", err)
+	}
+	if err := clikit.CheckPath("dispatch", []string{"check", "item", "create"}); err == nil || !strings.Contains(err.Error(), "check must be a fixed grouping noun") {
+		t.Errorf("CheckPath(dispatch, check item create) = %v, want a verb refused as the namespace of a three-word path", err)
 	}
 }

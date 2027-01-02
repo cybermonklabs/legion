@@ -35,6 +35,7 @@ go_test(
         "checkpath_test.go",
         "color_linux_test.go",
         "completion_test.go",
+        "grouping_noun_test.go",
         "output_test.go",
         "program_test.go",
         "removedcheck_test.go",

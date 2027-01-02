@@ -73,6 +73,7 @@ func TestValidateNamesEachPlantedFault(t *testing.T) {
 		{"unlisted route outside /api/v1", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = Unlisted; return c }, "document"},
 		{"POST step not marked as a write", func(c []Declaration) []Declaration { c[1].Steps[0].Writes = false; return c }, "a POST step is a write"},
 		{"GET step marked as a write", func(c []Declaration) []Declaration { c[0].Steps[0].Writes = true; return c }, "a GET step is a write"},
+		{"keyless read step", func(c []Declaration) []Declaration { c[0].Steps[0].Keyless = true; return c }, "keyless"},
 		{"second final route with no path", func(c []Declaration) []Declaration {
 			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public}, {Method: "GET", Document: Public}}
 			return c
