@@ -311,6 +311,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"begin",
 		"start transaction",
 		"commit",
+		"set constraints all immediate",
 		"grant select (c) on t to reader",
 		"grant usage on schema public to reader",
 		"grant execute on function f() to reader",
