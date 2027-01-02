@@ -85,3 +85,10 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
 - **Push to `legion/INFRA-10507.check-journal` as soon as g0102-5b is on `main`** (not g0102-6): `tools/join_g5b.sh <folder> <repository> 9682c7c6a54d564496f319d2cbeb0c7b3a840ebf <main>`, compare my files with `bc26c472`, push once. I am subscribed to #22478 (it removes `running_holder.go`) and #23430 (the group's last).
 - **Description:** `tools/fill.py notes/body.m8.md <out> <head> "$(cat notes/final.txt)"`, then replace `@@TRAIN@@` with the train's run, or take it out.
 - Then the deletion for `second-wave`: `tools/w7b.sh`, run, post the result under comment 3750fafb.
+
+## 13:56Z
+
+- **#20257 is pushed: `b24ba33d34304c1c9b778b34629b432b5908e46c`** = `9682c7c6` merged with `main` at `bf010ca7` (#22941 is there, #22330 is not). The description is set (`notes/body.final.md`). Sent to the architect, tester-4 and reviewer-4. CI runs; no suite of mine ran at this head.
+- My change is the same line for line as in `bc26c472`, except one line in `running_holder_test.go`.
+- **Next: when #22330 is on `main` (about 14:50Z),** merge `main` into `b24ba33d` once more. Only `running_holder_test.go` should clash: delete it. Then push, set the head in the description (take out the exception), and tell the three.
+- Then the deletion for `second-wave` (`tools/w7b.sh`) on that head, its run, and the comment.
