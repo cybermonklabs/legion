@@ -1,0 +1,134 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	wavesSampleEvery = 250 * time.Millisecond
+
+	wavesConnections = `select coalesce(json_agg(c), '[]')::text from (
+		select pid, client_port as port, datname as db, state, wait_event_type as type, wait_event as event,
+			left(regexp_replace(query, '\s+', ' ', 'g'), 110) as query,
+			(extract(epoch from clock_timestamp() - state_change) * 1000)::bigint as state_ms,
+			(extract(epoch from clock_timestamp() - xact_start) * 1000)::bigint as xact_ms,
+			case when wait_event_type = 'Lock' then pg_blocking_pids(pid) end as blocked_by
+		from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid() and datname::text = any($1)) c`
+	wavesServerWork = `select json_build_object(
+		'wal', (select json_build_object('writes', sum(writes), 'write_ms', sum(write_time), 'fsyncs', sum(fsyncs), 'fsync_ms', sum(fsync_time)) from pg_stat_io where object = 'wal'),
+		'checkpoints', (select row_to_json(p) from pg_stat_checkpointer p))::text`
+)
+
+var wavesOwnCounters = regexp.MustCompile(`(?m)^(?:broker_nats_path_pool|broker_nats_callout|go_goroutines|process_cpu_seconds_total)\S* \S+$`)
+
+// sample writes to a file of its own, until in is closed, what each connection to the side's databases waits for. Once
+// a second it adds the server's work on its log, its processor time and the processes' own counters.
+func (s *wavesSide) sample(t *testing.T, server *wavesServer, began time.Time, in <-chan struct{}) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), os.Getenv("LEGION_TEST_PG_DSN"))
+	if err != nil {
+		t.Errorf("%s: the samples: %v", s.name, err)
+		return
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	file, err := os.Create(filepath.Join(os.Getenv("LEGION_WAVES_EVIDENCE"), fmt.Sprintf("samples-%s-%d.jsonl.gz", s.name, began.Unix())))
+	if err != nil {
+		t.Errorf("%s: the samples: %v", s.name, err)
+		return
+	}
+	packed := gzip.NewWriter(file)
+	defer func() {
+		if err := errors.Join(packed.Close(), file.Close()); err != nil {
+			t.Errorf("%s: the samples: %v", s.name, err)
+		}
+	}()
+	databases := map[string]string{}
+	for name, url := range map[string]string{"main": s.mainURL, "login": s.loginURL} {
+		config, err := pgx.ParseConfig(url)
+		if err != nil {
+			t.Errorf("%s: the samples: %v", s.name, err)
+			return
+		}
+		databases[config.Database] = name
+	}
+	names := make([]string, 0, len(databases))
+	for name := range databases {
+		names = append(names, name)
+	}
+	client, out := &http.Client{Timeout: time.Second}, json.NewEncoder(packed)
+	write := func(row map[string]any) bool {
+		if err := out.Encode(row); err != nil {
+			t.Errorf("%s: the samples: %v", s.name, err)
+			return false
+		}
+		return true
+	}
+	if !write(map[string]any{"began": began.UTC(), "databases": databases}) {
+		return
+	}
+	for turn, ended := 0, false; !ended; turn++ {
+		at, row := time.Now(), map[string]any{}
+		var connections string
+		if err := conn.QueryRow(t.Context(), wavesConnections, names).Scan(&connections); err != nil {
+			t.Errorf("%s: the samples: %v", s.name, err)
+			return
+		}
+		row["at_ms"], row["took_ms"], row["connections"] = at.Sub(began).Milliseconds(), time.Since(at).Milliseconds(), json.RawMessage(connections)
+		if turn%4 == 0 {
+			var work string
+			if err := conn.QueryRow(t.Context(), wavesServerWork).Scan(&work); err != nil {
+				t.Errorf("%s: the samples: %v", s.name, err)
+				return
+			}
+			row["work"] = json.RawMessage(work)
+			if server.disk != nil {
+				if used, err := server.disk.time(); err == nil {
+					row["postgres_cpu_ms"] = used
+				}
+			}
+			counters := make([][]string, len(s.brokers))
+			for i, broker := range s.brokers {
+				counters[i] = wavesCountersOf(client, broker.MetricsAddr(t))
+			}
+			row["processes"] = counters
+		}
+		if !write(row) {
+			return
+		}
+		_, ended = testwait.Within(in, time.Until(began.Add(time.Duration(turn+1)*wavesSampleEvery)))
+	}
+}
+
+func wavesCountersOf(client *http.Client, address string) []string {
+	response, err := client.Get("http://" + address + "/metrics")
+	if err != nil {
+		return []string{"no answer: " + err.Error()}
+	}
+	body, err := io.ReadAll(response.Body)
+	if err := errors.Join(err, response.Body.Close()); err != nil {
+		return []string{"no answer: " + err.Error()}
+	}
+	var lines []string
+	for _, line := range wavesOwnCounters.FindAllString(string(body), -1) {
+		if !strings.Contains(line, "_bucket{") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}

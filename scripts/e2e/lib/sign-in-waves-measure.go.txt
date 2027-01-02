@@ -124,6 +124,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 		beside.Go(func() { beat = s.longest(t, s.mainURL, wavesSinceBeat, in) })
 		beside.Go(func() { look = s.longest(t, s.loginURL, wavesSinceLook, in) })
 		beside.Go(func() { own = s.longestOwn(t, in) })
+		beside.Go(func() { s.sample(t, server, began, in) })
 	}
 	close(start)
 	signing.Wait()

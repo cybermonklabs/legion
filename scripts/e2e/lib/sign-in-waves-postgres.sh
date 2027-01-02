@@ -56,6 +56,7 @@ waves_postgres_start() {
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   read -ra settings <<<"$(bash "$root/.github/scripts/postgres-service-settings.sh" --command)"
   settings+=(-c fsync=on -c full_page_writes=on -c synchronous_commit=on -c wal_sync_method=fdatasync -c track_wal_io_timing=on
+    -c log_checkpoints=on -c log_lock_waits=on -c 'log_line_prefix=%m [%p] %d '
     -c dynamic_shared_memory_type=sysv
     -c listen_addresses=127.0.0.1 -c "port=$port" -c unix_socket_directories=)
   SYNC_FLOOR_FILE=$work/floor LD_PRELOAD=$work/sync-floor.so taskset -c "$own" "$bin/postgres" -D "$work/postgres" "${settings[@]:1}" >>"$evidence/postgres.log" 2>&1 &

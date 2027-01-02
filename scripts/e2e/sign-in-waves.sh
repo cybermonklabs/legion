@@ -73,7 +73,7 @@ mkdir -p "$work/generated" "$work/bin"
 target_go_dir=$work/target-go
 candidate=$(git -C "$root" rev-parse HEAD)
 
-parts=(driver measure stops size again disk loss service) pairs=()
+parts=(driver measure stops size again disk loss service samples) pairs=()
 for part in "${parts[@]}"; do pairs+=("$root/scripts/e2e/lib/sign-in-waves-$part.go.txt" "$work/generated/${part}_test.go"); done
 target_go_materialize "$root" "${pairs[@]}"
 printf 'package testnats\n\nfunc (s *Server) DirectAddress() (string, error) { return s.address() }\n' >"$work/generated/direct.go"
