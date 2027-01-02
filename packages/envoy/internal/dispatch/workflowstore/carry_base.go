@@ -89,7 +89,7 @@ func ReadCarryBase(ctx context.Context, q store.Queryer, repo string, number int
 	case base.Ref == defaultBranch:
 		base.SHA = trunk
 	case len(stacked) > 1:
-		base.Unread = fmt.Sprintf("%d open pull requests of %s with a proven head have the head branch %s", len(stacked), repo, base.Ref)
+		base.SHA = stacked[0]
 	case tipKept && tip == "":
 		base.Unread = fmt.Sprintf("a push deleted %s", base.Ref)
 	case len(stacked) == 1 && tipKept && tip != stacked[0]:
