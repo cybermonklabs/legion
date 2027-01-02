@@ -89,14 +89,14 @@ func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
 }
 
-func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath string) *cobra.Command {
+func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
 		Short:  "run the worker image's checks: the image build's launch probes, or the daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot)",
 		Hidden: true,
 	}
 	flags := cmd.Flags()
-	f := &probeImageFlags{vwsdPath: vwsdPath}
+	f := &probeImageFlags{vwsdPath: vwsdPath, agentPreload: agentPreload}
 	flags.StringVar(&f.omp, "omp", "", "the OMP executable to probe (default: $LEGION_OMP_PATH)")
 	flags.StringVar(&f.contract, "daemon-api-version", strconv.Itoa(api.DaemonAPIVersion()),
 		"the daemon API contract the image's pi-legion must declare (the daemon's probe Sandbox passes its own)")
@@ -121,7 +121,7 @@ func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath string) *cobra.Comm
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
 	roleReferences, roleNamespaces, testPostgres                                          string
-	vwsdPath                                                                              string
+	vwsdPath, agentPreload                                                                string
 	podSafety, skipAgentModels, skipBrowser, virtualWorkspace                             bool
 	probeBudget                                                                           time.Duration
 	roleOverlays                                                                          roleConfigFilesFlag
@@ -167,7 +167,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if f.roleNamespaces != "" {
 		self, err := os.Executable()
 		if err == nil {
-			err = launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version")
+			err = errors.Join(launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version"), launcher.CheckAgentPreload(f.agentPreload))
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)

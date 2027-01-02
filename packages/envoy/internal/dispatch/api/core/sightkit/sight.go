@@ -47,7 +47,7 @@ func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, 
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen || !viewer.Restricted && (token == nil || !token.ResultsOnly) {
+	if seen || token == nil || !token.ResultsOnly {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
@@ -274,7 +274,7 @@ var SightRows = map[routing.ProjectPath]SightRow{
 	routing.ProjectPathArtifact: {value: "id", Kind: "artifact", Code: apicode.ArtifactNotFound, Noun: "document"},
 	routing.ProjectPathAsk:      {value: "id", Kind: "ask", Code: apicode.NotFound, Noun: "ask"},
 	routing.ProjectPathComment:  {value: "id", Kind: "comment", Code: apicode.CommentNotFound, Noun: "comment"},
-	routing.ProjectPathMessage:  {value: "id", Kind: "message", Code: apicode.MessageNotFound, Noun: "message"},
+	routing.ProjectPathMessage:  {value: "id", Kind: "comment", Code: apicode.MessageNotFound, Noun: "message"},
 	routing.ProjectPathSession:  {value: "session_id", Code: apicode.NotFound, Noun: "session"},
 	routing.ProjectPathResult:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
 }
@@ -283,11 +283,9 @@ var (
 	sightIssueStatement    = sightIssueBy("$2")
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = sightArtifactBy("$2")
-	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
-	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	SightCommentStatement  = `select ` + access.CommentClause("c", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2"), "$2") + ` from comments c where c.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-
-	sightResultStatement = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
+	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
 func sightIssueBy(viewer string) string {
@@ -372,10 +370,8 @@ func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, 
 		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)
 	case routing.ProjectPathAsk:
 		row = q.QueryRow(ctx, SeenAskStatement, value, visibility)
-	case routing.ProjectPathComment:
-		row = q.QueryRow(ctx, sightCommentStatement, value, visibility)
-	case routing.ProjectPathMessage:
-		row = q.QueryRow(ctx, sightMessageStatement, value, visibility)
+	case routing.ProjectPathComment, routing.ProjectPathMessage:
+		row = q.QueryRow(ctx, SightCommentStatement, value, visibility)
 	case routing.ProjectPathSession:
 		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
 	case routing.ProjectPathResult:

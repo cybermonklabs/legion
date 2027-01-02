@@ -19,15 +19,15 @@ import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
+import { takesText } from "../../hooks/keymap";
 import { useNearCards } from "../../lib/near-cards";
+import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
-import { takesText } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
@@ -62,6 +62,7 @@ import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from 
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { DecidedProvider } from "./TreeDecided";
 import { TreeFoot } from "./TreeFoot";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
@@ -109,6 +110,7 @@ import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -219,6 +221,7 @@ function ReadersTree({
   standing.current = nodes;
   const readTree = useMemo(() => assembleTree(nodes), [nodes]);
   const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
+  const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   treeNow.current = tree;
   const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -829,16 +832,7 @@ function ReadersTree({
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
 
-  const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
-    const words = new Map<string, string>();
-    for (const id of tree.order) {
-      const row = tree.rows.get(id);
-      if (row?.address === undefined) continue;
-      if (row.kind !== "requirement" && row.kind !== "check") continue;
-      words.set(row.address, firstLineIn(tree, row, REF_PICKER_TEXT_MAX));
-    }
-    return words;
-  }, [tree]);
+  const rowWords = useMemo(() => rowWordsOf(tree, REF_PICKER_TEXT_MAX), [tree]);
 
   const pickRows = useMemo<readonly RefPickerRow[]>(
     () =>
@@ -1059,10 +1053,10 @@ function ReadersTree({
       held.setKind(key, kind, rest, place === "here" ? undefined : place);
     };
     const reachable = (key: string) => kindsReachable(key, parentOf, linesNow.current.kindsAt);
-    const closeTo = (target: string | undefined) => {
-      if (target === undefined) return;
-      setSelected(target);
-      focusRowSoon(target);
+    const discard = (key: string) => {
+      const back = previousOf(key);
+      if (back !== undefined) select(back, false);
+      linesNow.current.lines.remove(key);
     };
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1124,13 +1118,12 @@ function ReadersTree({
         if (event.key === "Escape") {
           event.preventDefault();
           if (holdsNoWords(line) && line.stored === undefined) {
-            const back = previousOf(key);
-            held.remove(key);
-            closeTo(back);
+            discard(key);
             return;
           }
           held.leave(key);
-          closeTo(key);
+          setSelected(key);
+          focusRowSoon(key);
           return;
         }
         if (
@@ -1141,9 +1134,7 @@ function ReadersTree({
           line.create === undefined
         ) {
           event.preventDefault();
-          const back = previousOf(key);
-          held.remove(key);
-          closeTo(back);
+          discard(key);
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
@@ -1157,7 +1148,7 @@ function ReadersTree({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [focusRowSoon]);
+  }, [focusRowSoon, select]);
 
   useTreeKeys({
     acts,
@@ -1377,7 +1368,7 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
-  return (
+  const outline = (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
         <TreeTitlesProvider titles={titles}>
@@ -1513,6 +1504,7 @@ function ReadersTree({
       </TreeRowWordsHeld>
     </NoTooltips>
   );
+  return <DecidedProvider value={decided}>{outline}</DecidedProvider>;
 }
 
 const NO_SERVES: readonly never[] = [];

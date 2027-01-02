@@ -8,7 +8,7 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { keyedListeners } from "../../lib/keyed-listeners";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { useWriteSelection, writesOf } from "../writes/useWrites";
 

@@ -97,24 +97,13 @@ func TestDumpTheV1Answers(t *testing.T) {
 	adminURL := testdb.DatabaseURL(*server, "postgres")
 	rows := make([]core.ApiRouteForTest, 0)
 	writeDBs := map[string]string{}
-	leftOut := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		if route.Method != http.MethodGet || (route.Pattern != "/api/v1" && !strings.HasPrefix(route.Pattern, "/api/v1/")) {
-			continue
-		}
-		if reason, left := v1AnswerLeftOut[route.Pattern]; left {
-			leftOut[route.Pattern] = true
-			t.Logf("left out GET %s: %s", route.Pattern, reason)
 			continue
 		}
 		rows = append(rows, route)
 		if route.Read.Writes == core.ReadWritesStateForTest || route.Pattern == "/api/v1/issues/{key}/results" {
 			writeDBs[route.Pattern] = testdb.DatabaseOn(t, adminURL, cfg.Database, "v1_same")
-		}
-	}
-	for pattern := range v1AnswerLeftOut {
-		if !leftOut[pattern] {
-			t.Fatalf("left out GET %s: the server serves no such /api/v1 GET row", pattern)
 		}
 	}
 	if len(rows) == 0 {
@@ -347,7 +336,7 @@ func seedV1LargeSample(t *testing.T, w *routedrives.DriveWorld) (string, map[str
 		apitest.DrivePerson, values["issue"])
 	for _, statement := range []string{
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
-		`update messages set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where body like 'Comparison direct ask %'`,
+		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where direct_session_id is not null and body like 'Comparison direct ask %'`,
 	} {
 		args := []any{apitest.DrivePerson}
 		if strings.Contains(statement, "$2") {
@@ -409,10 +398,6 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
 	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
-}
-
-var v1AnswerLeftOut = map[string]string{
-	"/api/v1/request-keys/{key}/received": "its {key} is an Idempotency-Key, not a seeded object, so the dump cannot select it; the drive names a literal key",
 }
 
 var v1AnswerPathParts = map[string]string{

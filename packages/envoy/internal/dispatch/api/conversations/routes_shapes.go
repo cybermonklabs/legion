@@ -18,6 +18,7 @@ type issueCommentsQuery struct {
 	Before   string `query:"before"`
 	Author   string `query:"author"`
 	Person   string `query:"person" enum:"in,none"`
+	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
 }

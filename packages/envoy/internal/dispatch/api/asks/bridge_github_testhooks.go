@@ -11,4 +11,4 @@ import (
 
 func SideAnswerAnswerForTest(v *SideAnswer) reviewer.Answer { return v.answer }
 
-func SideAnswerMessageForTest(v *SideAnswer) string { return v.message }
+func SideAnswerMessageForTest(v *SideAnswer) string { return v.post }

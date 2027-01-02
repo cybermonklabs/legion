@@ -45,6 +45,20 @@ func (c *openCalls) hold() {
 	}
 }
 
+type callGauge struct {
+	open, most atomic.Int32
+}
+
+func (g *callGauge) enter() {
+	now := g.open.Add(1)
+	for most := g.most.Load(); now > most && !g.most.CompareAndSwap(most, now); most = g.most.Load() {
+	}
+}
+
+func (g *callGauge) leave() {
+	g.open.Add(-1)
+}
+
 func (c *openCalls) met() bool {
 	select {
 	case <-c.together:
@@ -188,6 +202,309 @@ func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
 			}
 			if row.asked != 0 && !calls.met() {
 				t.Errorf("GitHub was asked for %d comparisons one after another, want those with the branch side by side", calls.asked.Load())
+			}
+		})
+	}
+}
+
+func TestARateLimitEndsTheComparisonsOfALinkedRepository(t *testing.T) {
+	t.Parallel()
+	const atOnce, results = 8, 12
+	pair := newParityPair(t, apitest.FixtureAppPEM(t))
+	issue := pair.Issue(t, "RLL", apitest.AfterMergeAndDefaultChecks)
+	var commits []string
+	for index := range results {
+		commits = append(commits, fmt.Sprintf("%040x", 0xc0000000+index))
+	}
+	pair.github.linksTo(parityLinked{held: commits, states: map[int]string{9: "merged"}})
+	pair.each(func(stack *parityStack) { storeLinkedMerge(t, stack, issue) })
+	for _, sha := range commits {
+		pair.Record(t, issue, "k5", sha)
+	}
+	calls := map[*parityStack]*openCalls{}
+	pair.each(func(stack *parityStack) {
+		held := newOpenCalls(atOnce)
+		calls[stack] = held
+		stack.github.intercepts(func(w http.ResponseWriter, _ *http.Request, route string) bool {
+			if route != parityCompare {
+				return false
+			}
+			held.hold()
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
+			return true
+		})
+	})
+	read := pair.Read(t, issue, "a read that GitHub refuses for a rate limit")
+	for _, stack := range []*parityStack{pair.writer, pair.readOnly} {
+		if asked := calls[stack].asked.Load(); asked == 0 || asked > atOnce {
+			t.Errorf("%s asked for %d comparisons of %d results, want no more than the %d that were open when GitHub refused the first", stack.who, asked, results, atOnce)
+		}
+	}
+	for _, result := range apitest.CheckOf(t, read.writer, "k5").Results {
+		if stood := result.CommitStands; stood.Answer != model.CommitUnknown || stood.Reason != model.ReasonReadFailed {
+			t.Errorf("the result at %s stands %q for %q, want %q for %q", result.CommitSHA, stood.Answer, stood.Reason, model.CommitUnknown, model.ReasonReadFailed)
+		}
+	}
+}
+
+func TestWhetherCommitsHoldTheNewestMergeIsAskedSideBySide(t *testing.T) {
+	t.Parallel()
+	const atOnce = 8
+	commit := func(index int) string { return fmt.Sprintf("%040x", 0xc0000000+index) }
+	production := func(index int) string {
+		program := fmt.Sprintf("w%d", index)
+		return apitest.CiCheckBlock(program, `when="after_merge" subject="production" program="`+program+`" ci_repo="`+parityLinkedRepo+`"`)
+	}
+	const without, unanswered, notOnMain = 3, 4, 5
+	type compared struct{ branch, merge int }
+	for _, row := range []struct {
+		name            string
+		checks          string
+		own, buildFirst bool
+		results, builds []int
+		carried         int
+		together        int32
+		calls           compared
+		answers         []string
+	}{
+		{
+			name:    "the results of a check in a linked repository",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			results: []int{0, 1, 2, without, unanswered, notOnMain},
+			carried: notOnMain, together: 5, calls: compared{branch: 6, merge: 5},
+			answers: []string{
+				"k5 unknown not_placed", "k5 0 at_basis", "k5 1 at_basis", "k5 2 at_basis",
+				"k5 3 other_commit", "k5 4 unknown read_failed", "k5 5 other_commit",
+			},
+		},
+		{
+			name:    "the results of a check in the issue's repository",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			own:     true,
+			results: []int{0, 1, 2, without, unanswered, notOnMain},
+			carried: notOnMain, together: 5, calls: compared{branch: 6, merge: 5},
+			answers: []string{
+				"k5 unknown not_placed", "k5 0 at_basis", "k5 1 at_basis", "k5 2 at_basis",
+				"k5 3 other_commit", "k5 4 unknown read_failed", "k5 5 other_commit",
+			},
+		},
+		{
+			name:    "the builds that the programs of production checks run",
+			checks:  production(0) + "\n" + production(1) + "\n" + production(without) + "\n" + production(unanswered) + "\n" + production(notOnMain),
+			builds:  []int{0, 1, without, unanswered, notOnMain},
+			carried: notOnMain, together: 4, calls: compared{branch: 5, merge: 4},
+			answers: []string{
+				"w0 unknown no_result_from_deploy", "w1 unknown no_result_from_deploy",
+				"w3 unknown deploy_not_merged", "w4 unknown read_failed", "w5 unknown deploy_not_merged",
+			},
+		},
+		{
+			name:       "a running build and results",
+			checks:     production(0) + "\n" + apitest.AfterMergeAndDefaultChecks,
+			buildFirst: true,
+			builds:     []int{0},
+			results:    []int{0, 1, 2, notOnMain},
+			carried:    notOnMain, together: 2, calls: compared{branch: 4, merge: 3},
+			answers: []string{"w0 unknown no_result_from_deploy", "k5 yes", "k5 0 at_basis", "k5 1 at_basis", "k5 2 at_basis", "k5 5 other_commit"},
+		},
+		{
+			name:    "more results than calls that run at once",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			results: []int{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21},
+			carried: 22, together: atOnce, calls: compared{branch: 12, merge: 12},
+			answers: []string{
+				"k5 yes", "k5 10 at_basis", "k5 11 at_basis", "k5 12 at_basis", "k5 13 at_basis", "k5 14 at_basis", "k5 15 at_basis",
+				"k5 16 at_basis", "k5 17 at_basis", "k5 18 at_basis", "k5 19 at_basis", "k5 20 at_basis", "k5 21 at_basis",
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newParityPair(t, apitest.FixtureAppPEM(t))
+			issue := pair.Issue(t, "HLD", row.checks)
+			github := parityLinked{held: []string{linkedPullMerge}, states: map[int]string{9: "merged"}, branches: map[string][]string{"main": {linkedPullMerge}}}
+			for index := range 22 {
+				github.held = append(github.held, commit(index))
+				if index < row.carried {
+					github.branches["main"] = append(github.branches["main"], commit(index))
+				}
+				if index != without {
+					github.branches[commit(index)] = []string{linkedPullMerge}
+				}
+			}
+			if row.own {
+				pair.each(func(stack *parityStack) {
+					stack.github.answersCompare(github.Compare)
+					apitest.WriteKnownMergeOnBase(t, stack.rig.Database, parityRepo, 9, linkedPullHead, issue, "main", linkedPullMerge)
+				})
+			} else {
+				pair.github.linksTo(github)
+				pair.each(func(stack *parityStack) { storeLinkedMerge(t, stack, issue) })
+			}
+			pair.each(func(stack *parityStack) {
+				for _, index := range row.builds {
+					apitest.PostDeploy(t, stack.rig.Handler, map[string]any{
+						"repo": parityLinkedRepo, "program": fmt.Sprintf("w%d", index), "commit": commit(index), "deployed_at": "2026-11-20T12:00:00Z",
+					}, http.StatusCreated)
+				}
+			})
+			for _, index := range row.results {
+				pair.Record(t, issue, "k5", commit(index))
+			}
+			type stage struct{ branch, merge *openCalls }
+			stages, gauges := map[*parityStack]stage{}, map[*parityStack]*callGauge{}
+			pair.each(func(stack *parityStack) {
+				asks := stage{branch: newOpenCalls(min(atOnce, int32(row.calls.branch))), merge: newOpenCalls(row.together)}
+				gauge := &callGauge{}
+				stages[stack], gauges[stack] = asks, gauge
+				stack.github.intercepts(func(w http.ResponseWriter, r *http.Request, route string) bool {
+					if route != parityCompare {
+						return false
+					}
+					gauge.enter()
+					defer gauge.leave()
+					base, _, _ := strings.Cut(r.PathValue("basehead"), "...")
+					if base == "main" {
+						asks.branch.hold()
+						return false
+					}
+					if row.buildFirst && base == commit(row.builds[0]) {
+						asks.merge.asked.Add(1)
+						return false
+					}
+					asks.merge.hold()
+					if base == commit(unanswered) {
+						w.WriteHeader(http.StatusInternalServerError)
+						return true
+					}
+					return false
+				})
+			})
+			read := pair.Read(t, issue, row.name)
+			for _, stack := range []*parityStack{pair.writer, pair.readOnly} {
+				asks := stages[stack]
+				if asked := (compared{branch: int(asks.branch.asked.Load()), merge: int(asks.merge.asked.Load())}); asked != row.calls {
+					t.Errorf("%s asked GitHub for the comparisons %+v, want %+v", stack.who, asked, row.calls)
+				}
+				if !asks.branch.met() {
+					t.Errorf("%s asked whether the default branch carries %d commits, and never had %d of these calls open at once", stack.who, asks.branch.asked.Load(), asks.branch.atOnce)
+				}
+				if !asks.merge.met() {
+					t.Errorf("%s asked whether %d commits hold the merge, and never had %d of these calls open at once", stack.who, asks.merge.asked.Load(), row.together)
+				}
+				if most := gauges[stack].most.Load(); most > atOnce {
+					t.Errorf("%s had %d comparisons open at once, want %d at most", stack.who, most, atOnce)
+				}
+			}
+			var answers []string
+			for _, check := range read.writer.Checks {
+				if check.BlockID != "k4" {
+					answers = append(answers, strings.TrimSpace(check.BlockID+" "+check.PassStands.Answer+" "+check.PassStands.Reason))
+				}
+				for _, result := range check.Results {
+					at := slices.Index(pair.writer.ids, result.ID)
+					answers = append(answers, strings.TrimSpace(fmt.Sprintf("%s %d %s %s", check.BlockID, row.results[at], result.CommitStands.Answer, result.CommitStands.Reason)))
+				}
+			}
+			slices.Sort(answers)
+			slices.Sort(row.answers)
+			if !slices.Equal(answers, row.answers) {
+				t.Errorf("the read answered\n%s\nwant\n%s", strings.Join(answers, "\n"), strings.Join(row.answers, "\n"))
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatOneMergeHoldsAnotherDecidesTheComparisonsAfterIt(t *testing.T) {
+	t.Parallel()
+	const earlier, later = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1", "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+	merge := func(number int) string { return fmt.Sprintf("%040x", 0xd0000000+number) }
+	check := func(id, when string) string {
+		return ":::check{#" + id + ` when="` + when + "\"}\nThe trunk answers at the merged commit.\n:::\n"
+	}
+	production := func(id, when string) string {
+		return apitest.CiCheckBlock(id, `when="`+when+`" subject="production" program="`+id+`"`)
+	}
+	type at struct{ check, commit string }
+	for _, row := range []struct {
+		name            string
+		checks          string
+		merges          []int
+		holds           map[string][]string
+		stored          [][2]int
+		builds, results []at
+		compares        int
+		answers         []string
+	}{
+		{
+			name:     "a running build is compared as the builds of the checks before it leave the merges",
+			checks:   production("trunk", "default_branch") + "\n" + production("merged", "after_merge"),
+			merges:   []int{5, 6, 7},
+			holds:    map[string][]string{merge(5): {merge(6), merge(7)}, merge(6): {merge(7)}},
+			builds:   []at{{check: "trunk", commit: merge(6)}, {check: "merged", commit: merge(5)}},
+			compares: 5,
+			answers:  []string{"merged unknown no_result_from_deploy", "trunk unknown deploy_not_merged"},
+		},
+		{
+			name:     "a result is compared as the results of the checks before it leave the merges",
+			checks:   check("first", "default_branch") + "\n" + check("second", "after_merge") + "\n" + check("third", "default_branch"),
+			merges:   []int{6, 7},
+			holds:    map[string][]string{earlier: {merge(7)}, later: {merge(7)}, merge(6): {merge(7)}},
+			results:  []at{{check: "first", commit: earlier}, {check: "second", commit: later}, {check: "third", commit: merge(6)}},
+			compares: 6,
+			answers:  []string{"first yes", "second yes", "third yes"},
+		},
+		{
+			name:     "a merge that a stored answer rules out still rules out the one it holds",
+			checks:   check("first", "default_branch") + "\n" + check("second", "after_merge"),
+			merges:   []int{5, 6, 7},
+			holds:    map[string][]string{merge(5): {merge(6), merge(7)}, merge(6): {merge(7)}},
+			stored:   [][2]int{{5, 6}},
+			results:  []at{{check: "first", commit: merge(6)}, {check: "second", commit: merge(6)}},
+			compares: 3,
+			answers:  []string{"first yes", "second no no_result"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newParityPair(t, apitest.FixtureAppPEM(t))
+			issue := pair.Issue(t, "MRG", row.checks)
+			pair.github.answersCompare(func(base, head string) (int, string) {
+				if base == "main" || slices.Contains(row.holds[base], head) {
+					return http.StatusOK, "behind"
+				}
+				return http.StatusOK, "diverged"
+			})
+			for _, result := range row.results {
+				pair.Record(t, issue, result.check, result.commit)
+			}
+			pair.each(func(stack *parityStack) {
+				for _, number := range row.merges {
+					apitest.WriteKnownMergeOnBase(t, stack.rig.Database, parityRepo, number, fmt.Sprintf("%040x", 0xe0000000+number), issue, "main", merge(number))
+				}
+				for _, held := range row.stored {
+					apitest.SeedExec(t, stack.rig.Database, "store that one merge holds another",
+						`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, true, now())`,
+						parityRepo, merge(held[0]), merge(held[1]))
+				}
+				for _, build := range row.builds {
+					apitest.PostDeploy(t, stack.rig.Handler, map[string]any{
+						"repo": parityRepo, "program": build.check, "commit": build.commit, "deployed_at": "2026-11-20T12:00:00Z",
+					}, http.StatusCreated)
+				}
+			})
+			read := pair.Read(t, issue, row.name)
+			read.Calls(t, parityCompare, row.compares)
+			var answers []string
+			for _, check := range read.writer.Checks {
+				answers = append(answers, strings.TrimSpace(check.BlockID+" "+check.PassStands.Answer+" "+check.PassStands.Reason))
+			}
+			slices.Sort(answers)
+			if !slices.Equal(answers, row.answers) {
+				t.Errorf("the checks stand\n%s\nwant\n%s", strings.Join(answers, "\n"), strings.Join(row.answers, "\n"))
 			}
 		})
 	}
@@ -345,7 +662,41 @@ func TestALinkedRepositorysResultsAskGitHubOnlyForTheAnswersTheyUse(t *testing.T
 			},
 		},
 		{
-			name:   "the running build's commit is compared before the results",
+			name:   "a check that is scoped to the issue's repository holds a result of the linked repository",
+			checks: apitest.CiCheckBlock("s2", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityRepo+`"`),
+			before: func(t *testing.T, stack *parityStack, issue string) {
+				t.Helper()
+				ownMerge(t, stack, issue)
+				apitest.LinkPullRequests(t, stack.rig.Handler, issue, "https://github.com/"+parityLinkedRepo+"/pull/10")
+				stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
+			},
+			results: []recorded{{check: "s2", commit: ownOne}, {check: "s2", commit: one}},
+			calls:   map[string]int{parityRepository: 1, parityCompare: 2},
+			stands:  []string{"s2 result 0 at_basis branch main", "s2 result 1 other_commit"},
+		},
+		{
+			name:    "GitHub fails one of three comparisons",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			before:  storeLinkedMerge,
+			results: []recorded{{check: "k5", commit: one}, {check: "k5", commit: two}, {check: "k5", commit: three}},
+			after: func(_ *testing.T, stack *parityStack, _ string) {
+				stack.github.intercepts(func(w http.ResponseWriter, r *http.Request, route string) bool {
+					fails := route == parityCompare && strings.Contains(r.PathValue("basehead"), two)
+					if fails {
+						w.WriteHeader(http.StatusInternalServerError)
+					}
+					return fails
+				})
+			},
+			calls: map[string]int{parityRepository: 1, linkedRepository: 1, linkedCompare: 4},
+			stands: []string{
+				"k5 result 0 at_basis branch main of acme/tools",
+				"k5 result 1 unknown acme/tools read_failed",
+				"k5 result 2 other_commit acme/tools",
+			},
+		},
+		{
+			name:   "a running build and a result name one commit",
 			checks: apitest.CiCheckBlock("live", `when="after_merge" subject="production" program="worker" ci_repo="`+parityLinkedRepo+`"`),
 			before: func(t *testing.T, stack *parityStack, issue string) {
 				t.Helper()
@@ -467,6 +818,39 @@ func TestAFetchedCommitAnswerIsStoredUnderTheTimeOfItsRead(t *testing.T) {
 	}
 	if !checkedAt.Equal(began) {
 		t.Errorf("the pull request is stored as read at %s, want %s, when its read began", checkedAt, began)
+	}
+}
+
+func TestAFetchedBranchComparisonStandsFromTheTimeOfItsQuestion(t *testing.T) {
+	t.Parallel()
+	_, database, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	branches, client, write := api.ServerBranchesForTest(served), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served)
+	asked := api.ServerResultsNowForTest(served)
+	stale := asked.Add(delivery.BranchCommitStaleAfter)
+	fetchAt := func(now time.Time) *delivery.BranchComparison {
+		return branches.PrefetchDefaultBranchCommit(t.Context(), database.Pool, client, delivery.HeadAnswers{}, nil, parityRepo, "main", apitest.HeadCommit, now)
+	}
+	if _, read := branches.DefaultBranchOf(t.Context(), client, write, parityRepo, asked); read != delivery.RepositoryReadable {
+		t.Fatalf("the repository reads %v, want readable", read)
+	}
+	fetched := fetchAt(asked)
+	if fetched == nil {
+		t.Fatal("the cold default-branch comparison was not fetched")
+	}
+	applied := asked.Add(20 * time.Second)
+	if answer, _ := branches.ObserveCommitOnBranch(t.Context(), write, database.Pool, client, delivery.HeadAnswers{}, nil,
+		parityRepo, "main", apitest.HeadCommit, applied, fetched); answer != delivery.BranchDoesNotCarry {
+		t.Fatalf("the fetched comparison answers %v, want no", answer)
+	}
+	if fetchAt(stale.Add(-time.Second)) != nil {
+		t.Errorf("GitHub was asked again %s after the question, want the stored answer until %s", delivery.BranchCommitStaleAfter-time.Second, delivery.BranchCommitStaleAfter)
+	}
+	if _, read := branches.DefaultBranchOf(t.Context(), client, write, parityRepo, stale); read != delivery.RepositoryReadable {
+		t.Fatalf("the repository reads %v once its branch is stale, want readable", read)
+	}
+	if fetchAt(stale) == nil {
+		t.Errorf("the answer still stood %s after the question, want GitHub asked again", delivery.BranchCommitStaleAfter)
 	}
 }
 
