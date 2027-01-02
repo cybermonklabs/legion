@@ -588,13 +588,15 @@ test("a Stop before the server has named the run keeps the card and offers Conti
     const end = runView().querySelector<HTMLElement>("[data-plan-end]");
     if (end === null) throw new Error("the card went away with the run that had no id yet");
     expect(end.getAttribute("data-plan-end")).toBe("stopped");
-    expect(end.textContent).toContain("Stopped · nothing was changed");
+    expect(end.textContent).toContain("Stopping…");
+    expect(end.textContent).not.toContain("nothing was changed");
     expect(within(end).getByRole("button", { name: "Continue" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     held.resolve();
     await flush();
     await tick(300, 50);
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toHaveLength(1);
+    expect(endWords()).toBe("Stopped · nothing was changed");
   } finally {
     held.resolve();
     bar.restore();
@@ -635,7 +637,7 @@ for (const [whose, atStop, landed] of STOPPED_UNNAMED) {
       await flush();
       await bar.user.click(screen.getByRole("button", { name: "Stop" }));
       await flush();
-      expect(endWords()).toBe("Stopped · nothing was changed");
+      expect(endWords()).toBe("Stopping…");
       held.resolve();
       await flush();
       await tick(2000, 100);
@@ -652,6 +654,33 @@ for (const [whose, atStop, landed] of STOPPED_UNNAMED) {
     }
   });
 }
+
+test("a Stop before the server has named the run does not say nothing was changed while the run it stops may have made a change", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    const made = (await starts(body)) as ChangeRun;
+    const changed = { ...made, undoable: true };
+    bar.runs.set(made.id, changed);
+    return changed;
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    expect(runView().textContent).not.toContain("nothing was changed");
+  } finally {
+    held.resolve();
+    await flush();
+    await tick(300, 50);
+    bar.restore();
+  }
+});
 
 async function stoppedBeforeItStarted(): Promise<{
   readonly bar: ReturnType<typeof openBar>;
