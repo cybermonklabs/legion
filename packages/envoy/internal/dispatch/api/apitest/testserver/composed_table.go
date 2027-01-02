@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -16,9 +17,9 @@ func ComposedServer(deps core.Deps) *api.ServerForTest {
 	return app.UnmountedForTest(app.Modules(), deps, DirectServer)
 }
 
-func composedTable() []core.ApiRouteForTest {
+var composedTable = sync.OnceValue(func() []core.ApiRouteForTest {
 	return api.ServerRoutesForTest(ComposedServer(core.Deps{}))
-}
+})
 
 // TableRoute is the route of name in the table of a server without test hooks, bound to no server.
 func TableRoute(t *testing.T, name string) core.ApiRouteForTest {
