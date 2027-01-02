@@ -617,7 +617,7 @@ func TestTheRostersStartOfAWorkerWhoseDeathRelaunchWaitsStartsItOnce(t *testing.
 					"and the relaunch armed", failReports.Load(), launchesOf(h)-before, dead.State, dead.Locator, dead.ProcessEndedAt(), armed)
 			}
 			if tc.roster {
-				if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil {
+				if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 					t.Fatalf("the premise: the roster's start of the worker: %v", err)
 				}
 				if launchesOf(h) != before+1 {
@@ -1377,7 +1377,7 @@ func TestAProcessStartEndsTheStartTheRosterWasAskedFor(t *testing.T) {
 		dies  bool
 	}{
 		{name: "the roster's pass starts the process", dies: true, start: func(h *harness) {
-			if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil {
+			if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 				h.t.Fatalf("the roster's start of the claim's task process: %v", err)
 			}
 		}},

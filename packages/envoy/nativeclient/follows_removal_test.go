@@ -1062,7 +1062,7 @@ func TestFollows_FO21_WhatWasToldAsOnIsToldAsGoneToo(t *testing.T) {
 	r := signedInWith(t, topicD)
 	r.follows(topicC, true)
 	r.brings("list add c, on l1:11")
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list add c, on l1:11")
 	r.hears(changedList("l1", 12, topicD, topicC))
 	r.brings("save l1:12 [d c]", "list add c, on l1:12")
@@ -1101,7 +1101,7 @@ func TestFollows_FO12_AReplacedCallHidesNoRemoval(t *testing.T) {
 	r.follows(topicC, true)
 	r.brings("list add c, on l1:11")
 	r.beats("l1", 11, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	r.beats("l1", 11, namesGone(topicC))
 	r.brings("save l1:11 [], " + cGone + ", removed c #2")
@@ -1170,7 +1170,7 @@ func TestFollows_FO24_TheLibraryWakesForTheLaterOfTwoWaits(t *testing.T) {
 	r.brings("save l1:12 [c]", "list add a, on l1:12")
 	r.saves()
 	older := r.f.call.number
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list add a, on l1:12")
 	r.isRefusedOf(older, native.SessionCallRefusalUnavailable, time.Minute)
 	r.hears(changedList("l1", 13, topicC))
@@ -1459,7 +1459,7 @@ func TestFollows_FO12_ATopicThatGoesBehindAnOpenSaveIsToldAsGoneIfItWasToldAsOnA
 			r.brings("list add c, on l1:11")
 			r.hears(changedList("l1", 12, topicB, topicA))
 			r.brings("save l1:12 [b a], on a changed_elsewhere", "list add c, on l1:12")
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			r.brings("list add c, on l1:12")
 			topics := []string{topicB, topicA}
 			if isHad {
@@ -1488,7 +1488,7 @@ func TestFollows_FO18_OneAnswerEndsEachTryOfASignInThatWasGivenUp(t *testing.T) 
 			r.beats("l1", 11, wantsNames)
 			r.brings("list start, on l1:11")
 			first := r.f.call.number
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			r.brings("list start, on l1:11")
 			r.f.otherLog("l2")
 			r.brings()
@@ -1559,13 +1559,13 @@ func TestFollows_FO24_ANewConnectionEndsThePauseWithoutAnAnswerAndNotTheOneAfter
 		r := signedInWith(t, topicC)
 		r.wishes(topicA, false)
 		r.brings("list add a, on l1:11")
-		for _, pause := range []time.Duration{5 * time.Second, 10 * time.Second} {
+		for _, pause := range []time.Duration{10 * time.Second, 20 * time.Second} {
 			r.now = r.now.Add(pause)
 			r.brings("list add a, on l1:11")
 		}
 		connects(r)
 		r.brings("list add a, on l1:11")
-		r.now = r.now.Add(5*time.Second - 1)
+		r.now = r.now.Add(10*time.Second - 1)
 		r.brings()
 		r.now = r.now.Add(1)
 		r.brings("list add a, on l1:11")
@@ -1620,7 +1620,7 @@ func TestFollows_LO9_TheFirstAnswerEndsACallThatWasGivenUp(t *testing.T) {
 			run.asks(r)
 			r.brings(run.list)
 			first := r.f.call.number
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			r.brings(run.list)
 			second := r.f.call.number
 			r.beats("l2", 5)
@@ -2041,7 +2041,7 @@ func TestFollows_FO12_ALossThatAnOwnFollowHidBehindASlowSaveIsToldWithTheNextOne
 		r.hears(storedList("l1", 14, topicA, topicB))
 		r.brings("list remove c, on l1:14")
 		r.wishes(topicC, false)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list add c, on l1:14")
 		r.wishes(topicC, false)
 		r.hears(storedList("l1", 15, topicA, topicB, topicC))
@@ -2054,7 +2054,7 @@ func TestFollows_FO12_ALossThatAnOwnFollowHidBehindASlowSaveIsToldWithTheNextOne
 		r := begins(t)
 		first := r.f.call.number
 		r.wishes(topicC, false)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list add b c, on l1:13")
 		r.hearsOf(first, changedList("l1", 14, topicA, topicC))
 		told := words(r)
@@ -2068,7 +2068,7 @@ func TestFollows_FO12_ALossThatAnOwnFollowHidBehindASlowSaveIsToldWithTheNextOne
 		r.wishes(topicC, true)
 		r.brings("list remove c, on l1:11")
 		r.wishes(topicC, false)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list add c, on l1:11")
 		r.hears(changedList("l1", 12, topicC))
 		r.brings("save l1:12 [c]", "list add c, on l1:12")
@@ -2080,7 +2080,7 @@ func TestFollows_FO12_ALossThatAnOwnFollowHidBehindASlowSaveIsToldWithTheNextOne
 		r := begins(t)
 		first := r.f.call.number
 		r.wishes(topicC, false)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list add b c, on l1:13")
 		r.hearsOf(first, changedList("l1", 14, topicA, topicC))
 		r.wishes(topicC, true)
@@ -2151,7 +2151,7 @@ func TestFollows_LO9_AnAnswerToAGivenUpChangeEndsNoGivenUpSignIn(t *testing.T) {
 	r.brings("list add a, on l1:11")
 	change := r.f.call.number
 	r.beats("l1", 11, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	signIn := r.f.call.number
 	r.beats("l2", 5)
@@ -2171,12 +2171,26 @@ func TestFollows_LO9_AnAnswerToAGivenUpCallLeavesThePauseOfTheSignInAfterIt(t *t
 		r.brings("list on l1:11")
 		query := r.f.call.number
 		r.beats("l1", 12, wantsNames)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list start, on l1:11")
 		r.f.answered(r.f.call.number, nil, r.now)
 		r.hearsOf(query, changedList("l1", 12, topicC))
 		if after := r.waits(); after != 10*time.Second {
 			t.Fatalf("the sign-in goes again after %s, want 10s", after)
+		}
+	})
+	t.Run("the wait that the service names for the given-up call is none of the sign-in's", func(t *testing.T) {
+		t.Parallel()
+		r := signedInWith(t, topicC)
+		r.wishes(topicA, false)
+		r.brings("list add a, on l1:11")
+		change := r.f.call.number
+		r.beats("l1", 11, wantsNames)
+		r.now = r.now.Add(10 * time.Second)
+		r.brings("list start, on l1:11")
+		r.isRefusedOf(change, native.SessionCallRefusalUnavailable, time.Minute)
+		if after := r.waits(); after != 20*time.Second {
+			t.Fatalf("the sign-in goes again after %s, want 20s", after)
 		}
 	})
 	t.Run("the pause is that of the given-up call", func(t *testing.T) {
@@ -2185,7 +2199,7 @@ func TestFollows_LO9_AnAnswerToAGivenUpCallLeavesThePauseOfTheSignInAfterIt(t *t
 		r.wishes(topicA, false)
 		r.brings("list add a, on l1:11")
 		first := r.f.call.number
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list add a, on l1:11")
 		r.beats("l2", 5)
 		r.f.answered(r.f.call.number, nil, r.now)
@@ -2199,10 +2213,10 @@ func TestFollows_LO9_AnAnswerToAGivenUpCallLeavesThePauseOfTheSignInAfterIt(t *t
 		r.brings("list remove c, on l1:11")
 		change := r.f.call.number
 		r.beats("l1", 11, wantsNames)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list start, on l1:11")
 		signIn = r.f.call.number
-		r.now = r.now.Add(10 * time.Second)
+		r.now = r.now.Add(20 * time.Second)
 		r.brings("list start, on l1:11")
 		r.isRefusedOf(r.f.call.number, native.SessionCallRefusalUnavailable, time.Second)
 		r.isRefusedOf(change, native.SessionCallRefusalListTooLarge, 0)
@@ -2233,7 +2247,7 @@ func TestFollows_LO9_AnAnswerToAGivenUpCallLeavesThePauseOfTheSignInAfterIt(t *t
 		r.brings("list add a, on l1:11")
 		change := r.f.call.number
 		r.beats("l1", 11, wantsNames)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list start, on l1:11")
 		signIn := r.f.call.number
 		r.beats("l2", 5)
@@ -2577,7 +2591,7 @@ func TestFollows_LO9_BadRequestToAGivenUpSignInEndsItsOwnTryAlone(t *testing.T) 
 	r.beats("l1", 11, wantsNames)
 	r.brings("list start, on l1:11")
 	first := r.f.call.number
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	r.beats("l2", 5)
 	r.isRefusedOf(r.f.call.number, native.SessionCallRefusalBadRequest, 0)

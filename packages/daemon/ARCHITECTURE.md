@@ -253,6 +253,32 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
+- A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
+  Two passes read the waiting issues, the owed pass and the pass over a listing.
+  Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
+  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
+
+- A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
+  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+  The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
+  No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
+  A Dispatch without the route has no order to give, so there the daemon writes no warning.
+
+- Three cases can cost an issue its place for one slot.
+  Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
+  A slot that comes free between the read of the order and the transaction goes by the order that was read.
+  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  A slot that comes free in that time can go to an issue below it.
+  An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
+
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
+  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+
+- Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
+
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
   The issue worker applies events with separate workflow effects.
 
@@ -1327,6 +1353,19 @@ When the daemon sees the `max-deliver-one` line gone after it set the limit, it 
 A release build opens its wake readers with no delivery limit, even where a test build left one, and never sets one.
 Each of these two lines does this to one wake, and to another only after the daemon has seen the line gone and then back.
 Like a hold, each takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
+While a line `hold-all-wakes <reader>` names one of the daemon's own wake readers, the daemon holds every wake of that reader that it would acknowledge, each apart from the others, and reports each in progress (`+WPI`) at once and at each heartbeat.
+Like a hold, it takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge, and while it is in the file the one-wake lines of that reader take no wake.
+A cue line `answer-wake <reader> <wake> <answer> [<time>]` gives one of these held wakes its answer.
+`<wake>` is the wake's stream sequence, or `first`: the reader's oldest held wake.
+A `first` cue answers one wake, and another only after the daemon has seen the line gone and then back, so the reader's next wake stays held while the cue stays.
+`<answer>` is `+ACK`, `+OK`, `empty`, `+NXT`, `+TERM`, `-NAK` or `+WPI`, sent on the wake's reply subject.
+The daemon sends `+ACK` and `+TERM` as it does for its own acknowledgement and give-up, and publishes the other payloads itself, because `jetstream.Msg` sends no `+OK`, empty payload or `+NXT`, and after its `Nak` it refuses the acknowledgement that ends the hold.
+`+ACK`, `+OK`, an empty payload, `+NXT` and `+TERM` settle the wake, and the daemon does nothing more with it; the `+NXT` names no reply subject, so no next message goes to one.
+After `-NAK` the daemon ignores the wake's deliveries again and sends it nothing more, and a `+WPI` cue keeps the wake in progress, also after the `hold-all-wakes` line goes.
+A `-NAK` cue first sets the reader's delivery limit to 1 while a `max-deliver-one` line of that reader is in the file, and the daemon lifts the limit when that line goes, as for `max-deliver-one` alone.
+`<time>` is an RFC 3339 time, such as `2027-01-02T01:09:00Z`: the cue names no wake before it, so the daemon gives the answer at the first heartbeat at or after it, and at once where the time is past or absent.
+When no `hold-all-wakes` line and no cue holds a held wake, the daemon acknowledges it.
+A test changes the file in one step, as a ConfigMap update does, so that no read sees it half written.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
