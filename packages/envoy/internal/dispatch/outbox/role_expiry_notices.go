@@ -292,7 +292,7 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 					error = coalesce(case when not $8 then `+lostAnswerCauseSQL("$6", "d.comment_id", "d.target", "$7")+` end, case d.state when 'sent' then $5 else $4 end)
 				from comment_deliveries was
 				where d.comment_id = $1 and d.target = $2 and d.envelope_id = $3 and d.reply_id is null
-				  and (d.state = 'sent' or d.state = 'queued' and (d.session_id is null or $8))
+				  and (d.state = 'queued' and (d.session_id is null or $8))
 				  and was.comment_id = d.comment_id and was.target = d.target and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, was.state = 'sent'
 			`, post.ID, target, envelopeID, unheld, sent, model.IntentPostComment, rolesend.PossiblyDeliveredCauses, final)
@@ -332,7 +332,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 					error = coalesce(case when not $8 then `+lostAnswerCauseSQL("$5", "d.message_id", "$6", "$7")+` end, case d.state when 'sent' then $4 else $3 end)
 				from message_deliveries was
 				where d.message_id = $1 and d.envelope_id = $2 and d.reply_id is null
-				  and (d.state = 'sent' or d.state = 'queued' and (d.session_id = '' or $8))
+				  and (d.state = 'queued' and (d.session_id = '' or $8))
 				  and was.message_id = d.message_id and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, was.state = 'sent'
 			`, post.ID, envelopeID, unheld, sent, model.IntentPostMessage, target, rolesend.PossiblyDeliveredCauses, final)
