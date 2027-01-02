@@ -42,7 +42,9 @@ function read(projects: string[], daemons: Daemon[]): { lines: string[]; exit: n
   const able: string[] = [];
   const unread: string[] = [];
   const lines = projects.map((project) => {
-    const own = daemons.filter(({ config }) => (config as { project?: string }).project === project);
+    const own = daemons.filter(
+      ({ config }) => (config as { project?: string }).project === project
+    );
     const [daemon] = own;
     if (!daemon || own.length > 1) {
       unread.push(project);
@@ -149,7 +151,10 @@ else if (!values.context || !values.namespace || positionals.length === 0) {
 } else {
   const { lines, exit } = await daemonsIn(values.context, values.namespace).then(
     (daemons) => read(positionals, daemons),
-    (error) => ({ lines: [`UNKNOWN nobody can read the cluster: ${error.stderr ?? error}`], exit: 2 })
+    (error) => ({
+      lines: [`UNKNOWN nobody can read the cluster: ${error.stderr ?? error}`],
+      exit: 2,
+    })
   );
   console.log([`read at ${new Date().toISOString()}`, ...lines].join("\n"));
   process.exitCode = exit;
