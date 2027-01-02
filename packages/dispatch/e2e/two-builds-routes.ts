@@ -61,9 +61,9 @@ export const lazyPieces = {
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
   "side-panel":
-    "the command bar's side panel (features/going/panel/SidePanel.tsx), which a conversation's " +
+    "the command bar's side panel (features/search/panel/SidePanel.tsx), which a conversation's " +
     "page in the command bar's History loads as it opens, before the person continues the " +
-    "conversation in the panel (features/going/history/HistoryPage.tsx)",
+    "conversation in the panel (features/search/history/HistoryPage.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

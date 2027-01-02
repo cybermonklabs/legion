@@ -18,7 +18,7 @@ import {
   timedFrame,
 } from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
-import { type RunContext, wireContext } from "../going/plan-card/run-api";
+import { type RunContext, wireContext } from "./plan-card/run-api";
 
 export interface CardInput {
   readonly context: RunContext;

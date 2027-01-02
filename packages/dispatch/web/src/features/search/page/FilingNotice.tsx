@@ -7,6 +7,7 @@ import { usePanelFocusReturn } from "../../../components/panel-focus-return";
 import { newSendKey } from "../../../lib/send-key";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
+import { errorWords } from "../../going/run-states";
 import { buildIssuePath } from "../../refs/page-routes";
 import {
   filedIssue,
@@ -15,12 +16,11 @@ import {
   notFiledYetWords,
   unfiledReason,
   useFiling,
-} from "../../search/new-issue";
+} from "../new-issue";
 import { keepAtSide } from "../panel/panel-store";
 import { Spinner } from "../plan-card/plan-parts";
 import { undoneWords, undoStateOf } from "../plan-card/result-words";
 import { useRun } from "../plan-card/useRun";
-import { errorWords } from "../run-states";
 import {
   type Filing,
   forgetFiling,
