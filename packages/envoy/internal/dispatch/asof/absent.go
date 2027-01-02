@@ -99,6 +99,7 @@ const (
 	reasonBody = "The records at the cut do not give the body. " +
 		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
 		"or the author deleted the post after the cut."
+	reasonWordsRevision       = "The index counts the revisions of a comment's words with no event, so no record gives the count at the cut."
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
 		"A past-time answer reads none of that current state."
@@ -167,6 +168,28 @@ func CommentFields(prefix string) []AbsentField {
 	return append(postFields(prefix, undatedCommentAttempt),
 		AbsentField{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned},
 		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID})
+}
+
+// UndatedAttemptItem is UndatedCommentAttempt by the names of a displaymodel.AttemptItem.
+func UndatedAttemptItem() []string {
+	members := UndatedCommentAttempt()
+	for index, member := range members {
+		if member == "session_id" {
+			members[index] = "agent"
+		}
+	}
+	return members
+}
+
+// CommentItemFields are the fields of a displaymodel.CommentItem at prefix: those of CommentFields, where a delivery holds its
+// attempts, and the revision of the comment's words.
+func CommentItemFields(prefix string) []AbsentField {
+	const attempt = "/deliveries/*/"
+	fields := slices.DeleteFunc(CommentFields(prefix), func(field AbsentField) bool { return strings.HasPrefix(field.Pointer, prefix+attempt) })
+	for _, member := range UndatedAttemptItem() {
+		fields = append(fields, AbsentField{Pointer: prefix + attempt + "attempts/*/" + member, Reason: reasonDeliveryState})
+	}
+	return append(fields, AbsentField{Pointer: prefix + "/words_revision", Reason: reasonWordsRevision})
 }
 
 // MessageFields are the fields of an issue message at prefix, with the block that the reply names
