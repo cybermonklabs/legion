@@ -1298,9 +1298,7 @@ func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 			if err != nil {
 				return err
 			}
-			architect := event.Actor.Kind == "session" && event.Actor.Proven && slices.Contains(architectSessions, event.Actor.ID)
-			kept := allowPromotion && (record.ArchitectDisplayStatus(payload.Status) ||
-				payload.Status == "in_progress" && (event.daemonActor() || architect))
+			kept := allowPromotion && ((payload.Status == "in_progress" && event.daemonActor()) || record.ArchitectDisplayStatus(payload.Status))
 			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !kept) ||
 				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}
