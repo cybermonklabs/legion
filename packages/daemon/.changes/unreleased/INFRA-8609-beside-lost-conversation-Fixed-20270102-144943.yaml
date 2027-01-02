@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When an agent's program no longer holds the conversation that it should open again, the launcher gives the
+  programs beside the agent up to 14 seconds to end by themselves, and names them the lost conversation in
+  `AGENT_ACP_CONVERSATION`. `envoy-agent` uses that time to keep the messages that wait for it. Before, the
+  launcher ended them at once.
+time: 2027-01-02T14:49:43Z
+custom:
+  Issue: INFRA-8609-beside-lost-conversation

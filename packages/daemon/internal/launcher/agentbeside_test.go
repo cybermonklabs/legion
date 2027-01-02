@@ -116,6 +116,7 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		spawns bool
+		gone   bool
 		script string
 		passed bool
 		atMost time.Duration
@@ -123,6 +124,7 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 		"exits":       {spawns: true, script: `while [ ! -e "$1/returned" ]; do sleep 0.01; done; sleep 0.2; : >"$1/passed"`, passed: true, atMost: besideLeaves},
 		"stays":       {spawns: true, script: `sleep 600; : >"$1/passed"`, atMost: agentEndBound},
 		"no agent":    {script: `sleep 600; : >"$1/passed"`, atMost: besideLeaves},
+		"lost":        {gone: true, script: `while [ ! -e "$1/returned" ]; do sleep 0.01; done; sleep 0.2; [ "$AGENT_ACP_CONVERSATION" = lost-1 ] && : >"$1/passed"`, passed: true, atMost: besideLeaves},
 		"starts once": {spawns: true, script: `echo $$ >>"$1/starts"; while [ ! -e "$1/returned" ]; do sleep 0.01; done; : >"$1/passed"; exit 3`, passed: true, atMost: besideLeaves},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -130,6 +132,7 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 			m, command, env, dir, active := agentOrder(t)
 			m.cfg.RolesDir = shortTempDir(t)
 			seen := t.TempDir()
+			command.Agent.Conversation = "lost-1"
 			command.Agent.Beside = [][]string{{"/bin/sh", "-c", ": >\"$1/runs\"; " + tc.script, "beside", seen}}
 			returned := make(chan time.Time, 1)
 			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
@@ -147,7 +150,11 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 					}
 				}
 				returned <- time.Now()
-				return errors.Join(os.WriteFile(filepath.Join(seen, "returned"), nil, 0o600), errors.New("the run is over"))
+				over := errors.New("the run is over")
+				if tc.gone {
+					over = agentrun.ErrConversationGone
+				}
+				return errors.Join(os.WriteFile(filepath.Join(seen, "returned"), nil, 0o600), over)
 			}
 			ctx, end := context.WithCancel(t.Context())
 			defer end()

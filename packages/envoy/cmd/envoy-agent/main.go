@@ -52,7 +52,7 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 	s := beside.Settings{
 		Socket: os.Getenv(legionacp.SocketVariable), AgentSocket: os.Getenv("ENVOY_AGENT_SOCKET"), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
 		Title: title, StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log, Role: role,
-		Resumed: os.Getenv(legionacp.ResumedVariable) == "1", Viewed: true,
+		Conversation: os.Getenv(legionacp.ConversationVariable), Resumed: os.Getenv(legionacp.ResumedVariable) == "1", Viewed: true,
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")
 	for name, value := range map[string]string{"ENVOY_URL": s.ListenerURL, "ENVOY_NATS_URL": hub} {

@@ -51,9 +51,10 @@ func TestMain(m *testing.M) {
 	firstTurnWait, roleAgain, nativeTimes.Heartbeat = 10*time.Second, time.Second, 2*time.Second
 	if os.Getenv(socketVar) != "" {
 		os.Exit(Main(context.Background(), nativeSettings(Settings{
-			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
-			Viewed:  os.Getenv(viewedVar) == "1",
-			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+			Conversation: os.Getenv(legionacp.ConversationVariable),
+			Resumed:      os.Getenv(legionacp.ResumedVariable) == "1",
+			Viewed:       os.Getenv(viewedVar) == "1",
+			Socket:       os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
@@ -75,6 +76,7 @@ type pod struct {
 	server      *listenerservertest.Server
 	listener    string
 	resumed     bool
+	again       string
 	viewed      bool
 	wire        *testnats.Proxy
 	dispatch    *httptest.Server
@@ -109,12 +111,18 @@ func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub
 
 func newPodAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
+	p := podAt(t, server, listener, role, dispatch)
+	change(p.hub)
+	p.startProgram(t)
+	return p
+}
+
+func podAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler) *pod {
+	t.Helper()
 	p := &pod{hub: startHub(t), role: role, server: server, listener: listener, dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
-	change(p.hub)
 	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
-	p.startProgram(t)
 	return p
 }
 
@@ -167,6 +175,9 @@ func (p *pod) startProgram(t *testing.T) {
 	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
 	if p.resumed {
 		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
+	if p.again != "" {
+		cmd.Env = append(cmd.Env, legionacp.ConversationVariable+"="+p.again)
 	}
 	if p.viewed {
 		cmd.Env = append(cmd.Env, viewedVar+"=1")

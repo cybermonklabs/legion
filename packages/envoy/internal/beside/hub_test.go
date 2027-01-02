@@ -26,6 +26,7 @@ type hub struct {
 	mu           sync.Mutex
 	session      string
 	away         bool
+	gone         bool
 	noSteering   bool
 	greeted      int
 	noPictures   bool
@@ -154,6 +155,10 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 	switch method {
 	case acp.AgentMethodInitialize:
 		h.greeted++
+		if h.gone {
+			c.reply(id, nil, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded}))
+			return
+		}
 		answer := acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}
 		answer.AgentCapabilities.PromptCapabilities.Image = !h.noPictures
 		if !h.noSteering {

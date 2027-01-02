@@ -239,7 +239,7 @@ func (c *Conversation) Run(ctx context.Context) error {
 		c.mu.Lock()
 		ended := c.ended
 		c.mu.Unlock()
-		if ended {
+		if ended || acpclient.Reason(err) == legionacp.ErrSessionEnded {
 			return ErrSessionEnded
 		}
 		if time.Since(began) > longestWait {

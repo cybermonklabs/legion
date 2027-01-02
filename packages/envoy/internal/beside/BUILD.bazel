@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "asked.go",
         "conversation.go",
+        "firstsignin.go",
         "handled.go",
         "local.go",
         "mail.go",
@@ -48,6 +49,7 @@ go_test(
     size = "small",
     srcs = [
         "conversation_test.go",
+        "firstsignin_test.go",
         "giveback_test.go",
         "handled_test.go",
         "hub_test.go",

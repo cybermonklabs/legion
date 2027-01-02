@@ -947,19 +947,20 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 		endRun()
 		active.login.Close()
+		within := time.Duration(0)
+		select {
+		case <-active.agentSpawned:
+			within = besideLeaves
+		default:
+		}
 		m.mu.Lock()
 		if errors.Is(err, agentrun.ErrConversationGone) {
 			code := shimwire.LauncherExitConversationUnknown
-			active.forcedExit = &code
+			active.forcedExit, within = &code, agentEndBound
 		}
 		m.mu.Unlock()
 		m.leaveReports(ctx, active)
-		select {
-		case <-active.agentSpawned:
-			beside.leave(besideLeaves)
-		default:
-			beside.leave(0)
-		}
+		beside.leave(within)
 		close(active.runEnded)
 		started <- err
 	}()

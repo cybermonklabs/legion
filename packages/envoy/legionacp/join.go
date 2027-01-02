@@ -21,6 +21,12 @@ const StateVariable = "AGENT_ACP_STATE_DIR"
 // with another one when it has not.
 const ResumedVariable = "AGENT_ACP_RESUMED"
 
+// ConversationVariable names the environment variable with the ID of the conversation that the agent opens
+// again, and is empty for a new one. The program of the agent can hold none of that ID. Then the launcher
+// closes the socket before any client has joined, with ErrSessionEnded, and gives the programs beside the
+// agent time to end by themselves.
+const ConversationVariable = "AGENT_ACP_CONVERSATION"
+
 // Legion's launcher runs an agent program and lets more ACP clients join it on a local socket. The
 // names below are of that connection. Those without Namespace and without "_" are of ACP's draft for
 // joining a session (https://github.com/agentclientprotocol/agent-client-protocol/pull/533).

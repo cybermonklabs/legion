@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message that came for an agent in its first seconds reaches the agent when the agent then ends and its
+  program no longer holds the conversation. `envoy-agent` now signs the lost conversation's session in once
+  before it ends, so the agent's next session gets the messages that wait for the lost one. Before, that
+  session had never signed in, and Envoy kept its messages and gave them to nobody.
+time: 2027-01-02T14:49:43Z
+custom:
+  Issue: INFRA-8609-beside-lost-conversation

@@ -54,9 +54,10 @@ func besideStateOf(settings agentrun.Settings) string {
 func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []string {
 	env = agentEnvironment(env)
 	for name, value := range map[string]string{
-		legionacp.SocketVariable:   settings.Clients,
-		legionacp.StateVariable:    besideStateOf(settings),
-		agentSecretsKeyDirVariable: roleKeyDirOf(m.cfg, m.role),
+		legionacp.SocketVariable:       settings.Clients,
+		legionacp.StateVariable:        besideStateOf(settings),
+		legionacp.ConversationVariable: settings.Conversation,
+		agentSecretsKeyDirVariable:     roleKeyDirOf(m.cfg, m.role),
 	} {
 		env = append(shimwire.WithoutEnv(env, name), name+"="+value)
 	}

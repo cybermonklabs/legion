@@ -2,6 +2,7 @@ package beside
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,9 @@ var abilities = []string{"steer"}
 // NativeNATSURLs are the servers of Envoy's native path. With NativeLogin, which is the session's login then in place
 // of Login, the agent's mail comes from there while the broker says that the session is on that path, and from the
 // listener else. replaces are the agent's earlier sessions, the newest first.
+//
+// Conversation is the one that the agent opens again. When the agent's program holds it no more, the program signs its
+// session in before it ends (signInOnce).
 type Settings struct {
 	Socket         string
 	AgentSocket    string
@@ -64,6 +68,7 @@ type Settings struct {
 	Dir            string
 	Role           string
 	StateDir       string
+	Conversation   string
 	Version        string
 	Login          func(session string) (http.RoundTripper, []bus.DialOption, error)
 	NativeLogin    func(session string, replaces []string) (NativeLogin, error)
@@ -119,6 +124,7 @@ func Run(ctx context.Context, s Settings) error {
 		}
 		s.Role = name.Key
 	}
+	whole := ctx
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -151,11 +157,13 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	session, err := conversation.Session(ctx)
 	if err != nil {
-		return <-ended
+		err := <-ended
+		if errors.Is(err, ErrSessionEnded) && s.Conversation != "" {
+			s.signInOnce(whole)
+		}
+		return err
 	}
-	if s.Title == "" {
-		s.Title = fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session)
-	}
+	s.Title = s.titleOf(session)
 	l := &link{
 		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
 		dial: dial, forks: forks, withdraw: conversation.Withdraw,
@@ -164,7 +172,7 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
-	l.http = &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	l.http = s.client(transport)
 	var run func(Errand) bool
 	var reported func(Errand, string) bool
 	if s.DispatchURL != "" {
@@ -229,6 +237,10 @@ func Run(ctx context.Context, s Settings) error {
 	case <-leave:
 		return l.giveBack(ctx)
 	}
+}
+
+func (s Settings) titleOf(session string) string {
+	return cmp.Or(s.Title, fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session))
 }
 
 func (l *link) signIn() (http.RoundTripper, []bus.DialOption, error) {

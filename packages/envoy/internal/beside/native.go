@@ -71,12 +71,26 @@ type nativeSide struct {
 type nativeUp struct{ lost bool }
 
 func (p *paths) joinNative(ctx context.Context, rights nativeclient.Rights) (*nativeSide, error) {
+	ctx, stop := context.WithCancel(ctx)
+	n, err := p.openNative(stop, rights)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	go n.work(ctx)
+	go n.tend(ctx)
+	if p.l.Viewed {
+		n.offerViews(ctx)
+	}
+	return n, nil
+}
+
+func (p *paths) openNative(stop context.CancelFunc, rights nativeclient.Rights) (*nativeSide, error) {
 	l := p.l
 	mail, err := l.mailAtStart()
 	if err != nil {
 		return nil, err
 	}
-	ctx, stop := context.WithCancel(ctx)
 	n := &nativeSide{
 		l: l, p: p, stop: stop, dials: nativeDials(l.NativeNATSURLs, l.session), ready: make(chan struct{}), over: make(chan struct{}),
 		more: make(chan struct{}, 1), sources: map[nativeclient.Role]*source{}, saved: make(chan struct{}), dropping: map[string]bool{},
@@ -90,16 +104,10 @@ func (p *paths) joinNative(ctx context.Context, rights nativeclient.Rights) (*na
 		Presence: n.presence, Times: nativeTimes, Log: l.Log, Mail: mail,
 	})
 	if err != nil {
-		stop()
 		return nil, err
 	}
 	close(n.ready)
 	p.serve(n.session)
-	go n.work(ctx)
-	go n.tend(ctx)
-	if l.Viewed {
-		n.offerViews(ctx)
-	}
 	return n, nil
 }
 
