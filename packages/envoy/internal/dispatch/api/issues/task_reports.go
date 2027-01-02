@@ -153,6 +153,10 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		}
 	}
 	task, _ := workflowstore.TaskForLaunch(a, roleType)
+	if pull := facts.PullRequest; pull != nil && launch.Placement.PullRequest > 0 &&
+		pull.Number != launch.Placement.PullRequest && !task.ProducesWork() {
+		return nil, core.Errorf(apicode.RunReportInput, "the report names pull request #%d, and this launch is bound to #%d", pull.Number, launch.Placement.PullRequest)
+	}
 	result, err := legionkit.TaskReportDecision(workflow, a, task, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err

@@ -1074,8 +1074,8 @@ func testDefaultCheckerLaunchAfterRename(t *testing.T, attributionDue bool) {
 	if err := delivery.LockPullRequestHead(ctx, writer, renamed, number); err != nil {
 		t.Fatal(err)
 	}
-	apitest.WantStatus(t, "refuse confirmation while the renamed head is locked",
-		rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusConflict)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, binding),
+		http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

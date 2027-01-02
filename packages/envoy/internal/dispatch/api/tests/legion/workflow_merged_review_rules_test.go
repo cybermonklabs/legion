@@ -45,6 +45,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 	if ownPull {
 		inputPull++
 		r.Open(t, inputPull, "checked-input", head)
+		r.observeSignedOpenPull(t, number, "authored-work", head)
 		check["role"], check["type"], check["merges"] = "repo-implementation", "implementation", true
 		check["repository"], check["pull_request"] = repo, number
 	}

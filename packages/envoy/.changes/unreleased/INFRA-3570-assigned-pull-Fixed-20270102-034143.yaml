@@ -2,7 +2,8 @@ kind: Fixed
 body: >-
   Dispatch requires a signed GitHub event for the current head and base before saving a new placement
   for an explicitly assigned checking or implementation task, or confirming an imported prepared placement.
-  Repository renames preserve the pull identity. Requests using a reused former name are refused.
+  Repository renames preserve the pull identity. An exact assignment confirmation using a reused former name is refused.
+  A reviewer bound to one pull cannot report on a different pull at the same head.
   Launch confirmation can retry while a pull update is in progress.
   Dispatch can recover signed evidence from retained webhook notifications during rollout.
   If the matching notification has expired, update the pull on GitHub and retry after Dispatch receives the event.

@@ -100,7 +100,12 @@ func (r joinedInputRig) Run(t *testing.T, task, session, head string, number int
 // every fact before it.
 func (r joinedInputRig) writeFact(t *testing.T, number int, branch, head, state, merge string) {
 	t.Helper()
-	r.writeFactAt(t, number, branch, head, state, merge, r.clock(t))
+	r.writeFactAt(t, number, branch, head, state, merge, r.clock(t), false)
+}
+
+func (r joinedInputRig) observeSignedOpenPull(t *testing.T, number int, branch, head string) {
+	t.Helper()
+	r.writeFactAt(t, number, branch, head, "open", "", r.clock(t), true)
 }
 
 func (r joinedInputRig) clock(t *testing.T) time.Time {
@@ -112,13 +117,16 @@ func (r joinedInputRig) clock(t *testing.T) time.Time {
 	return at
 }
 
-func (r joinedInputRig) writeFactAt(t *testing.T, number int, branch, head, state, merge string, at time.Time) {
+func (r joinedInputRig) writeFactAt(t *testing.T, number int, branch, head, state, merge string, at time.Time, fromEvent bool) {
 	t.Helper()
 	fact := delivery.PullRequestHead{
 		Repo: mergewindowtest.Repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main",
 		PullRepositoryID: mergewindowtest.RepositoryID, PullRequestID: mergewindowtest.PullRequestID(number),
 		IssueKey: &r.Issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: mergewindowtest.Repo,
-		State: state, EventAt: &at, CheckedAt: &at,
+		State: state, EventAt: &at, FromEvent: fromEvent,
+	}
+	if !fromEvent {
+		fact.CheckedAt = &at
 	}
 	if merge != "" {
 		fact.MergeCommitSHA, fact.MergedAt = merge, &at
@@ -126,7 +134,9 @@ func (r joinedInputRig) writeFactAt(t *testing.T, number int, branch, head, stat
 	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, api.ServerDepsForTest(r.Served).Events, fact); err != nil {
 		t.Fatalf("record pull request #%d %s at %s: %v", number, state, head, err)
 	}
-	apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, number)
+	if !fromEvent {
+		apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, number)
+	}
 }
 
 // mergeCarries returns, sorted, the receipts the issue's merged pull request number carries at head
@@ -294,6 +304,7 @@ func newApprovedJoin(t *testing.T) approvedJoin {
 	head := r.Commit(t, input, "Join the checked input", map[string]string{"joined.txt": "joined\n"})
 	r.Open(t, joinInputPull, "input", input)
 	r.Open(t, joinOutputPull, "output", head)
+	r.observeSignedOpenPull(t, joinOutputPull, "output", head)
 	r.SetPlan(t, map[string]any{"id": "input", "role": "implementer", "merges": false},
 		map[string]any{"id": "join", "role": "joiner", "attests": []string{"input"}, "merges": true,
 			"repository": repo, "pull_request": joinOutputPull},
@@ -416,7 +427,7 @@ func TestAJoinMergedBeforeItsApprovalIsProvedAtTheMerge(t *testing.T) {
 				land()
 			}
 			r.h.PushMain(r.base, merge)
-			r.writeFactAt(t, joinOutputPull, "output", r.head, "merged", merge, mergedAt)
+			r.writeFactAt(t, joinOutputPull, "output", r.head, "merged", merge, mergedAt, false)
 			r.writeFact(t, joinInputPull, "input", r.input, "closed", "")
 			if got := r.read(t).Attempt(r.join); got.Delivered {
 				t.Fatalf("a merge that no approval held at and no read proved counts as delivered: %+v", got)

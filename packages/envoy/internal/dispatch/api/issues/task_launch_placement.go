@@ -350,8 +350,10 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, core.ErrReportStale
 		}
 		keepFormerName := plannedPull && a.BoundPull != nil && input.Revision != ""
-		if (mayTakeNewTaskPlace(a, turn) || keepFormerName) &&
-			strings.EqualFold(requested, assigned.Repository) && !strings.EqualFold(requested, currentRepository) {
+		exactAssignment := mayTakeNewTaskPlace(a, turn) && opening == nil && a.Definition.PullRequest > 0 &&
+			input.PullRequest == assigned.Number && input.Revision != ""
+		if (exactAssignment || keepFormerName) && strings.EqualFold(requested, assigned.Repository) &&
+			!strings.EqualFold(requested, currentRepository) {
 			if keepFormerName && input.Revision != currentHead || assigned.RepositoryID <= 0 || assigned.PullID <= 0 {
 				return nil, core.ErrReportStale
 			}
