@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An agent whose process starts again in the middle of a turn is given its task in that turn. Before,
+  the task could wait for the end of the turn, and until then `dispatch task start` and the agent's
+  report were refused.
+time: 2027-01-02T07:40:00Z
+custom:
+  Issue: INFRA-8609
