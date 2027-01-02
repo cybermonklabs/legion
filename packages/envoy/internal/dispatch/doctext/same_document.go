@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// OtherWriter says whether another copy than codec wrote a stored text. stamp is the number that the
-// version keeps of its writer, or nil.
-func OtherWriter(codec Codec, stamp *int) bool { return stamp == nil || *stamp != codec.Writer() }
-
 // Text is the whole Markdown of a document, as a version stores it or as a Codec has just written it.
 // Writer is the number of the copy that wrote its newest blocks, or nil.
 type Text struct {
