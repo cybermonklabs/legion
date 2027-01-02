@@ -1,0 +1,4 @@
+def marks: if .marks then "{" + ([.marks[] | if .type=="proofSuggestion" then "S:" + (.attrs.id//"") elif .type=="proofComment" then "C" else .type end] | join(",")) + "}" else "" end;
+def t: if .type=="text" then (.text|tojson) + marks
+  else .type + (if .attrs.alignment then "<" + .attrs.alignment + ">" else "" end) + (if .attrs.checked!=null then "[" + (.attrs.checked|tostring) + "]" else "" end) + (if .attrs.spread==true then "+" else "" end) + marks + (if .content then "(" + ([.content[]|t]|join(" ")) + ")" else "" end) end;
+. as $e | "== \($e.name) \($e.decision|tojson)", ([$e.document.content | to_entries[] | select(.value|tostring|contains("\"id\":\"" + $e.decision.mark + "\"")) | .key]) as $at | (range(([$at[0]-1,0]|max); ([$at[-1]+2, ($e.document.content|length)]|min)) | "   \(.) " + ($e.document.content[.]|t))

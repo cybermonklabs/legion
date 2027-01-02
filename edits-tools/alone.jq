@@ -1,0 +1,2 @@
+def t: if .type=="text" then (.text|tojson) else .type + (if .attrs.checked!=null then "[" + (.attrs.checked|tostring) + "]" else "" end) + (if .content then "(" + ([.content[]|t]|join(" ")) + ")" else "" end) end;
+"\(.block|t)\n      \(.writing.kind) same=\(.writing.same) \(.writing.markdown|tojson) misread=\(.writing.misread) unreadable=\(.writing.unreadable) read=\([(.writing.read//[])[]|t]|join(" "))"
