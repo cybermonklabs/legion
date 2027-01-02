@@ -224,7 +224,14 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		issueRuns := runsByIssue[issue.Key]
 		if rows.imported[issue.Key] {
 			for _, run := range retainedWaitsByIssue[issue.Key] {
-				view.Waits = append(view.Waits, api.WaitViewOf(run))
+				wait := api.WaitViewOf(run)
+				var attempt string
+				var launch int64
+				if err := in.Tx.QueryRow(ctx, `select attempt::text, launch from task_agent_launches
+					where issue = $1 and claim_token = $2 and launch > 1 order by launch desc limit 1`, issue.Key, string(wait.Claim)).Scan(&attempt, &launch); err == nil {
+					wait.Kind, wait.TaskAttempt, wait.TaskLaunch = "task", attempt, uint64(launch)
+				}
+				view.Waits = append(view.Waits, wait)
 			}
 		} else {
 			for _, run := range issueRuns {
