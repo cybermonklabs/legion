@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  **An upload that replaces a document reads only the parts of its text that changed.** The server read the whole uploaded text, wrote the whole document and read that back, also where the upload changed one word. It now finds the changed blocks by comparing the upload with the stored text, and reads those blocks with the block before and after each. Of a large table it reads the header and the changed rows, and of a large plan task or callout the changed blocks in it. What an upload stores, answers and refuses stays the same. An upload that changes half of its text or more, one that is refused, and one over a document whose text was not counted yet are still read as a whole.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: upload-reads-its-changed-parts

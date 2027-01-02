@@ -268,7 +268,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		}
 		return s.stampClose(ctx, &op, snapshot.blockIDs())
 	})
-	write.forkRendering = nil
+	write.forkRendering, write.storedReading = nil, pmdoc.ReadingRecord{}
 	if err != nil {
 		return err
 	}
