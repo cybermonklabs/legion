@@ -174,6 +174,59 @@ func specOf(branch string) *projects.SourceSpec {
 	return &projects.SourceSpec{Branch: branch}
 }
 
+// TestASourceSetAgainWritesAndImportsNothing reads each part's stored row with its xmin, which the database changes at
+// every write of a row, also at one of the same values. read_owed_at is where an import of the architecture is queued.
+// Each step clears it first, as the end of an import does, since an import that is still owed would hide a new one.
+func TestASourceSetAgainWritesAndImportsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newSourceRig(t)
+	stored := func() (architecture, spec string, queued bool) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select a.xmin::text || ' ' || to_jsonb(a)::text, s.xmin::text || ' ' || to_jsonb(s)::text, a.read_owed_at is not null
+			from architecture_sources a join spec_sources s using (project_key, repo)`).Scan(&architecture, &spec, &queued); err != nil {
+			t.Fatalf("read the stored parts of the source: %v", err)
+		}
+		return architecture, spec, queued
+	}
+	apitest.RequireTaken(t, "the source", rig.put(t, "acme/app", sourceBody("main", "main")), http.StatusOK)
+	if _, _, queued := stored(); !queued {
+		t.Fatal("a new source queued no import of its architecture")
+	}
+	for _, step := range []struct {
+		name, architecture, spec                 string
+		architectureWritten, specWritten, queued bool
+		events                                   []string
+	}{
+		{name: "both parts as they are", architecture: "main", spec: "main"},
+		{name: "the spec alone from another branch", architecture: "main", spec: "release", specWritten: true,
+			events: []string{"spec_source acme/app@release deleted=false by alice"}},
+		{name: "the architecture alone from another branch", architecture: "release", spec: "release", architectureWritten: true, queued: true,
+			events: []string{"architecture_source acme/app@release deleted=false by alice"}},
+		{name: "both parts as they are after the changes", architecture: "release", spec: "release"},
+	} {
+		if _, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources set read_owed_at = null`); err != nil {
+			t.Fatalf("%s: end the import before it: %v", step.name, err)
+		}
+		architecture, spec, _ := stored()
+		before := len(rig.events(t))
+		apitest.RequireTaken(t, step.name, rig.put(t, "acme/app", sourceBody(step.architecture, step.spec)), http.StatusOK)
+		architectureAfter, specAfter, queued := stored()
+		if written := architectureAfter != architecture; written != step.architectureWritten {
+			t.Errorf("%s: the architecture's row was written: %t, want %t; it was %s and is %s", step.name, written, step.architectureWritten, architecture, architectureAfter)
+		}
+		if written := specAfter != spec; written != step.specWritten {
+			t.Errorf("%s: the spec's row was written: %t, want %t; it was %s and is %s", step.name, written, step.specWritten, spec, specAfter)
+		}
+		if queued != step.queued {
+			t.Errorf("%s: an import was queued: %t, want %t", step.name, queued, step.queued)
+		}
+		if events := rig.events(t)[before:]; !slices.Equal(events, step.events) {
+			t.Errorf("%s: appended %q, want %q", step.name, events, step.events)
+		}
+	}
+}
+
 func TestARefusedSourceWritesNeitherPart(t *testing.T) {
 	t.Parallel()
 	rig := newSourceRig(t)
