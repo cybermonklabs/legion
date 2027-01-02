@@ -2604,13 +2604,16 @@ async function selfTest() {
     const reply = `$JS.ACK._.hash.EVENTS.${consumer}.${again}.${number}.${number}.1.0.x`;
     return `MSG notifications.dispatch.issue.T.${issue}.changed 1${number} ${reply} ${text.length}\r\n${text}\r\n`;
   };
-  let broken = "read";
-  try {
-    framesIn(Buffer.from("HMSG T-1.x 1 -40 -40\r\n"));
-  } catch {
-    broken = "refused";
-  }
-  same("a size below zero", broken, "refused");
+  const refused = (what: string, act: () => unknown) => {
+    let got = "taken";
+    try {
+      act();
+    } catch {
+      got = "refused";
+    }
+    same(what, got, "refused");
+  };
+  refused("a size below zero", () => framesIn(Buffer.from("HMSG T-1.x 1 -40 -40\r\n")));
   const nothing = (number: number) =>
     `HMSG notifications.dispatch.issue.T.T-1.changed 1${number} 81 81\r\nNATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n\r\n`;
   const acknowledged = (number: number, again = 1) =>
@@ -3309,15 +3312,6 @@ async function selfTest() {
     [true, false, false, false]
   );
 
-  const refused = (what: string, act: () => unknown) => {
-    let got = "taken";
-    try {
-      act();
-    } catch {
-      got = "refused";
-    }
-    same(what, got, "refused");
-  };
   const shim = { word: "worker-shim" };
   const relay = { word: `/opt/x${adapter}` };
   const other = { agent: "architect", role: "architect", claude: false };

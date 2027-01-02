@@ -60,11 +60,12 @@
   | `daemon-down` | The daemon is down when the person moves the issue. |
   | `back-while-down` | The issue moves to Backlog and back to Todo while the daemon is down. The old agents must end before a new one starts, and then the work starts once, as in `backlog`. |
   | `pod-cut` | The pod and the daemon cannot reach each other for 3 minutes. |
-  | `envoy-cut` | The daemon cannot reach NATS for a minute. |
-  | `event-lost` | The daemon gets no event of the issue for a minute, and the event of the stop never. Then a comment makes it read the issue. |
+  | `envoy-cut` | The daemon cannot reach NATS for up to a minute. |
+  | `event-lost` | The daemon gets no event of the issue for up to a minute, and the event of the stop never. Then a comment makes it read the issue. |
 
   In `envoy-cut` and `event-lost` the daemon can reach the pod all the time, so only the first of the two times counts.
   When the daemon finds the stop by a read of its own before the fault ends, the script counts from that read.
+  When then no process of the issue is left, the script ends the fault at once.
   When the daemon does not hear of the stop within 10 minutes after the fault, the case fails.
   When the fault met nothing, or a file stopped growing before the daemon had the stop, the case is UNKNOWN.
 

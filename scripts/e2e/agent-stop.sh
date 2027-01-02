@@ -30,7 +30,7 @@ STAGING_RUN_STOP_COMMAND moves the issue to Backlog, and STAGING_RUN_BACK_COMMAN
   daemon-down      the daemon is down when the person moves the issue
   back-while-down  the issue moves to Backlog and back while the daemon is down
   pod-cut          the pod and the daemon cannot reach each other for 3 minutes
-  envoy-cut        the daemon cannot reach NATS for a minute
+  envoy-cut        the daemon cannot reach NATS for up to a minute
   event-lost       the daemon never gets the event of the stop, and a later comment makes it look
   late-stop        the daemon gets the event of the stop only when newer agents run
   control          the event of the stop is lost and nothing follows, so the agents stay, and the case
@@ -495,9 +495,10 @@ met_any() { met && jq -e --arg action "$1" 'any(.[]; .action == $action and .req
 stop_was_lost() { met && lost_one <"$evidence/met"; }
 ended_early() {
   local left
-  met && [ -n "$(first_after "$stopped" dispatch nats <"$evidence/met")" ] || return 1
+  [ -n "$early" ] || { met && early=$(first_after "$stopped" dispatch nats <"$evidence/met") && [ -n "$early" ]; } || return 1
   left=$(processes "${seen[@]}") || exit "$?"
-  [ -z "$left" ]
+  mapfile -t seen < <(cut -d ' ' -f 1 <<<"$left")
+  [ -z "$left" ] && ended=$(date +%s.%N)
 }
 
 fault_begins() {
@@ -584,13 +585,16 @@ after_fault() {
 }
 
 comes_back() {
+  local said
   within 1800 "two new implementers of $issue run $program" both_started again || {
     judge "the work did not start again"
     return
   }
   pause 120
   keep work after
-  judge "$(started_once "$evidence/work-before" "$evidence/work-after" 2>>"$evidence/errors")"
+  said=$(started_once "$evidence/work-before" "$evidence/work-after" 2>>"$evidence/errors") ||
+    unknown "nobody can compare the work before the stop with the work after it; see $evidence/errors"
+  judge "$said"
 }
 
 if [ -n "$case" ]; then
@@ -688,6 +692,8 @@ if [ "$kind" = late-stop ]; then
   exit 0
 fi
 
+ended=''
+early=''
 if [ -n "$fault" ]; then
   if [ -z "$control" ]; then
     after_fault
@@ -696,7 +702,6 @@ if [ -n "$fault" ]; then
   fi
 fi
 
-ended=''
 while [ -z "$ended" ]; do
   [ -z "$newer" ] || beside=$(whose=$newer processes)
   left=$(processes "${seen[@]}")
