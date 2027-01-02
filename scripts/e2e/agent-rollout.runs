@@ -1,1 +1,2 @@
 alone agent-rollout.sh --roles implementer --busy-spec agent-rollout-texts/busy.md --report-spec agent-rollout-texts/report.md
+alone agent-rollout.sh --roles implementer --old-pod agent-rollout-texts/old-pod.md
