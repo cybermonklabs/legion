@@ -16,7 +16,7 @@ select 'WORK-' || n, 'WORK', n, 'Fixture issue', '{"kind":"user","id":"fixture@e
 
 func openReplicas(t *testing.T, multiple int, rows string, tables ...string) *copyMultiplier {
 	t.Helper()
-	target := openFillCompatibilityDatabase(t, "f860341")
+	target := openFillCompatibilityDatabase(t, "8b249cb")
 	if _, err := target.Pool.Exec(t.Context(), copyReplicaIssueRows+rows, pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("write the source rows: %v", err)
 	}

@@ -3387,7 +3387,10 @@ go_test(
         "copy_target_replicas_test.go",
         "testmain_test.go",
     ],
-    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    data = [
+        "testdata/fillcompat/8b249cb/database.sql.gz",
+        "testdata/fillcompat/f860341/database.sql.gz",
+    ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -3415,6 +3418,7 @@ go_test(
     ],
     data = [
         "cluster/scratch.sh",
+        "testdata/fillcompat/8b249cb/database.sql.gz",
         "testdata/fillcompat/f860341/database.sql.gz",
     ],
     embed = [":loadtest_lib"],
@@ -3441,7 +3445,10 @@ go_test(
         "copy_typed_json_test.go",
         "testmain_test.go",
     ],
-    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    data = [
+        "testdata/fillcompat/8b249cb/database.sql.gz",
+        "testdata/fillcompat/f860341/database.sql.gz",
+    ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     tags = ["cpu:4"],
