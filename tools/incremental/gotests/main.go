@@ -23,7 +23,7 @@
 //   - files, variables and shared libraries that C code asks for, and the extended attributes of a file;
 //   - what a server answers, the time, chance, the number of processors, what the system says of a single process, and devices.
 //
-// go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for a time.
+// go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for the time of that file.
 //
 // go test does not hear either what an init function or a TestMain reads before or after the tests. This plug-in does. The result is that of
 // the tests and not that of go vet, which go test runs first.

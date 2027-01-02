@@ -76,12 +76,15 @@ The tests of each program that holds such a package are kept only while the buil
 ## Times of files
 
 `go test` runs a package again when a file that it read has another time, even with the same content. In a fresh checkout every file has a new time, so there it runs all of them.
-`gotests` compares the content, the kind, the rights and where links lead. It compares times only for a process that asked for one, with `ModTime` or with `Sys` of what `os` says of a file, and then for all files of the project that the process looked at.
+`gotests` compares the content, the kind, the rights and where links lead. It compares the time of a file only for a process that asked for it, with `ModTime` or with `Sys` of what `os` says of the file.
+It knows such a file by the last part of its name, so another file of that name that the process looked at counts too.
+Where the program gave that name itself to an open file (`os.NewFile`), or calls `syscall.Fstat`, the times of all files of the project count that the process looked at.
 
 | What changed | The test asks for the time | `go test` | `gotests` |
 | --- | --- | --- | --- |
 | the time of a file, and not its content | yes | runs | runs |
 | the time of a file, and not its content | no | runs | keeps the result |
+| the time of a file, and not its content | only for another file | runs | keeps the result |
 
 ## What it does not notice
 

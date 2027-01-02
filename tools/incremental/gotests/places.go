@@ -28,8 +28,6 @@ type places struct {
 	named []named
 	// links are those that the processes made, with all to which each one led.
 	links map[string][]string
-	// times and numbers say that somebody took the time of a file, or all that the system says of one.
-	times, numbers bool
 
 	// itself says that a process opened its own program or looked at it, and lost why nobody knows what they asked for.
 	itself bool
@@ -108,21 +106,77 @@ func saysNow(name string) any {
 type named struct {
 	verb string
 	all  []string
+	// times and numbers say that somebody took the time of this file, or all that the system says of it.
+	times, numbers bool
+}
+
+// taken says of which files a process took the time, or all numbers. It knows the last part of a file's name from what package os says of the file.
+type taken struct {
+	// of holds these last parts, each with true once one of the names that the process asked for has it.
+	of map[string]bool
+	// any says that nobody knows of which files.
+	any bool
+}
+
+// lastOf gives the names by which package os can know a file that somebody asked for by this one.
+func lastOf(name string) []string {
+	return []string{filepath.Base(name), filepath.Base(filepath.Clean(name))}
+}
+
+// takes finds out what the processes took with this verb. Where a last part is one that the program itself gave to an open file, or where no name that
+// they asked for has it, it can be of any file.
+func takes(all []flags.Ask, verb string) taken {
+	t := taken{of: map[string]bool{}}
+	for _, one := range all {
+		if one.Verb == verb {
+			t.any = t.any || one.Name == flags.AnyFile
+			t.of[filepath.Base(one.Name)] = false
+		}
+	}
+	if len(t.of) == 0 {
+		return t
+	}
+	for _, one := range all {
+		name := one.Name
+		switch one.Verb {
+		case "getenv", "times", "numbers", "hides":
+			continue
+		case "given":
+			if _, is := t.of[filepath.Base(name)]; is {
+				t.any = true
+			}
+			continue
+		case "link":
+			name, _ = one.Linked()
+		}
+		for _, last := range lastOf(name) {
+			if _, is := t.of[last]; is {
+				t.of[last] = true
+			}
+		}
+	}
+	for _, asked := range t.of {
+		t.any = t.any || !asked
+	}
+	return t
+}
+
+// from says whether it was taken of a file that a process asked for by this name.
+func (t taken) from(name string) bool {
+	return t.any || slices.ContainsFunc(lastOf(name), func(last string) bool { _, is := t.of[last]; return is })
 }
 
 // places reads where the processes went, what they asked for there, and what links they made.
 func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 	s := &places{p: p, b: b, temp: temp, links: map[string][]string{}, seen: map[question]bool{}}
+	times, numbers := takes(all, "times"), takes(all, "numbers")
 	now := map[int]string{0: b.dir}
 	type opened struct{ at, name string }
 	open := map[int][]opened{}
 	for _, one := range all {
 		name, to := one.Name, ""
 		switch one.Verb {
-		case "getenv":
-			continue
-		case "numbers":
-			s.times, s.numbers = true, s.numbers || name == flags.Numbers
+		case "getenv", "times", "numbers", "given":
 			continue
 		case "link":
 			name, to = one.Linked()
@@ -163,7 +217,7 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 				}
 			}
 		}
-		s.named = append(s.named, named{one.Verb, whole})
+		s.named = append(s.named, named{one.Verb, whole, times.from(name) || numbers.from(name), numbers.from(name)})
 	}
 	return s
 }
@@ -190,7 +244,7 @@ func (s *places) questions(all []flags.Ask) []any {
 	}
 	for _, one := range s.named {
 		for _, name := range one.all {
-			s.place(one.verb, name)
+			s.place(one, name)
 		}
 	}
 	return s.asked
@@ -232,8 +286,9 @@ func (s *places) leftOut(name string) bool {
 	return true
 }
 
-// place asks for all that a whole name can mean.
-func (s *places) place(verb, name string) {
+// place asks for all that a whole name of one can mean.
+func (s *places) place(one named, name string) {
+	verb := one.verb
 	// Each name that goes by a link which a process made means another one as well. Links that lead in a circle go on without end.
 	all := []string{name}
 	for i := 0; i < len(all); i++ {
@@ -274,10 +329,10 @@ func (s *places) place(verb, name string) {
 		} else {
 			s.ask(question{kind: "file", of: of})
 		}
-		if !filepath.IsAbs(of) && s.times {
+		if !filepath.IsAbs(of) && one.times {
 			s.know(own(kindTimes, of))
 		}
-		if !filepath.IsAbs(of) && s.numbers {
+		if !filepath.IsAbs(of) && one.numbers {
 			s.know(own(kindNumbers, of))
 		}
 	}
