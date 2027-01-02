@@ -429,7 +429,12 @@ func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	return nil
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
+		return err
+	}
+	return a.enqueue(ctx, tx, a.project, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+		Blocked: read.blocked, Slots: read.slots}, a.now())
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
