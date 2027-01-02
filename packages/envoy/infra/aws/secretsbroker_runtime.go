@@ -3,6 +3,7 @@ package aws
 import (
 	"cmp"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -129,6 +130,7 @@ type SecretsBrokerNatsArgs struct {
 	Account             string               `pulumi:"account,optional"`
 	ClickHouseIssuer    string               `pulumi:"clickHouseIssuer,optional"`
 	StreamsOperatorMade bool                 `pulumi:"streamsOperatorMade,optional"`
+	ProgramRecords      string               `pulumi:"programRecords,optional"`
 }
 
 func (*SecretsBrokerNatsArgs) Annotate(a infer.Annotator) { a.SetToken("aws", "SecretsBrokerNats") }
@@ -432,6 +434,11 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 				return err
 			}
 		}
+		if n.ProgramRecords != "" {
+			if err := checkProgramRecords("nats.programRecords", n.ProgramRecords); err != nil {
+				return err
+			}
+		}
 	}
 	return a.checkPlainRuntimeValues()
 }
@@ -447,6 +454,14 @@ const (
 	brokerNATSSeedFilename       = "nats-user.seed"
 	brokerNATSIssuerSeedFilename = "nats-issuer.seed"
 	brokerNATSXkeySeedFilename   = "nats-curve.seed"
+	brokerProgramRecordsFilename = "program-records.json"
+	brokerProgramRecordsSetting  = "BROKER_NATS_PROGRAM_RECORDS_FILE"
+	writeBrokerProgramRecords    = `
+records="$BROKER_FILES_DIR/` + brokerProgramRecordsFilename + `"
+printf '%s' "$BROKER_PROGRAM_RECORDS" > "$records"
+chgrp "$BROKER_FILES_GID" "$records"
+chmod 0440 "$records"
+`
 )
 
 func (a *SecretsBrokerArgs) runtimeFiles() []brokerTaskFile {
@@ -618,6 +633,9 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 		}
 		env[identityaws.MachineRolesVariable] = roles
 	}
+	if a.Nats != nil && a.Nats.ProgramRecords != "" {
+		env[brokerProgramRecordsSetting] = path.Join(brokerFilesDir, brokerProgramRecordsFilename)
+	}
 	return env, nil
 }
 
@@ -645,6 +663,10 @@ func (b *brokerBuild) runtimeContainers(group, region string, v map[string]strin
 			script += fmt.Sprintf(" \"$%s\"", version)
 		}
 		script += "\n"
+	}
+	if n := b.args.Nats; n != nil && n.ProgramRecords != "" {
+		env = append(env, environment("BROKER_PROGRAM_RECORDS", n.ProgramRecords))
+		script += writeBrokerProgramRecords
 	}
 	containers := []core.Object{{
 		{Key: "name", Value: name}, {Key: "image", Value: awsCliImage}, {Key: "essential", Value: false},
@@ -687,6 +709,14 @@ func awsRegionPartition(region string) string {
 		}
 	}
 	return "aws"
+}
+
+func checkProgramRecords(field, text string) error {
+	var records map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &records); err != nil || records == nil {
+		return core.InputErrorf(field, "%s must be the JSON object of the stack's program records", field)
+	}
+	return nil
 }
 
 func checkBrokerSecretARN(field string) func(string) error {

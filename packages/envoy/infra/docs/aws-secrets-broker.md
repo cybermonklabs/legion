@@ -103,6 +103,9 @@ Set `nats.awsAudience` to a different audience from `awsOidcAudience`.
 API and machine allowlists grant no NATS rights.
 For other callers use `nats.k8sAudience` or `nats.googleAudience`.
 Optional `nats.account`, `nats.clickHouseIssuer` and `nats.streamsOperatorMade` select the matching hub configuration. [NATS auth callout and grants](nats-hub.md#the-auth-service)
+`nats.programRecords` is the JSON text of the stack's program records, whose `dispatch` record gives Dispatch its rights.
+Set it wherever `nats.services` has a `dispatch` entry.
+Each task writes the text to a file, and a changed text replaces the tasks.
 
 ## Private Airlock proxy
 

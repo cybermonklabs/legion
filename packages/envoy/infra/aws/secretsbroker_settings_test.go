@@ -3,6 +3,7 @@ package aws_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -848,6 +849,7 @@ func TestSecretsBrokerRunsCalloutWithFileOnlySeeds(t *testing.T) {
 		"services":            brokerStrings("listener/listener-fixture/*=system:serviceaccount:work:listener"),
 		"legionProjects":      brokerStrings("WORK"),
 		"listenerMachineIds":  brokerStrings("listener-fixture"),
+		"programRecords":      property.New(brokerProgramRecords),
 	}
 	settings := map[string]property.Value{"eksOidcIssuerUrl": fromUpstream("https://eks.example.com/issuer"), "nats": brokerObject(nats)}
 	m, _, err := constructBroker(t, settings, false)
@@ -870,12 +872,29 @@ func TestSecretsBrokerRunsCalloutWithFileOnlySeeds(t *testing.T) {
 		require.NotContains(t, env[name], "AbCdEf")
 	}
 	testBrokerSeedFiles(t, files, env)
-	nats["listenerMachineIds"] = brokerStrings()
+	for _, row := range []struct {
+		input, says string
+		wrong       property.Value
+	}{
+		{"listenerMachineIds", "listener machine IDs", brokerStrings()},
+		{"programRecords", "nats.programRecords", property.New(`["everyone"]`)},
+	} {
+		refused := maps.Clone(nats)
+		refused[row.input] = row.wrong
+		settings["nats"] = brokerObject(refused)
+		rejected, _, err := constructBroker(t, settings, false)
+		require.ErrorContains(t, err, row.says)
+		require.Empty(t, rejected.Registrations())
+	}
+	delete(nats, "programRecords")
 	settings["nats"] = brokerObject(nats)
-	rejected, _, err := constructBroker(t, settings, false)
-	require.Error(t, err)
-	require.Empty(t, rejected.Registrations())
+	m, _, err = constructBroker(t, settings, false)
+	require.NoError(t, err)
+	broker = renderedContainerOf(t, brokerConstructChildren(t, m), "agent-secrets-broker-task", "agent-secrets-broker")
+	require.NotContains(t, broker.env(), "BROKER_NATS_PROGRAM_RECORDS_FILE")
 }
+
+const brokerProgramRecords = `{"dispatch":{"follow":["notifications.it's > \"all\""]}}`
 
 func testBrokerSeedFiles(t *testing.T, files renderedContainer, broker map[string]string) {
 	t.Helper()
@@ -940,6 +959,10 @@ cat "$BROKER_TEST_VAULT/$name"
 		require.NoError(t, err)
 		require.Equal(t, os.FileMode(0440), file.Mode().Perm())
 	}
+	require.Equal(t, "/run/broker-files/program-records.json", broker["BROKER_NATS_PROGRAM_RECORDS_FILE"])
+	records, err := os.ReadFile(filepath.Join(mount, "program-records.json"))
+	require.NoError(t, err)
+	require.Equal(t, brokerProgramRecords, string(records))
 	require.NoError(t, os.Remove(filepath.Join(vault, "curve")))
 	out, err = run()
 	require.Error(t, err, "a task with an unreadable curve seed must fail before starting the broker")

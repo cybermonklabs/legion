@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `aws:SecretsBroker` takes `nats.programRecords`, the JSON text of the stack's program records. It writes
+  the text to a file in each task and names the file in `BROKER_NATS_PROGRAM_RECORDS_FILE`, from which the
+  auth service gives Dispatch its rights. A changed text replaces the tasks. A stack that leaves it out
+  renders as before.
+time: 2027-01-02T07:40:00Z
+custom:
+    Issue: INFRA-10180
