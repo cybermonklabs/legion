@@ -63,7 +63,7 @@ jobs:
           platforms: linux/amd64
           provenance: false
           push: true
-          tags: ${{ steps.source.outputs.repository }}:kind-limits-${{ github.sha }}
+          tags: ${{ steps.source.outputs.repository }}:v-proof-container-limits-${{ github.sha }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             dev.legion.omp-version=${{ steps.source.outputs.omp }}
@@ -79,11 +79,6 @@ jobs:
     env:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
       TESTED_SHA: ${{ github.sha }}
-      OTHER_COMMIT: dcd29bb8857beb241b2d2edf992961956e5155d9
-      OTHER_COMMIT_IMAGE: ghcr.io/cybermonklabs/legion-worker@sha256:858d247773dcc313d1ca399d5a8fe6d132b7e24dedfce49987134e39956af087
-      SKEW_DAEMON_COMMIT: a8d1243215896292303a83ca01ebe3213e20485f
-      SKEW_DISPATCH_COMMIT: 05cdb479489f0cb6fca2362c549173e3d85161d2
-      SKEW_TEST: TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
       CENSUS: tests/census/infra-3570
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -230,6 +225,44 @@ jobs:
           chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
           printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
 
+      - name: Read the tested commit's skew pins and choose a worker image of another commit
+        run: |
+          set -euo pipefail
+          launcher=scripts/e2e/daemon-dispatch-skew-live.sh
+          daemon=$(sed -n 's/^daemon=\([0-9a-f]\{40\}\)$/\1/p' "$launcher")
+          dispatch=$(sed -n 's/^dispatch=\([0-9a-f]\{40\}\)$/\1/p' "$launcher")
+          test_name=$(sed -n 's/^name=\(Test[A-Za-z0-9_]*\)$/\1/p' "$launcher")
+          [[ $daemon =~ ^[0-9a-f]{40}$ && $dispatch =~ ^[0-9a-f]{40}$ && -n $test_name && $test_name != *$'\n'* ]]
+          mapped=$(awk -F'\t' '$2 == "bazel" && $3 ~ /^\/\/packages\/daemon\/internal\/daemon:/ && $6 == "treatment" {print $4}' "$CENSUS/v-proof-container-limits.tsv")
+          [ "$mapped" = "$test_name" ]
+          repository=${GITHUB_REPOSITORY,,}-worker
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repository:pull" | jq -er .token)
+          registry() { printf 'Authorization: Bearer %s\n' "$token" | curl -fsSL -H @- "$@"; }
+          accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+          other_image='' other_commit='' other_tag=''
+          for tag in $(registry "https://ghcr.io/v2/$repository/tags/list?n=100000" | jq -r '.tags[]' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -r | head -n 5); do
+            headers=$(mktemp) body=$(mktemp)
+            registry -H "Accept: $accept" -D "$headers" -o "$body" "https://ghcr.io/v2/$repository/manifests/$tag" || continue
+            digest=$(tr -d '\r' <"$headers" | awk 'tolower($1) == "docker-content-digest:" {print $2}' | tail -n 1)
+            manifest=$(cat "$body")
+            if jq -e '.manifests' <<<"$manifest" >/dev/null; then
+              amd64=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")][0].digest' <<<"$manifest") || continue
+              manifest=$(registry -H "Accept: $accept" "https://ghcr.io/v2/$repository/manifests/$amd64") || continue
+            fi
+            config=$(jq -er '.config.digest' <<<"$manifest") || continue
+            revision=$(registry "https://ghcr.io/v2/$repository/blobs/$config" | jq -r '.config.Labels["org.opencontainers.image.revision"] // ""')
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ && $revision =~ ^[0-9a-f]{40}$ && $revision != "$GITHUB_SHA" ]]; then
+              other_image=ghcr.io/$repository@$digest other_commit=$revision other_tag=$tag
+              break
+            fi
+          done
+          [ -n "$other_image" ]
+          {
+            printf 'SKEW_DAEMON_COMMIT=%s\nSKEW_DISPATCH_COMMIT=%s\nSKEW_TEST=%s\n' "$daemon" "$dispatch" "$test_name"
+            printf 'OTHER_COMMIT=%s\nOTHER_COMMIT_IMAGE=%s\n' "$other_commit" "$other_image"
+          } | tee -a "$GITHUB_ENV" | tee "$E/inputs.txt"
+          printf 'skew pins from %s of %s; the image of another commit is release %s of %s, built from %s\n' "$launcher" "$GITHUB_SHA" "$other_tag" "$repository" "$other_commit" | tee -a "$E/inputs.txt"
+
       - name: Part 1, the source commit and the worker image of it
         if: ${{ !cancelled() }}
         run: |
@@ -243,7 +276,7 @@ jobs:
             printf 'source_commit=%s\ntree=%s\ngithub_sha=%s\nref=%s\nrun=%s/%s/actions/runs/%s\n' \
               "$head" "$tree" "$GITHUB_SHA" "$GITHUB_REF" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" | tee "$out/source.txt"
             need "the checkout is the pushed commit" test "$head" = "$GITHUB_SHA"
-            need "the worker job named its image by digest" matches "$LEGION_E2E_IMAGE" '^ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64}$'
+            need "the worker job named its image by digest" matches "$LEGION_E2E_IMAGE" "^ghcr\\.io/${GITHUB_REPOSITORY,,}-worker@sha256:[0-9a-f]{64}\$"
             docker image inspect "$LEGION_E2E_IMAGE" >"$out/inspect.json" || { docker pull -q "$LEGION_E2E_IMAGE" && docker image inspect "$LEGION_E2E_IMAGE" >"$out/inspect.json"; }
             id=$(jq -r '.[0].Id' "$out/inspect.json")
             rev=$(jq -r '.[0].Config.Labels["org.opencontainers.image.revision"] // ""' "$out/inspect.json")
