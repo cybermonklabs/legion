@@ -1621,10 +1621,10 @@ func googleExchangeEnv(t *testing.T, databaseURL string, cluster, github, google
 
 func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string, instanceIDs ...string) string {
 	t.Helper()
-	return google.Mint(t, key, machineClaims(google, account, audience, verified, cloudProject, instance))
+	return google.Mint(t, key, machineClaims(google, account, audience, verified, cloudProject, instance, instanceIDs...))
 }
 
-func machineClaims(google *oidctest.Issuer, account, audience string, verified any, cloudProject, instance string) map[string]any {
+func machineClaims(google *oidctest.Issuer, account, audience string, verified any, cloudProject, instance string, instanceIDs ...string) map[string]any {
 	claims := google.Claims(account, audience)
 	switch account {
 	case pinnedFleetAccount:

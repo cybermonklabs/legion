@@ -67,7 +67,7 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 			return exchangeForm(mint(s.googleIssuer, s.googleKey, claims, byStranger), oauthwire.SubjectTokenTypeGoogle, "example-machine")
 		}},
 		{"a declining machine's", func(spoil func(map[string]any), byStranger bool) url.Values {
-			claims := googleClaims("machine-subject", signInMachine, machineAudience)
+			claims := googleClaims(fixtureMachineUniqueID, signInMachine, machineAudience)
 			spoil(claims)
 			form := exchangeForm(mint(s.googleIssuer, s.googleKey, claims, byStranger), oauthwire.SubjectTokenTypeGoogle, "declining-machine")
 			form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
@@ -82,7 +82,7 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 		{"a person's machine's", func(spoil func(map[string]any), byStranger bool) url.Values {
 			subject := googleClaims("109ada", person, deviceAudience)
 			subject["hd"] = signInDomain
-			claims := googleClaims("110"+signInMachine, signInMachine, machineAudience)
+			claims := googleClaims(fixtureMachineUniqueID, signInMachine, machineAudience)
 			spoil(claims)
 			return signInForm(s.googleIssuer.Mint(t, s.googleKey, subject), mint(s.googleIssuer, s.googleKey, claims, byStranger), "ada-box")
 		}},

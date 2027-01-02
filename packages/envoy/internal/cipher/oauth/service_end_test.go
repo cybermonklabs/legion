@@ -14,7 +14,7 @@ import (
 
 func (f *signInFixture) googleTokenAt(t *testing.T, times map[string]any) string {
 	t.Helper()
-	claims := map[string]any{"iss": f.issuer, "sub": "110" + pinnedMachine, "aud": machineAudience, "email": pinnedMachine, "email_verified": true}
+	claims := map[string]any{"iss": f.issuer, "sub": fixtureMachineUniqueID, "aud": machineAudience, "email": pinnedMachine, "email_verified": true}
 	maps.Copy(claims, times)
 	return f.googleIssuer.Mint(t, f.googleKey, claims)
 }

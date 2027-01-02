@@ -545,7 +545,7 @@ func (g *googleRig) signInCall(t *testing.T, machineSigner *oidctest.Key) answer
 		"email": person, "email_verified": true, "hd": "example.com",
 	})
 	machineToken := g.issuer.Mint(t, machineSigner, map[string]any{
-		"iss": g.issuer.URL(), "sub": "110" + machine, "aud": ciphertest.GoogleMachineAudience,
+		"iss": g.issuer.URL(), "sub": ciphertest.GoogleMachineUniqueID, "aud": ciphertest.GoogleMachineAudience,
 		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(30 * time.Minute).Unix(),
 		"email": machine, "email_verified": true,
 	})

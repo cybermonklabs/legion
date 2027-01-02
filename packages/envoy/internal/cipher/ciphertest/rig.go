@@ -62,6 +62,7 @@ const (
 	GoogleMachineAudience = "https://broker.example/machines"
 	GooglePersonAudience  = "https://broker.example/signin"
 	GoogleMachineAccount  = "example-fleet@example-project.iam.gserviceaccount.com"
+	GoogleMachineUniqueID = "100000000000000000001"
 	GoogleMachineSession  = "example-fleet-daemon"
 	googleFleet           = "example-fleet"
 )
@@ -664,6 +665,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = GoogleMachineAudience
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
+		env["BROKER_VM_UNIQUE_IDS"] = GoogleMachineAccount + "=" + GoogleMachineUniqueID
 	}
 	return bootIdentities(t, env, arm)
 }
