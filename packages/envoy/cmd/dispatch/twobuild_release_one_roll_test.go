@@ -302,7 +302,11 @@ func (r *releaseOneRoll) startHead(t *testing.T, more ...map[string]string) *dis
 		t.Logf("phase=head boot elapsed=%s", time.Since(started))
 		r.actionsAt = time.Now()
 	}()
-	return r.logOnFailure(t, "release 1", r.startCurrent(t, r.headEnv(more...)))
+	options := r.currentOptions(t, r.headEnv(more...))
+	options.WithoutStep = true
+	r.b = r.executable.start(t, r.databaseURL(t), options)
+	waitTwoBuildReady(t, r.b)
+	return r.logOnFailure(t, "release 1", r.b)
 }
 
 func (r *releaseOneRoll) makeIssue(t *testing.T, p *dispatchProcess, prefix string) string {

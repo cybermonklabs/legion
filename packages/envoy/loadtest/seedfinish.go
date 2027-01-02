@@ -33,7 +33,7 @@ const (
 const searchCoveragePath = "/api/v2/search-coverage"
 
 const (
-	sqlUnpublishedEvents = "select count(*) from public.event_delivery where published_at is null"
+	sqlUnpublishedEvents = "select count(*) from public.event_delivery where published_at is null and (payload ->> 'pending') is distinct from 'true'"
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
 	sqlWindowsTables     = "select coalesce(array_agg(attrelid::regclass::text order by attrelid), '{}') from pg_attribute where attrelid in (to_regclass('public.document_block_versions'), to_regclass('public.comment_block_state'), to_regclass('public.ask_block_state')) and attname = 'windows_owed_at' and not attisdropped"
@@ -270,7 +270,7 @@ func (f seedFinisher) read(ctx context.Context, db pgSession, deadline time.Time
 	if query == sqlUnpublishedEvents {
 		var refusal *pgconn.PgError
 		if errors.As(err, &refusal) && refusal.Code == pgerrcode.UndefinedTable {
-			err = db.QueryRow(bounded, "select count(*) from public.events where published_at is null").Scan(dest)
+			err = db.QueryRow(bounded, "select count(*) from public.events where published_at is null and (payload ->> 'pending') is distinct from 'true'").Scan(dest)
 		}
 	}
 	switch {

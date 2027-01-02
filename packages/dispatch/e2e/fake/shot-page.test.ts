@@ -121,6 +121,18 @@ test("a page without the live socket fails at each size", async () => {
   );
 }, 60_000);
 
+test("a page that still answers when its time limit ends is judged by its last read at each size", async () => {
+  const { pollMs, settleMs, stuckMs } = LIMITS;
+  Object.assign(LIMITS, { pollMs: 2_000, settleMs: 3_000, stuckMs: 10_000 });
+  try {
+    expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
+      eachSize("the live socket /ws/live did not open")
+    );
+  } finally {
+    Object.assign(LIMITS, { pollMs, settleMs, stuckMs });
+  }
+}, 60_000);
+
 test("a live socket that opens and then closes fails at each size", async () => {
   expect(failures(await fixture.shot("/closing.html"))).toEqual(
     eachSize("the live socket /ws/live opened and then closed")

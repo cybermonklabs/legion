@@ -254,7 +254,7 @@ const dispatchStartScript = `if [ "$#" -eq 0 ]; then
   step=$!
   [ -z "$stopped" ] || stop_step
   while wait "$step"; status=$?; kill -0 "$step" 2>/dev/null; do :; done
-  trap - TERM INT
+  trap 'exit 143' TERM INT
   [ -z "$stopped" ] || exit 143
   [ "$status" -eq 0 ] || exit "$status"
 fi

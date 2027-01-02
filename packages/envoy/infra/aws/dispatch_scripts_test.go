@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -347,6 +350,36 @@ echo "$$ the step ran on" >>"$CALLS"
 	container.WaitExit(t, "SIGTERM during the step")
 	require.Equal(t, []string{"migrate", "the step ended"}, calls())
 	require.Equal(t, 143, cmd.ProcessState.ExitCode())
+}
+
+func TestAStopAtAnyCommandBeforeTheServersStartsNoServer(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, stopAt int) (commands int, stopped bool, calls []string) {
+		cmd, recorded := serversContainer(t, "")
+		hook := filepath.Join(t.TempDir(), "hook")
+		require.NoError(t, testexec.WriteFile(hook, []byte(`#!/bin/sh
+[ "$PPID" = "$1" ] || exit 0
+: >>"$CALLS"
+echo >>"$0.commands"
+[ "$(wc -l <"$0.commands")" -ne "$STOP_AT" ] || kill -TERM "$1"
+`), 0o755))
+		cmd.Args = slices.Insert(cmd.Args, 1, "-x")
+		cmd.Env = append(cmd.Env, "STOP_AT="+strconv.Itoa(stopAt), "PS4=$("+hook+" $$)+ ")
+		out, _ := cmd.CombinedOutput()
+		t.Logf("a stop at command %d: %s", stopAt, out)
+		traced, err := os.ReadFile(hook + ".commands")
+		require.NoError(t, err)
+		status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		return bytes.Count(traced, []byte("\n")), status.ExitStatus() == 143 || status.Signaled() && status.Signal() == syscall.SIGTERM, recorded()
+	}
+	commands, _, calls := run(t, 0)
+	require.Greater(t, commands, 8, "the shell tells the hook of each command that it runs")
+	require.Equal(t, []string{"migrate", ""}, calls, "without a stop the server starts")
+	for stopAt := 1; stopAt < commands; stopAt++ {
+		_, stopped, calls := run(t, stopAt)
+		require.NotContains(t, calls, "", "a stop at command %d of %d starts no server", stopAt, commands)
+		require.True(t, stopped, "a stop at command %d of %d ends the start", stopAt, commands)
+	}
 }
 
 func TestTheServersHealthCommandAsksForLifeOnceTheServerServed(t *testing.T) {

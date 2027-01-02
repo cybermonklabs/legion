@@ -22,10 +22,6 @@ type releasePass struct {
 	Run  func(ctx context.Context, env releasePassEnv) error
 }
 
-func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
-	return p.Run(ctx, env)
-}
-
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
@@ -33,7 +29,6 @@ type releasePassEnv struct {
 	ProjectOwnerFallback string
 	Events               *events.Broker
 	WebDistDir           string
-	DashboardTimeout     time.Duration
 }
 
 var releasePasses = [...]releasePass{
@@ -118,8 +113,10 @@ var releasePasses = [...]releasePass{
 	},
 }
 
+const dashboardPublishTimeout = 60 * time.Second
+
 func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(ctx), env.DashboardTimeout)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(ctx), dashboardPublishTimeout)
 	defer cancel()
 	pool := env.Database.Pool
 	published, err := dashboard.Publish(ctx, pool, env.WebDistDir)

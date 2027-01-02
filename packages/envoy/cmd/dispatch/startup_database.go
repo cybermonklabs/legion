@@ -8,14 +8,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -27,19 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-const migrationHoldLimit = 3 * time.Second
-
-func migrationOptions() []store.OpenOption {
-	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real(), HoldLimit: migrationHoldLimit})}
-}
-
-func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	return append(migrationOptions(), boot.storeOptions()...)
-}
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	opts := make([]store.OpenOption, 0, 4+len(extra))
@@ -185,26 +171,6 @@ func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, databas
 	})
 }
 
-const textTreePartitionBootWindow = time.Minute
-
-const textTreePartitionBootPause = 250 * time.Millisecond
-
-const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
-
-func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
-	deadline := time.Now().Add(within)
-	for {
-		err := store.EnsureTextTreePartition(ctx, pool, version)
-		retry := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
-		if err == nil || !retry || !time.Now().Before(deadline) {
-			return err
-		}
-		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
-			return err
-		}
-	}
-}
-
 const recipientsCatchUpInterval = 5 * time.Second
 
 func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
@@ -263,49 +229,6 @@ func defaultWebDistDir(configured string) (string, error) {
 	}
 	return filepath.Join(cwd, "packages", "dispatch", "web", "dist"), nil
 }
-
-func explainMigrateError(err error) error {
-	if err == nil {
-		return nil
-	}
-	s := store.ReadSQLState(err)
-	switch {
-	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
-		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
-				"run as the cluster's master role, must install the vector extension before `envoy-dispatch "+
-				"migrate` first runs on this database - not something retrying the migration fixes)",
-			err,
-		)
-	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
-		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
-				"yet: dispatch_reader, dispatch_app, dispatch_open or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
-				"master role, must make all four before `envoy-dispatch migrate` runs - on AWS, apply the Dispatch component version whose "+
-				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
-			err,
-		)
-	case s.Is(pgerrcode.InsufficientPrivilege) && strings.HasPrefix(s.PgError().Message, "must be owner of database "):
-		return fmt.Errorf(
-			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
-				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
-				"the database's owner, or grant it the owner's role with INHERIT TRUE, before `envoy-dispatch migrate` runs again - not something retrying "+
-				"the migration fixes)",
-			err,
-		)
-	}
-	return err
-}
-
-func withPostgresHint(err error) string {
-	refusal := store.ReadSQLState(err).PgError()
-	if refusal == nil || refusal.Hint == "" {
-		return err.Error()
-	}
-	return err.Error() + "\nhint: " + refusal.Hint
-}
-
-const dashboardPublishTimeout = 60 * time.Second
 
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
