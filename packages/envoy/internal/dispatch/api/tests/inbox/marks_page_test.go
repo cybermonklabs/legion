@@ -66,12 +66,12 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into user_issue_state (login, issue_key, project_key) select login, `+project+` || '-' || (n + 1000), `+project+marks,
 		`insert into user_agents (login, session_id, read_through, cleared_before, pinned_at) select login, 'agent ' || n, now(), now(), now()`+marks,
-		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select login, md5('message ' || n)::uuid, now()`+marks,
+		`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) select login, md5('message ' || n)::uuid, 'comment', 'agent ' || n, now(), now()`+marks,
 		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, snoozed_until, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), now(), `+project+marks)
 	tableOf := map[string]string{
 		"issue": "user_issue_state", "agent": "user_agents", "document": "user_document_reads",
-		"thread": "user_threads", "message": "user_agent_comment_thread_dismissed", "ask": "user_threads",
+		"thread": "user_threads", "message": "user_threads", "ask": "user_threads",
 	}
 	for _, table := range append(slices.Collect(maps.Values(tableOf)), "artifacts", "asks", "comments", "session_projects", "session_owners") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
@@ -220,9 +220,9 @@ func TestPinsAndSnoozesStandWithoutTheirEarlierPlaces(t *testing.T) {
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	t.Parallel()
 	const (
-		document, later, deleted  = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
-		ask, laterAsk, snoozedAsk = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b", "0000000e-0000-4000-8000-00000000000c"
-		message, laterMessage     = "0000000f-0000-4000-8000-00000000000a", "0000000f-0000-4000-8000-00000000000b"
+		document, later, deleted           = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
+		ask, laterAsk, snoozedAsk          = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b", "0000000e-0000-4000-8000-00000000000c"
+		message, laterMessage, readMessage = "0000000f-0000-4000-8000-00000000000a", "0000000f-0000-4000-8000-00000000000b", "0000000f-0000-4000-8000-00000000000c"
 	)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	storetest.PastTheTriggers(t, database, "seed the marks",
@@ -238,8 +238,11 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 			('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', '2126-01-07T00:00:00Z', 4),
 			('alice', '`+snoozedAsk+`', 'ask', 'MARK', null, null, '2026-01-08T00:00:00Z', 1),
 			('bob', '`+ask+`', 'ask', 'MARK', now(), null, now(), 1)`,
-		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values
-			('alice', '`+laterMessage+`', '2026-01-05T00:00:00Z'), ('alice', '`+message+`', '2026-01-06T00:00:00Z'), ('bob', '`+message+`', now())`)
+		`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values
+			('alice', '`+laterMessage+`', 'comment', 'ses-a', '2026-01-01T00:00:00Z', '2026-01-05T00:00:00Z'),
+			('alice', '`+message+`', 'comment', 'ses-aa', '2026-01-01T00:00:00Z', '2026-01-06T00:00:00Z'),
+			('alice', '`+readMessage+`', 'comment', 'ses-a', '2026-01-01T00:00:00Z', null),
+			('bob', '`+message+`', 'comment', 'ses-aa', '2026-01-01T00:00:00Z', now())`)
 	storetest.SeedWithoutTriggers(t, database,
 		`insert into comments (id, direct_session_id, author, body) values ('`+message+`', 'ses-aa', '{"kind":"user","id":"alice"}', 'Ready?')`,
 		`insert into comments (direct_session_id, author, body, reply_to) values ('ses-aa', '{"kind":"session","id":"ses-aa"}', 'Yes.', '`+message+`')`)

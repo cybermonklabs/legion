@@ -41,12 +41,15 @@ const (
 func unreadReplies(replies string) string {
 	return `with reply as materialized (` + replies + `)
 		select session_id, root_id, id, author from reply
-		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))`
+		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))
+		  and not exists (select from user_threads held where held.login = $1 and held.thread_id = reply.root_id
+			and held.agent_session_id is not null and (held.read_through >= reply.created_at
+				or held.dismissed_at is not null and not ` + inboxsql.ReplyLeftOut("reply") + `) offset 0)`
 }
 
 func answersToOwnPosts(agents string) string {
 	return `
-			select reply.direct_session_id as session_id, reply.reply_to as root_id, reply.id, reply.author from comments reply
+			select reply.direct_session_id as session_id, reply.reply_to as root_id, reply.id, reply.author, reply.created_at from comments reply
 			where reply.author->>'kind' = 'session' and reply.reply_to = any(array(
 				select root.id from comments root
 				where ` + agentRoot + ` and root.direct_session_id = any(array(
@@ -132,8 +135,8 @@ func agentStatesQuery(viewer, listed string) string {
 		) mark group by session_id having bool_or(in_cut)
 	),
 	unread_on_page as materialized (` + unreadReplies(`
-			select page.session_id, reply.root_id, reply.id, reply.author from page cross join lateral (
-				select reply.reply_to as root_id, reply.id, reply.author from comments reply
+			select page.session_id, reply.root_id, reply.id, reply.author, reply.created_at from page cross join lateral (
+				select reply.reply_to as root_id, reply.id, reply.author, reply.created_at from comments reply
 				where reply.direct_session_id = page.session_id and reply.created_at > page.at
 				  and reply.reply_to is not null and reply.author->>'kind' = 'session'
 				offset 0) reply

@@ -411,6 +411,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_part",
 		"user_agent_comment_thread_dismissed_uncovered_login",
+		"user_threads_conversations",
+		"user_threads_uncovered",
 		"artifact_versions_without_words",
 		"artifact_versions_session_lists",
 		"comments_artifact_created",

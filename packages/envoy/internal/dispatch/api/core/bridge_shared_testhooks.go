@@ -280,8 +280,6 @@ func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
 
 var LockPersonMarksForTest = LockPersonMarks
 
-const MarksAloneForTest = MarksAlone
-
 const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
 
 const MaxEventReplayForTest = MaxEventReplay

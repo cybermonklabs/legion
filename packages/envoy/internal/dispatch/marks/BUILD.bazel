@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "agents.go",
         "bridge_testhooks.go",
+        "conversations.go",
         "documents.go",
         "issues.go",
         "mutes.go",
@@ -28,6 +29,7 @@ go_test(
     timeout = "short",
     srcs = [
         "agents_test.go",
+        "conversations_test.go",
         "mutes_test.go",
         "snoozes_test.go",
     ],
