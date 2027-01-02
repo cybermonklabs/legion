@@ -24,9 +24,10 @@ const rfc3339 =
  * no RFC 3339 time. Two servers may write one instant with different fractions or offsets, so a
  * timestamp is compared as the instant, never as the text. Zeros after a fraction's ninth digit
  * name no finer instant, so `.1234567890` is `.123456789`; a digit past the ninth that is not 0
- * names another instant. A day past its month's end or hour 24, such as 30 February or 24:00, is no
- * RFC 3339 time, though `Date.parse` rolls it over into the next day or month; nor is any other field
- * out of its range, which `Date.parse` refuses.
+ * names another instant. A day from 29 to 31 past its month's end, such as 30 February, and the
+ * time 24:00:00 with no fraction above zero are no RFC 3339 time, though `Date.parse` rolls them
+ * over into the next day, month or year; nor is any other field out of its range, such as day 32
+ * or 24:30, which `Date.parse` refuses.
  */
 export function canonicalInstant(text: string): string | null {
   const match = rfc3339.exec(text);
@@ -82,7 +83,7 @@ export function sameValue(kind: Kind, page: Scalar, api: Scalar): boolean {
       (page === api || (Number.isInteger(page) && Math.round(api) === page))
     );
   // Each side is rounded from its own number, in decimal: the answer sends 6 places, and dividing
-  // an already rounded amount in binary can land a half below the decimal result (T2's case:
+  // an already rounded amount in binary can land a half below the decimal result (for example,
   // 0.123457 / 2 gives 0.061728 where the decimal rounding of the source gives 0.061729).
   if (kind === "usd")
     return (

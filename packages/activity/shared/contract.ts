@@ -30,6 +30,11 @@ export const workComparisonSource = "work comparison";
 export const workNotMeasuredSource = "work not measured yet";
 /** The coverage line for the new members that a capped refresh holds back for a later one. */
 export const sessionsBeingAddedSource = "sessions being added";
+/**
+ * The coverage line for the experiment members that only the store's span view names. It is always
+ * partial; its detail says why, such as a missing view after a store restore.
+ */
+export const spanMembershipSource = "experiment membership from spans";
 
 export const sessionInvalidationTable = "events.session_invalidations";
 

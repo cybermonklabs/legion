@@ -175,7 +175,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
+  local -a fields=("${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
     "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
@@ -195,13 +195,11 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
+    env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
                   {"name": "data", "stringListValue": listed(data)}]
-    if sources:
-        attributes.append({"name": "srcs", "stringListValue": listed(sources)})
     if race != "-":
         attributes.append({"name": "race", "stringValue": race})
     if env:
@@ -288,56 +286,8 @@ run_check() {
 
 if [[ $group == all || $group == query-graph ]]; then
 
-echo "case: shard inventory does not count as another Go test runner"
-defaults
-extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
-  sh_test - - "$pkg:daemon_test_inner" '$(rootpath :daemon_test_inner)' 8)
-$(RULE_SRCS='//bazel/tools:with-tools.sh' \
-  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
-  rule "$pkg:daemon_wrapped_shards_test" sh_test - - \
-  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' 8)"$'\n'
-run_check shard_inventory
-check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
-status=0
-out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/shard_inventory.jsonl" "$pkg" <<'PY'
-import sys
-
-from go_name_lists import go_tests
-
-graph, package = sys.argv[1:]
-targets = go_tests(graph)
-print(*(f"{package}:{name}" in targets for name in (
-    "daemon_test", "daemon_tools_test", "daemon_shards_test", "daemon_wrapped_shards_test",
-)))
-PY
-) || status=$?
-check "the execution wrappers are present and both shard inventories are excluded" "$(is "$status:$out" '0:True True False False')"
-
-echo "case: holding the shard checker does not exclude a Go test runner"
-extra="$(RULE_SRCS='//bazel/go:wrapper.sh' \
-  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
-  rule "$pkg:daemon_holds_checker_test" sh_test - - \
-  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' -test.skip "$skip")
-$(RULE_SRCS='//bazel/tools:with-tools.sh' \
-  RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" \
-  rule "$pkg:daemon_tools_holds_checker_test" sh_test - - \
-  "$pkg:daemon_tools_test_inner,//bazel/tools:go,//bazel/go:shard-partition-check.sh" -test.run "$tools_run")"$'\n'
-graph "$work/held_checker.jsonl"
-status=0
-out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/held_checker.jsonl" "$pkg" <<'PY'
-import sys
-
-from go_name_lists import go_tests
-
-graph, package = sys.argv[1:]
-targets = go_tests(graph)
-print(*(targets.get(f"{package}:{name}_holds_checker_test") == targets[f"{package}:{name}_test"]
-        for name in ("daemon", "daemon_tools")))
-PY
-) || status=$?
-check "both runners keep the same Go test when they hold the shard checker" "$(is "$status:$out" '0:True True')"
-
 echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
+defaults
 inner='$(rootpath :daemon_test_inner)'
 named_rules() {
   local name=$1

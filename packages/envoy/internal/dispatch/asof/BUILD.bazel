@@ -8,9 +8,11 @@ go_library(
         "asof.go",
         "bind.go",
         "decorator.go",
-        "doc.go",
         "event_log.go",
+        "ids.go",
+        "leave_out.go",
         "one_trip.go",
+        "pool_reads.go",
         "shadows.go",
         "shadows_asks.go",
         "shadows_documents.go",
@@ -26,6 +28,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
@@ -36,13 +39,18 @@ go_test(
     srcs = [
         "bind_bench_test.go",
         "bind_test.go",
+        "bounded_read_test.go",
         "cut_test.go",
         "decorator_test.go",
         "events_shadow_test.go",
+        "export_test.go",
+        "import_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
         "pool_rows_test.go",
+        "request_abort_test.go",
+        "request_pool_test.go",
         "send_request_keys_test.go",
         "shadow_templates_test.go",
         "shadows_seed_test.go",
@@ -61,13 +69,16 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -86,4 +97,10 @@ exports_files(
 exports_files(
     ["testdata/bind-statements.txt"],
     visibility = ["//packages/envoy/internal/pgmigrate:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["testdata/payload_shapes.tsv"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )

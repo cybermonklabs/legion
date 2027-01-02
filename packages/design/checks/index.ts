@@ -37,7 +37,13 @@ export {
   topLevelBlocks,
   withoutComments,
 } from "./css-source";
-export { type DesignViolation, designRuleNames, designViolations } from "./design-rules";
+export {
+  type DesignViolation,
+  designRuleNames,
+  designViolations,
+  typedViolations,
+  untypedViolations,
+} from "./design-rules";
 export { type DefinitionMark, markScan } from "./one-definition";
 export {
   COLOR_FAMILIES,

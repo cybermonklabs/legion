@@ -218,7 +218,7 @@ func (c *cluster) ciVerificationRead(t testing.TB, l *launch, s *started) ([]str
 	if err != nil {
 		return steps, err
 	}
-	path := "/api/v1/ci-verification?issue=" + key + "&owner=" + owner + "&repo=" + repo + "&number=1&sha=" + strings.Repeat("a", 40)
+	path := "/api/v2/ci-verification?issue=" + key + "&owner=" + owner + "&repo=" + repo + "&number=1&sha=" + strings.Repeat("a", 40)
 	status, body := s.call(t, http.MethodGet, path, "", dispatchPerson, eventSettle)
 	steps = append(steps, fmt.Sprintf("GET %s: %d", path, status))
 	if status != http.StatusNotFound {

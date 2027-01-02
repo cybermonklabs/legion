@@ -42,7 +42,7 @@ function problem(answer: Answer): { code: string; members: { [member: string]: J
     ["error", error],
   ] as const)
     if (typeof value !== "string" || value.length === 0)
-      return `the problem has no ${name} (RFC 9457, INFRA-2946 R7)`;
+      return `the problem has no ${name} (RFC 9457)`;
   if (!answer.contentType.startsWith("application/problem+json"))
     return `the refusal is ${answer.contentType}, not application/problem+json`;
   return { code, members: answer.body };

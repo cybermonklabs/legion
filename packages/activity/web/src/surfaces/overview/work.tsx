@@ -31,17 +31,31 @@ export function rangeText(range: NonNullable<WorkRow["range"]>) {
   return from === to ? from : `${from} – ${to}`;
 }
 
-/** The third figure: the open issues with recorded activity, and how many of them are blocked. */
+/**
+ * The third figure: the open issues with recorded activity, and how many of them are blocked. A
+ * blocked count the server could not prove shows as unknown with the reason, beside the open count.
+ */
 export function OpenWorkFigure({ work }: { work: Work }) {
+  const claim = work.claims.counts;
   return (
     <Kpi
       label="Open work"
       href="#open-work"
       value={
-        <Claimed figure="counts" claim={work.claims.counts} value={work.counts}>
-          {({ open, blocked }) =>
-            `${formatCount(open)} open issues with recorded activity, ${formatCount(blocked)} blocked`
-          }
+        <Claimed figure="counts" claim={claim} value={work.counts}>
+          {({ open, blocked }) => (
+            <>
+              {formatCount(open)} open {open === 1 ? "issue" : "issues"} with recorded activity,{" "}
+              {blocked === null ? (
+                <span data-figure="blocked" data-claim="unknown">
+                  blocked count unknown
+                  {claim.detail && <span className="overview-gap">{claim.detail}</span>}
+                </span>
+              ) : (
+                `${formatCount(blocked)} blocked`
+              )}
+            </>
+          )}
         </Claimed>
       }
       detail={
@@ -71,7 +85,9 @@ export function ShouldMoveFigure({ work }: { work: Work }) {
       href="#should-move"
       value={
         <Claimed figure="shouldMove" claim={work.claims.shouldMove} value={shouldMove.count}>
-          {(count) => `${formatCount(count)} critical or high issues nobody moves`}
+          {(count) =>
+            `${formatCount(count)} critical or high ${count === 1 ? "issue" : "issues"} nobody moves`
+          }
         </Claimed>
       }
       detail={
@@ -243,8 +259,8 @@ function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
   if (missing === 0) return null;
   return (
     <p className="overview-muted" data-no-status={missing}>
-      No status is recorded for {formatCount(missing)} of the {formatCount(rows.length)} issues
-      shown.
+      No status is recorded for {formatCount(missing)} of the {formatCount(rows.length)}{" "}
+      {rows.length === 1 ? "issue" : "issues"} shown.
     </p>
   );
 }
@@ -271,6 +287,8 @@ export function WorkCards({
   const coverage =
     work.forecast?.status === "available" ? coverageText(work.forecast.validation) : null;
   const leading = work.issues.rows.filter(({ group }) => group !== "rest").length;
+  const showIssues =
+    work.issues.rows.length > 0 || (claims.counts.state !== "unknown" && work.counts !== null);
   return (
     <div className="overview-stack">
       <Card
@@ -307,57 +325,60 @@ export function WorkCards({
                   className="overview-section-note overview-muted"
                   data-unknown-states={counts.unknown}
                 >
-                  State unknown for {formatCount(counts.unknown)} issues. The list leaves out those
-                  with no Dispatch record by <Timestamp at={work.asOf} />.
+                  State unknown for {formatCount(counts.unknown)}{" "}
+                  {counts.unknown === 1 ? "issue" : "issues"}. The list leaves out those with no
+                  Dispatch record by <Timestamp at={work.asOf} />.
                 </p>
               )}
-              <PagedRows
-                queryKey={[
-                  "overview-work",
-                  receipt.generation,
-                  receipt.scope,
-                  receipt.window,
-                  observedAt,
-                ]}
-                first={work.issues}
-                claim={claims.counts}
-                note={(shown) => <NoStatus rows={shown} />}
-                empty={counts.unknown ? "No issues known to be open" : "No open issues"}
-                more={
-                  work.issues.total === null
-                    ? "Show all"
-                    : `Show all ${formatCount(work.issues.total - leading)}`
-                }
-                folded={({ group }) => group === "rest"}
-                all
-                reload={reload}
-                render={(issue) => (
-                  <WorkIssue
-                    key={issue.key}
-                    issue={issue}
-                    asOf={work.asOf}
-                    coverage={coverage}
-                    reader={reader}
-                  />
-                )}
-                read={async (cursor, signal) => {
-                  const page = await readOverviewPage(
-                    "/api/overview/work/page",
-                    workPageSchema,
-                    receipt,
-                    {
-                      cursor,
-                      generation: receipt.generation,
-                      ...(observedAt ? { observedAt } : {}),
-                    },
-                    signal
-                  );
-                  return { page: page.issues, claim: page.claims.counts };
-                }}
-              />
             </>
           )}
         </Claimed>
+        {showIssues && (
+          <PagedRows
+            queryKey={[
+              "overview-work",
+              receipt.generation,
+              receipt.scope,
+              receipt.window,
+              observedAt,
+            ]}
+            first={work.issues}
+            claim={claims.counts}
+            note={(shown) => <NoStatus rows={shown} />}
+            empty={work.counts?.unknown ? "No issues known to be open" : "No open issues"}
+            more={
+              work.issues.total === null
+                ? "Show all"
+                : `Show all ${formatCount(work.issues.total - leading)}`
+            }
+            folded={({ group }) => group === "rest"}
+            all
+            reload={reload}
+            render={(issue) => (
+              <WorkIssue
+                key={issue.key}
+                issue={issue}
+                asOf={work.asOf}
+                coverage={coverage}
+                reader={reader}
+              />
+            )}
+            read={async (cursor, signal) => {
+              const page = await readOverviewPage(
+                "/api/overview/work/page",
+                workPageSchema,
+                receipt,
+                {
+                  cursor,
+                  generation: receipt.generation,
+                  ...(observedAt ? { observedAt } : {}),
+                },
+                signal
+              );
+              return { page: page.issues, claim: page.claims.counts };
+            }}
+          />
+        )}
       </Card>
       <Card id="should-move" title="Should move, does not">
         <p className="overview-muted">
@@ -365,9 +386,10 @@ export function WorkCards({
           nothing, and whose newest record is at or before{" "}
           <Timestamp at={work.shouldMove.checkpoint} />.
         </p>
+        {/* A reader who follows the summary's link lands here, so the card states an unknown
+            count and its reason itself. */}
         <Claimed
           block
-          quiet
           figure="shouldMoveRows"
           claim={claims.shouldMove}
           value={work.shouldMove.count}
@@ -424,36 +446,56 @@ export function WorkCards({
       </Card>
       <Card title="Scope and completions">
         <Claimed block figure="series" claim={claims.series} value={work.history?.points}>
-          {(points) => <CompletionsChart points={points} />}
+          {(points) => <CompletionsChart points={points} reason={claims.series.detail} />}
         </Claimed>
       </Card>
     </div>
   );
 }
 
-function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
+/** One point as a reader says it: a count no receipt proves reads as unknown, never 0. */
+function pointText({ done, total }: CompletionPoint) {
+  const doneText = done === null ? "done count unknown" : `${formatCount(done)} done`;
+  return `${doneText} of ${total === null ? "an unknown number" : formatCount(total)}`;
+}
+
+function CompletionsChart({
+  points,
+  reason,
+}: {
+  points: readonly CompletionPoint[];
+  reason: string | null;
+}) {
   const latest = points.at(-1);
   if (!latest) return <NoRows label="No completion history for this selection" />;
+  const unproved = points.filter(({ done, total }) => done === null || total === null).length;
   return (
     <>
       <p className="overview-section-note overview-muted">
-        {formatCount(latest.done)} done of {formatCount(latest.total)} in scope at{" "}
-        <Timestamp at={latest.at} />.
+        {pointText(latest)} in scope at <Timestamp at={latest.at} />.
         {latest.unknown > 0 && ` State unknown for ${formatCount(latest.unknown)}.`}
       </p>
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
         <CompletionsPlot
           points={points}
-          label={`Recorded issue states across the window, ending with ${latest.done} known done of ${latest.total}.`}
+          label={`Recorded issue states across the window, ending with ${pointText(latest)}.`}
         />
       </Suspense>
+      {/* The chart breaks its line at each such point, so the reason stands in view beside it. */}
+      {unproved > 0 && (
+        <p className="overview-section-note" data-unproved-points={unproved}>
+          Done count unknown at {formatCount(unproved)} {unproved === 1 ? "point" : "points"}, where
+          the line breaks.
+          {reason && <span className="overview-gap">{reason}</span>}
+        </p>
+      )}
       <details className="overview-muted">
         <summary>Read chart values</summary>
         <ul data-chart-values>
-          {points.map(({ at, total, done, unknown }) => (
-            <li key={at}>
-              <Timestamp at={at} />: {done} done of {total}
-              {unknown > 0 && ` · ${unknown} unknown`}
+          {points.map((point) => (
+            <li key={point.at} data-unproved={point.done === null || undefined}>
+              <Timestamp at={point.at} />: {pointText(point)}
+              {point.unknown > 0 && ` · ${point.unknown} unknown`}
             </li>
           ))}
         </ul>

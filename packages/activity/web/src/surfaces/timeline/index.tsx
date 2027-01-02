@@ -16,20 +16,30 @@ import {
   useState,
 } from "react";
 import {
+  type Coverage,
   type Selection,
   sessionCutCoverageSources,
   sessionsBeingAddedSource,
+  spanMembershipSource,
   type Window,
 } from "../../../../shared/contract";
+import { issueCoverageGap, issueSnapshotsSource } from "../../../../shared/issue-coverage";
+import {
+  sessionMembershipGapReason,
+  sessionMembershipGaps,
+} from "../../../../shared/session-membership";
 import {
   activityResolutionMs,
   type IssueHours,
+  type Roles,
   rolesSchema,
+  type Sessions,
   sessionsSchema,
   type Timeline,
+  timelineCompactionsParam,
   timelinePageSchema,
 } from "../../../../shared/timeline";
-import { isStaleGeneration } from "../../api";
+import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
@@ -80,6 +90,66 @@ const Minimap = lazy(loadChart);
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
 
+/**
+ * The session an address opens: the `issue`, `host` and `session` of the page's query. `host` is
+ * null when the query names none, as a link from records that do not say where the session ran:
+ * the page then finds the session by its id among the issue's sessions.
+ */
+export type SessionAddress = { issue: string; host: string | null; session: string };
+const addressFields = ["issue", "host", "session"] as const;
+
+function addressKey(address: SessionAddress) {
+  return addressFields.map((name) => address[name] ?? "").join("\n");
+}
+
+/**
+ * The role row and session row an address names, read page by page from the issue's roles and
+ * each role's sessions; null when the issue has no such session in the window.
+ */
+async function findSession(
+  selection: Selection,
+  generation: string,
+  address: SessionAddress,
+  signal: AbortSignal
+) {
+  const issue = address.issue;
+  let roleCursor: string | null = null;
+  do {
+    const roles: Roles = await readActivity(
+      `${timelinePath}/roles`,
+      rolesSchema,
+      selection,
+      signal,
+      {
+        issue,
+        generation,
+        ...(roleCursor ? { cursor: roleCursor } : {}),
+      }
+    );
+    for (const role of roles.roles.rows) {
+      let cursor: string | null = null;
+      do {
+        const page: Sessions = await readActivity(
+          `${timelinePath}/sessions`,
+          sessionsSchema,
+          selection,
+          signal,
+          { issue, role: role.role, generation, ...(cursor ? { cursor } : {}) }
+        );
+        const session = page.sessions.rows.find(
+          (row) =>
+            row.sessionId === address.session &&
+            (address.host === null || row.host === address.host)
+        );
+        if (session) return { role, session };
+        cursor = page.sessions.next;
+      } while (cursor);
+    }
+    roleCursor = roles.roles.next;
+  } while (roleCursor);
+  return null;
+}
+
 function targetKey(target: Target) {
   const { kind, key } = target.group;
   return JSON.stringify(
@@ -89,6 +159,12 @@ function targetKey(target: Target) {
         ? [kind, key, target.role.role]
         : [kind, key, target.role.role, target.session.host, target.session.sessionId]
   );
+}
+
+function targetLabel(target: Target) {
+  if (target.kind === "group") return target.group.key;
+  if (target.kind === "role") return words(target.role.role);
+  return sessionName(target.session);
 }
 
 interface RowData {
@@ -155,12 +231,21 @@ function TimelineRows({
   selection,
   reload,
   ask,
+  address,
+  setAddress,
+  moreGroups,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
   ask: SurfaceProps["ask"];
+  /** The session the page's address names; the page opens it once it finds it. */
+  address: SessionAddress | null;
+  /** Writes the open session in the page's address, or removes it when none is open. */
+  setAddress: (address: SessionAddress | null) => void;
+  /** The page is still loading later pages of the groups. */
+  moreGroups: boolean;
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
@@ -183,6 +268,7 @@ function TimelineRows({
     return () => query.removeEventListener("change", update);
   }, []);
   const generation = first.receipt.generation;
+  const membershipReason = sessionMembershipGapReason(first.receipt);
   const groupKind = groups[0]?.kind;
   const roles = useActivityPages(
     `${timelinePath}/roles`,
@@ -259,6 +345,55 @@ function TimelineRows({
     return rows;
   }, [groupRows, roleRows, sessionRows, expandedGroup, role]);
 
+  // The session the address names: found among its issue's roles and sessions, then opened with
+  // its issue and role expanded, once for each address. The page loads later pages of the issues
+  // until the issue shows, and the effect after the rows loads later pages of its roles and
+  // sessions until the session's row shows.
+  const [settled, setSettled] = useState<{ key: string; found: boolean }>();
+  const [reveal, setReveal] = useState<{ role: string; host: string; session: string }>();
+  const key = address && addressKey(address);
+  const addressGroup =
+    address && groups.find((group) => group.kind === "issue" && group.key === address.issue);
+  const missing =
+    key !== null &&
+    (settled?.key === key ? !settled.found : addressGroup === undefined && !moreGroups);
+  useEffect(() => {
+    if (!address || !addressGroup || key === null || settled?.key === key) return;
+    const controller = new AbortController();
+    findSession(selection, generation, address, controller.signal).then(
+      (found) => {
+        setSettled({ key, found: found !== null });
+        if (!found) return;
+        setExpandedGroup(addressGroup);
+        setRole(found.role.role);
+        setReveal({
+          role: found.role.role,
+          host: found.session.host,
+          session: found.session.sessionId,
+        });
+        setInspector((current) => ({
+          target: {
+            kind: "session",
+            group: addressGroup,
+            role: found.role,
+            session: found.session,
+          },
+          tab: "summary",
+          serial: (current?.serial ?? 0) + 1,
+        }));
+      },
+      () => {
+        if (!controller.signal.aborted) setSettled({ key, found: false });
+      }
+    );
+    return () => controller.abort();
+  }, [address, addressGroup, key, settled, selection, generation]);
+  // The lanes keep one `open` for the page's life, so it reads the address through a reference.
+  const addressing = useRef({ address, setAddress });
+  useLayoutEffect(() => {
+    addressing.current = { address, setAddress };
+  });
+
   const open = useCallback(
     (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) => {
       invoker.current = button;
@@ -268,6 +403,20 @@ function TimelineRows({
         markerWindow,
         serial: (current?.serial ?? 0) + 1,
       }));
+      // An open session of an issue is in the page's address, so the address opens it again.
+      const { address: current, setAddress: write } = addressing.current;
+      const next: SessionAddress | null =
+        target.kind === "session" && target.group.kind === "issue"
+          ? {
+              issue: target.group.key,
+              host: target.session.host,
+              session: target.session.sessionId,
+            }
+          : null;
+      if (next) {
+        setSettled({ key: addressKey(next), found: true });
+        if (!current || addressKey(current) !== addressKey(next)) write(next);
+      } else if (current) write(null);
     },
     []
   );
@@ -294,12 +443,7 @@ function TimelineRows({
         }) => {
           const { group } = target;
           const issue = target.kind === "group" && group.kind === "issue" ? group.row : null;
-          const label =
-            target.kind === "group"
-              ? group.key
-              : target.kind === "role"
-                ? words(target.role.role)
-                : sessionName(target.session);
+          const label = targetLabel(target);
           const expanded =
             target.kind === "group"
               ? expandedGroup !== undefined &&
@@ -414,7 +558,17 @@ function TimelineRows({
                   </span>
                 </small>
               )}
-              {incomplete ? (
+              {sessions === 0 && membershipReason ? (
+                <button
+                  type="button"
+                  className="text-link row-session-coverage"
+                  aria-label={`Sessions unknown for ${targetLabel(target)}`}
+                  aria-description={membershipReason}
+                  onClick={(event) => open(target, "summary", event.currentTarget)}
+                >
+                  Sessions unknown
+                </button>
+              ) : incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
                   <span aria-hidden="true">
@@ -423,14 +577,25 @@ function TimelineRows({
                   </span>
                 </small>
               ) : sessions !== undefined ? (
-                <small>{countLabel(sessions, "session")}</small>
+                <small className="row-session-count">{countLabel(sessions, "session")}</small>
               ) : null}
             </div>
           );
         },
       },
     ],
-    [expandedGroup, role, groupKind, ceiling, bucketMs, activityFrom, to, duration, open]
+    [
+      expandedGroup,
+      role,
+      groupKind,
+      ceiling,
+      bucketMs,
+      activityFrom,
+      to,
+      duration,
+      open,
+      membershipReason,
+    ]
   );
   const table = useReactTable({
     data: rows,
@@ -439,7 +604,11 @@ function TimelineRows({
     getRowId: (row) => row.id,
   });
   const visible = table.getRowModel().rows;
-  const issueHours = roles.data?.pages[0]?.issueHours;
+  const firstRoles = roles.data?.pages[0];
+  const issueHours = firstRoles?.issueHours;
+  const unverifiedIssueHoursReason =
+    (firstRoles && sessionMembershipGapReason(firstRoles.receipt)) ??
+    "Activity could not verify the work recorded for these sessions.";
   const roleTotal =
     roles.hasNextPage && !roles.isFetchNextPageError ? roles.data?.pages[0]?.total : undefined;
   const shownRoles = roleRows.length;
@@ -491,6 +660,34 @@ function TimelineRows({
     if (parent) observer.observe(parent);
     return () => observer.disconnect();
   }, []);
+  // The addressed session's row: later pages of its role's and its own level load until it
+  // shows, then the tree scrolls to it. A page that cannot load ends the search.
+  useEffect(() => {
+    if (!reveal) return;
+    if (roles.isFetching) return;
+    if (
+      !roleRows.some(({ target }) => target.kind === "role" && target.role.role === reveal.role)
+    ) {
+      if (roles.hasNextPage && !roles.isFetchNextPageError) void roles.fetchNextPage();
+      else setReveal(undefined);
+      return;
+    }
+    if (sessions.isFetching) return;
+    const index = lanes.findIndex(
+      (lane) =>
+        "row" in lane &&
+        lane.row.original.target.kind === "session" &&
+        lane.row.original.target.session.host === reveal.host &&
+        lane.row.original.target.session.sessionId === reveal.session
+    );
+    if (index < 0) {
+      if (sessions.hasNextPage && !sessions.isFetchNextPageError) void sessions.fetchNextPage();
+      else setReveal(undefined);
+      return;
+    }
+    virtualizer.scrollToIndex(index, { align: "center" });
+    setReveal(undefined);
+  }, [reveal, roles, sessions, roleRows, lanes, virtualizer]);
   const items = virtualizer.getVirtualItems();
   const selected = inspector && targetKey(inspector.target);
   const branchError =
@@ -522,6 +719,7 @@ function TimelineRows({
       phone={phone}
       close={() => {
         setInspector(undefined);
+        if (address) setAddress(null);
         restoreFocus()?.focus({ preventScroll: true });
       }}
     />
@@ -534,6 +732,11 @@ function TimelineRows({
             {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
             this window, highest first.
           </p>
+          {address && missing && (
+            <p role="status">
+              {`This page did not find the session in its address among ${address.issue}'s sessions. The session may be outside this window, or its issue on a later page.`}
+            </p>
+          )}
           {groupKind === "issue" && (
             <span className="mark-legend">
               <span>
@@ -564,7 +767,8 @@ function TimelineRows({
             const lane = lanes[item.index];
             if (!lane) return null;
             if ("issueHours" in lane) {
-              const { own, subagents, sharedSessionMs } = lane.issueHours;
+              const { own, subagents, ownReason, subagentsReason, sharedSessionMs } =
+                lane.issueHours;
               return (
                 <div
                   key={lane.id}
@@ -579,11 +783,26 @@ function TimelineRows({
                       {own === null
                         ? "unknown"
                         : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
-                      . Their subagents:{" "}
+                      .
+                      {own === null && (
+                        <span className="work-coverage-note">
+                          {" "}
+                          {ownReason ?? unverifiedIssueHoursReason}
+                        </span>
+                      )}
+                    </p>
+                    <p>
+                      Their subagents:{" "}
                       {subagents === null
                         ? "unknown"
                         : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
                       .
+                      {subagents === null && (
+                        <span className="work-coverage-note">
+                          {" "}
+                          {subagentsReason ?? unverifiedIssueHoursReason}
+                        </span>
+                      )}
                     </p>
                     {sharedSessionMs > 0 && (
                       <p>
@@ -690,12 +909,35 @@ function TimelineRows({
   );
 }
 
-function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+function windowIsClipped(requested: Selection["window"], served: Window) {
+  const from = Date.parse(served.from);
+  const to = Date.parse(served.to);
+  return "hours" in requested
+    ? to - from < requested.hours * 3_600_000
+    : from > Date.parse(requested.from) || to < Date.parse(requested.to);
+}
+
+function TimelineView({
+  selection,
+  setSelection,
+  onWindowRead,
+  ask,
+  queryParameters,
+  setQueryParameters,
+}: SurfaceProps) {
+  // The address's fields as one string, so a new query object with the same fields keeps the
+  // session the page is finding.
+  const addressText = addressFields.map((name) => queryParameters.get(name) ?? "").join("\n");
+  const address = useMemo(() => {
+    const [issue, host, session] = addressText.split("\n");
+    return issue && session ? { issue, host: host || null, session } : null;
+  }, [addressText]);
+  const experimentScope = isExperimentScope(selection.scope);
   const query = useActivityPages(
     timelinePath,
     timelinePageSchema,
     selection,
-    {},
+    experimentScope ? {} : { [timelineCompactionsParam]: "1" },
     (page) => page.experiments ?? page.issues
   );
   // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
@@ -727,8 +969,15 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       ) ?? [],
     [query.data]
   );
-  const experimentScope = isExperimentScope(selection.scope);
   const groupNoun = experimentScope ? "experiment" : "issue";
+  // An addressed issue on a later page of the issues: the page loads pages until it shows.
+  const moreGroups = query.hasNextPage && !query.isFetchNextPageError;
+  const addressedGroupShown =
+    address === null ||
+    groups.some((group) => group.kind === "issue" && group.key === address.issue);
+  useEffect(() => {
+    if (!addressedGroupShown && moreGroups && !query.isFetching) void query.fetchNextPage();
+  }, [addressedGroupShown, moreGroups, query]);
   const zoomScope = JSON.stringify(selection.scope);
   const [zoomState, setZoomState] = useState<{
     scope: string;
@@ -748,35 +997,81 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first !== undefined &&
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
-  const legacyNotConfigured =
-    experimentScope &&
-    first?.receipt.coverage.some(
-      ({ source, host }) => source === "legacy trial membership" && host === null
-    );
-  const sessionCoverage =
-    first?.receipt.coverage.filter(
-      ({ source, state }) => state !== "complete" && sessionCutCoverageSources.includes(source)
-    ) ?? [];
+  const readScope = first?.receipt.scope.kind;
+  const incompleteSources =
+    first?.receipt.coverage.filter(({ state }) => state !== "complete") ?? [];
+  const sessionCoverage = incompleteSources.filter(({ source }) =>
+    sessionCutCoverageSources.includes(source)
+  );
+  const membershipGaps = first ? sessionMembershipGaps(first.receipt) : [];
+  const snapshotGap =
+    readScope === "experiments"
+      ? undefined
+      : incompleteSources.find(({ source }) => source === "issue snapshots");
+  const pendingMembers = incompleteSources.find(
+    ({ source }) => source === sessionsBeingAddedSource
+  );
+  const groupGap =
+    (readScope === "roots" ? snapshotGap : undefined) ??
+    membershipGaps[0] ??
+    snapshotGap ??
+    (readScope === "experiments" ? pendingMembers : undefined);
+  const groupCount = experimentScope
+    ? (first?.totals.experiments ?? 0)
+    : (first?.totals.issues ?? 0);
+  // Only a complete issue-snapshot receipt proves the issue count, so a 0 without one is unknown.
+  const issueGap =
+    first && readScope !== "experiments" ? issueCoverageGap(first.receipt) : undefined;
+  const issueCoverageUnproved =
+    groupCount === 0 && groupGap === undefined && issueGap !== undefined;
+  const groupCountUnknown = groupCount === 0 && (groupGap !== undefined || issueCoverageUnproved);
+  // The linked sessions are those of the selection's issues, so a receipt that proves no issue
+  // proves no session either: an absent one is a gap of the session count too.
+  const unprovedSnapshots: Coverage | undefined =
+    snapshotGap === undefined && issueGap !== undefined
+      ? {
+          source: issueSnapshotsSource,
+          host: null,
+          through: null,
+          state: "unknown",
+          detail: issueGap,
+        }
+      : undefined;
+  const sessionCountIncomplete = Boolean(groupGap || pendingMembers || unprovedSnapshots);
+  const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
+  const membershipReason =
+    first?.totals.sessions === 0 ? sessionMembershipGapReason(first.receipt) : undefined;
   const sessionCountUnknown =
-    first?.totals.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
-  // The sources whose incomplete coverage leaves the page's own numbers short. A refresh that
-  // holds new members back counts none of their work, and no row of the page marks them, so the
-  // page must say so here.
+    first?.totals.sessions === 0 &&
+    (sessionCountIncomplete || sessionReadGap !== undefined || membershipReason !== undefined);
+  const additionalSessionGap =
+    pendingMembers ??
+    (membershipGaps.length === 0
+      ? (snapshotGap ?? unprovedSnapshots ?? sessionReadGap)
+      : undefined);
+  const sessionGaps = additionalSessionGap
+    ? [...membershipGaps, additionalSessionGap]
+    : membershipGaps;
+  const compactionCoverageIncomplete =
+    sessionCountIncomplete ||
+    sessionCoverage.length > 0 ||
+    incompleteSources.some(
+      ({ source }) => source === "transcripts" || source === "issue snapshots"
+    );
   const selectionIncomplete =
     first &&
-    (legacyNotConfigured ||
-      sessionCoverage.length > 0 ||
+    (sessionCoverage.length > 0 ||
       first.totals.partialWorkSessions > 0 ||
       first.totals.activityThrough === null ||
       Date.parse(first.totals.activityThrough) < Date.parse(first.receipt.window.to) ||
-      first.receipt.coverage.some(
-        ({ source, state }) =>
-          state !== "complete" &&
-          (source === "read model" ||
-            source === "activity buckets" ||
-            source === "experiment membership" ||
-            source === "legacy trial membership" ||
-            source === sessionsBeingAddedSource)
+      incompleteSources.some(
+        ({ source }) =>
+          source === "read model" ||
+          source === "activity buckets" ||
+          source === "experiment membership" ||
+          source === "legacy trial membership" ||
+          source === spanMembershipSource ||
+          source === sessionsBeingAddedSource
       ));
 
   return (
@@ -811,16 +1106,64 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
         <>
           <div className="scope-summary">
             <span>
-              {countLabel(
-                experimentScope ? (first.totals.experiments ?? 0) : first.totals.issues,
-                groupNoun
+              {groupCountUnknown
+                ? `${words(groupNoun)} count unknown`
+                : countLabel(groupCount, groupNoun)}
+              {!groupCountUnknown && (groupGap || issueGap) && " recorded"}
+              {issueGap !== undefined && snapshotGap === undefined && (
+                <small className="work-coverage-note">
+                  {" · "}
+                  {issueGap}
+                </small>
               )}
+              {readScope === "roots" && (
+                <small className="work-coverage-note">
+                  {" · "}
+                  {snapshotGap
+                    ? "Parent issues unknown. Activity could not establish some parents from the public history it reads."
+                    : "This tree can omit issues whose parents Activity cannot establish from the public history it reads."}
+                </small>
+              )}
+              {groupGap &&
+                (groupCountUnknown || readScope !== "roots" || groupGap !== snapshotGap) && (
+                  <small className="work-coverage-note">
+                    {" · "}
+                    {words(groupGap.source)}.{" "}
+                    {groupCountUnknown
+                      ? (groupGap.detail ?? "Coverage is incomplete.")
+                      : "Coverage is incomplete."}
+                  </small>
+                )}
             </span>
             <span>
               {sessionCountUnknown
                 ? "Session count unknown"
                 : countLabel(first.totals.sessions, "linked session")}
+              {!sessionCountUnknown && sessionCountIncomplete && " recorded"}
+              {sessionCountUnknown &&
+                sessionGaps.map(({ source, detail }) => (
+                  <small className="work-coverage-note" key={source}>
+                    {" · "}
+                    {words(source)}. {detail ?? "Coverage is incomplete."}
+                  </small>
+                ))}
+              {sessionCountUnknown && sessionGaps.length === 0 && membershipReason && (
+                <small className="work-coverage-note"> · {membershipReason}</small>
+              )}
             </span>
+            {first.recordedCompactions !== undefined && (
+              <output>{countLabel(first.recordedCompactions, "recorded compaction")}</output>
+            )}
+            {first.recordedCompactions !== undefined && compactionCoverageIncomplete && (
+              <button
+                type="button"
+                className="text-link work-coverage-link"
+                aria-controls="timeline-coverage"
+                onClick={openCoverage}
+              >
+                Compaction coverage is incomplete
+              </button>
+            )}
             {sessionCountUnknown ? (
               <span>Active effort: Unknown</span>
             ) : (
@@ -846,7 +1189,13 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               </button>
             )}
             <span className="window-caption">
-              {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
+              From{" "}
+              <time dateTime={first.receipt.window.from}>{stamp(first.receipt.window.from)}</time>
+              {" to "}
+              <time dateTime={first.receipt.window.to}>{stamp(first.receipt.window.to)}</time> UTC
+              {windowIsClipped(selection.window, first.receipt.window) && (
+                <span> · The available window is shorter than requested.</span>
+              )}
             </span>
           </div>
           {coverage?.alarm && (
@@ -861,15 +1210,17 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
           >
             {groups.length === 0 ? (
               <div className="empty-timeline" data-testid="timeline-empty">
-                <h2>No {groupNoun}s in this scope</h2>
-                <EmptyState
-                  label="Empty timeline"
-                  message={
-                    legacyNotConfigured
-                      ? "No experiments matched in the available data. This service does not read legacy trials."
-                      : `No ${groupNoun}s matched this scope and window in the available data.`
-                  }
-                />
+                {groupCountUnknown ? (
+                  <h2>{words(groupNoun)} list incomplete</h2>
+                ) : (
+                  <>
+                    <h2>No {groupNoun}s in this scope</h2>
+                    <EmptyState
+                      label="Empty timeline"
+                      message={`No ${groupNoun}s matched this scope and window in the available data.`}
+                    />
+                  </>
+                )}
               </div>
             ) : (
               <>
@@ -918,6 +1269,21 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   selection={selection}
                   reload={reload}
                   ask={ask}
+                  address={address}
+                  setAddress={(next) =>
+                    setQueryParameters(
+                      new URLSearchParams(
+                        next
+                          ? {
+                              issue: next.issue,
+                              ...(next.host === null ? {} : { host: next.host }),
+                              session: next.session,
+                            }
+                          : {}
+                      )
+                    )
+                  }
+                  moreGroups={moreGroups}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">
@@ -954,5 +1320,7 @@ export default {
   path: "/timeline",
   label: "Timeline",
   order: 10,
+  // A session's address: its issue, host and id open its inspector; with no host, its issue and id.
+  queryParameters: addressFields.map((name) => ({ name, resetOnScopeChange: true as const })),
   Component: TimelineView,
 } satisfies SurfaceDescriptor;

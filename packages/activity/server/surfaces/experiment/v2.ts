@@ -289,7 +289,7 @@ export function routes({
     defineV2Route({
       path: comparisonPath,
       summary:
-        "Compare two selections of experiments and windows, before and after a change or side by side (T3's method).",
+        "Compare two selections of experiments and windows, before and after a change or side by side.",
       query: comparisonQuery,
       // The comparison reads no project path key: a malformed experiment value is INVALID_QUERY.
       problems: ["PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],

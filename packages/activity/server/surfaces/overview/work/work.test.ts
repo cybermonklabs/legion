@@ -146,6 +146,13 @@ async function modelWith(
       ]);
       for (const ancestor of ancestors)
         model.db.run("INSERT INTO issue_ancestors VALUES (?, ?)", [ancestor, key]);
+      // The writer places each issue under its nearest ancestor; the read checks the links agree.
+      model.db.run("INSERT INTO issue_tree_nodes VALUES (?, ?, ?, 'todo', ?, 1)", [
+        key,
+        key.slice(0, key.lastIndexOf("-")),
+        `Title for ${key}`,
+        ancestors[0] ?? null,
+      ]);
     }
     for (const [n, [key, , createdAt, receivedAt]] of createdAfterCut.entries())
       model.db.run(
@@ -157,6 +164,12 @@ async function modelWith(
       `UPDATE generation SET id = 'sample', start_at = ?, end_at = ?,
       observed_at = ?, published_at = ?`,
       [from, to, cut.observedAt, cut.observedAt]
+    );
+    // The receipt the read model's refresh writes when it holds every issue's snapshot.
+    model.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
     );
     model.db.run(
       "INSERT OR REPLACE INTO surface_preparations VALUES ('overview', 'sample', ?, NULL, NULL, NULL)",
@@ -310,7 +323,8 @@ test("open work counts the issues of the shared scope, as the page header does",
       observedAt: iso(observedAt),
     });
     const { activity, work } = overviewSchema.parse(await response.json());
-    expect(work.counts?.total).toBe(activity.issues);
+    expect(activity.issues).not.toBeNull();
+    expect(work.counts?.total ?? null).toBe(activity.issues);
     expect(work.issues.rows.map(({ key }) => key)).toEqual(["TEST-1"]);
   }
 });

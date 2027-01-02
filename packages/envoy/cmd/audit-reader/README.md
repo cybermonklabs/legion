@@ -29,6 +29,10 @@ envoy-audit-reader \
 
 - `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read`.
   The reader reads the file again at each connect, and waits for a file that is missing or empty.
+  The file has to hold the next token at least 9.5 minutes before the old one ends: a login can get as little as 70 percent of what its token has left, and the reader renews five minutes before that end.
+  It counts one second less, since the auth service counts the rest of the token a moment after the reader dialled.
+  With less than 4.5 minutes, a login can end before the next token is there, and the reader has a gap until it is connected again.
+  The kubelet renews a projected token when 80 percent of its life has passed: about 12 minutes before the end of a one-hour token, and about 4 minutes before the end of a 20-minute one.
 
 - `--replica`: the name that each line gives this reader.
   It must fit within 512 bytes of JSON, including quotes, or the reader does not start.

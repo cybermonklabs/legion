@@ -248,7 +248,7 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCommit.Store(&held)
+	setBeforeCommit(t, r.tuning, &held)
 	r.start()
 	t.Cleanup(func() {
 		for _, gate := range gates {
@@ -319,7 +319,8 @@ func TestDispatchCreatesItsCIDurableOnTheNotificationsStream(t *testing.T) {
 
 func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	t.Parallel()
-	pool := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	pool := database.Pool
 	const durable = "dispatch-ci-watch-race"
 	const epoch int64 = 1_797_000_000_000_001
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -329,14 +330,16 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := make(chan error, 1)
-	read := func(context.Context) (ciStreamReading, error) {
+	read := func(context.Context, ciPosition) (ciStreamReading, error) {
 		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
 		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
-		select {
-		case err := <-recorded:
-			recorded <- err
-		case <-time.After(300 * time.Millisecond):
-		}
+		testwait.Until(t, "the fetch's record to wait for the row the watch holds, or to end", func() (int, bool) {
+			waiting, err := storetest.CountLockWaits(t.Context(), database, "%update ci_event_positions set%")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting > 0 || len(recorded) > 0
+		})
 		return reading, nil
 	}
 	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())

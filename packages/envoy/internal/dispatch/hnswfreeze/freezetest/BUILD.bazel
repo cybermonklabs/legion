@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "freezetest",
     srcs = [
@@ -9,14 +11,15 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/hnswfreeze",
-        "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

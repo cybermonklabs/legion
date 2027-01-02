@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   experimentScopeOf,
   replicaStatusUnavailable,
+  type Scope,
+  selectionParams,
   sessionsBeingAddedSource,
   type Window,
   workRemeasurementSource,
@@ -1258,6 +1260,7 @@ test.each([
 
 describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
+
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
       ["forest-exp-a", 4],
@@ -1502,6 +1505,7 @@ describe("the experiment list", () => {
         ],
         total: 2,
         total_unknown: null,
+        sessions_partial: null,
         limit: 1,
         offset: 0,
         window: whole,

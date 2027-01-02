@@ -28,6 +28,21 @@ func (c Config) fixedRoot() string {
 	return FixedRoot
 }
 
+// onRealRoot gives path with the symlinks of root resolved, where path is root or lies below it. Only the image and
+// the pod decide what root leads to, and in the image /var/run is a symlink. A walk that follows no symlink takes
+// the path from here.
+func onRealRoot(root, path string) string {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return path
+	}
+	rest, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rest) {
+		return path
+	}
+	return filepath.Join(resolved, rest)
+}
+
 func (c Config) tempDir() string {
 	if c.roleTempDir != "" {
 		return c.roleTempDir
@@ -318,6 +333,12 @@ func (c RoleCover) requiredUnder(root string) []string {
 	return paths
 }
 
+// RoleInitConfig is one run of role-init. OwnHome says that this role-init runs a command of the
+// launcher for the role (the skill installer, agent-secrets, dispatch), not the role's program: it
+// then builds a home layer of its own in memory and a stage of its own, and touches neither of the
+// program's, which the program holds for as long as it lives. Every other directory of the role is
+// the same as the program's, so such a command reads and writes the role's private, state,
+// agent-secrets and gh directories and the issue's disk.
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -325,6 +346,7 @@ type RoleInitConfig struct {
 	StatusFD   int       `json:"statusFd"`
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
+	OwnHome    bool      `json:"ownHome,omitempty"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
 	launch     roleInitLauncher
@@ -335,6 +357,9 @@ type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
+
+	OwnHomeFlag      = "own-home"
+	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
 )
 
 func launcherUIDMap(text string) bool {
@@ -492,6 +517,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	argv = append([]string{self, "launcher", RoleInitSubcommand}, cfg.flags()...)
 	if cfg.MicroVM {
 		argv = append(argv, "--"+MicroVMFlag)
+	}
+	if cfg.OwnHome {
+		argv = append(argv, "--"+OwnHomeFlag)
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

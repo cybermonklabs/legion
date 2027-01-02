@@ -8,6 +8,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Live session memberships in the retained window also supply issue keys.
   Only Dispatch snapshots supply titles, states, and ancestors.
   A missing snapshot gives unknown ancestors, not an empty list.
+  Dispatch names an issue's ancestors nearest first, and the read appends the snapshot's parent only when the chain lacks it, so the first ancestor is the issue's parent; the writer builds the ancestor links from these parents.
   The reader uses the recorded event project or, for membership alone, the issue key's project prefix.
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.
@@ -37,6 +38,15 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
   The modern host, configured trial folder and experiment workspace sources apply the path and window rules to the newest surviving row of a committed batch.
   Each source takes only its own hosts' keys and applies the same rule to a named read and a whole-window read.
+  Then the span view (`ACTIVITY_SPAN_VIEW`) adds each experiment pod session that carries an `experiment:` tag whose value matches the launcher's ID rule and that the transcript read did not name, as a member of the modern host with the evidence `experiment_tag`, no title and no role.
+  Such a member has no transcript span, activity or intervals, so the writer gives it an observed span from its first call's start to its last call's end; every experiment count reads members through their observed spans.
+  A session the transcript read names, as a member or as a note, keeps the transcript's answer; the writer also never adds a span row beside a transcript row it keeps.
+  The span read is bounded by `start_time` to the window, in parts of at most six hours, and leaves out spans that reached the view at or after the observation.
+  A read of what changed reads spans that started since half an hour before the previous observation, and the writer widens the span rows it kept.
+  A span that arrives later, after a call longer than that or in an ingestion backlog, is found by the sweep: the first read of what changed after each whole hour also reads, for the rest of the window, the spans that arrived in the past hour of arrivals, which ends ten minutes before that whole hour. Each sweep query covers at most one hour of arrivals; after an outage the sweep reads one query for each hour it missed.
+  The previous observation is the span frontier only when the previous generation's span read succeeded, as its span coverage line shows. After a refresh whose span read found no view, no read saw the spans that arrived since the last read that did, so the next read of what changed reads the spans of the whole window, in the same parts and with no sweep, and still keeps the span members earlier refreshes found.
+  A member that only spans name is never held as missing: it leaves when no span read names it.
+  The span count is always partial, since no source says through when the spans are complete. If the view is missing (ClickHouse 60 or 81, as after a store restore, which does not hold it), the read adds no member and the coverage says what the refresh kept: a read of what changed keeps the span members earlier refreshes found and leaves out new ones, and a whole read leaves out every span member. Any other failure fails the refresh.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
@@ -48,8 +58,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   They count stored interval tuples from the size subcolumn before loading full arrays.
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
-  `events.session_batches` is ordered by host and batch, so a read of a session's batches scans its host's batches, and ClickHouse evaluates a CTE again at each reference.
+  `events.session_batches` is ordered by host and batch. The store's projection `by_session` orders it by host, session and batch, so a read that names sessions takes only their granules; without it, the read scans its hosts' batches. ClickHouse evaluates a CTE again at each reference.
   The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
+  That CTE never uses `DISTINCT`: from ClickHouse 26.12 a `DISTINCT` read is planned in the table's own order, which refuses the projection, so the recovery reads drop repeated rows with `GROUP BY`. `session-batches-projection.clickhouse.test.ts` checks in the server's query log that the certification and recovery reads take `by_session`.
+  CI runs it on the store's release, ClickHouse 26.8.34.13 (`bun_test_projection_26_8`), and on the next one, 26.12.7.8 (`bun_test_projection_26_12`), and each target checks that its server runs the release it names.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.

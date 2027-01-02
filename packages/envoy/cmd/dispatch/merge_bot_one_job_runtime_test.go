@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -16,6 +18,7 @@ import (
 )
 
 func TestMergeBotOneJobLandRead(t *testing.T) {
+	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
 		t.Skip("this test does not plant a runtime control")
 	}
@@ -43,6 +46,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_without_failure_detail", "build-no-detail", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_without_artifact", "missing", "", "", "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_without_command_identity", "unstamped", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +92,7 @@ const (
 )
 
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
+	t.Parallel()
 	requireGroupProofDatabase(t)
 	for _, job := range []string{mergebot.CICheck, mergebot.CIOKCheck} {
 		for _, row := range []struct {

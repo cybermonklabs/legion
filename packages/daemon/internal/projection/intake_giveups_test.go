@@ -42,6 +42,12 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 		t.Helper()
 		var id int64
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			// A give-up keeps its record only while a Legion issue owns its event.
+			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+				values ($1, $2, $1, 'an issue whose event is given up', 'implementing', 1, 'in_progress', 'A', 1)`,
+				fmt.Sprintf("%s-%d", m.Project, m.StreamSeq), m.Project); err != nil {
+				return err
+			}
 			failure, err := records.NoteFailure(ctx, tx, m, 21, "the handler failed", base)
 			if err != nil {
 				return err
@@ -68,8 +74,14 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 	undecodable.EventSource, undecodable.EventID = "", ""
 	var newest record.IntakeFailure
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		// No issue owns a message whose subject does not decode, so only a release before this one
+		// kept a record of it; the state still lists the records such a release kept.
 		var err error
-		newest, _, err = records.RecordUndecodable(ctx, tx, undecodable, 1, longError, base.Add(time.Hour))
+		if newest, err = records.NoteFailure(ctx, tx, undecodable, 1, longError, base.Add(time.Hour)); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update intake_failures set given_up_at = $2, give_up_reason = $3, ended_delivery = deliveries,
+			updated_at = $2 where id = $1`, newest.ID, base.Add(time.Hour), string(record.GiveUpUndecodable))
 		return err
 	}); err != nil {
 		t.Fatalf("record the undecodable message: %v", err)

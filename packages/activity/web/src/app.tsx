@@ -37,18 +37,21 @@ function currentAddress() {
   return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters);
 }
 
-// The name of what the pages show, as the page header and the scope control both say it.
-function scopeLabel(scope: Scope) {
-  return scope.kind === "roots"
-    ? scope.roots.join(" + ")
-    : scope.kind === "project"
-      ? `${scope.project} project`
-      : scope.kind === "experiments"
-        ? `Experiments: ${scope.ids.join(" + ")}`
-        : scope.kind === "label"
-          ? `Experiment: ${scope.label.slice("experiment:".length)} (${scope.project})`
-          : "All projects";
+function scopeLabel(scope: Scope): string {
+  switch (scope.kind) {
+    case "roots":
+      return `${scope.roots.length === 1 ? "Issue tree" : "Issue trees"}: ${scope.roots.join(" + ")}`;
+    case "project":
+      return `Project: ${scope.project}`;
+    case "experiments":
+      return `${scope.ids.length === 1 ? "Experiment" : "Experiments"}: ${scope.ids.join(" + ")}`;
+    case "label":
+      return `Experiment: ${scope.label.replace(/^experiment:/, "")} (${scope.project})`;
+    case "all":
+      return "All projects";
+  }
 }
+
 function ScopePicker({
   scope,
   window,
@@ -110,8 +113,19 @@ function ScopePicker({
         setOpen(next);
       }}
     >
-      <PopoverTrigger aria-label={`Change scope: ${label}`} className={secondaryButtonCompact}>
-        Change scope
+      <PopoverTrigger
+        aria-label={`Change scope: ${label}`}
+        title={label}
+        className={`${secondaryButtonCompact} inline-flex max-w-full min-w-0 items-center gap-2 text-start`}
+      >
+        <span className={textMutedOnSurface} aria-hidden="true">
+          Scope
+        </span>
+        <span className="line-clamp-2 wrap-anywhere whitespace-normal">{label}</span>
+        <span
+          className="size-2 shrink-0 -translate-y-0.5 rotate-45 border-r border-b"
+          aria-hidden="true"
+        />
       </PopoverTrigger>
       <PopoverPopup align="end" className="picker-popup">
         <form onSubmit={submit}>
@@ -169,9 +183,23 @@ function ScopePicker({
               {error}
             </p>
           )}
-          <Button type="submit" variant="primary">
-            Apply scope
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="primary">
+              Apply scope
+            </Button>
+            {scope.kind !== "all" && (
+              <Button
+                type="button"
+                variant="secondary-compact"
+                onClick={() => {
+                  commit(new URLSearchParams({ scope: "all" }));
+                  setOpen(false);
+                }}
+              >
+                Reset to all projects
+              </Button>
+            )}
+          </div>
         </form>
       </PopoverPopup>
     </Popover>
@@ -435,17 +463,30 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div
-                className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnSurface}`}
-              >
-                <span className="min-w-0 wrap-anywhere">{scopeLabel(selection.scope)}</span>
-                <ScopePicker
-                  scope={selection.scope}
-                  window={selection.window}
-                  commit={(values) =>
-                    update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
-                  }
-                />
+              <div className="mt-1 flex items-center gap-2 max-[22rem]:flex-wrap">
+                <div className="min-w-0">
+                  <ScopePicker
+                    scope={selection.scope}
+                    window={selection.window}
+                    commit={(values) =>
+                      update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
+                    }
+                  />
+                </div>
+                {"from" in selection.window && (
+                  <p
+                    className={`min-w-0 grow shrink-0 basis-40 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
+                  >
+                    <time dateTime={selection.window.from}>
+                      {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
+                    </time>{" "}
+                    to{" "}
+                    <time dateTime={selection.window.to}>
+                      {selection.window.to.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
+                    </time>{" "}
+                    UTC
+                  </p>
+                )}
               </div>
             </header>
           )}

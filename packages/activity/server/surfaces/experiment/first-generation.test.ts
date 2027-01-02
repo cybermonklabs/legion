@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { replicaStatusUnavailable } from "../../../shared/contract";
+import { replicaStatusUnavailable, spanMembershipSource } from "../../../shared/contract";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { callerHeader, createHandler } from "../../http";
 import { proveMembership } from "../../membership-coverage.fixture";
@@ -10,6 +11,7 @@ import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
+import { defaultSpanView, noCompletenessSource } from "../../sources/spans";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
 import {
   readyReplicaProjection,
@@ -60,7 +62,11 @@ const member: ExperimentMembership = {
   evidence: "experiment_path",
 };
 
-const directories = temporaryDirectories("experiment-first-generation");
+// The rows that use these directories migrate, publish and checkpoint SQLite files, so a busy
+// shared disk would set their time.
+const directories = temporaryDirectories("experiment-first-generation", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 
 function sourcesFor(
   members: readonly ExperimentMembership[],
@@ -894,10 +900,10 @@ test("the first Experiment response names the host when its member's committed r
 
 test("a first-generation candidate without committed membership gives unknown coverage, tools and cost", async () => {
   const { page, list, members } = await firstGeneration([], {
-    async *experimentStore(_sql, params, decode) {
-      // The experiment source also reads issue labels, which binds the issue keys; this fixture
-      // answers the membership read alone.
-      if ("issueKeys" in params) return;
+    async *experimentStore(sql, params, decode) {
+      // The experiment source also reads issue labels, which binds the issue keys, and the span
+      // view; this fixture answers the membership read alone, and the span read names no member.
+      if ("issueKeys" in params || sql.includes(defaultSpanView)) return;
       yield decode({
         host: member.host,
         sessionId: member.sessionId,
@@ -924,14 +930,52 @@ test("a first-generation candidate without committed membership gives unknown co
   expect(page.cost).toBeNull();
 });
 
+// Fails if a member that only the span view names has no observed span: the page's total and the
+// list's count read members through their sessions' observed spans.
+test("the Experiment page and list count a member that only the span view names, and mark the counts partial", async () => {
+  const { page, list, members } = await firstGeneration([member], {
+    async *experimentStore(sql, _params, decode) {
+      // The project's label ties are read on their own; this fixture answers the transcript and
+      // span reads, and no row of the label read.
+      if (sql.includes("'issue_label' AS evidence")) return;
+      if (sql.includes(defaultSpanView)) {
+        yield decode({
+          sessionId: "one-call-run",
+          experimentId: member.experimentId,
+          startedAt: String(cut.from + 60_000),
+          endedAt: String(cut.from + 61_000),
+        });
+        return;
+      }
+      yield decode({ ...member, state: "exact" });
+    },
+  });
+  expect(members).toHaveLength(2);
+  expect(members).toContainEqual({ host: "linux-experiments", sessionId: "one-call-run" });
+  expect(members).toContainEqual({ host: member.host, sessionId: member.sessionId });
+  expect(page.total.sessions).toBe(2);
+  expect(page.receipt.coverage).toContainEqual({
+    source: spanMembershipSource,
+    host: member.host,
+    through: null,
+    state: "partial",
+    detail: `Span membership has ${noCompletenessSource}.`,
+  });
+  expect(list.items).toEqual([
+    { label: "experiment:trial-a", experiment: "trial-a", sessions: 2, sessions_unknown: null },
+  ]);
+  expect(list.total).toBe(1);
+  expect(list.sessions_partial).toBe(`Span membership has ${noCompletenessSource}.`);
+});
+
 test.each([undefined, "before migration", "rolled-back writer"] as const)(
   "the Experiment list warns about an unverified candidate with an issue link (%s)",
   async (catalogState) => {
     const { page, list, members } = await firstGeneration([], {
       catalogState,
       linkedIssueHost: member.host,
-      async *experimentStore(_sql, params, decode) {
-        if ("issueKeys" in params) return;
+      async *experimentStore(sql, params, decode) {
+        if ("issueKeys" in params || sql.includes(defaultSpanView)) return;
         yield decode({
           host: member.host,
           sessionId: "linked-session",

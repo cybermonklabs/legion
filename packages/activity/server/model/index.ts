@@ -1,5 +1,9 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
+import {
+  replicaStatusUnavailable,
+  sessionsBeingAddedSource,
+  spanMembershipSource,
+} from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
@@ -10,6 +14,7 @@ import {
   unavailableReplicaStatus,
   withReplicaScope,
 } from "../sources/replica";
+import { type SpanCoverage, spanReadDetail } from "../sources/spans";
 import {
   HostCoverageError,
   type HostCoverageStatus,
@@ -63,6 +68,7 @@ import {
   retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
+import { stageIssueTree } from "./issue-tree";
 import {
   adoptLegacyReplicaRecovery,
   coreReplicaRead,
@@ -658,6 +664,8 @@ const waitingTables = [
   "experiment_memberships",
   "experiment_label_ties",
 ] as const;
+/** The stored evidence of an experiment member that only the span view names. */
+const spanMemberEvidence = JSON.stringify(["experiment_tag"]);
 
 function experimentDefinitionOf(sources: Sources) {
   return sources.experiments ? (sources.experimentDefinition ?? null) : null;
@@ -735,6 +743,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE stage_link_keys (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_issue_chains (
+      ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)
+    ) WITHOUT ROWID, STRICT`);
     db.run(`CREATE TEMP TABLE stage_cut_held (
       host TEXT NOT NULL, session_id TEXT NOT NULL, data_at INTEGER, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
@@ -810,8 +821,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const experimentCoverage = db.query(
     "SELECT 1 FROM coverage WHERE source = 'experiment membership' LIMIT 1"
   );
+  // The last generation's span read succeeded: its span line has the success detail.
+  const spanReadSucceeded = db.query<{ found: number }, [string, string]>(
+    "SELECT 1 AS found FROM coverage WHERE source = ?1 AND detail = ?2 LIMIT 1"
+  );
   const issueEventsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_events_generation_id = id AS ready FROM generation"
+  );
+  const issueTreeReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND issue_tree_generation_id = id AS ready FROM generation"
   );
   const revisionAnswersReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND revision_answers_generation_id = id AS ready FROM generation"
@@ -843,7 +861,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     experiment_cut_notes_generation_id = ?1,
-    link_rows_generation_id = ?1,
+    link_rows_generation_id = ?1, issue_tree_generation_id = ?1,
     experiment_label_ties_generation_id = CASE WHEN NOT EXISTS (
       SELECT 1 FROM experiment_memberships e WHERE e.evidence = '["issue_label"]' AND NOT EXISTS (
         SELECT 1 FROM experiment_label_ties t
@@ -878,13 +896,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ORDER BY c.host, c.session_id`
   );
   // The last generation's members in the new window that a membership row of this refresh lacks.
+  // A member that only the span view names is never missing: it has no transcript rows to wait
+  // for, so it leaves when no span read names it.
   const missingMembers = db.query<SessionKey, [number]>(`
     WITH missing AS (
       SELECT host, session_id FROM memberships m WHERE NOT EXISTS (
         SELECT 1 FROM stage_memberships s
         WHERE (s.issue_key, s.host, s.session_id) = (m.issue_key, m.host, m.session_id))
       UNION
-      SELECT host, session_id FROM experiment_memberships e WHERE NOT EXISTS (
+      SELECT host, session_id FROM experiment_memberships e
+      WHERE e.evidence <> '${spanMemberEvidence}' AND NOT EXISTS (
         SELECT 1 FROM stage_experiment_memberships s
         WHERE (s.experiment_id, s.host, s.session_id) = (e.experiment_id, e.host, e.session_id))
     )
@@ -1231,15 +1252,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [string]
   >(`SELECT i.project, i.title, i.status, e.newest_event AS newest, e.snapshot_event AS snapshot
     FROM issue_events e JOIN issues i USING (issue_key) WHERE e.issue_key = ?`);
-  const keepAncestors = db.query(`INSERT OR IGNORE INTO stage_issue_ancestors
+  // The ancestor chain an issue's own snapshot names; `stageIssueTree` keeps it only for an issue
+  // whose parent the read model does not hold.
+  const keepChain = db.query(`INSERT OR IGNORE INTO stage_issue_chains
     SELECT ancestor, issue_key FROM issue_ancestors WHERE issue_key = ?`);
+  const keptParent = db.query<{ parent: string | null; parent_known: number }, [string]>(
+    "SELECT parent, parent_known FROM issue_tree_nodes WHERE issue_key = ?"
+  );
   const notRead = "issue_key NOT IN (SELECT issue_key FROM stage_issues)";
   const keptWithoutSnapshot = db.query<{ n: number }, []>(
     `SELECT count(*) AS n FROM issue_events WHERE snapshot_event IS NULL AND ${notRead}`
   );
   const keepIssues = () => {
-    db.run(`INSERT OR IGNORE INTO stage_issue_ancestors SELECT a.ancestor, a.issue_key
+    db.run(`INSERT OR IGNORE INTO stage_issue_chains SELECT a.ancestor, a.issue_key
       FROM issue_ancestors a JOIN issue_events e USING (issue_key) WHERE a.${notRead}`);
+    db.run(`INSERT OR IGNORE INTO stage_issue_tree_nodes SELECT ${tableColumns.issue_tree_nodes}
+      FROM issue_tree_nodes n JOIN issue_events e USING (issue_key) WHERE n.${notRead}`);
     db.run(`INSERT INTO stage_issue_events SELECT ${tableColumns.issue_events} FROM issue_events
       WHERE ${notRead}`);
     db.run(`INSERT INTO stage_issues SELECT i.issue_key, i.project, i.title, i.status
@@ -1256,7 +1284,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     SELECT issue_key FROM stage_memberships
     UNION SELECT issue_key FROM stage_markers
     EXCEPT SELECT issue_key FROM stage_issues`);
-  const ancestor = db.query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
+  const chainLink = db.query("INSERT OR IGNORE INTO stage_issue_chains VALUES (?, ?)");
+  const treeNode = db.query(
+    "INSERT OR REPLACE INTO stage_issue_tree_nodes VALUES (?, ?, ?, ?, ?, ?)"
+  );
   const membership = db.query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const claimPeriod = db.query("INSERT INTO stage_membership_claims VALUES (?, ?, ?, ?, ?)");
   const claimTime = db.query("INSERT OR IGNORE INTO stage_issue_claims VALUES (?, ?, ?)");
@@ -1273,6 +1304,26 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     `INSERT INTO stage_experiment_label_ties (${tableColumns.experiment_label_ties})
       VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
+  // A member that only the span view names never joins a session that another rule names, except a
+  // project's label: a label is its own experiment, whose rows name the same session as a pod's,
+  // so the order the two are staged in does not decide whether the span member is kept.
+  const putSpanExperiment = db.query(`INSERT INTO stage_experiment_memberships
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (
+      SELECT 1 FROM stage_experiment_memberships
+      WHERE host = ?2 AND session_id = ?3 AND evidence NOT IN (?8, '["issue_label"]'))
+    ON CONFLICT (experiment_id, host, session_id) DO UPDATE SET
+      started_at = min(started_at, excluded.started_at),
+      ended_at = max(ended_at, excluded.ended_at)`);
+  // A member that only the span view names has no transcript span, activity or intervals, so the
+  // first to the last instant of its calls is its observed span; without one no count holds it.
+  // A session that also has another span keeps the widest of them.
+  const observeSpanMembers = db.query(`INSERT INTO stage_session_spans
+    SELECT host, session_id, min(started_at),
+      max(max(started_at, coalesce(ended_at, started_at))) + 1
+    FROM stage_experiment_memberships WHERE evidence = '${spanMemberEvidence}'
+    GROUP BY host, session_id
+    ON CONFLICT (host, session_id) DO UPDATE SET
+      from_at = min(from_at, excluded.from_at), to_at = max(to_at, excluded.to_at)`);
   const activity = db.query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
   const intervalRevision = db.query("INSERT INTO stage_interval_sessions VALUES (?, ?, ?)");
   const revision = db.query(`INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?, ?)
@@ -1743,6 +1794,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
+        db.run("DELETE FROM stage_issue_chains");
         db.query("DELETE FROM changed_sessions").run();
         db.run("DELETE FROM stage_activity_boundary");
         db.run("DELETE FROM stage_changed_work");
@@ -1812,8 +1864,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           issueTimelineVisibility(db, provedProjects).held;
         const dispatchDelta = sameProjectsVisible && !recoveringLegacy ? delta : null;
         operation = stage("reading issues");
-        const issueDelta = dispatchDelta !== null && issueEventsReady.get()?.ready === 1;
+        const issueDelta =
+          dispatchDelta !== null &&
+          issueEventsReady.get()?.ready === 1 &&
+          issueTreeReady.get()?.ready === 1;
         let unknownSnapshots = 0;
+        // A kept snapshot whose issue has no kept parent, which a writer that kept no tree leaves.
+        let unknownParents = 0;
         for await (const row of staged.read(
           sources.issues(issueDelta ? dispatchDelta : { ...cut, previous: null }, signal)
         )) {
@@ -1835,9 +1892,30 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               keepSnapshot ? kept.status : row.status
             );
             if (order) issueOrder.run(row.key, order.newest, order.snapshot);
-            if (keepSnapshot) keepAncestors.run(row.key);
-            else if (row.ancestors !== null)
-              for (const key of row.ancestors) ancestor.run(key, row.key);
+            if (keepSnapshot) {
+              const parent = keptParent.get(row.key);
+              if (parent === null) unknownParents++;
+              treeNode.run(
+                row.key,
+                kept && order?.newest === kept.newest ? kept.project : row.project,
+                kept.title,
+                kept.status,
+                parent?.parent ?? null,
+                parent?.parent_known ?? 0
+              );
+              keepChain.run(row.key);
+            } else {
+              // Dispatch names an issue's ancestors nearest first, so the first is its parent.
+              treeNode.run(
+                row.key,
+                kept && order?.newest === kept.newest ? kept.project : row.project,
+                row.title,
+                row.status,
+                row.ancestors?.[0] ?? null,
+                row.ancestors === null ? 0 : 1
+              );
+              for (const key of row.ancestors ?? []) chainLink.run(key, row.key);
+            }
           });
           if (order ? order.snapshot === null : row.ancestors === null) unknownSnapshots++;
         }
@@ -1952,14 +2030,34 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             experimentKeysReady.get(definition)?.ready === 1;
           const rereads = keyedSource ? rereadExperiments.all() : [];
           const keyed = keyedSource && rereads.length <= experimentKeyedSessions;
-          const experimentCut = keyed ? { ...cut, sessions: rereads } : cut;
+          // The span read takes its frontier from the previous observation only when the last
+          // generation's span read succeeded. After a missing view, no read saw the arrivals
+          // since the last read that did, so the span read reads the whole window once.
+          const wholeSpanRead =
+            spanReadSucceeded.get(spanMembershipSource, spanReadDetail) === null;
+          const experimentCut = keyed
+            ? {
+                ...cut,
+                sessions: rereads,
+                ...(wholeSpanRead ? { wholeSpanRead: true as const } : {}),
+              }
+            : cut;
           if (keyed) keepExperiments.run(from, to);
-          const rows = sources.experiments(experimentCut, signal, ({ host, sessionId, state }) =>
-            staged.add(() => {
-              const reason = state === "approximate" ? "unknown_membership" : state;
-              noteExperimentCandidate.run(host, sessionId, reason);
-              noteSessionRow.run(host, sessionId, reason);
-            })
+          // Each read reads the span members too: a session that only the spans name is in no
+          // list of changed sessions.
+          let spanCoverage: SpanCoverage | undefined;
+          const rows = sources.experiments(
+            experimentCut,
+            signal,
+            ({ host, sessionId, state }) =>
+              staged.add(() => {
+                const reason = state === "approximate" ? "unknown_membership" : state;
+                noteExperimentCandidate.run(host, sessionId, reason);
+                noteSessionRow.run(host, sessionId, reason);
+              }),
+            (reported) => {
+              spanCoverage = reported;
+            }
           );
           for await (const row of staged.read(rows)) {
             signal.throwIfAborted();
@@ -1967,8 +2065,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               staged.add(() =>
                 noteSessionRow.run(row.host, row.sessionId, "approximate_membership")
               );
+            const put = row.evidence === "experiment_tag" ? putSpanExperiment : putExperiment;
             staged.add(() => {
-              putExperiment.run(
+              put.run(
                 row.experimentId,
                 row.host,
                 row.sessionId,
@@ -1990,6 +2089,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 );
             });
           }
+          if (spanCoverage)
+            coverage.run(
+              spanMembershipSource,
+              hosts?.modern ?? null,
+              null,
+              spanCoverage.state,
+              spanCoverage.detail,
+              null
+            );
           const detail =
             "Membership uses transcripts committed before this generation's observation.";
           coverage.run(
@@ -2104,6 +2212,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               );
           }
         }
+        // After the capped refresh moved its waiting members out: a waiting member gets its span
+        // when a later refresh adds it.
+        if (sources.experiments) observeSpanMembers.run();
         const experimentSessions = experimentKeys.all();
         if (sources.intervalRevisions) {
           operation = stage("reading classifier revisions");
@@ -2628,18 +2739,30 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const separator = key.lastIndexOf("-");
           if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
           issue.run(key, key.slice(0, separator), null, null);
+          treeNode.run(key, key.slice(0, separator), null, null, null, 0);
           unknownSnapshots++;
         });
+        // Every staged write has run by now, so the count of kept snapshots without a parent is final.
+        unknownSnapshots += unknownParents;
+        const unplaced = stageIssueTree(db);
         if (!readProofs) await readCoverage();
-        if (unknownSnapshots > 0) {
-          coverage.run(
-            "issue snapshots",
-            null,
-            null,
-            "partial",
-            `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`,
-            null
-          );
+        // Only a receipt proves an issue count complete, so the read model says so when it holds
+        // a snapshot, and with it the parent, of every issue it read, and the parents place every
+        // issue under a top-level issue.
+        const snapshotGaps = [
+          unknownSnapshots > 0 &&
+            (unknownSnapshots === 1
+              ? "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown."
+              : `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`),
+          unplaced > 0 &&
+            (unplaced === 1
+              ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
+              : `${unplaced} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`),
+        ].filter((text) => text !== false);
+        if (snapshotGaps.length > 0) {
+          coverage.run("issue snapshots", null, null, "partial", snapshotGaps.join(" "), null);
+        } else {
+          coverage.run("issue snapshots", null, to, "complete", null, to);
         }
         const spans = new Map<string, TranscriptSpan>();
         const stagePreviousWork = createWorkStager(db, from, to, "stage_previous_work_hours");

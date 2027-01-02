@@ -796,6 +796,30 @@ test("the merges panel names each repository the merges were read from", () => {
   expect(page(experiment).mergesNotes).toContain(`Read from ${repo}; fixture-org/linux-proofs.`);
 });
 
+test("the role drill-down opens the Timeline for this experiment over the read's window", () => {
+  const experiment = fixture();
+  experiment.experiment = "wren-one";
+  experiment.window = { from: "2026-12-20T10:35:00.123Z", to: "2026-12-22T11:50:00.456Z" };
+  const view = show(experiment);
+  try {
+    for (const button of view.container.querySelectorAll("tbody th button"))
+      fireEvent.click(button);
+    const destinations = view
+      .getAllByRole("link")
+      .map((link) => new URL(link.getAttribute("href") ?? "", location.href))
+      .filter(({ pathname }) => pathname === "/timeline");
+    expect(destinations.length).toBeGreaterThan(0);
+    for (const { searchParams } of destinations) {
+      expect(searchParams.getAll("experiment")).toEqual(["wren-one"]);
+      expect(searchParams.has("root")).toBe(false);
+      expect(searchParams.get("from")).toBe("2026-12-20T10:35:00.123Z");
+      expect(searchParams.get("to")).toBe("2026-12-22T11:50:00.456Z");
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the roles table shows each role's sessions, work, waiting and cost, and each top session's work, cost and tool time", () => {
   const experiment = fixture();
   const [prover] = experiment.roles;

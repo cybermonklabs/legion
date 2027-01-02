@@ -103,7 +103,7 @@ export function v2Document(operations: readonly RouteOperation[]) {
       title: "Legion Activity API v2",
       version: "2",
       description:
-        "The Activity routes in Dispatch's /api/v2 shape (INFRA-2946). Every refusal is an RFC 9457 problem with code and error; each operation lists the codes it answers with their statuses (x-refusal-codes). A route refuses a query key it does not list, with 400 QUERY_KEY_UNKNOWN. A path no route serves answers 404 NO_ROUTE.",
+        "The Activity routes in Dispatch's /api/v2 shape. Every refusal is an RFC 9457 problem with code and error; each operation lists the codes it answers with their statuses (x-refusal-codes). A route refuses a query key it does not list, with 400 QUERY_KEY_UNKNOWN. A path no route serves answers 404 NO_ROUTE.",
     },
     paths,
     components: {

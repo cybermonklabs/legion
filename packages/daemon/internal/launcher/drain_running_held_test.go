@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -114,39 +115,121 @@ exit 5`, "sh", started, finished, released)
 			t.Errorf("the held child reads %v (%v), want its own exit 5: the drain ended its group's orphan", held.ProcessState, err)
 		}
 	})
-	t.Run("a held child that keeps forking", func(t *testing.T) {
-		for round := range 20 {
-			guard := &pidGuard{}
-			m := &manager{cfg: Config{StopGrace: 50 * time.Millisecond}, guard: guard}
-			held := exec.CommandContext(context.Background(), "/bin/sh", "-c",
-				`i=0; while [ $i -lt 300 ]; do /bin/true || exit 9; i=$((i+1)); done; exit 5`)
-			procgroup.Configure(held)
-			pid, err := guard.start(held)
-			if err != nil {
+	t.Run("a held child that forks beside every listing", func(t *testing.T) {
+		grace := 100 * time.Millisecond
+		guard := &pidGuard{}
+		m := &manager{cfg: Config{StopGrace: grace}, guard: guard}
+		end := endPIDOne(t)
+		seam := func(around func(read func() ([]int, error)) ([]int, error)) {
+			guard.mu.Lock()
+			defer guard.mu.Unlock()
+			guard.aroundListing = around
+		}
+		t.Cleanup(func() { seam(nil) })
+		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
+		defer cancel()
+		asks, ask := ownPipe(t)
+		answers, answer := ownPipe(t)
+		releases, release := ownPipe(t)
+		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while read -r request; do
+( read -r line <&3; exit 0 ) </dev/null >/dev/null &
+children="$children $!"
+echo "$!"
+done
+for child in $children; do wait "$child" || exit 9; done
+exit 5`)
+		held.Stdin, held.Stdout, held.ExtraFiles = asks, answer, []*os.File{releases}
+		killed := procgroup.Configure(held)
+		pid, err := guard.start(held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitHeld := end.own(held)
+		for _, shellEnd := range []*os.File{asks, answer, releases} {
+			if err := shellEnd.Close(); err != nil {
 				t.Fatal(err)
 			}
-			stop, drained := make(chan struct{}), make(chan int)
+		}
+		// Half the bound, so that a fork's give-up is waiting when the drain's hang guard ends, and
+		// the failure of a drain that never returns names both.
+		until := time.Now().Add(waitBound(t) / 2)
+		if err := answers.SetReadDeadline(until); err != nil {
+			t.Fatal(err)
+		}
+		forks := &listingForks{ask: ask, answers: bufio.NewReader(answers), shell: pid, until: until, gaveUp: make(chan error, 1)}
+		seam(forks.around)
+		drain := func(what, why string) time.Duration {
+			t.Helper()
+			drained := make(chan time.Duration, 1)
+			ended := make(chan struct{})
+			began := time.Now()
 			go func() {
-				drains := 0
-				for {
-					select {
-					case <-stop:
-						drained <- drains
-						return
-					default:
-						m.cleanExitedGeneration()
-						drains++
-					}
-				}
+				defer close(ended)
+				m.cleanExitedGeneration()
+				drained <- time.Since(began)
 			}()
-			err = held.Wait()
-			close(stop)
-			drains := testwait.Receive(t, "the drain loop to stop", drained)
-			guard.done(pid)
-			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
-				t.Fatalf("round %d: the held child reads %v (%v) after %d drains, want its own exit 5: a drain signalled a child it forked", round, held.ProcessState, err, drains)
+			end.join(ended)
+			select {
+			case took := <-drained:
+				return took
+			case <-time.After(waitBound(t)):
+			}
+			select {
+			case err := <-forks.gaveUp:
+				t.Fatalf("%s had not returned under the test's hang guard: %s; a fork beside its listings failed first: %v", what, why, err)
+			default:
+			}
+			t.Fatalf("%s had not returned under the test's hang guard: %s", what, why)
+			return 0
+		}
+		for _, call := range []string{"the first drain", "the second drain"} {
+			ignoring := filepath.Join(t.TempDir(), "ignoring")
+			left := exec.Command("/usr/bin/setsid", "/bin/sh", "-c", `trap '' TERM; : >"$1"; exec sleep 3600`, "sh", ignoring)
+			if err := left.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitLeft := end.own(left)
+			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the left process to ignore SIGTERM before "+call, func() bool {
+				_, err := os.Stat(ignoring)
+				return err == nil
+			})
+			before := forks.forks
+			took := drain(call, "it did not kill the process the generation left, which ignores SIGTERM and sleeps an hour")
+			select {
+			case err := <-forks.gaveUp:
+				t.Fatalf("%s: %v", call, err)
+			default:
+			}
+			t.Logf("%s returned after %s, with %d children of the held child forked beside its listings", call, took.Round(time.Millisecond), forks.forks-before)
+			if forks.forks == before {
+				t.Fatalf("%s listed /proc with no fork of the held child beside it: its listings did not pass through the guard's aroundListing", call)
+			}
+			if took < grace {
+				t.Errorf("%s returned after %s, want past its %s grace: the process it left ignores SIGTERM", call, took, grace)
+			}
+			if err := syscall.Kill(left.Process.Pid, 0); !errors.Is(err, syscall.ESRCH) {
+				_ = left.Process.Kill()
+				t.Errorf("the process the generation left, %d, was still there after %s returned (%v): the drain did not end and reap it", left.Process.Pid, call, err)
+			}
+			if err := waitLeft(); !reapedByAnother(err) {
+				t.Errorf("the process the generation left answered its own wait with %v after %s, want ECHILD or ESRCH: the drain did not end and reap it", err, call)
 			}
 		}
+		for _, ourEnd := range []*os.File{release, ask} {
+			if err := ourEnd.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = waitHeld()
+		if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
+			if killed() {
+				t.Fatalf("the held child had not exited by the case's bound after the %d children it forked beside the drains' listings were released (%v)", forks.forks, err)
+			}
+			t.Errorf("the held child reads %v (%v) after the %d children it forked beside the drains' listings were released, want its own exit 5: a drain signalled it or one of those children", held.ProcessState, err, forks.forks)
+		}
+		seam(nil)
+		drain("the drain after the held child's reap", "it did not return with a held pid that has no /proc entry")
+		guard.done(pid)
 	})
 	t.Run("what the generation left is ended around a held child", func(t *testing.T) {
 		grace := 500 * time.Millisecond
@@ -157,7 +240,7 @@ exit 5`, "sh", started, finished, released)
 		end := endPIDOne(t)
 		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 		defer cancel()
-		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; exit 5`, "sh", released)
+		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01 || exit 9; done; exit 5`, "sh", released)
 		pid, err := guard.start(held)
 		if err != nil {
 			t.Fatal(err)
@@ -286,7 +369,7 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 			t.Error("the case's end may kill(-1) only as PID 1 of its own namespace")
 			return
 		}
-		if err := signalGeneration(0, syscall.SIGKILL); err != nil {
+		if err := signalEverything(syscall.SIGKILL); err != nil {
 			t.Error(err)
 		}
 		bound, stop := context.WithTimeout(context.Background(), cleanupBound(t))
@@ -322,6 +405,68 @@ func (e *pidOneEnd) own(cmd *exec.Cmd) func() error {
 }
 
 func (e *pidOneEnd) join(done <-chan struct{}) { e.joins = append(e.joins, done) }
+
+func ownPipe(t *testing.T) (read, write *os.File) {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = read.Close()
+		_ = write.Close()
+	})
+	return read, write
+}
+
+type listingForks struct {
+	ask     *os.File
+	answers *bufio.Reader
+	shell   int
+	until   time.Time
+	forks   int
+	failed  error
+	gaveUp  chan error
+}
+
+func (f *listingForks) around(read func() ([]int, error)) ([]int, error) {
+	f.fork("before")
+	pids, err := read()
+	f.fork("after")
+	return pids, err
+}
+
+func (f *listingForks) fork(beside string) {
+	if f.failed != nil {
+		return
+	}
+	if f.failed = f.forkChild(); f.failed != nil {
+		f.gaveUp <- fmt.Errorf("the held child's fork %s a /proc listing gave up: %w", beside, f.failed)
+		return
+	}
+	f.forks++
+}
+
+func (f *listingForks) forkChild() error {
+	if _, err := f.ask.Write([]byte("\n")); err != nil {
+		return fmt.Errorf("ask the held child %d to fork: %w", f.shell, err)
+	}
+	line, err := f.answers.ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("wait for the pid the held child %d writes for its new child: %w", f.shell, err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		return fmt.Errorf("the held child %d wrote %q for its new child's pid: %w", f.shell, line, err)
+	}
+	if !testwait.Holds(time.Until(f.until), testwait.Poll, func() bool {
+		_, ppid, _, ok := statStateParentAndGroup("/proc", child)
+		return ok && ppid == f.shell
+	}) {
+		return fmt.Errorf("pid %d, which the held child %d wrote for its new child, was not in /proc with the held child as its parent at the case's bound", child, f.shell)
+	}
+	return nil
+}
 
 func TestTheDrainsSignalsPassOverAProcessTheyMayNotSignal(t *testing.T) {
 	t.Parallel()

@@ -40,6 +40,7 @@ export function Claimed<T>({
   value,
   quiet = false,
   block = false,
+  unknownLabel = "Unknown",
   children,
 }: {
   figure: string;
@@ -47,13 +48,14 @@ export function Claimed<T>({
   value: T | null | undefined;
   quiet?: boolean;
   block?: boolean;
+  unknownLabel?: ReactNode;
   children: (value: T) => ReactNode;
 }) {
   const Element = block ? "div" : "span";
   if (claim.state === "unknown" || value === null || value === undefined)
     return quiet ? null : (
       <Element data-figure={figure} data-claim="unknown">
-        Unknown
+        {unknownLabel}
         {claim.detail && <span className="overview-gap">{claim.detail}</span>}
       </Element>
     );

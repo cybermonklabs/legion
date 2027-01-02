@@ -354,7 +354,7 @@ test.each([
   }
 );
 
-// The times T6's lead read against Dispatch's own /api/v2, with the text and the field it gave
+// The times read against Dispatch's own /api/v2, with the text and the field it gave
 // for each: this server is a parity failure when any of them differs. The date is read before the
 // leap second, and the leap second before the fraction.
 test.each([

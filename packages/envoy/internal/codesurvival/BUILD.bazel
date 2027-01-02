@@ -27,9 +27,12 @@ go_test(
         "measure_test.go",
         "synthetic_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "testdata/diffs/*.diff",
+        "testdata/diffs/*.json",
+    ]) + [
         ":listed_go_srcs",  # keep
-    ],
+    ],  # keep
     deadline = 55,  # keep
     embed = [":codesurvival"],
     tags = ["x86_64"],  # keep

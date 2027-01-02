@@ -294,10 +294,10 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
 });
 
 const MARGIN_OR_ENGINE =
-  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|markdown-serializer|proof-schema)-/;
-const ENGINE = /\/assets\/block-ids-/;
+  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|linked-image|markdown-serializer|proof-schema)-/;
+const ENGINE = /\/assets\/(block-ids|linked-image)-/;
 const ENGINE_FILES =
-  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
+  /\/assets\/(lib-headless|block-ids|linked-image|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 
 function requestsOf(page: Page): Request[] {
   const sent: Request[] = [];
@@ -374,7 +374,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   });
 
   await test.step("on the Architecture view of a component the engine is requested before the architecture read", async () => {
-    await expectEngineBefore(page, `/api/v1/projects/${scene.project}/architecture`, () =>
+    await expectEngineBefore(page, `/api/v2/projects/${scene.project}/architecture`, () =>
       page.goto(`/projects/${scene.project}/architecture?component=platform`)
     );
   });

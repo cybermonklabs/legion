@@ -1805,7 +1805,7 @@ describe("the comparison's answer", () => {
     expect(compares(comparison([measure("role_share:prover")]))).toBe(true);
   });
 
-  // The reasons that T3's module gives for a rate it has not measured.
+  // The reasons that the calibration module gives for a rate it has not measured.
   const noFalseAlarms = {
     false_alarm_rate: null,
     false_alarm_rate_reason: "The false-alarm rate has not been measured.",
@@ -1831,7 +1831,7 @@ describe("the comparison's answer", () => {
         ])
       );
 
-    // T3's fitCalibration gave both mixed cells: false alarms 0/20 with detection unmeasured, and
+    // `fitCalibration` gave both mixed cells: false alarms 0/20 with detection unmeasured, and
     // detection 20/20 with false alarms unmeasured.
     test.each([
       [
@@ -1888,7 +1888,7 @@ describe("the comparison's answer", () => {
     );
 
     test("the shipped four-hour before-and-after part_share:work cell: false alarms 4/19, detection 17/64", () => {
-      // T3Lead6's registered Pair 3: the cell's held-out false alarms exceed the 0.05 limit.
+      // The comparison study's registered Pair 3: the cell's held-out false alarms exceed the 0.05 limit.
       const pair = {
         ...measure("part_share:work"),
         verdict: "not_verifiable",
@@ -2287,6 +2287,6 @@ test("the JSON Schema that the v2 document publishes keeps each schema's members
     experimentComparisonSchema,
   ])
     expect(z.toJSONSchema(schema, { target: "draft-2020-12" }).description).toBe(
-      "A number that is not known is null, and its reason member says why (INFRA-2946 R8). The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them."
+      "A number that is not known is null, and its reason member says why. The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them."
     );
 });

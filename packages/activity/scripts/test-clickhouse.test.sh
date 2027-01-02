@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs scripts/test-clickhouse.sh with a stand-in clickhouse: a small HTTP server that answers /ping
 # and the CREATE, and writes its pid and session. It checks the exit status, the cleanup, a CLICKHOUSE
-# name on PATH, the signals a terminal and a supervisor send, COMMAND's status when it exits while
-# a signal ends the script's wait, and a server that ignores SIGTERM.
+# name on PATH, the signals a terminal and a supervisor send, a SIGKILL while the script starts its
+# keeper, COMMAND's status when it exits while a signal ends the script's wait, and a server that
+# ignores SIGTERM.
 set -euo pipefail
 
 # shellcheck source=bazel/sh/test-lib.sh
@@ -181,7 +182,7 @@ settled() { # waits for the stand-in server of the run and its keeper to exit; t
   gone
 }
 
-url='' store='' where='' pid='' sid='' pgid='' rest='' # fields sets these
+url='' store='' where='' pid='' sid='' pgid='' rest='' keeper='' # fields sets these
 # shellcheck disable=SC2016 # COMMAND's shell expands these, not this one.
 run status CLICKHOUSE="$work/bin/fake-clickhouse" -- bash -c 'echo "$ACTIVITY_TEST_CLICKHOUSE_URL $ACTIVITY_TEST_STORE_URL $PWD" >"$FAKE_OUT/env"; exit 7'
 check "COMMAND's exit status is the script's" "$(is "$status" 7)"
@@ -257,6 +258,59 @@ check "COMMAND's status holds when it exits before the script's loop looks" "$(i
 start killed KILL group
 check "a SIGKILL to the script's group gives 137" "$(is "$status" 137)"
 check "the server stops after a SIGKILL to the script's group, and its data goes" "$(settled)"
+
+# A SIGKILL while the script starts its keeper. The test holds the keeper at one of two points, kills
+# the script's group there, and then lets the keeper go on: before setpriv sets the keeper's pdeath
+# signal (a setpriv first on PATH holds the keeper's start), and after it, before the keeper traps
+# that signal (a BASH_ENV file holds the keeper's bash). The hold writes the keeper's pid and its
+# directory, and waits for the test's go file.
+mkdir -p "$work/hold"
+cat >"$work/hold/setpriv" <<'SH'
+#!/usr/bin/env bash
+# The first setpriv of a run starts the keeper; a later one starts the server and does not wait.
+if mkdir -- "$FAKE_OUT/held" 2>/dev/null; then
+  echo "$$ $PWD" >"$FAKE_OUT/keeper"
+  until [[ -e $FAKE_OUT/go ]]; do sleep 0.05; done
+fi
+exec "$REAL_SETPRIV" "$@"
+SH
+chmod +x "$work/hold/setpriv"
+cat >"$work/hold-keeper" <<'SH'
+if [[ $0 == keeper ]] && mkdir -- "$FAKE_OUT/held" 2>/dev/null; then
+  echo "$$ $PWD" >"$FAKE_OUT/keeper"
+  until [[ -e $FAKE_OUT/go ]]; do sleep 0.05; done
+fi
+SH
+held() { # NAME [ENV...]: as above; sets status, and keeper and where from the hold's file
+  local name=$1
+  shift
+  FAKE_OUT=$work/$name
+  mkdir -p -- "$FAKE_OUT"
+  env FAKE_OUT="$FAKE_OUT" CLICKHOUSE="$work/bin/fake-clickhouse" "$@" python3 -c "$session" "$script" true \
+    >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" &
+  local pid=$!
+  groups+=("$pid")
+  until [[ -s $FAKE_OUT/keeper ]] || ended "$pid"; do sleep 0.05; done
+  kill -KILL -- "-$pid" 2>/dev/null || true
+  reap "$pid"
+  : >"$FAKE_OUT/go"
+  fields "$FAKE_OUT/keeper" keeper where
+  # The keeper ends, or it starts a server, which writes its file.
+  until [[ -z $keeper ]] || ended "$keeper" || [[ -e $FAKE_OUT/server ]]; do sleep 0.05; done
+}
+kept() { # the held keeper has ended, started no server, and removed its directory
+  if [[ -n $keeper && -n $where ]] && ended "$keeper" && [[ ! -e $FAKE_OUT/server && ! -e $where ]]; then
+    echo true
+  else
+    echo false
+  fi
+}
+held held-setpriv PATH="$work/hold:$PATH" REAL_SETPRIV="$(type -P setpriv)"
+check "a SIGKILL to the script before setpriv sets the keeper's signal gives 137" "$(is "$status" 137)"
+check "and the keeper starts no server and removes the directory" "$(kept)"
+held held-trap BASH_ENV="$work/hold-keeper"
+check "a SIGKILL to the script before the keeper traps its signal gives 137" "$(is "$status" 137)"
+check "and the keeper starts no server and removes the directory" "$(kept)"
 
 # A server that ignores SIGTERM: the script waits for it to stop. The test sends the script SIGNAL
 # once the server has got its SIGTERM, or the script has ended.

@@ -60,11 +60,11 @@ func (d decorator) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	}
 	bound, err := Bind(sql, cut)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
 }
@@ -93,11 +93,11 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	}
 	statements, err := bindBatch(batch, cut)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
@@ -188,6 +188,8 @@ type cutTx struct {
 	cut Cut
 }
 
+func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
+
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	savepoint, err := t.Tx.Begin(ctx)
 	if err != nil {
@@ -207,7 +209,7 @@ func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	bound, err := Bind(sql, t.cut)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return t.Tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...)
 }
@@ -223,7 +225,7 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	statements, err := bindBatch(batch, t.cut)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return &cutBatchResults{ctx: ctx, tx: t.Tx, statements: statements}
 }
@@ -379,22 +381,6 @@ func failedRows(err error) pgx.Rows {
 	rows, _ := pgx.FailedBatchResults(&pgx.Batch{}, err).Query()
 	return rows
 }
-
-type errRow struct {
-	err error
-}
-
-func (r errRow) Scan(...any) error { return r.err }
-
-type errBatchResults struct {
-	err error
-}
-
-func (b errBatchResults) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, b.err }
-func (b errBatchResults) Query() (pgx.Rows, error)         { return nil, b.err }
-func (b errBatchResults) QueryRow() pgx.Row                { return errRow(b) }
-func (b errBatchResults) Close() error                     { return b.err }
-func (b errBatchResults) Tx() pgx.Tx                       { return nil }
 
 // RefusedAtCutError is a method that a read at a cut cannot use, refused before anything is sent.
 // The pool's methods that hand out a connection or copy are refused (decorator.CheckContext), and

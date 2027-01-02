@@ -95,17 +95,15 @@ function PriorityView({ id }: { id: string }): ReactNode {
       <QueryError
         error={priorities.error}
         message="Could not load the priority."
-        onRetry={() => void priorities.refetch()}
+        onRetry={() => priorities.refetch()}
         retrying={priorities.isFetching}
       />
     );
   if (item === undefined)
     return (
-      <EmptyState
-        action={<BackLink />}
-        label="Priority empty state"
-        message="No priority of that id is written."
-      />
+      <EmptyState label="Priority empty state" message="No priority of that id is written.">
+        <BackLink />
+      </EmptyState>
     );
   return (
     <PriorityShown
@@ -190,7 +188,7 @@ const PriorityShown = memo(function PriorityShown({
               />
             ) : (
               <span className={FIELD_CHIP}>
-                {owner.trim() === "" ? null : <span className="font-normal">Owner</span>}
+                {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>
               </span>
             )}

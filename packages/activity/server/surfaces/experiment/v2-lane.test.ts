@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { callerHeader, createHandler } from "../../http";
@@ -11,7 +12,9 @@ import { experimentSurface } from "./storage";
 import { laneReader } from "./v2-lane.fixture";
 import { saveToolCut } from "./v2-tools.fixture";
 
-const temp = temporaryDirectories("experiment-lane");
+const temp = temporaryDirectories("experiment-lane", {
+  root: memoryRoot({ need: 2 * 1024 * 1024 }),
+});
 const iso = (ms: number) => new Date(ms).toISOString();
 // A machine that stops the row's processes can let the comparison's deadline pass before a fact
 // an attempt needs; the row then sends the comparison again, at most this many times in all.

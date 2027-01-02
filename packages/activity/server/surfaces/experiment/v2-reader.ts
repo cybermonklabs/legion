@@ -70,7 +70,7 @@ import { type ExperimentRead, type ExperimentSelection, withExperimentSelection 
 
 /*
  * Every read of the read model that the v2 experiment routes make. The item's numbers come from
- * the experiment reader (`readExperiment`, T2's shape), and what that reader does not give per
+ * the experiment reader (`readExperiment`), and what that reader does not give per
  * session (its span, published hours, open time, tool starts and call counts) from this file's own
  * queries over the same selection, in the same transaction.
  */
@@ -263,7 +263,7 @@ const designMembers: SplitMembers = {
   toolWork: { byClass: null, reason: toolWorkReason },
 };
 const causeReason = "the time split's causes are not read by this server yet";
-// T1 decides each wait cause after its check for a refused call, which the store's lost time
+// The time split decides each wait cause after its check for a refused call, which the store's lost time
 // feeds, and gives a person wait from the open asks (`decide` in `model/time-split.ts`). A record of
 // either that the store has not loaded moves time from one cause to another, and the store does not
 // publish whether the Dispatch and Legion lanes are complete (`sources/index.ts`, `dispatch`), so
@@ -328,7 +328,7 @@ interface SeamSession {
   statesNs: ReadonlyMap<string, bigint>;
   toolRows: readonly ToolRow[] | null;
   openNs: bigint | null;
-  /** What T1's time split gives the session in the window, or why it gives nothing. */
+  /** What the time split gives the session in the window, or why it gives nothing. */
   split: SplitMembers;
   /** Why the model could not establish the session's rows at the cut, in its own words. */
   cut: string | undefined;
@@ -433,7 +433,7 @@ function readCutNotes(
 }
 
 /**
- * The reader's seven parts as the 20 of the answer, with T1's model work and failed requests in
+ * The reader's seven parts as the 20 of the answer, with the time split's model work and failed requests in
  * model from `members`; a part neither gives is null.
  */
 function splitOf(
@@ -474,7 +474,7 @@ const unknownSplit = (reason: string): SplitMembers => ({
 });
 
 /**
- * What T1's kept split gives a session whose hours give `parts` and `statesNs`. The split and the
+ * What the kept time split gives a session whose hours give `parts` and `statesNs`. The split and the
  * hours read one R6 set over the same periods, so where they disagree on the work or on R6
  * `model` time one of them read another set or another span, and the split's numbers would break
  * the design's sums ("`model_work + failed_request_in_model = states.model`", and the tools'
@@ -550,7 +550,7 @@ type ToolRow = { class: string; ns: bigint; starts: number };
  * The tool list of `rows`, or no list when `rows` is null; `unknown` is why the list misses the
  * calls of some sessions or of all (API design: "`tools_unknown` is null or the reason that the
  * list does not hold the tool calls of some sessions"). Each listed class's `work_ms` is its
- * share of T1's tool work, `work`; a listed class that T1 gives no share has 0.
+ * share of the time split's tool work, `work`; a listed class that the split gives no share has 0.
  */
 function toolList(
   rows: readonly ToolRow[] | null,
@@ -720,7 +720,7 @@ function readSessions(
   }
   const nsPerMs = 1_000_000n;
   const fromHour = Math.floor(window.from / hourMs) * hourMs;
-  // One read of T1's kept split for all the sessions, each cut to its periods in the window.
+  // One read of the kept time split for all the sessions, each cut to its periods in the window.
   const splits = readStoredSplits(
     db,
     [...bySession.values()].map((periods) => ({
@@ -1329,11 +1329,12 @@ function invalidationsMissedItem(facts: ItemFacts, reason: string): ItemFacts {
 
 /**
  * An experiment with no membership row at all is NOT_FOUND, whatever the window (API design, the
- * refusals: "no session has the ID"). A label's key names its rows, and an ID the rows of the
- * launcher's transcript path, as the item selects them (`experimentScopeSql`). Any other row of
- * an ID, such as one kept from a repository's folder, proves that the experiment exists but selects
- * no session (decision 10): until the pipeline maps an earlier launch to its sessions, they are
- * unknown, and this gives the reason.
+ * refusals: "no session has the ID"). A label's key names its rows, and an ID the rows the launch
+ * itself names, as the item selects them (`experimentScopeSql`): the launcher's transcript path,
+ * or the `experiment:<id>` tag of a pod's span. Any other row of an ID, such as one kept from a
+ * repository's folder, proves that the experiment exists but selects no session (decision 10):
+ * until the pipeline maps an earlier launch to its sessions, they are unknown, and this gives the
+ * reason.
  */
 function requireExperiment(db: Database, experiment: string): string | null {
   const { found, launched } = db
@@ -1341,7 +1342,8 @@ function requireExperiment(db: Database, experiment: string): string | null {
       `SELECT EXISTS (SELECT 1 FROM experiment_memberships WHERE experiment_id = ?1) AS found,
          instr(?1, '/') > 0 OR EXISTS (
            SELECT 1 FROM experiment_memberships WHERE experiment_id = ?1
-             AND EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path')
+             AND EXISTS (SELECT 1 FROM json_each(evidence)
+               WHERE value IN ('experiment_path', 'experiment_tag'))
          ) AS launched`
     )
     .get(experiment) ?? { found: 0, launched: 0 };

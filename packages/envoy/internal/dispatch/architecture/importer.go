@@ -574,14 +574,8 @@ func (i *Importer) project(
 	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.synced",
-			Actor:      SystemActor,
-			Payload: map[string]any{
-				"repo": source.Repo, "branch": source.Branch, "commit": commit, "components": len(parsed.Components),
-			},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
 		}
@@ -740,12 +734,8 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.sync_failed",
-			Actor:      SystemActor,
-			Payload:    map[string]any{"repo": source.Repo, "branch": source.Branch, "error": message},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
 		}
@@ -788,11 +778,24 @@ func capFailureMessage(failure error) string {
 	return fmt.Sprintf("%s\n… and %d more problems", strings.Join(lines[:kept], "\n"), len(lines)-kept)
 }
 
+// AccessWords is the reason GitHub refused Dispatch a source, in the words of the sentinel that
+// names it, or "" for an error that is no access failure.
+func AccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
+}
+
 func IsAccessFailure(err error) bool {
-	return errors.Is(err, githubapp.ErrNoAppKey) ||
-		errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, githubapp.ErrNoContentsRead) ||
-		errors.Is(err, githubapp.ErrNoBranch)
+	return AccessWords(err) != ""
 }
 
 func snapshotFiles(files map[string][]byte) map[string]string {

@@ -912,13 +912,13 @@ export function askSpans(openings: readonly AskOpeningRow[], closes: readonly As
 
 /**
  * The words that refuse an admission answer holding a snapshot that names an issue (`prior` 2), or
- * null: T1 cannot tell where such a snapshot falls in the project's admission sequence.
+ * null: the time split cannot tell where such a snapshot falls in the project's admission sequence.
  */
 export function issuedAdmission(
   project: string,
   rows: readonly { prior?: number | boolean }[]
 ): string | null {
   return rows.some(({ prior }) => prior === 2)
-    ? `A Legion admission snapshot of project ${project} names an issue. T1 reads only admission snapshots with no issue, so this project's admission is unknown.`
+    ? `A Legion admission snapshot of project ${project} names an issue. The time split reads only admission snapshots with no issue, so this project's admission is unknown.`
     : null;
 }

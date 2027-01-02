@@ -4,9 +4,12 @@ go_library(
     name = "conflicts",
     srcs = [
         "client.go",
+        "file_list_bases.go",
+        "gitcommand.go",
         "gitrepo.go",
         "method.go",
         "packs.go",
+        "relay.go",
         "review_comparison.go",
         "stage.go",
         "staging_refs.go",
@@ -29,6 +32,7 @@ go_test(
         "main_test.go",
         "maintain_test.go",
         "method_test.go",
+        "relay_test.go",
         "review_comparison_test.go",
         "sha256_test.go",
         "stage_push_again_test.go",
@@ -43,7 +47,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",

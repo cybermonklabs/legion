@@ -16,7 +16,8 @@ import (
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer.
+// is StatusAnswer. Send returns once ctx ends: a pass of the outbox that stops waits for its answer,
+// and nothing but ctx can end it.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
@@ -39,20 +40,6 @@ type Request struct {
 	// Deadline is when the caller's right to send ends, or nil where it has no end. A sender that
 	// waits before it sends reads it after the wait: another process may send by then.
 	Deadline func() time.Time
-}
-
-// SecondIssue is the key of the issue that an event with payload tells its owner of, and whether it tells
-// of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
-// plan names its owner there.
-func SecondIssue(payload any) (key string, told bool) {
-	fields, _ := payload.(map[string]any)
-	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
-		if value, has := fields[field]; has {
-			key, _ := value.(string)
-			return key, true
-		}
-	}
-	return "", false
 }
 
 // Projects lists the project of an item and the project of the second issue that it tells of, for
