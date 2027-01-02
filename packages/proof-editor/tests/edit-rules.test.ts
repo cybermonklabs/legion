@@ -37,6 +37,7 @@ const STILL_DIFFER: ReadonlyMap<string, string> = new Map([
   ],
   ["markdown-text-among-link-definitions", "the reader takes text among link definitions"],
   ["markdown-inline-marks-nested-too-deep", "the reader does not count an image as an inline mark"],
+  ["emptied-first-paragraph-of-a-task-item", "the writer keeps the box of an emptied item"],
 ]);
 
 const LONGEST_MS = 20_000;

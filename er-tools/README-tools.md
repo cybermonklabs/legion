@@ -13,3 +13,4 @@ Copy this directory to `/legion/scratch/tmp/er-tools` and a checkout of `infra-8
 - `follow.sh <pod> <log>` follows a serving pod whose client has ended.
 - `only-go.sh` and `only-go.mjs` make two edits from each example of `only-go-takes.txt`, record the answers of Go and compare.
 - `docs12.sh <commit> <name>` runs the 12 targets of `docs_test` that failed once.
+- `probe.sh <test file>` runs a test file of your own in the serving Job, in place of `tests/edit-rules.test.ts`; `bazel.sh <commit> <name> <label>...` runs Bazel labels in a Job; `take.py <new> <old>` takes recorded answers in and keeps rows that differ only in random ids.
