@@ -457,18 +457,19 @@ describe("the summary", () => {
   });
 });
 
-describe("the files of a run", () => {
-  type Row = Record<string, unknown>;
+type Row = Record<string, unknown>;
 
-  const answer = (id: string): Row => ({
-    id,
-    parsed: read,
-    stored: read,
-    render: "a\n",
-    render_stored: read,
-    display: read,
-    display_version: read,
-  });
+const answer = (id: string): Row => ({
+  id,
+  parsed: read,
+  stored: read,
+  render: "a\n",
+  render_stored: read,
+  display: read,
+  display_version: read,
+});
+
+describe("the files of a run", () => {
   const files = (): Record<string, Row[]> => ({
     "corpus.jsonl": ["a", "b"].map((id) => ({ id, md: `${id}\n` })),
     "head/editor.jsonl": ["a", "b"].map((id) => ({ id, md: { pm: read } })),
@@ -572,5 +573,84 @@ describe("the files of a run", () => {
     const { exitCode, out } = run(changed, ...(says.includes("base") ? [] : ["--no-base"]));
     expect(out).toContain(says);
     expect(exitCode).toBe(1);
+  });
+});
+
+describe("the command line", () => {
+  const right = { pm: read };
+  const wrong = { pm: other };
+
+  function run(
+    texts: Record<string, { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    ...args: string[]
+  ) {
+    const at = mkdtempSync(join(tmpdir(), "judge-"));
+    const write = (path: string, keys: string[], line: (key: string) => object) =>
+      writeFileSync(
+        join(at, path),
+        keys
+          .map((key) => `${JSON.stringify({ id: texts[key].id ?? key, ...line(key) })}\n`)
+          .join("")
+      );
+    const sideFiles = (path: string, ids: string[], reading: (id: string) => object) => {
+      mkdirSync(join(at, path));
+      write(`${path}/corpus.jsonl`, ids, (key) => ({ md: `${key}\n` }));
+      write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
+      write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
+      write(`${path}/back.jsonl`, ids, () => ({ render: right }));
+      write(`${path}/server.jsonl`, ids, (key) => answer(texts[key].id ?? key));
+    };
+    try {
+      const ids = Object.keys(texts);
+      write("corpus.jsonl", ids, (key) => ({ md: `${key}\n` }));
+      sideFiles("head", ids, (id) => texts[id].head);
+      sideFiles("base", ids, () => right);
+      const again = ids.filter((id) => texts[id].base);
+      if (again.length > 0) sideFiles("base-read", again, (id) => texts[id].base ?? right);
+      const { exitCode, stdout } = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "judge.ts"), ...args, at],
+        { stderr: "inherit" }
+      );
+      return { exitCode, out: stdout.toString() };
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  }
+
+  test("names the texts with a fault at the head, for the base's editor to read", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: wrong } }, "--faults");
+    expect(out).toBe('{"id":"b","md":"b\\n"}\n');
+    expect(exitCode).toBe(0);
+  });
+
+  test("holds a fault that the base's own editor shows too, and fails on a new one", () => {
+    const held = run({ a: { head: right }, b: { head: wrong, base: wrong } });
+    expect(held.out).toContain("HELD reading: 1 text");
+    expect(held.exitCode).toBe(0);
+    const both = run({ b: { head: wrong, base: wrong }, c: { head: wrong, base: right } });
+    expect(both.out).toContain("HELD reading: 1 text");
+    expect(both.out).toContain("NEW reading: 1 text");
+    expect(both.exitCode).toBe(1);
+  });
+
+  test("reads the base's second reading for the text that it is of, where two texts share an id", () => {
+    const { exitCode, out } = run({
+      a: { id: "same", head: right },
+      b: { id: "same", head: wrong, base: wrong },
+    });
+    expect(out).toContain("judged 2 texts");
+    expect(out).toContain('HELD reading: 1 text, the shortest "b\\n"');
+    expect(exitCode).toBe(0);
+  });
+
+  test("with a base fails on a fault that the base's editor did not read", () => {
+    expect(run({ b: { head: wrong } }).exitCode).toBe(1);
+  });
+
+  test("with no base fails on a fault only with --fail-on-main", () => {
+    const { exitCode, out } = run({ b: { head: wrong } }, "--no-base");
+    expect(out).toContain("FOUND reading: 1 text");
+    expect(exitCode).toBe(0);
+    expect(run({ b: { head: wrong } }, "--no-base", "--fail-on-main").exitCode).toBe(1);
   });
 });

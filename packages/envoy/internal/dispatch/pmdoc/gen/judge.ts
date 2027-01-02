@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { parseScriptArgs } from "./args.ts";
 import { lines, writeRow } from "./lines.ts";
@@ -361,16 +361,33 @@ function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
   const answers = new Answers(directory);
   const head = bothOf(answers, "head");
   const base = withBase ? serverOf(answers, "base") : undefined;
+  const readAgain = withBase && existsSync(join(directory, "base-read", "editor.jsonl"));
+  const wanted = readAgain
+    ? records<Text>(join(directory, "base-read", "corpus.jsonl"))
+    : undefined;
+  const baseAgain = readAgain ? bothOf(answers, "base-read") : undefined;
+  let next = wanted?.next().value;
   for (const text of records<Text>(join(directory, "corpus.jsonl"))) {
-    yield { head: head(text), base: base?.(text) };
+    const pair: Pair = { head: head(text), base: base?.(text) };
+    if (baseAgain && next?.id === text.id && next.md === text.md) {
+      pair.base = baseAgain(text);
+      next = wanted?.next().value;
+    }
+    yield pair;
   }
+  if (next) throw new Error(`the base's second reading does not follow the texts at ${next.id}`);
   answers.end();
 }
 
 if (import.meta.main) {
-  const usage = "usage: bun judge.ts [--no-base] <directory of differential.sh>";
+  const usage =
+    "usage: bun judge.ts [--no-base [--fail-on-main] | --faults] <directory of differential.sh>";
   const { positionals, values } = parseScriptArgs(usage, {
-    options: { "no-base": { type: "boolean", default: false } },
+    options: {
+      "no-base": { type: "boolean", default: false },
+      "fail-on-main": { type: "boolean", default: false },
+      faults: { type: "boolean", default: false },
+    },
     allowPositionals: true,
   });
   const [directory, ...more] = positionals;
@@ -378,12 +395,19 @@ if (import.meta.main) {
     console.error(usage);
     process.exit(2);
   }
-  const report = openSync(join(directory, "report.jsonl"), "w");
-  const { lines: summary, failed } = summarize(pairsIn(directory, !values["no-base"]), {
-    failOnFound: true,
-    found: (verdict, pair) => writeRow(report, { ...verdict, ...pair }),
-  });
-  closeSync(report);
-  console.log(summary.join("\n"));
-  process.exit(failed ? 1 : 0);
+  const pairs = pairsIn(directory, !values["no-base"] && !values.faults);
+  if (values.faults) {
+    for (const { head } of pairs) {
+      if (judge(head).length > 0) console.log(JSON.stringify({ id: head.id, md: head.md }));
+    }
+  } else {
+    const report = openSync(join(directory, "report.jsonl"), "w");
+    const { lines: summary, failed } = summarize(pairs, {
+      failOnFound: values["fail-on-main"],
+      found: (verdict, pair) => writeRow(report, { ...verdict, ...pair }),
+    });
+    closeSync(report);
+    console.log(summary.join("\n"));
+    process.exitCode = failed ? 1 : 0;
+  }
 }

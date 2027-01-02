@@ -5,45 +5,62 @@ gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 base="" base_given=0 head="" out="" no_base=0
 base_build="" base_build_given=0 head_test="" head_test_given=0 built=0
-corpora=()
+base_editor="" head_editor="" generated=0 only_new_texts=0 at_main=""
+corpora=() seed_of=() judge=()
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; base_given=1; shift 2 ;;
     --head) head=$2; shift 2 ;;
     --base-build) base_build=$2; base_build_given=1; shift 2 ;;
     --head-test) head_test=$2; head_test_given=1; shift 2 ;;
+    --base-editor) base_editor=$2; shift 2 ;;
+    --head-editor) head_editor=$2; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
+    --generated) generated=$2; shift 2 ;;
+    --seed-of) seed_of+=(--seed-of "$2"); shift 2 ;;
+    --only-new-texts) only_new_texts=1; shift ;;
+    --no-base) no_base=1; shift ;;
+    --at-main) at_main=$2; shift 2 ;;
+    --fail-on-main) judge+=(--fail-on-main); shift ;;
     --out) out=$2; shift 2 ;;
     *) echo "differential.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+if [ -n "$at_main" ] && [ "$(cat "$at_main")" != main ]; then
+  echo "differential.sh: this run is not of main, so it judged nothing"
+  exit 0
+fi
 if [ "$base_build_given" = 1 ] || [ "$head_test_given" = 1 ]; then
-  if [ "$base_build_given" != 1 ] || [ "$head_test_given" != 1 ]; then
-    echo "differential.sh: --base-build and --head-test go together: Bazel's build of each side" >&2
+  if [ "$head_test_given" != 1 ] || [ "$base_build_given" = "$no_base" ]; then
+    echo "differential.sh: --head-test goes with Bazel's build of the base, --base-build, or with --no-base" >&2
     exit 2
   fi
   if [ "$base_given" = 1 ] || [ -n "$head" ] || [ -n "${CI_COMPARISON_KIND+set}" ]; then
     echo "differential.sh: --base-build names the base and --head-test the head, so it takes no --base, --head or CI_COMPARISON_KIND" >&2
     exit 2
   fi
-  [ -f "$base_build/state" ] && [ -r "$base_build/state" ] ||
-    { echo "differential.sh: --base-build names $base_build, which holds no readable state" >&2; exit 2; }
-  state=$(cat "$base_build/state")
-  case $state in
-    base)
-      [ -s "$base_build/pmdoc.test" ] && [ -x "$base_build/pmdoc.test" ] ||
-        { echo "differential.sh: the change base's state is base, and $base_build holds no built pmdoc.test" >&2; exit 2; }
-      ;;
-    none) no_base=1 ;;
-    unset)
-      echo "differential.sh: the change base's state is unset: set LEGION_BASE_SHA=<commit> or CI_COMPARISON_KIND=none before bazel test (bazel/change_base.bzl)" >&2
-      exit 2
-      ;;
-    *)
-      echo "differential.sh: $base_build/state holds '$state', and a change base's state is base, none or unset" >&2
-      exit 2
-      ;;
-  esac
+  if [ "$base_build_given" = 1 ]; then
+    [ -f "$base_build/state" ] && [ -r "$base_build/state" ] ||
+      { echo "differential.sh: --base-build names $base_build, which holds no readable state" >&2; exit 2; }
+    state=$(cat "$base_build/state")
+    case $state in
+      base)
+        [ -s "$base_build/pmdoc.test" ] && [ -x "$base_build/pmdoc.test" ] ||
+          { echo "differential.sh: the change base's state is base, and $base_build holds no built pmdoc.test" >&2; exit 2; }
+        [ -s "$base_editor/gen/editor.js" ] ||
+          { echo "differential.sh: the change base's state is base, and --base-editor names no built editor: '$base_editor'" >&2; exit 2; }
+        ;;
+      none) no_base=1 ;;
+      unset)
+        echo "differential.sh: the change base's state is unset: set LEGION_BASE_SHA=<commit> or CI_COMPARISON_KIND=none before bazel test (bazel/change_base.bzl)" >&2
+        exit 2
+        ;;
+      *)
+        echo "differential.sh: $base_build/state holds '$state', and a change base's state is base, none or unset" >&2
+        exit 2
+        ;;
+    esac
+  fi
   [ -s "$head_test" ] && [ -x "$head_test" ] ||
     { echo "differential.sh: --head-test names $head_test, which is no built test binary" >&2; exit 2; }
   built=1
@@ -66,25 +83,10 @@ fi
 sides=(base head)
 if [ "$no_base" = 1 ]; then
   sides=(head)
-  echo "differential.sh: no base (CI_COMPARISON_KIND=none): the head alone is dumped and judged" >&2
+  echo "differential.sh: no base: the head alone is read and judged" >&2
 fi
 out=${out:-$(mktemp -d)}
 mkdir -p "$out"
-
-corpus=$out/corpus.jsonl
-: > "$corpus"
-for directory in corpus corpus-display diffcorpus; do
-  for file in "$pmdoc/testdata/$directory"/*.md; do
-    jq -Rsc --arg id "$directory:$(basename "$file" .md)" '{id: $id, md: .}' "$file" >> "$corpus"
-  done
-done
-for path in "${corpora[@]}"; do
-  if [ -d "$path" ]; then files=("$path"/*.jsonl); else files=("$path"); fi
-  for file in "${files[@]}"; do
-    jq -c --arg file "$(basename "$file" .jsonl)" '{id: ($file + ":" + (.id | tostring)), md: .md}' "$file" >> "$corpus"
-  done
-done
-echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
 
 build() {
   local tree=$pmdoc
@@ -106,6 +108,46 @@ else
   build head "$head"
 fi
 
+bundleBase() {
+  local root=$out/base-tree package
+  git -C "$repo" archive "$base" packages/proof-editor packages/contracts | tar -x -C "$root"
+  ln -sfn "$repo/node_modules" "$root/node_modules"
+  for package in packages/proof-editor packages/contracts packages/envoy/internal/dispatch/pmdoc/gen; do
+    if [ -d "$repo/$package/node_modules" ]; then cp -a "$repo/$package/node_modules" "$root/$package/"; fi
+  done
+  cp "$gen/args.ts" "$gen/lines.ts" "$gen/differential.ts" "$root/packages/envoy/internal/dispatch/pmdoc/gen/"
+  bash "$gen/editor-build.sh" "$root" "$1"
+}
+
+if [ -n "$head_editor" ]; then head_reads=$head_editor/gen/editor.js; else head_reads=$gen/differential.ts; fi
+if [ "$no_base" = 0 ] && [ -z "$base_editor" ]; then
+  base_editor=$out/base-editor
+  bundleBase "$base_editor"
+fi
+
+rm -rf "$out/head" "$out/base" "$out/base-read" "$out/report.jsonl"
+corpus=$out/corpus.jsonl
+: > "$corpus"
+if [ "$only_new_texts" = 0 ]; then
+  bun "$gen/corpus-texts.ts" "$pmdoc/testdata" corpus corpus-display diffcorpus > "$corpus"
+fi
+for path in "${corpora[@]}"; do
+  if [ -d "$path" ]; then files=("$path"/*.jsonl); else files=("$path"); fi
+  for file in "${files[@]}"; do
+    jq -c --arg file "$(basename "$file" .jsonl)" '{id: ($file + ":" + (.id | tostring)), md: .md}' "$file" >> "$corpus"
+  done
+done
+if [ "$generated" != 0 ]; then
+  from=$base_editor/testdata
+  if [ "$no_base" = 1 ]; then from=$pmdoc/testdata; fi
+  if [ "${#seed_of[@]}" = 0 ]; then
+    if [ "$no_base" = 1 ]; then seed_of=(--seed-of "$out/head.test"); else seed_of=(--seed-of "$out/base.test" --seed-of "$base_editor/gen/editor.js"); fi
+  fi
+  bun "$gen/corpus-texts.ts" "$from" corpus diffcorpus > "$out/changed-from.jsonl"
+  bun "$gen/new-texts.ts" --count "$generated" "${seed_of[@]}" "$out/changed-from.jsonl" >> "$corpus"
+fi
+echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
+
 waitAll() {
   local failed=0
   for pid in "$@"; do wait "$pid" || failed=1; done
@@ -113,13 +155,13 @@ waitAll() {
 }
 
 shards=${PMDOC_DIFF_SHARDS:-$(( $(nproc) / 4 > 0 ? $(nproc) / 4 : 1 ))}
-engineRead() {
-  local in=$1 result=$2
-  shift 2
+editorRead() {
+  local editor=$1 in=$2 result=$3
+  shift 3
   split -n "l/$shards" -d -a 3 "$in" "$result.in."
   local pids=()
   for part in "$result".in.*; do
-    bun "$gen/differential.ts" "$part" "${part/.in./.out.}" "$@" 2>> "$result.log" &
+    bun "$editor" "$part" "${part/.in./.out.}" "$@" 2>> "$result.log" &
     pids+=($!)
   done
   waitAll "${pids[@]}" || { tail -n 20 "$result.log" >&2; return 1; }
@@ -127,19 +169,37 @@ engineRead() {
   rm -f "$result".in.* "$result".out.*
 }
 
-rm -rf "$out/head" "$out/base" "$out/report.jsonl"
+serverRead() {
+  PMDOC_DIFF_CORPUS=$2 PMDOC_DIFF_ENGINE=$3 PMDOC_DIFF_OUT=$4/server.jsonl \
+    "$1" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$4/server.log" 2>&1 ||
+    { tail -n 20 "$4/server.log" >&2; return 1; }
+}
+
 for side in "${sides[@]}"; do mkdir -p "$out/$side"; done
-engineRead "$corpus" "$out/head/editor.jsonl" md
-engineRead "$corpus" "$out/head/shown.jsonl" md --read-only
-pids=() logs=()
+pids=()
+editorRead "$head_reads" "$corpus" "$out/head/shown.jsonl" md --read-only &
+pids+=($!)
+editorRead "$head_reads" "$corpus" "$out/head/editor.jsonl" md
+waitAll "${pids[@]}"
+pids=()
 for side in "${sides[@]}"; do
-  PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/head/editor.jsonl PMDOC_DIFF_OUT=$out/$side/server.jsonl \
-    "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$out/$side/server.log" 2>&1 &
+  serverRead "$out/$side.test" "$corpus" "$out/head/editor.jsonl" "$out/$side" &
   pids+=($!)
-  logs+=("$out/$side/server.log")
 done
-waitAll "${pids[@]}" || { tail -n 20 "${logs[@]}" >&2; exit 1; }
-engineRead "$out/head/server.jsonl" "$out/head/back.jsonl" render
-judge=(bun "$gen/judge.ts")
-if [ "$no_base" = 1 ]; then judge+=(--no-base); fi
-"${judge[@]}" "$out"
+waitAll "${pids[@]}"
+editorRead "$head_reads" "$out/head/server.jsonl" "$out/head/back.jsonl" render
+
+if [ "$no_base" = 1 ]; then
+  judge+=(--no-base)
+else
+  again=$out/base-read
+  mkdir -p "$again"
+  bun "$gen/judge.ts" --faults "$out" > "$again/corpus.jsonl"
+  if [ -s "$again/corpus.jsonl" ]; then
+    editorRead "$base_editor/gen/editor.js" "$again/corpus.jsonl" "$again/shown.jsonl" md --read-only
+    editorRead "$base_editor/gen/editor.js" "$again/corpus.jsonl" "$again/editor.jsonl" md
+    serverRead "$out/base.test" "$again/corpus.jsonl" "$again/editor.jsonl" "$again"
+    editorRead "$base_editor/gen/editor.js" "$again/server.jsonl" "$again/back.jsonl" render
+  fi
+fi
+bun "$gen/judge.ts" "${judge[@]}" "$out"

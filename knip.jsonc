@@ -199,12 +199,14 @@
       "entry": [
         "differential.ts",
         "comment-trials.ts",
+        "corpus-texts.ts",
         "delimiter-corpus.ts",
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",
         "judge.ts",
         "leaf-marks-corpus.ts",
         "linked-image-corpus.ts",
+        "new-texts.ts",
         "reference-corpus.ts",
         "url-corpus.ts"
       ]
