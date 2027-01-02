@@ -2314,10 +2314,7 @@ test("a route that keeps failing at the connection backs off to its cap while ot
         times.push(Date.now() - start);
         throw new TypeError("Failed to fetch");
       }
-      if (new URL(path, "http://dispatch.test").pathname === "/api/v2/projects") {
-        if (!projectsUp) throw new TypeError("Failed to fetch");
-        return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
-      }
+      if (path === "/api/v2/projects" && !projectsUp) throw new TypeError("Failed to fetch");
       return new Response("{}", { headers: { "Content-Type": "application/json" }, status: 200 });
     }) as typeof fetch);
     try {
