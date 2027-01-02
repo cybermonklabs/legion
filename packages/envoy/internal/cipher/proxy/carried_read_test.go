@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -335,7 +336,14 @@ func awaitWatchesArmed(t *testing.T, r *rig, due time.Time) {
 	for _, done := range r.watchClock(t).readsAt(due.Add(-watchInterval)) {
 		testwait.Receive(t, "the watch's connection and hold reads to end", done)
 	}
-	testwait.Until(t, "the watch's reads of the values to end", func() (struct{}, bool) { return struct{}{}, !readingValues(r.proxy) })
+	// The values are read on a goroutine of their own, which has most often not ended yet here. Until would
+	// then sleep for its pace, at each of the 900 steps of an hour-long row.
+	again := make(chan struct{})
+	close(again)
+	testwait.UntilChanged(t, "the watch's reads of the values to end", func() (struct{}, bool, <-chan struct{}) {
+		runtime.Gosched()
+		return struct{}{}, !readingValues(r.proxy), again
+	})
 }
 
 func readingsEnded(s *Server, start time.Time) bool {
