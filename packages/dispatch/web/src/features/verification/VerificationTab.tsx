@@ -12,6 +12,7 @@ import { type ReactNode, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
@@ -29,6 +30,7 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import { useReadFailure } from "../refs/reference-target";
 import type { ItemReference } from "../refs/routes";
 
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
@@ -390,10 +392,9 @@ function CheckResults({
   const kept = check.results ?? [];
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
-  const history = useQuery({
-    ...checkHistoryQuery(issueKey, check.block_id),
-    enabled: active && open,
-  });
+  const historyRead = checkHistoryQuery(issueKey, check.block_id);
+  const history = useQuery({ ...historyRead, enabled: active && open });
+  const historyFailure = useReadFailure(historyRead.queryKey, history);
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
@@ -426,21 +427,22 @@ function CheckResults({
         ))}
       </ul>
       {earlier > 0 ? (
-        <Button
-          aria-expanded={open}
-          onClick={() => {
-            if (open && history.isError) void history.refetch();
-            else setOpen(!open);
-          }}
-        >
-          {open && history.isPending
+        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open && history.isPending && historyFailure === undefined
             ? "Loading earlier results…"
-            : open && history.isError
-              ? "Retry earlier results"
-              : open
-                ? "Hide earlier results"
-                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
+            : open
+              ? "Hide earlier results"
+              : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
         </Button>
+      ) : null}
+      {open && historyFailure !== undefined ? (
+        <QueryError
+          error={historyFailure.error}
+          message="Could not load the earlier results."
+          onRetry={() => history.refetch()}
+          retryName="Retry earlier results"
+          retrying={history.isFetching}
+        />
       ) : null}
     </>
   );

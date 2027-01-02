@@ -25,12 +25,12 @@ export function OutlineKindChips({
           {...page?.pageChrome}
         >
           <Chip
-            aria-label={choice.label.words}
             data-composer-kind={choice.kind}
             data-control={CONTROL.chip}
-            label={`${choice.label.mark} ${choice.label.words}`}
+            label={choice.label.words}
             onClick={() => onKindChange?.(choice.kind)}
             selected={kind === choice.kind}
+            sign={choice.label.sign}
             size="page"
             tone={choice.kind === "ask" ? "question" : "neutral"}
           />
