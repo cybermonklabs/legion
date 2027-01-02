@@ -49,7 +49,7 @@ token=kind
 repository=acme/widgets
 reach=
 pass_through=agent-staging.legion.svc.cluster.local
-person=kind-proof-operator@example.com
+person="kind-proof-operator@example.com"
 database_image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 
 [ "$(uname -m)" = x86_64 ] || fail "the gVisor release and the programs it builds are for x86_64, and this machine is $(uname -m)"
@@ -218,6 +218,9 @@ note "the image"
 wait "$pull" || fail "the node could not pull $image; see image-pull.log"
 mkdir -p "$work/layer/opt/legion" "$work/layer/etc/ssl/certs"
 cp -a "$work/system/legion/." "$work/layer/opt/legion/"
+read -ra shims < <(sed -n 's#^COPY --chmod=0755 \(packages/.*\) /rootfs/opt/legion/bin/$#\1#p' "$root/packages/daemon/docker/worker.Dockerfile") ||
+  fail "worker.Dockerfile names no files of the checkout for /opt/legion/bin"
+(cd "$root" && install -m 0755 "${shims[@]}" "$work/layer/opt/legion/bin/") || fail "the files for /opt/legion/bin were not copied"
 for replaced in "$work"/layer/opt/legion/*/; do
   [ "$(basename "$replaced")" = bin ] || : >"$replaced/.wh..wh..opq"
 done
