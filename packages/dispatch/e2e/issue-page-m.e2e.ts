@@ -6228,7 +6228,46 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
         const before = await rowsInDetailsView(page);
         let grew = 300;
         if (growths === 0) {
+          await page.evaluate(() => {
+            const history = document.querySelector('[data-testid="issue-history"]');
+            let box = history?.parentElement ?? null;
+            while (box !== null && !/^(auto|scroll)$/.test(getComputedStyle(box).overflowY)) {
+              box = box.parentElement;
+            }
+            const texts = () =>
+              [...document.querySelectorAll('[data-testid="issue-property-groups"] section > dl > div')].map(
+                (row) => `${Math.round(row.getBoundingClientRect().top)}|${row.textContent?.trim().slice(0, 60)}`
+              );
+            const probe = {
+              anchor: box ? getComputedStyle(box).overflowAnchor : "none-box",
+              box,
+              scrolls: [] as string[],
+              start: box?.scrollTop ?? -1,
+              t0: performance.now(),
+              texts,
+              textsBefore: texts(),
+              hovered: [...document.querySelectorAll(":hover")].map((e) => e.tagName + (e.getAttribute("data-history-entry") ? `#${e.getAttribute("data-history-entry")}` : "")).join(">"),
+            };
+            box?.addEventListener("scroll", () => {
+              probe.scrolls.push(`${Math.round(performance.now() - probe.t0)}:${box?.scrollTop}`);
+            });
+            (window as unknown as { __probe: typeof probe }).__probe = probe;
+          });
           grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+          const probeAfter = await settledRows(page);
+          const probeLog = await page.evaluate(() => {
+            const probe = (window as unknown as { __probe: { anchor: string; box: Element | null; scrolls: string[]; start: number; texts: () => string[]; textsBefore: string[]; hovered: string } }).__probe;
+            return {
+              anchor: probe.anchor,
+              end: probe.box?.scrollTop,
+              hovered: probe.hovered,
+              scrolls: probe.scrolls,
+              start: probe.start,
+              textsAfter: probe.texts(),
+              textsBefore: probe.textsBefore,
+            };
+          });
+          console.log(`PROBE ${named} ${JSON.stringify({ after: probeAfter, before, grew, log: probeLog })}`);
         } else {
           await blockedBy.evaluate((row, padding) => {
             (row as HTMLElement).style.paddingBottom = `${padding}px`;
