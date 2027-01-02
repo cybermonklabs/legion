@@ -427,6 +427,7 @@ describe("the dispatch command surface", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
     expect(outside).toEqual([
       "proxy",
+      "listen",
       "login",
       "envoy-credential",
       "agent",

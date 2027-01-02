@@ -67,6 +67,7 @@ writePage({
     "packages/contracts/src/dispatch-route-tools/writes-fields.ts",
     "packages/envoy-client/src/dispatch-command.ts",
     "packages/envoy-client/src/dispatch-proxy-command.ts",
+    "packages/envoy-client/src/dispatch-listen-command.ts",
     "packages/envoy-client/src/dispatch-login-command.ts",
   ],
   body: render,

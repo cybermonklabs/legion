@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The plugin's `dispatch` command has `dispatch listen`, which receives a session's messages from Envoy with a Dispatch agent token, in a program without this plugin.
+  The Codex plugin's `dispatch` tool refuses it, since the command runs until it is stopped and the tool waits for its end.
+time: 2027-01-02T08:45:00Z
+custom:
+    Issue: INFRA-3862

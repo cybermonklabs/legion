@@ -44,6 +44,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-launcher-cli-integration-extra.test.ts",
         "src/__tests__/dispatch-launcher-managed-identity.test.ts",
         "src/__tests__/dispatch-launcher-managed-local-routing.test.ts",
+        "src/__tests__/dispatch-listen.live.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -647,6 +648,22 @@ envoy_bun_test(
     ]
 ]
 
+envoy_bun_test(
+    name = "bun_test_dispatch_listen",
+    size = "small",
+    srcs = ["src/__tests__/dispatch-listen.live.test.ts"],
+    bun_args = [
+        "--timeout",
+        "45000",
+        "src/__tests__/dispatch-listen.live.test.ts",
+    ],
+    candidates = _TEST_SUPPORT,
+    data = _STALL_DATA,
+    env = _STALL_ENV,
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
 bun_test(
     name = "bun_test_nats_wss",
     size = "small",
@@ -1009,6 +1026,7 @@ filegroup(
         "src/dispatch-envoy-credential-command.ts",
         "src/dispatch-file-text.ts",
         "src/dispatch-launcher-commands.ts",
+        "src/dispatch-listen-command.ts",
         "src/dispatch-login-command.ts",
         "src/dispatch-proxy-command.ts",
         "src/dispatch-retired-commands.ts",

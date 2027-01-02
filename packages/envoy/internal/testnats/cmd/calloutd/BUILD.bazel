@@ -13,6 +13,8 @@ go_library(
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",

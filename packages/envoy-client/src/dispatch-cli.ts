@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { sessionMoveReservationMethod } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { cutText } from "@legion/contracts/text-cut";
+import type { RequestCredential } from "./bearer";
 import { architectCommand, runArchitectCommand } from "./dispatch-architect-commands";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
@@ -72,6 +74,7 @@ import {
   runStartTaskCommand,
 } from "./dispatch-launcher-cli";
 import { runTaskStartCommand as runNewTaskStartCommand } from "./dispatch-launcher-task-start-command";
+import { LISTEN_COMMAND, listenHelp, parseListenArgv } from "./dispatch-listen-command";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -357,6 +360,67 @@ async function runProxyCommand(
   });
 }
 
+const SESSION_ID_FROM_OUTSIDE = /^[A-Za-z0-9_-]{1,128}$/;
+
+async function runListenCommand(
+  rest: readonly string[],
+  env: Record<string, string>,
+  rawEnv: Readonly<Record<string, string | undefined>>,
+  io: DispatchCliIo,
+  hostName: () => string | undefined,
+  dispatchFetch: (credential: RequestCredential) => typeof fetch
+): Promise<number> {
+  const say = (text: string): void => io.stderr(`dispatch listen: ${text}\n`);
+  const refuse = (text: string): number => {
+    say(text);
+    return USAGE;
+  };
+  const parsed = parseListenArgv(rest);
+  if (parsed.kind === "help") {
+    io.stdout(listenHelp());
+    return OK;
+  }
+  if (parsed.kind === "refused") return refuse(`${parsed.problem} Run dispatch listen --help.`);
+  const managed = await managedDispatchSession(rawEnv);
+  if ("problem" in managed) return refuse(managed.problem);
+  const program = hostName();
+  const hosted = callSession(programWithoutPlugin(program), program, env, managed.session);
+  if ("problem" in hosted) return refuse(hosted.problem);
+  const session = hosted.dispatchSessionId;
+  if (session === undefined)
+    return refuse(
+      "This shell names no session. Set DISPATCH_SESSION_ID to an id that is this agent's own, such as the id of its conversation."
+    );
+  if (!SESSION_ID_FROM_OUTSIDE.test(session))
+    return refuse(
+      `The session id ${JSON.stringify(session)} does not fit. Envoy takes 1 to 128 letters, digits, "_" and "-".`
+    );
+  const resolved = await callDispatch(hosted, env, { cwd: io.cwd, command: LISTEN_COMMAND });
+  for (const line of resolved.warnings) say(line);
+  if ("problem" in resolved) return refuse(resolved.problem);
+  const { config } = resolved;
+  if (config.credential.scheme !== "Bearer")
+    return refuse(
+      "This session signs in to Dispatch at the secrets broker, and its plugin receives its messages. This command is for a session with an agent token (DISPATCH_TOKEN or DISPATCH_TOKEN_FILE)."
+    );
+  const { userAgent = DISPATCH_COMMAND_SOURCE_USER_AGENT } = io;
+  const { listen } = await import("./dispatch-listen");
+  return await listen({
+    server: parsed.server,
+    follow: parsed.follow.map(normalizeSubscriptionTopic),
+    untilMessage: parsed.untilMessage,
+    session,
+    directory: sessionDirectory(env, session),
+    config,
+    cwd: io.cwd,
+    version: userAgent.split(/[/ ]/)[1] ?? "",
+    userAgent,
+    fetchImpl: dispatchFetch(config.credential),
+    print: (text) => io.stdout(text),
+    say,
+  });
+}
+
 /** The HTTP status an error carries, where an answer came, else undefined.
  *
  * It reads the number rather than the class, because more than one class carries one: a refusal of
@@ -448,6 +512,10 @@ export async function runDispatchCli(
 
   if (argv[0] === PROXY_COMMAND) {
     return await runProxyCommand(argv.slice(1), env, rawEnv, io, ledgerHost);
+  }
+
+  if (argv[0] === LISTEN_COMMAND) {
+    return await runListenCommand(argv.slice(1), env, rawEnv, io, ledgerHost, dispatchFetch);
   }
 
   if (argv[0] === ENVOY_CREDENTIAL_COMMAND) {

@@ -207,7 +207,7 @@ export class MailLinks implements SessionMailWire {
 
   #pauseAfter(error: unknown): Promise<void> {
     if (error instanceof OtherPathError) return this.#waitForPath(error);
-    this.#warn("the session has no connection for its roles, and dials again", error);
+    this.#warn("the session has no connection to Envoy, and dials again", error);
     if (!(error instanceof NatsListHeldError)) return this.#dial.pause();
     if (!this.#isRefused) this.#mail?.signInRefused?.(error.listDiffers);
     this.#isRefused = true;
