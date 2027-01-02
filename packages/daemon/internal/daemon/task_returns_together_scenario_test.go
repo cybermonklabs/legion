@@ -1024,6 +1024,10 @@ func (s *returnsScenario) deliver(task, branch, head string) {
 		})
 	})
 	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s, reported by merger %s in %s", task, s.pull, head, merged, merger.start.Run, receipt.ID)
+	var closing, checks any
+	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/close", nil, http.StatusOK, &closing)
+	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/checks", nil, http.StatusOK, &checks)
+	t.Logf("after the delivery, the close %s and the checks %s", returnsJSON(closing), returnsJSON(checks))
 	s.closeVerified(merged)
 }
 
@@ -1102,7 +1106,7 @@ func (s *returnsScenario) closeVerified(merged string) {
 	var asked string
 	var record dispatch.CloseRecord
 	var refusal error
-	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+	if !testwait.Holds(8*time.Second, testwait.Poll, func() bool {
 		var err error
 		state, err = s.client.ReadCloseState(t.Context(), s.r.key)
 		if err != nil {
@@ -1143,7 +1147,7 @@ func (s *returnsScenario) closeVerified(merged string) {
 func (s *returnsScenario) awaitPlan(what string, ready func(dispatch.WorkflowSnapshot) bool) {
 	t := s.r.t
 	t.Helper()
-	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return ready(readTypedPlan(t, s.client, s.r.key)) }) {
+	if !testwait.Holds(8*time.Second, testwait.Poll, func() bool { return ready(readTypedPlan(t, s.client, s.r.key)) }) {
 		t.Fatalf("Dispatch never showed %s: %s", what, s.describe())
 	}
 }
@@ -1157,12 +1161,17 @@ func (s *returnsScenario) describe() string {
 		if slot.Serves != nil {
 			serves = *slot.Serves
 		}
-		fmt.Fprintf(&b, "slot %s key=%s role=%s serves=%s ready=%t launch=%t attempt=%s state=%s cancelled=%t; ",
-			slot.ID, slot.Key, slot.Role, serves, slot.Ready, slot.LaunchReady, slot.Attempt, slot.State, slot.Cancelled)
+		fmt.Fprintf(&b, "slot %s key=%s role=%s serves=%s ready=%t launch=%t attempt=%s state=%s cancelled=%t delivery=%s; ",
+			slot.ID, slot.Key, slot.Role, serves, slot.Ready, slot.LaunchReady, slot.Attempt, slot.State, slot.Cancelled, returnsJSON(slot.DeliveryReady))
 	}
 	for _, a := range view.Attempts {
 		if a.Current {
-			fmt.Fprintf(&b, "attempt %s of %s delivered=%t notpassed=%v %s; ", a.ID, a.TaskKey, a.Delivered, a.ChecksNotPassed, attemptFacts(a))
+			commit := ""
+			if a.Report != nil {
+				commit = a.Report.Commit
+			}
+			fmt.Fprintf(&b, "attempt %s of %s commit=%s delivered=%t independent=%v notpassed=%v %s; ",
+				a.ID, a.TaskKey, commit, a.Delivered, a.Independent, a.ChecksNotPassed, attemptFacts(a))
 		}
 	}
 	state, err := s.client.ReadCloseState(t.Context(), s.r.key)
@@ -1175,6 +1184,9 @@ func (s *returnsScenario) describe() string {
 	fmt.Fprintf(&b, "; carried %q; Dispatch log:", carried)
 	var lines []string
 	for _, line := range strings.Split(s.r.dispatch.output.String(), "\n") {
+		if strings.Contains(line, "bind the durable") || strings.Contains(line, "outbox: publish event") {
+			continue
+		}
 		for _, word := range []string{"joined", "gate", "carr", "permission", "WARN", "ERROR"} {
 			if strings.Contains(line, word) {
 				lines = append(lines, line[:min(len(line), 600)])
