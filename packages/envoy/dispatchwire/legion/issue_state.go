@@ -13,7 +13,34 @@ type LegionIssueWaitingLine struct {
 	Length int `json:"length"`
 }
 
+// LegionReadState supplements the phase and queue with the daemon's remaining wait facts.
+type LegionReadState struct {
+	LegionIssueState
+	PhaseSince string            `json:"phase_since"`
+	Slot       *int              `json:"slot"`
+	Roles      []LegionIssueRole `json:"roles,omitempty"`
+	WaitingOn  *LegionIssueWait  `json:"waiting_on"`
+}
+
+// LegionIssueRole holds the reported state of a role on an issue.
+type LegionIssueRole struct {
+	State string `json:"state"`
+}
+
+// LegionIssueWait identifies what Legion is waiting for during a phase.
+type LegionIssueWait struct {
+	Kind string `json:"kind"`
+	Ask  string `json:"ask,omitempty"`
+}
+
+// LegionIssueObservation holds the error from a failed daemon read.
+type LegionIssueObservation struct {
+	Error string `json:"error"`
+}
+
 // LegionIssueRead holds the live state read from Dispatch.
 type LegionIssueRead struct {
-	State *LegionIssueState `json:"state"`
+	Configured bool                    `json:"configured"`
+	State      *LegionReadState        `json:"state"`
+	Read       *LegionIssueObservation `json:"read"`
 }

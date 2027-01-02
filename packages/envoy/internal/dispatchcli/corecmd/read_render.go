@@ -17,41 +17,7 @@ func formatDocumentLines(out documentReadOutput, retired, blocks bool) string {
 	if out.SHA256 != "" {
 		fmt.Fprintf(&text, "Content: sha256:%s\n", out.SHA256)
 	}
-	if blocks {
-		if out.Version == nil {
-			text.WriteString("Document version: none yet\n")
-		} else {
-			fmt.Fprintf(&text, "Document version: %d\n", *out.Version)
-		}
-	}
-	if approval := out.Approval; approval != nil {
-		switch approval.State {
-		case "awaiting":
-			by := "unknown"
-			if approval.RequestedBy != nil {
-				by = approval.RequestedBy.ID
-			}
-			waiting := ""
-			if approval.WaitingOn != "" {
-				waiting = ", waiting on " + approval.WaitingOn
-			}
-			fmt.Fprintf(&text, "Approval: awaiting%s (requested by %s, ask %s)\n", waiting, by, readValue(approval.AskID))
-		case "approved", "stale", "changes_requested":
-			by := "unknown"
-			if approval.By != nil {
-				by = approval.By.ID
-			}
-			if approval.State == "changes_requested" {
-				fmt.Fprintf(&text, "Approval: changes requested on v%d by %s: %s\n", readValue(approval.Version), by, readValue(approval.Reason))
-			} else {
-				fmt.Fprintf(&text, "Approval: approved v%d by %s", readValue(approval.Version), by)
-				if approval.State == "stale" {
-					fmt.Fprintf(&text, ", changed since (now v%d)", approval.LatestVersion)
-				}
-				text.WriteByte('\n')
-			}
-		}
-	}
+	formatDocumentApproval(&text, out.Approval, "Approval")
 	for _, ask := range out.Asks {
 		switch ask.State {
 		case "answered":
@@ -69,12 +35,51 @@ func formatDocumentLines(out documentReadOutput, retired, blocks bool) string {
 			fmt.Fprintln(&text, thread)
 		}
 	}
+	if blocks {
+		if out.Version == nil {
+			text.WriteString("Document version: none yet\n")
+		} else {
+			fmt.Fprintf(&text, "Document version: %d\n", *out.Version)
+		}
+	}
 	for _, reference := range out.References {
 		fmt.Fprintln(&text, reference)
 	}
 	fmt.Fprintf(&text, "Versions: %d\nLinks: %d\nReferenced by: %d\n", out.Versions, out.Links, out.ReferencedBy)
 	fmt.Fprintln(&text, formatReadNode(out.Node))
 	return text.String()
+}
+
+func formatDocumentApproval(text *strings.Builder, approval *artifactApproval, label string) {
+	if approval == nil {
+		return
+	}
+	switch approval.State {
+	case "awaiting":
+		by := "unknown"
+		if approval.RequestedBy != nil {
+			by = approval.RequestedBy.ID
+		}
+		waiting := ""
+		if approval.WaitingOn != "" {
+			waiting = ", waiting on " + approval.WaitingOn
+		}
+		fmt.Fprintf(text, "%s: awaiting%s (requested by %s, ask %s)\n", label, waiting, by, readValue(approval.AskID))
+	case "approved", "stale", "changes_requested":
+		by := "unknown"
+		if approval.By != nil {
+			by = approval.By.ID
+		}
+		if approval.State == "changes_requested" {
+			fmt.Fprintf(text, "%s: changes requested on v%d by %s: %s\n", label, readValue(approval.Version), by, readValue(approval.Reason))
+			return
+		}
+		fmt.Fprintf(text, "%s: approved v%d by %s", label, readValue(approval.Version), by)
+		if approval.State == "stale" {
+			fmt.Fprintf(text, ", changed since (now v%d)", approval.LatestVersion)
+		}
+		text.WriteByte('\n')
+	}
 }
 
 func formatReadNode(node readNode) string {

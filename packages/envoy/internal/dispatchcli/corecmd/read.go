@@ -30,7 +30,7 @@ func addRead(r dispatchcli.Registrar) {
 		Flags:       map[string]clikit.FlagDetails{"references": {Values: []string{"in", "out"}}, "view": {Values: []string{"plan", "conversation"}}},
 		Input:       "None. The command does not read stdin.",
 		Output:      "The selected record and its metadata. --output writes only the contents to a file.",
-		Fields:      []string{"key", "title", "status", "parent", "events", "children", "comment", "ask", "message", "replies", "history", "view", "items", "blocked_by", "start_wait", "start_hold_reason", "legion", "node", "/node/ref", "/node/kind", "markdown", "file", "handoff", "versions", "links", "referenced_by", "references", "token", "delete_count", "version", "approval", "asks", "blocks", "open_threads", "sha256"},
+		Fields:      []string{"key", "title", "status", "parent", "claim", "claim_liveness", "reach", "advances", "advances_revision", "components", "progress", "left_out", "events", "children", "comment", "ask", "message", "replies", "history", "view", "items", "blocked_by", "start_wait", "start_hold_reason", "legion", "node", "/node/ref", "/node/kind", "markdown", "file", "handoff", "versions", "links", "referenced_by", "references", "token", "delete_count", "version", "approval", "asks", "blocks", "open_threads", "sha256"},
 		Authority:   "Uses the caller's Dispatch credential to read only records it can see.",
 		Examples:    []clikit.Example{{Command: "dispatch read DSP-1/spec@v2", Class: "fake"}},
 	}})
