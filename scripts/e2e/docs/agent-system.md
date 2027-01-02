@@ -44,6 +44,26 @@ The programs that `agent-system-build.sh` made lie over those of the image.
 
 - A node that fails, an eviction and the pull of an image cannot happen here.
 
+## The ways of Envoy's messages
+
+`--mail` says how Envoy's messages reach an agent.
+
+- `open`, the default, has one NATS server that lets every client in, and no `envoy-agent` runs beside an agent.
+
+- `listener` has three NATS servers that ask the broker who each client is, and the daemon runs `envoy-agent` beside an agent of a program that it does this for.
+  The listener brings the messages and serves the roles.
+
+- `mailbox` has the same servers.
+  The daemon names them in `native_nats_urls`, a new session gets its messages from its own mailbox, and the role service serves the roles.
+
+- `moves` names the servers as `mailbox` does, and a new session still gets its messages from the listener, until `envoy-admin session move` moves it.
+
+Each way but `open` also runs fan-out, catch-up and the role service.
+`hub` in the addresses has the servers, the seed of a user who may do everything, and what a move needs.
+[`agent-mail.ts`](agent-mail.md) plays its cases on these ways.
+
+`services.url` in the addresses takes `POST /NAME/stop` and `POST /NAME/start` for the services that `services.names` lists, so a case can take one away.
+
 ## The pass-through
 
 `agent-staging.ts serve` runs as a pod of its own before Dispatch, the listener, the model and the daemon, as it does on staging.
@@ -62,7 +82,8 @@ A model behind `https` or behind a path has no door there, and the pods reach it
 - `AGENT_ROLES_ENVOY_URL` and `AGENT_ROLES_ENVOY_TOKEN_FILE`, for a caller that speaks with the listener itself.
 
 `--settings FILE` lays a piece of `legion.yaml` over that of the copy, for a case that needs another limit or another list of roles.
-`--program claude-code` lets Claude Code run the roles that `acp_roles` names, and the architect stays with Oh My Pi.
+`--program claude-code` or `--program codex` lets Claude Code or Codex run the roles that `acp_roles` names, and the architect stays with Oh My Pi.
+Codex itself comes from the worker image, its adapter from the build, and it starts only where the pods have `NATS_AUTH: broker`.
 `MODEL_TOKEN_COMMAND` runs again every ten minutes, and the agents read the new key from a file.
 
 `--services-only` starts PostgreSQL, NATS, the listener and Dispatch alone, for a case without agents.

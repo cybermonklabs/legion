@@ -16,6 +16,7 @@ import { type Cluster, startCluster } from "./lib/agent-system/cluster";
 import { daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
 import { doorsOver, planDoors, startDoors } from "./lib/agent-system/doors";
 import { githubNames, startGithub } from "./lib/agent-system/github";
+import { type Hub, hubAccounts, type MailWay, mailWays, startHub } from "./lib/agent-system/hub";
 import { freePort, ownAddress, Processes, tell } from "./lib/agent-system/processes";
 import {
   keep,
@@ -38,11 +39,17 @@ without one. COMMAND finds kubectl for the copy on its PATH, and AGENT_SYSTEM na
 the address of each part. Exit: COMMAND's own, or 2 when the copy did not start.
 MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every ten minutes.
 
-  --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
+  --program PROGRAM        omp, claude-code or codex, for every role of an issue but the architect (omp)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
+  --mail WAY               how Envoy's messages reach an agent (open): open has one NATS server that
+                           lets every client in. The other ways have three servers that ask the
+                           broker, and run envoy-agent beside each agent: listener brings them over
+                           the listener, mailbox over the agent's own mailbox, and moves starts as
+                           listener until envoy-admin moves a session
   --without-plugins        the pods do not have the Envoy and Legion plugins of the image
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
-  --model-name NAME        the model of every agent (claude-sonnet-5-6)
+  --model-name NAME        the model of every agent but Codex (claude-sonnet-5-6)
+  --codex-model NAME       the model of Codex, which it asks for at URL/v1 (gpt-6.2-sol-daybreak)
   --services-only          start PostgreSQL, NATS, the listener and Dispatch alone
   --addresses FILE         write where each part is, once all are healthy, as JSON
   --listen HOST            the address of each service (127.0.0.1)
@@ -60,10 +67,12 @@ const { values, positionals } = parseArgs({
   options: {
     binaries: text,
     settings: text,
+    mail: { ...text, default: "open" },
     "without-plugins": { type: "boolean" },
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
+    "codex-model": { ...text, default: "gpt-6.2-sol-daybreak" },
     "services-only": { type: "boolean" },
     addresses: text,
     listen: { ...text, default: "127.0.0.1" },
@@ -79,8 +88,9 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 });
-const backend = { omp: "omp", "claude-code": "claude" }[values.program] ?? "";
-if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
+const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program];
+const way = mailWays.find((each) => each === values.mail);
+if (values.help || !backend || !way || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }
@@ -139,8 +149,8 @@ const imageEnv = {
 };
 
 type Broker = Awaited<ReturnType<typeof startBroker>>;
-async function writeTokens({ api }: Cluster, broker: Broker) {
-  for (const { namespace: at, account, audience, file, pod } of broker.tokens) {
+async function writeTokens({ api }: Cluster, tokens: Broker["tokens"]) {
+  for (const { namespace: at, account, audience, file, pod } of tokens) {
     if (pod || at === namespace) continue;
     const asked = await api.call(
       "POST",
@@ -232,15 +242,32 @@ async function start() {
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
-  const [stores, cluster] = await Promise.all([startStores(settings), startCluster(own)]);
   const party = (account: string, at = "services") => ({ namespace: at, account });
+  let hub: Hub | undefined;
+  const hubOf = async (on: Exclude<MailWay, "open">) => {
+    hub = await startHub({
+      processes,
+      built,
+      directory,
+      port: ports.nats,
+      way: on,
+      daemon: party(daemonName, namespace),
+      listener: party("envoy-listener"),
+      dispatch: party("dispatch"),
+    });
+    return hub.url;
+  };
+  const [stores, cluster] = await Promise.all([
+    way === "open" ? startStores(settings) : startStores(settings, () => hubOf(way)),
+    startCluster(own),
+  ]);
   for (const name of ["services", namespace])
     await cluster.api.make("/api/v1/namespaces", {
       apiVersion: "v1",
       kind: "Namespace",
       metadata: { name },
     });
-  for (const name of ["dispatch", "envoy-listener"])
+  for (const name of ["dispatch", "envoy-listener", ...(hub ? hubAccounts : [])])
     await cluster.api.make("/api/v1/namespaces/services/serviceaccounts", {
       apiVersion: "v1",
       kind: "ServiceAccount",
@@ -258,18 +285,31 @@ async function start() {
     workers: party("legion-worker", namespace),
     dispatch: party("dispatch"),
     listener: party("envoy-listener"),
+    hub: hub?.broker,
   });
   atEnd.push(() => broker.stop());
-  await writeTokens(cluster, broker);
+  const tokensOfServices = [...broker.tokens, ...(hub?.tokens ?? [])];
+  await writeTokens(cluster, tokensOfServices);
   setInterval(
-    () => writeTokens(cluster, broker).catch((error) => tell("tokens:", error)),
+    () => writeTokens(cluster, tokensOfServices).catch((error) => tell("tokens:", error)),
     1_200_000
   );
   const services = await startServices(
     {
       ...settings,
-      dispatchEnv: { ...broker.dispatchEnv, ...github.dispatchEnv, ...settings.dispatchEnv },
-      listenerEnv: { ...broker.listenerEnv, ...github.listenerEnv, ...settings.listenerEnv },
+      dispatchEnv: {
+        ...broker.dispatchEnv,
+        ...github.dispatchEnv,
+        ...hub?.dispatchEnv,
+        ...settings.dispatchEnv,
+      },
+      listenerEnv: {
+        ...broker.listenerEnv,
+        ...github.listenerEnv,
+        ...hub?.listenerEnv,
+        ...settings.listenerEnv,
+      },
+      afterListener: hub?.serve,
     },
     stores
   );
@@ -291,17 +331,21 @@ async function start() {
     model: {
       url: doors.model,
       name: values["model-name"],
+      codex: values["codex-model"],
       tokenCommand: process.env.MODEL_TOKEN_COMMAND,
     },
     addresses: { ...doors, daemonOwn, host: doorsHost, nats: `nats://${natsName}:${ports.nats}` },
     image,
     github,
+    hub: hub && { config: hub.daemonConfig(natsName), audience: hub.audience },
   });
   atEnd.unshift(() => cluster.node.end());
   return {
     addresses: {
       ...described(services),
+      services: processes.takeOrders({ broker }),
       broker: { url: broker.url, log: broker.log },
+      ...(hub && { hub: hub.described }),
       github: { url: github.url, log: github.log, repository: github.repository },
       kubernetes: {
         kubeconfig: cluster.kubeconfig,
