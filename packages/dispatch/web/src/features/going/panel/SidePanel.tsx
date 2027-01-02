@@ -209,7 +209,7 @@ function PanelBody({
         className={`flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2 ${borderDefault}`}
       >
         <h2
-          className={`line-clamp-2 min-w-0 flex-1 break-words text-sm font-semibold ${textPrimaryOnSurface}`}
+          className={`min-w-0 flex-1 truncate text-sm font-semibold ${textPrimaryOnSurface}`}
           title={title}
         >
           {title}
