@@ -51,23 +51,27 @@ type Confirmations struct {
 // counts for both. There is a look each second and after each pass of List: the passes alone would not do, since none
 // ends while NATS is out of reach. The list has 10 seconds from the look that first read the newest switch, and the
 // session database has the whole wait, neither longer than until. While the wait goes on for one of them, the other can
-// still come. A list that holds the switch by then always gets the listeners' 3 seconds.
+// still come. A list that holds the switch by then always gets the listeners' 3 seconds, and it gets them again once it
+// has lost the switch and holds it again, also where the database did not answer meanwhile.
 //
 // A read that fails, or that the database does not answer within a second, confirms nothing and ends nothing. The next
-// look reads again, and once the time is over the last read that succeeded says what is missing. The wait ends 4
-// seconds after until at the latest, whatever happens.
+// look reads again, and once the time is over the last read that succeeded says what is missing. Whatever happens, the
+// wait ends 4 seconds after until at the latest, or 4 seconds after its start where until is over by then.
 func (c Confirmations) Await(ctx context.Context, project string, until time.Time) (visibility string, unlisted, unheld error) {
 	wait, read := cmp.Or(c.listWait, listWait), cmp.Or(c.listenersRead, listenersRead)
 	last := time.Now().Add(max(time.Until(until), 0) + read + readAgain)
 	ctx, cancel := context.WithDeadline(ctx, last)
 	defer cancel()
-	if c.List != nil {
-		unlisted = errNotListed
+	listEnd := func(from time.Time) time.Time {
+		if end := from.Add(wait); end.Before(until) {
+			return end
+		}
+		return until
 	}
 	if c.SessionDatabases {
 		unheld = errNotHeld
 	}
-	newest, listBy := int64(-1), until
+	newest, listBy := int64(-1), listEnd(time.Now())
 	var readBy time.Time
 	for {
 		var listed map[string]int64
@@ -82,36 +86,31 @@ func (c Confirmations) Await(ctx context.Context, project string, until time.Tim
 				return model.ProjectPublic, nil, nil
 			}
 			if found != newest {
-				newest, listBy, readBy = found, now.Add(wait), time.Time{}
-				if until.Before(listBy) {
-					listBy = until
-				}
+				newest, listBy, readBy = found, listEnd(now), time.Time{}
 			}
-			switch {
-			case newest == 0 || listed[project] != newest:
-				readBy = time.Time{}
-			case readBy.IsZero():
+			if readBy.IsZero() {
 				readBy = now.Add(read)
 			}
-			unlisted, unheld = nil, nil
-			if c.List != nil && (readBy.IsZero() || now.Before(readBy)) {
-				unlisted = errNotListed
-			}
+			unheld = nil
 			if c.SessionDatabases && !held {
 				unheld = errNotHeld
 			}
 		}
+		if newest <= 0 || listed[project] != newest {
+			readBy = time.Time{}
+		}
 
 		var left time.Duration
-		if unlisted != nil {
-			switch {
-			case readBy.IsZero():
-				left = listBy.Sub(now)
-			case now.Before(readBy):
-				left = readBy.Sub(now)
-			default:
-				left = last.Sub(now)
-			}
+		switch {
+		case c.List == nil:
+		case readBy.IsZero():
+			unlisted, left = errNotListed, listBy.Sub(now)
+		case now.Before(readBy):
+			unlisted, left = errNotListed, readBy.Sub(now)
+		case err == nil:
+			unlisted = nil
+		case unlisted != nil:
+			left = last.Sub(now)
 		}
 		if more := until.Sub(now); unheld != nil && more > 0 && (left <= 0 || more < left) {
 			left = more

@@ -4,7 +4,8 @@
 // the bucket names a private project and no switch says why the database does not, as after a
 // restore of the database from an older backup, the project is made private in the database again.
 // An entry that Dispatch did not write (envoybus.ForeignEntry) names no project: what the database
-// says takes its place.
+// says takes its place. Confirmations is what a person's switch to private waits for before Dispatch
+// answers it.
 package privateprojects
 
 import (
