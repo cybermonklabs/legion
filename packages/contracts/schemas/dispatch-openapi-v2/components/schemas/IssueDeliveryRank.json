@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done_boundary": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "inherits": {
+      "type": "boolean"
+    },
+    "rank_chain": {
+      "items": {
+        "$ref": "#/components/schemas/RankLink"
+      },
+      "type": "array"
+    },
+    "rank_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rank_source": {
+      "type": "string"
+    },
+    "sort_key": {
+      "type": "string"
+    },
+    "stack_lending": {
+      "items": {
+        "$ref": "#/components/schemas/StackLending"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "sort_key",
+    "inherits",
+    "rank_chain",
+    "rank_inputs",
+    "done_boundary",
+    "stack_lending"
+  ],
+  "type": "object"
+}

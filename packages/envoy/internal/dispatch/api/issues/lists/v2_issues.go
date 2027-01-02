@@ -15,6 +15,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -87,7 +88,7 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
-		core.ValueInvalidRefusal,
+		core.ValueInvalidRefusal, core.ValuePastBoundRefusal,
 		apicode.Refusal{Condition: apicode.CheckInBesideChangedAfter, Code: apicode.InvalidQuery},
 	), continuationRefusals, more)...)
 }
@@ -154,9 +155,21 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"then creation time, then key in byte order; sort=created lists them by creation time, then key in byte order; "+
 	"sort=closed_at lists them by closed_at, the oldest close first, then key in byte order. A - before the name reverses "+
 	"every term of its order, but an open issue, which has no close, comes after every closed one in sort=closed_at and "+
-	"sort=-closed_at alike. created is fixed: an issue that matches the filters, and that "+
-	"the reader may see, from the first page to the last comes exactly once. status, rank and closed_at are moving: an issue whose "+
-	"status, rank, close or place in the board order changes during the read can come twice or not at all. "+
+	"sort=-closed_at alike. sort=delivery_rank lists them by delivery rank, the highest first. "+apiissues.DeliveryRankRule+" "+
+	"At one rank, an issue that is started and that no unfinished blocker holds comes before the others. An issue that the "+
+	"filters leave out lends its rank all the same, and one that the reader may not see lends none and is in no part of the "+
+	"answer. Each row then has delivery_rank: sort_key, the row's place in the order as one text; inherits, whether its rank "+
+	"is another issue's own rank, and rank_source, that issue; rank_chain, the blocked_by links from rank_source to the row, "+
+	"[] for a rank of its own; rank_inputs, every unfinished issue whose rank it can take; done_boundary, the done issues "+
+	"that the row or one of rank_inputs blocks, through which no rank comes until they reopen; and stack_lending, one entry "+
+	"for each open lower-layer pull request of the row to which the last complete merge-window pass of its repository lent "+
+	"a rank, which does not change the order. Each page reads its ranks from one snapshot, whose time is read_at. A row's "+
+	"sort_key does not depend on which other issues the list matches: to order more keys than one list takes, read them in "+
+	"several lists, and merge the rows by sort_key in byte order. Such a list matches at most %d issues, on which at most %d "+
+	"others wait: more is 400 CAP_EXCEEDED, and limit=0 counts a longer list all the same. continuation=true and "+
+	"changed_after beside it are 400 INVALID_QUERY. created is fixed: an issue that matches the filters, and that "+
+	"the reader may see, from the first page to the last comes exactly once. The other orders are moving: an issue whose "+
+	"status, close, place in the board order or delivery rank changes during the read can come twice or not at all. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -202,6 +215,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
+	deliveryrank.MaxCandidates, deliveryrank.MaxClosure,
 	issuekit.IssuePriorityFields, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, 2*routing.MaxListLimit,
 	routing.MaxListLimit, routing.DefaultListLimit)
 
@@ -244,7 +258,7 @@ type IssueFiltersV2 struct {
 	core.PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         routing.QuerySort `query:"sort" enum:"status,rank,created,closed_at" default:"status"`
+	Sort         routing.QuerySort `query:"sort" enum:"status,rank,created,closed_at,delivery_rank" default:"status"`
 	Status       []string          `query:"status"`
 	Parent       string            `query:"parent"`
 	Label        []string          `query:"label"`
@@ -288,7 +302,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
 		return
 	}
+	byDeliveryRank := filters.Sort.Field == sortDeliveryRank
 	include := apiissues.IssueListIncludesOf(filters.Include)
+	include.DeliveryRank = byDeliveryRank && filters.Limit > 0
 	var refKeys []string
 	if ref != nil && !include.InSnapshot() {
 		named, err := apiissues.Of(s.Server).IssueRefKeys(r.Context(), *ref)
@@ -320,8 +336,11 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after reads a cursor page, which takes no offset: read the next page from the page's changed_through")
 		return
 	}
-	order := v2OrderOf(filters.Sort)
-	if filters.ChangedAfter != nil && order != v2OrderStatus {
+	order := v2OrderStatus
+	if !byDeliveryRank {
+		order = v2OrderOf(filters.Sort)
+	}
+	if filters.ChangedAfter != nil && (byDeliveryRank || order != v2OrderStatus) {
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
@@ -447,7 +466,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
 		noProjectSeen = len(projects) == 0
 	}
-	if filters.Continuation {
+	if filters.Continuation || include.DeliveryRank {
 		if noAdvances && anyAdvances && !filters.Own {
 			advances, noAdvances, anyAdvances = []string{}, false, false
 		}
@@ -473,15 +492,19 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	case filterSet.ChangedAfter:
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
-	case filters.Continuation:
-		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
+	case filters.Continuation, include.DeliveryRank:
+		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "" || include.DeliveryRank, continued: true}
 		if filterSet.hasFilter() {
 			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances}
 		} else {
 			read.continued.filters.ProjectScan = len(projects) == 1
-			read.continued.index = index && !board
+			read.continued.index = index && !board && !include.DeliveryRank
 			read.continued.stored = namesPriority || namesAdvances
 			read.continued.drops = namesPriority && apiissues.Of(s.Server).PrioritySideDrops(r.Context(), priorities, unsetPriority)
+		}
+		if include.DeliveryRank {
+			s.answerDeliveryRankIssueListV2(w, r, read)
+			return
 		}
 		s.answerContinuedIssueListV2(w, r, read, newIssueContinuationRow(r, owner, viewer.Sees))
 		return
