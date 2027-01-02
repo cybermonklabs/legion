@@ -18,6 +18,8 @@ import (
 type proof struct {
 	p *Program
 	l *linked
+	// whole says to look at all that outside packages have for themselves too. Else it is enough that it is there: what it names is fixed by its version.
+	whole bool
 	// at is where each symbol stands in the program, or 0.
 	at []uint64
 	// waits are those of which that is known and nothing else yet.
@@ -73,7 +75,7 @@ const (
 // prove looks for all functions of the project's own files in the program, and for what each package does at its start, and for all that those name.
 // Where whole is true it does so with every function of every file.
 func (p *Program) prove(l *linked, whole bool) *proof {
-	v := &proof{p: p, l: l, at: make([]uint64, len(p.of)), against: map[int]error{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
+	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
 	for _, o := range p.objects {
 		if !o.own && !whole {
 			continue
@@ -290,6 +292,9 @@ func (v *proof) check(n int) error {
 		return err
 	}
 	v.Bytes += int(o.size(i))
+	if o.fixed(i) && !v.whole {
+		return nil
+	}
 	tables := 0
 	for what, r := range o.lines(i) {
 		var err error
@@ -535,11 +540,20 @@ func (v *proof) line(o *object, i, n int) error {
 
 // strangers are functions in the program that bear the name of a package and stand in none of its files.
 func (v *proof) strangers(own func(pkg string) bool) (names []string) {
+	unproven := map[string]bool{}
+	for n := range v.against {
+		if of := v.p.of[n]; of > 0 {
+			unproven[v.p.functions[of-1].Name] = true
+		}
+	}
 	for i, known := range v.known {
 		if known {
 			continue
 		}
 		name := string(v.l.functions.line(i).name())
+		if unproven[name] {
+			continue
+		}
 		pkg, _, _ := strings.Cut(name, "[")
 		at := strings.LastIndexByte(pkg, '/') + 1
 		dot := strings.IndexByte(pkg[at:], '.')
