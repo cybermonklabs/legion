@@ -1,10 +1,6 @@
 import type { defaultHandlers, Handle, State } from "mdast-util-to-markdown";
 import { autolinkHandlers } from "./autolink-address.js";
-import {
-  codedNeighbourHandlers,
-  withCodedNeighboursSettled,
-  withEdgesHeld,
-} from "./coded-neighbours.js";
+import { holdCodedNeighbours } from "./coded-neighbours.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -18,11 +14,9 @@ type Root = Parameters<typeof defaultHandlers.root>[0];
 type Attention = "strong" | "emphasis";
 
 const plainText: Handle = (node, _parent, state, info) =>
-  withEdgesHeld(
-    /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
-      ? node.value
-      : state.safe(node.value, info)
-  );
+  /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
+    ? node.value
+    : state.safe(node.value, info);
 
 function plainAttention(construct: Attention, width: number): Handle {
   const markerOf = (node: { marker?: string }) => node.marker || "*";
@@ -89,6 +83,7 @@ function plainWhereItReadsRight(handle: Handle): Handle {
 export function preparedRoot(write: Handle): Handle {
   return (node: Root, parent, state, info) => {
     const document = withoutEmptyTexts(node);
+    holdCodedNeighbours(state);
     noteFootnotes(document, state, info);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
@@ -100,13 +95,10 @@ export const markdownWriterSettings = {
     dispatchMark: dispatchMarkHandler,
     ...hardBreakHandlers,
     ...autolinkHandlers,
-    ...codedNeighbourHandlers,
     ...wholeCharacterHandlers,
     root: preparedRoot(hardBreakHandlers.root),
-    paragraph: plainWhereItReadsRight(
-      withCodedNeighboursSettled(directiveLikeLineHandlers.paragraph)
-    ),
-    heading: plainWhereItReadsRight(withCodedNeighboursSettled(directiveLikeLineHandlers.heading)),
+    paragraph: plainWhereItReadsRight(directiveLikeLineHandlers.paragraph),
+    heading: plainWhereItReadsRight(directiveLikeLineHandlers.heading),
   },
   join: [nonInterruptingSublistJoin],
   unsafe: [
