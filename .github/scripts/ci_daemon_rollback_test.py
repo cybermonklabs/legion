@@ -4,8 +4,11 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -23,12 +26,21 @@ MIGRATION = "packages/daemon/internal/store/migrations/20261230195906_claims_boo
 STORE_TEST = "packages/daemon/internal/store/claims_test.go"
 TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
+REPLAY_LIST = "packages/daemon/cmd/migration-rollback-check/replay-packages.txt"
 COPY = ".github/scripts/ci-daemon-rollback.py"
 IMAGES = "bazel/images/images.MODULE.bazel"
 # The one name of the workflow in this file: a move of the workflow changes it here (WORKFLOW_MOVE).
 WORKFLOW_PATH = ".github/workflows/daemon-rollback.yaml"
 CI = ".github/workflows/ci.yaml"
 WAIT_STEP = "Wait for the daemon rollback check"
+# The repository's own checker: its non-test Go files and its list of replayed packages, in this test's data.
+CHECKER_ROOT = SCRIPT.parents[2]
+# Edits of the checker's Go code that keep its list of replayed packages as it is.
+CHECKER_EDITS = {
+    "a parameter named daemon": "package main\n\nfunc editParameter(daemon string) string { return daemon }\n",
+    "a struct field named daemon": "package main\n\ntype editConfig struct{ daemon string }\n",
+    "the list joined": 'package main\n\nimport "strings"\n\nvar editJoined = strings.Join(replayPackages, " ")\n',
+}
 # The real workflow and its job names: the wait reads them from the merge's copy.
 WORKFLOW_TEXT = (SCRIPT.parents[2] / WORKFLOW_PATH).read_text()
 JOB_NAMES = {key: job["name"] for key, job in yaml.safe_load(WORKFLOW_TEXT)["jobs"].items()}
@@ -70,6 +82,14 @@ class Repository:
         return self.git("rev-parse", "HEAD")
 
 
+def no_closure(script=None):
+    """Set the template replay's Go closure empty. The repositories of InRepository hold no Go tree, so go
+    cannot list the closure there, and plan, which lists it for each change, would run the template replay for
+    every change. A test of the rollback check's own paths, of ci.yaml or of the wait sets it empty;
+    ReplayClosureTest lists real closures."""
+    return patch.object(script or rollback, "closure_changes", return_value=[])
+
+
 class InRepository(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -90,9 +110,11 @@ class InRepository(unittest.TestCase):
 
 
 class PlanTest(InRepository):
-    def plan(self, files):
+    def plan(self, files, listed=False):
+        """Plan the merge that files make, with an empty closure unless listed."""
         merge = self.repo.commit(files)
-        migrations, templates, _ = rollback.plan(self.base, merge)
+        with contextlib.nullcontext() if listed else no_closure():
+            migrations, templates, _ = rollback.plan(self.base, merge)
         return migrations, templates
 
     def ci_yaml(self, old, new):
@@ -113,17 +135,21 @@ class PlanTest(InRepository):
         edited = "alter table claims add column boot_relaunch_owed boolean not null default false check (boot_relaunch_owed);\n"
         self.assertEqual((True, True), self.plan({MIGRATION: edited}))
 
-    def test_a_change_to_test_setup_alone_needs_no_check(self):
-        # Selecting the template replay by the test code that migrates a template is not in this script: a
-        # test-setup change with no migration and no change to the check selects nothing.
+    def test_a_change_whose_closure_is_unknown_needs_the_template_replay_alone(self):
+        # This repository holds no go.work, go.mod or checker source, so the Go closure of the template
+        # replay cannot be listed, and each change runs that replay (ReplayClosureTest): a test can name any
+        # path, so plan lists the closure for a change in no Go package too. The migration jobs run only for
+        # a migration or the check.
         for files in ({TEMPLATE: "package testdb\n\n// changed\n"},
                       {STORE_TEST: "package store\n\nvar stoppedAt testdb.Template\n"},
                       {"packages/daemon/internal/record/main_test.go": "package record\n\nfunc TestMain(m *testing.M) { testpg.Main(\"record\", m.Run) }\n"},
                       {"packages/daemon/internal/store/store.go": "package store\n\nfunc (s *Store) Migrate() {}\n"},
-                      {"packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open() {}\n"}):
+                      {"packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open() {}\n"},
+                      {"README.md": "changed\n"},
+                      {"bazel/images/BUILD.bazel": "# next to the images\n"}):
             with self.subTest(files=list(files)):
                 self.repo.git("reset", "-q", "--hard", self.base)
-                self.assertEqual((False, False), self.plan(files))
+                self.assertEqual((False, True), self.plan(files, listed=True))
 
     def test_a_change_to_the_check_runs_every_job(self):
         for path in (CHECKER, COPY, WORKFLOW_PATH, IMAGES):
@@ -132,6 +158,21 @@ class PlanTest(InRepository):
                 self.assertEqual((True, True), self.plan({path: "# changed\n"}))
         self.repo.git("reset", "-q", "--hard", self.base)
         self.assertEqual((False, False), self.plan({"bazel/images/BUILD.bazel": "# next to the images\n"}))
+
+    def test_a_change_to_the_list_of_replayed_packages_runs_every_job_and_lists_no_closure(self):
+        # plan lists the closure only where the checker, and with it its list, is the same at the base and at
+        # the merge.
+        listed = patch.object(rollback, "closure_changes", side_effect=AssertionError("plan listed the closure"))
+        merge = self.repo.commit({REPLAY_LIST: "internal/store\n"})
+        with listed:
+            migrations, templates, reasons = rollback.plan(self.base, merge)
+        self.assertEqual((True, True), (migrations, templates), reasons)
+        self.assertIn(f"the rollback check changes: {REPLAY_LIST}", reasons)
+        # Control: a change outside the check lists the closure.
+        self.repo.git("reset", "-q", "--hard", self.base)
+        other = self.repo.commit({"README.md": "changed\n"})
+        with listed, self.assertRaisesRegex(AssertionError, "plan listed the closure"):
+            rollback.plan(self.base, other)
 
     def test_a_change_to_the_wait_step_runs_every_job(self):
         cases = {
@@ -175,7 +216,7 @@ class PlanTest(InRepository):
                             str(clone)], check=True, env=os.environ | ENV)
             os.chdir(clone)
             try:
-                with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}), no_closure():
                     migrations, templates, _ = rollback.plan(base, merge)
             finally:
                 os.chdir(self.repo.root)
@@ -206,7 +247,7 @@ class PlanTest(InRepository):
 
 class PlanPathTest(unittest.TestCase):
     def test_an_unrelated_path_with_non_utf8_bytes_needs_no_check(self):
-        with patch.object(rollback, "git", return_value=b"notes-\xff.txt\0"):
+        with patch.object(rollback, "git", return_value=b"notes-\xff.txt\0"), no_closure():
             self.assertEqual((False, False, []), rollback.plan("base", "merge"))
 
 
@@ -265,6 +306,14 @@ def workflow_jobs():
     return rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)[1]
 
 
+def plan_step_name(merge):
+    """The name of the real plan job's step that plans merge: GitHub gives github.sha in it (run 53212329644)."""
+    name = next(step["name"] for step in yaml.safe_load(WORKFLOW_TEXT)["jobs"]["plan"]["steps"] if step.get("id") == "plan")
+    if name.count("${{ github.sha }}") != 1:
+        raise AssertionError(f"the plan step's name names no merge: {name!r}")
+    return name.replace("${{ github.sha }}", merge)
+
+
 class JudgeTest(unittest.TestCase):
     def test_each_needed_job_must_pass(self):
         needed = rollback.needed_jobs(workflow_jobs(), {"migrations": True, "templates": True})
@@ -291,11 +340,50 @@ class JudgeTest(unittest.TestCase):
             with self.subTest(outputs=outputs):
                 self.assertEqual(want, rollback.needed_jobs(workflow_jobs(), outputs))
 
+    def test_a_job_an_unknown_output_gates_must_pass_where_the_run_ran_it(self):
+        outputs = {"migrations": False, "templates": None}
+        self.assertEqual([PLAN_JOB], rollback.needed_jobs(workflow_jobs(), outputs))
+        self.assertEqual([TEMPLATE_JOB], rollback.ran_jobs(workflow_jobs(), outputs))
+        self.assertEqual([], rollback.ran_jobs(workflow_jobs(), {"migrations": False, "templates": False}))
+        self.assertEqual([], rollback.ran_jobs(workflow_jobs(), {"migrations": True, "templates": True}))
+        ran = [TEMPLATE_JOB]
+        # A run that lists no such job has no plan of it (Reviewer19718's R3-M1 of round 3).
+        self.assertEqual([f"https://github.test/runs/7 has no job {TEMPLATE_JOB!r}, which this merge needs if the run ran it"],
+                         rollback.judge(run(), jobs(**{PLAN_JOB: "success"}), [PLAN_JOB], ran))
+        for conclusion in ("skipped", "success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                found = jobs(**{PLAN_JOB: "success", TEMPLATE_JOB: conclusion})
+                want = [] if conclusion in ("skipped", "success") else [
+                    f"https://github.test/runs/7: job {TEMPLATE_JOB!r}, which the run ran for this merge, concluded {conclusion}"]
+                self.assertEqual(want, rollback.judge(run(), found, [PLAN_JOB], ran))
+
+    def test_the_plan_step_counts_in_the_newest_plan_job_of_the_attempts_up_to_the_judged_one(self):
+        # Reviewer19718's n-d of round 4: planned reads the plan job as judge reads each job, the newest of the
+        # attempts up to the one the wait judges: a re-run of failed jobs keeps an earlier attempt's job that
+        # passed, and a later attempt is not the one judged.
+        step, other = plan_step_name("a" * 40), plan_step_name("f" * 40)
+
+        def job(attempt, *steps, name=PLAN_JOB):
+            return {"name": name, "run_attempt": attempt, "steps": [{"name": part} for part in steps]}
+
+        for case, found, want in (("the attempt's own job", [job(2, "Set up job", step)], True),
+                                  ("an earlier job that no re-run replaced", [job(1, step)], True),
+                                  ("an empty step list", [job(2)], False),
+                                  ("a job of a later attempt", [job(2, other), job(3, step)], False),
+                                  ("an earlier job that a re-run replaced", [job(1, step), job(2, other)], False),
+                                  ("another job's step", [job(2, other), job(2, step, name=TEMPLATE_JOB)], False),
+                                  ("no plan job", [], False)):
+            with self.subTest(case=case):
+                self.assertEqual(want, rollback.planned(found, 2, PLAN_JOB, step))
+        # A plan step that names no merge once is None (parse_workflow), which no job has.
+        self.assertFalse(rollback.planned([job(2, step)], 2, PLAN_JOB, None))
+
 
 class WaitTest(InRepository):
     def env(self, merge):
-        return {"LEGION_BASE_SHA": self.base, "TESTED_SHA": merge, "GITHUB_REPOSITORY": "o/r", "PR_HEAD": "h" * 40,
-                "PR_NUMBER": "5", "GH_TOKEN": "t"}
+        """ci's env on the first attempt, which tests the event's merge commit."""
+        return {"LEGION_BASE_SHA": self.base, "TESTED_SHA": merge, "GITHUB_SHA": merge, "GITHUB_REPOSITORY": "o/r",
+                "PR_HEAD": "h" * 40, "PR_NUMBER": "5", "GH_TOKEN": "t"}
 
     def fake(self, answers):
         calls = []
@@ -306,12 +394,18 @@ class WaitTest(InRepository):
 
         return call, calls
 
-    def wait_once(self, merge, title, conclusions):
-        """Run the wait on merge against one completed run of title with conclusions; return its result and output."""
+    def wait_once(self, merge, title, conclusions, plan_steps=None):
+        """Run the wait on merge against one completed run of title with conclusions, whose plan job has the
+        steps plan_steps (by default the setup step and the step that plans merge); return its result and output."""
         failed = "failure" if "failure" in conclusions.values() else "success"
+        found = jobs(**conclusions)
+        for job in found:
+            if job["name"] == PLAN_JOB:
+                steps = ["Set up job", plan_step_name(merge)] if plan_steps is None else plan_steps
+                job["steps"] = [{"name": name} for name in steps]
         call, _ = self.fake([
             {"workflow_runs": [dict(run(conclusion=failed), display_title=title)]},
-            {"jobs": jobs(**conclusions)},
+            {"jobs": found},
             dict(run(conclusion=failed), display_title=title),
         ])
         now = [0]
@@ -330,7 +424,10 @@ class WaitTest(InRepository):
         def refuse(path):
             raise AssertionError(f"read {path}")
 
-        self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), no_closure():
+            self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+        self.assertIn("no daemon migration, rollback check or Go closure of the template replay", printed.getvalue())
 
     def test_a_migration_waits_for_the_run_and_needs_every_job(self):
         merge = self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
@@ -352,6 +449,81 @@ class WaitTest(InRepository):
                 self.assertEqual(["/repos/o/r/actions/runs/99/jobs?filter=all&per_page=100&page=1",
                                   "/repos/o/r/actions/runs/99"], calls[-2:])
                 self.assertIn(f"head_sha={'h' * 40}", calls[0])
+
+    def test_a_skipped_job_the_merge_needs_says_to_push_a_new_head(self):
+        # A re-run of ci after the base moved plans the head merged into the newest base (ci-merge.py), not
+        # the merge the Daemon rollback run planned, and that merge can need a job the run skipped.
+        merge = self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+        result, printed = self.wait_once(merge, title, dict(PASSED, **{TEMPLATE_JOB: "skipped"}))
+        self.assertEqual(1, result)
+        self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
+        self.assertIn("Push a new head also when the base moved after the Daemon rollback run", printed)
+
+    def test_a_closure_the_wait_cannot_list_needs_the_template_replay_where_the_run_ran_it(self):
+        # A cause outside the merge, such as Go's module proxy, can fail the wait's listing of a closure that
+        # the run's plan listed. That plan skips the template replay only when its listing found no change.
+        merge = self.repo.commit({"README.md": "changed\n"})
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+
+        def unknown():
+            return patch.object(rollback, "closure_changes", side_effect=rollback.ClosureError("the module proxy is down"))
+
+        for conclusion, want in (("skipped", 0), ("success", 0), ("failure", 1)):
+            with self.subTest(conclusion=conclusion), unknown():
+                result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: conclusion})
+                self.assertEqual(want, result, printed)
+                self.assertIn("the template replay's Go closure is unknown, so the wait needs the template replay "
+                              "where the Daemon rollback run ran it: the module proxy is down", printed)
+                self.assertIn(f"this merge needs 'plan', and {TEMPLATE_JOB!r} if the run ran it", printed)
+        # Reviewer19718's R3-M1 of round 3: a re-run of ci after the base moved tests another merge than the
+        # event's, whose closure no run listed (ci-merge.py), so the wait needs the template replay there.
+        tested = self.env(merge)
+        with unknown(), patch.object(self, "env", lambda _: dict(tested, GITHUB_SHA="e" * 40)):
+            result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"})
+        self.assertEqual(1, result, printed)
+        self.assertIn("the template replay's Go closure is unknown, so it runs: the module proxy is down", printed)
+        self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
+        # Tester19718's Low of round 3: the run's plan listed another merge than the one ci tests, such as a
+        # merge on a newer base for a later event at this head, or its plan step names no merge. The wait
+        # then needs the template replay. GitHub's jobs API gives the step's name with github.sha in it (run
+        # 53212329644).
+        for case, steps in (("another merge", [plan_step_name("f" * 40)]), ("no merge", ["Choose the checks this merge needs"]),
+                            ("no step", [])):
+            with self.subTest(planned=case), unknown():
+                result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"}, plan_steps=steps)
+                self.assertEqual(1, result, printed)
+                self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
+        # Controls: the plan job runs the template replay for an unknown closure, and the wait needs it for a
+        # closure it lists that changes, though the run skipped it.
+        with unknown():
+            self.assertEqual((False, True), rollback.plan(self.base, merge)[:2])
+        with patch.object(rollback, "closure_changes", return_value=["README.md"]):
+            result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"})
+        self.assertEqual(1, result, printed)
+        self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
+
+    def test_the_wait_reads_the_merges_workflow_once(self):
+        # Reviewer19718's n-c of round 4: the wait read the merge's daemon-rollback.yaml a second time for the
+        # plan step, outside its WorkflowError handling, so a failure of that second read was a traceback.
+        merge = self.repo.commit({"README.md": "changed\n"})
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+        git, shown = rollback.git, []
+
+        def once(*args, **kwargs):
+            if args[:2] == ("show", f"{merge}:{rollback.WORKFLOW_PATH}"):
+                shown.append(args)
+                if len(shown) > 1:
+                    raise subprocess.CalledProcessError(128, ["git", *args])
+            return git(*args, **kwargs)
+
+        with (patch.object(rollback, "git", once),
+              patch.object(rollback, "closure_changes", side_effect=rollback.ClosureError("the module proxy is down"))):
+            result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"})
+        self.assertEqual(0, result, printed)
+        # Control: the wait read the workflow, and took the plan step from it, in the one read.
+        self.assertEqual(1, len(shown))
+        self.assertIn(f"this merge needs 'plan', and {TEMPLATE_JOB!r} if the run ran it", printed)
 
     def test_the_wait_reads_the_job_names_and_the_title_from_the_merges_workflow(self):
         # The run uses the merge's daemon-rollback.yaml: a merge that renames the jobs and the title, in the
@@ -479,11 +651,13 @@ class PlanJobCase(InRepository):
         return module
 
     def run_plan(self, merge, script=None):
-        """Run the plan job's step, with the merge's copy of the script unless script is given; return its outputs."""
+        """Run the plan job's step, with the merge's copy of the script unless script is given and an empty
+        closure (no_closure); return its outputs."""
         script = script or self.merge_copy(merge)
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch, "output")
-            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()):
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()), \
+                    no_closure(script):
                 script.run_plan(self.base, merge)
             return output.read_text().split()
 
@@ -990,7 +1164,7 @@ class WorkflowTest(unittest.TestCase):
             pull_request = {"number": 5, "draft": draft, "head": {"sha": "a" * 40}}
             return model.interpolate(run_name, {"github": {"event": {"pull_request": pull_request}}, "inputs": {}, "vars": {}})
 
-        wanted, _ = rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)
+        wanted, _, _ = rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)
         self.assertEqual(wanted(5, "a" * 40), title(False))
         # A draft's run skips every job: the wait must not take it for the ready pull request's run.
         self.assertNotEqual(wanted(5, "a" * 40), title(True))
@@ -1044,6 +1218,13 @@ class WorkflowTest(unittest.TestCase):
         checks = max(job["timeout-minutes"] for name, job in jobs.items() if name != "plan")
         self.assertLessEqual(jobs["plan"]["timeout-minutes"] + checks, rollback.WAIT_SECONDS // 60 + 4)
         self.assertLess(rollback.WAIT_SECONDS, wait_step()["timeout-minutes"] * 60)
+
+    def test_the_plan_job_and_the_wait_step_hold_the_closure_listing(self):
+        # plan lists the template replay's Go closure for up to CLOSURE_SECONDS: in the plan job after a
+        # checkout of up to 4 minutes, and in ci's wait before the wait starts (run_wait).
+        jobs = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())["jobs"]
+        self.assertLessEqual(4 * 60 + rollback.CLOSURE_SECONDS + 60, jobs["plan"]["timeout-minutes"] * 60)
+        self.assertLessEqual(rollback.CLOSURE_SECONDS + rollback.WAIT_SECONDS + 60, wait_step()["timeout-minutes"] * 60)
 
     def test_the_wrapper_finds_the_migrations_the_plan_selects_by(self):
         # plan selects the migration jobs by a change under MIGRATIONS; the wrapper they run finds the new
@@ -1274,6 +1455,134 @@ class WrapperTest(InRepository):
         self.assertEqual(1, status, out)
         self.assert_no_verdict(out, "did not receive the selected image commit")
         self.assertEqual([], calls)
+
+
+
+# The record package of the Go workspace that ci_daemon_rollback_closure_test.py builds; GoTextTest
+# names its paths from record's directory.
+RECORD = "packages/daemon/internal/record/"
+
+
+
+
+class GoTextTest(unittest.TestCase):
+    """plan's reading of Go text, which needs no go."""
+
+    def named_paths(self, source, seconds=30):
+        """named_paths of source, in a child process that may take at most seconds."""
+        code = ("import importlib.util, json, sys\n"
+                "spec = importlib.util.spec_from_file_location('rollback', sys.argv[1])\n"
+                "rollback = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(rollback)\n"
+                "print(json.dumps(sorted(rollback.named_paths(sys.stdin.read()))))\n")
+        try:
+            result = subprocess.run([sys.executable, "-I", "-c", code, str(SCRIPT)], input=source, text=True,
+                                    stdout=subprocess.PIPE, check=True, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self.fail(f"named_paths took more than {seconds} s on {source[:60]!r}")
+        return set(json.loads(result.stdout))
+
+    def test_comments_before_a_missing_token_take_linear_time(self):
+        # Reviewer19718's R4-L3 of round 4: with no ( or string after them, n adjacent comments took time 2^n
+        # (0.58 s for 21 on its machine), in the plan job's own process, where CLOSURE_SECONDS bounds nothing.
+        comments = " /**/" * 40
+        for case, source, want in (
+                ("after a Join", f"x := strings.Join{comments}\n", set()),
+                ("in a Join's arguments", f"x := filepath.Join({comments} y)\n", set()),
+                # Control: with the ( and the strings there, the same comments lead to the Join's path.
+                ("control: a Join after them", f'x := filepath.Join{comments}("a",{comments} "b")\n', {"a", "b", "a/b"})):
+            with self.subTest(case=case):
+                self.assertEqual(want, self.named_paths(source))
+
+    def test_a_join_with_space_or_a_comment_at_its_dot_names_its_path(self):
+        # Reviewer19718's n-a of round 4: gofmt never writes these forms, but go compiles them.
+        for form, source in (("space around the dot", 'x := filepath . Join("..", "contracts", "f.json")'),
+                             ("a comment and a line break after the dot", 'x := filepath./* c */\n\tJoin("..", "contracts", "f.json")'),
+                             ("control: gofmt's form", 'x := filepath.Join("..", "contracts", "f.json")')):
+            with self.subTest(form=form):
+                self.assertIn("../contracts/f.json", rollback.named_paths(source))
+
+    def test_a_class_that_holds_a_slash_names_no_pattern(self):
+        # The round-5 recount of Reviewer19718's R4-L2: Glob splits a pattern at each slash, also one in a class,
+        # and matches nothing where an element is then malformed, as "^[^" is in the regular expression
+        # "^[^/]+$". The script gave such a name as a pattern, and go_match raised ValueError for a changed
+        # path, which no caller catches.
+        for name in ("^[^/]+$", "../../../contracts/[^/]*.json", "../../../contracts/[/]", "[a/]b"):
+            with self.subTest(name=name):
+                self.assertIsNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+        # Control: the same names with another character for the slash are patterns.
+        for name in ("^[^x]+$", "../../../contracts/[^x]*.json", "../../../contracts/[x]", "[ax]b"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+
+    def test_a_malformed_part_after_a_star_names_no_pattern(self):
+        # Reviewer19718's r5-n1 of round 5: filepath.Match stops at the first part that fails to match, so a
+        # go_match without path.Match's check of the rest passes "a*[" to named_pattern's go_match(element, ""),
+        # and raises ValueError for a changed path such as "ab". Glob matches no file with such an element.
+        for name in ("a*[", "a*[]", "a*\\", "../x/a*["):
+            with self.subTest(name=name):
+                self.assertIsNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+        # Control: the same names with the malformed part completed are patterns.
+        for name in ("a*[b]", "a*[^b]", "a*\\*", "../x/a*[b]"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+
+    def test_the_escapes_go_reads_in_a_string_literal_decode_as_go_decodes_them(self):
+        # Control for the escapes plan refuses (ReplayClosureTest): the value of each escape the Go
+        # specification gives a string literal (String literals), and of the highest byte and code point.
+        for literal, want in (('"\\a\\b\\f\\n\\r\\t\\v\\\\\\""', '\a\b\f\n\r\t\v\\"'), ('"\\101\\x41\\u0041\\U00000041"', "AAAA"),
+                              ('"\\u00e9\\xc3\\xa9"', "éé"), ('"\\377"', "\udcff"), ('"\\U0010FFFF"', "\U0010ffff"),
+                              ('"\\uE000"', "\ue000"), ("`a\\q\r\n`", "a\\q\n")):
+            with self.subTest(literal=literal):
+                self.assertEqual(want, rollback.go_string(literal))
+
+
+class ReplayPackagesTest(unittest.TestCase):
+    """plan reads the packages whose tests the template replay runs from the list that the checker embeds
+    (REPLAY_PACKAGES), not from the checker's Go code."""
+
+    def tree(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        return scratch.name
+
+    def test_an_edit_of_the_checker_s_go_code_keeps_its_replayed_packages(self):
+        # A copy of the repository's own checker, as this test's data holds it.
+        tree = self.tree()
+        source, checker = CHECKER_ROOT / rollback.CHECKER, Path(tree, rollback.CHECKER)
+        checker.mkdir(parents=True)
+        for path in source.iterdir():
+            shutil.copy(path, checker / path.name)
+        self.assertTrue(list(checker.glob("*.go")), f"this test's data holds no Go file of {rollback.CHECKER}")
+        roots = rollback.replay_roots(tree)
+        self.assertTrue(roots[1], roots)
+        for case, text in CHECKER_EDITS.items():
+            with self.subTest(case=case):
+                edit = checker / "edit.go"
+                edit.write_text(text)
+                try:
+                    self.assertEqual(roots, rollback.replay_roots(tree))
+                finally:
+                    edit.unlink()
+
+    def test_the_list_names_a_package_on_each_line_in_the_checker_s_form(self):
+        # The lines of replay.go's TestReplayPackagesComeFromTheListThePlanReads: the checker stops for each
+        # line that plan refuses, so a list that the checker reads is one that plan reads too.
+        tree = self.tree()
+        listed = Path(tree, rollback.REPLAY_PACKAGES)
+        listed.parent.mkdir(parents=True)
+        for text, want in (("# a comment\n\ninternal/store\ninternal/record\n", ["./internal/store", "./internal/record"]),
+                           ("internal/store", ["./internal/store"])):
+            with self.subTest(text=text):
+                listed.write_bytes(text.encode())
+                self.assertEqual(("packages/daemon", want), rollback.replay_roots(tree))
+        for text in ("./internal/store\n", "/internal/store\n", "internal/store/\n", "internal//store\n", "internal/../store\n",
+                     ".hidden/store\n", "internal/store\r\n", "internal store\n", "internal\\store\n", " internal/store\n",
+                     "# a comment alone\n\n"):
+            with self.subTest(text=text):
+                listed.write_bytes(text.encode())
+                with self.assertRaises(rollback.ClosureError):
+                    rollback.replay_roots(tree)
 
 
 if __name__ == "__main__":

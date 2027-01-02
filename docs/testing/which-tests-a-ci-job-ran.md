@@ -38,10 +38,15 @@ The first `package-part` job of the required check, or `ci` when the run has no 
 A pull request from a branch of this repository, other than Dependabot's, has no parts unless the repository variable `LEGION_PLAN_PULL_REQUESTS` is `true`: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
-A pull request whose merge changes daemon migrations (`packages/daemon/internal/store/migrations`) or the rollback check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) also needs the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), the check that Release Packages runs after the merge.
+A pull request whose merge changes daemon migrations (`packages/daemon/internal/store/migrations`), the rollback check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run), or a file in the Go dependency closure of the packages that the template replay builds, also needs the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), the check that Release Packages runs after the merge.
 As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
 It judges that run's newest attempt, and waits again when a re-run of the run starts while it reads the result.
 The `plan` job must pass, along with `static check`, `replay from the published release` and `replay of this merge's tests`.
+A merge that changes no migration and no part of the check, but changes a file in the Go dependency closure of the packages that `replay of this merge's tests` builds, a file those tests read when they run, or a `.gitattributes` that applies to such a file, needs `plan` and that job alone.
+So does any other merge whose closure the plan cannot list: a step before `go` fails, or `go list` fails or runs past its time limit.
+When `ci` itself cannot list the closure of the pull request's merge commit, it needs `replay of this merge's tests` only if the run ran it: the run's `plan` listed that merge's closure, and skips that job only when it found no change.
+`ci` compares the name of the run's `plan` step with `Choose the checks that merge <commit> needs` for the merge commit that `ci` tests; when the name is different, for example because the step names another commit or no commit, `ci` needs that job.
+A re-run of `ci` that tests the head merged into a newer base needs that job when it cannot list the closure.
 `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
 On any other pull request `ci` waits for nothing.
 The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.

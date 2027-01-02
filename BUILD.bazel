@@ -463,12 +463,65 @@ tool_harness_test(
         ".github/workflows/ci.yaml",
         ".github/workflows/ci-full.yaml",
         ".github/workflows/daemon-rollback.yaml",
+        "//packages/daemon/cmd/migration-rollback-check:replay_package_sources",
     ],
     tags = ["block-network"],
     tools = [
         "git",
+        # plan lists the Go closure with go, and extracts trees with tar.
+        "go_sdk",
         "pyyaml",
+        "tar",
     ],
+)
+
+# ReplayClosureTest lists and dry-runs the builds of a Go workspace: 42 tests. The 44 it had then took 94.0 s alone
+# in remote run 20270102T072437Z-4940bebd2277-648f, the slowest of four runs of them (about 66 s in the others). A
+# part uses all the cores it gets (2.28 at the busiest minute of that run), so each reserves 4 (cpu:4): at most 2
+# parts run at once where Bazel counts 8 processors, and 1 where it counts 2. The largest of 12 parts took 12.1 s
+# there. With 2 parts at once on 2 cores it takes 12.1 s x 2 x 2.28 / 2 = 27.5 s, under half of a small test's 60 s.
+_CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 12
+
+# keep
+[tool_harness_test(
+    name = name,
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "--part",
+        "%d/%d" % (number, _CI_DAEMON_ROLLBACK_CLOSURE_PARTS),
+        ".github/scripts",
+        "ci_daemon_rollback_closure_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_closure_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
+    tools = [
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+) for number, name in enumerate(
+    part_names("ci_daemon_rollback_closure_test", _CI_DAEMON_ROLLBACK_CLOSURE_PARTS),
+    1,
+)]
+
+# keep
+parts_suite(
+    "ci_daemon_rollback_closure_test",
+    _CI_DAEMON_ROLLBACK_CLOSURE_PARTS,
 )
 
 # keep
