@@ -537,7 +537,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			records := record.NewStore()
 			root := record.Issue{Key: issue, Project: project, Tree: issue, Parent: record.ParentOf(tc.parent), Title: "Build",
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
-				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: 1}
+				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: revision - 1}
 			putOutboxIssue(t, pool, records, root)
 			st := openOutboxStore(t, pool)
 			rig := newIssueRig(t)
@@ -625,7 +625,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 				switch {
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/events" && req.URL.Query().Get("ids") == "12":
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/events":
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",
 						"issue_key": issue, "project": project, "created_at": now,
 						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
