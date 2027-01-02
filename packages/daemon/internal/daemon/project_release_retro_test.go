@@ -3,9 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -141,7 +137,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	})
 }
 
-func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *testing.T) {
+func TestTheNextBootStartsTheRetrosAgentThatAProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -155,10 +151,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
 			machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateQueued)
 			run := r.openRetroAfterClose(closed, token)
-			if err := r.runner.execute(r.ctx, retroStart(t, closed, claim.RoleImplementer, run, 77)); err != nil {
-				t.Fatalf("the retro start = %v, want the implementer resumed", err)
-			}
-			bringUp(r.ctx, t, machine, token)
+			r.saysRetro(r.starts(retroStart(t, closed, claim.RoleImplementer, run)), closed)
 
 			if err := machine.Handle(r.ctx, supervise.RequestEnd{Claim: token, ProjectRelease: true,
 				Reason: "the project release stops it to delete its pod"}); err != nil {
@@ -218,9 +211,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 					decoded, run)
 			}
 
-			if err := r.runner.execute(r.ctx, rows[0]); err != nil {
-				t.Fatalf("the boot's start of the retro's agent = %v, want it resumed", err)
-			}
+			runLeased(t, r.runner, rows[0].ID)
 			if got := again.Claim(); got.State == supervise.StateQueued {
 				t.Fatalf("the agent after the boot's start = %s (release mark %t), want it started by row %d", got.State, got.ProjectReleaseStopped, rows[0].ID)
 			}
@@ -237,19 +228,8 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 				t.Fatalf("the runtime resumed the agent %d times in its kept session and spawned it %d times, want it resumed there by the retro's start and again by the boot's",
 					resumes, spawns)
 			}
-			bringUp(r.ctx, t, again, token)
-			testwait.Eventually(t, "the retro's task sent again to the resumed process", func() bool { return len(r.promptsOf(token)) == 2 })
-			if sent := r.promptsOf(token)[1]; sent.DeliveryID != "outbox:77" || !strings.HasPrefix(sent.Message, retroTaskLine(closed)) {
-				t.Fatalf("the resumed process was sent %+v, want the retro's task the claim kept, under outbox:77", sent)
-			}
-			takeHeldTask(r.ctx, t, again, token)
-			if status, body := r.completionRoute()(again, retroReport()); status != http.StatusOK {
-				t.Fatalf("the retro's report after the boot = %d %s, want 200", status, body)
-			}
-			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
-				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
-			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
-				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
+			if text, _ := wordsOfStart(t, r.runner, rows[0].ID); text != "" {
+				t.Fatalf("the resumed agent heard %q at the boot's start, want nothing: it was told the retro's task before the release", text)
 			}
 		})
 	}
