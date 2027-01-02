@@ -141,7 +141,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			failMount(w, req, err, "pending link", apicode.GitHubLinkStartFailed, "dispatch: record a GitHub account link's start failed", "email", email)
+			refuseFailure(w, req, refuseWait, err, apicode.GitHubLinkStartFailed, "pending link", "dispatch: record a GitHub account link's start failed", "email", email)
 			return
 		}
 	}
@@ -215,6 +215,8 @@ var githubLinkRelayScript = `(function () {
           if (answer.code === "` + apicode.GitHubLinkOutcomeUnknown.ServerName() + `") {
             status.textContent = answer.error;
             again.hidden = false;
+          } else if (answer.code === "` + apicode.Overloaded.V1Name() + `" || answer.code === "` + apicode.DatabaseBusy.V1Name() + `") {
+            refused("Dispatch is too busy to finish the link. Start again in Settings in a few seconds.");
           } else if (response.status !== 404 || answer.code !== "` + apicode.NotFound.V1Name() + `" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
             refused(answer.error || "the server answered " + response.status);
           } else if (attempt === waits.length) {
@@ -306,8 +308,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		failMount(w, req, err, "the pending link could not be read", apicode.GitHubLinkFailed,
-			"dispatch: take a GitHub account link's pending flow failed", "email", email)
+		refuseFailure(w, req, refuseWait, err, apicode.GitHubLinkFailed, "the pending link could not be read", "dispatch: take a GitHub account link's pending flow failed", "email", email)
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
@@ -344,8 +345,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			apirefusal.Write(w, req, refusalform.V1, apicode.GitHubLinkEnded, "the GitHub link was ended while it completed; start again in Settings")
 			return
 		}
-		failMount(w, req, err, "the link could not be recorded", apicode.GitHubLinkFailed,
-			"dispatch: record a GitHub account link failed", "email", email)
+		refuseFailure(w, req, refuseWait, err, apicode.GitHubLinkFailed, "the link could not be recorded", "dispatch: record a GitHub account link failed", "email", email)
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)

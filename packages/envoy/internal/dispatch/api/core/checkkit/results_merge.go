@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -81,7 +80,7 @@ func (s *Server) refreshMerge(ctx context.Context, fills *core.MergeTimeFills, r
 			refreshErr = s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, fills.Messages, repo, number, s.ResultsNow())
 		}
 		if refreshErr != nil {
-			slog.Warn("dispatch: refresh a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(refreshErr)...)...)
+			apirefusal.WarnUnread(ctx, refreshErr, "dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number)
 		}
 		if fills.Refreshed == nil {
 			fills.Refreshed = map[core.MergeRow]bool{}
@@ -92,7 +91,7 @@ func (s *Server) refreshMerge(ctx context.Context, fills *core.MergeTimeFills, r
 	var learned core.RefreshedMerge
 	pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, from, *fills.Answers)
 	if err != nil {
-		slog.Warn("dispatch: read a refreshed merged pull request", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read a refreshed merged pull request", "repo", repo, "number", number)
 	} else {
 		learned = core.RefreshedMerge{Pull: pull, Found: found}
 	}
@@ -179,7 +178,7 @@ func (c *ComparisonReader) mergesFrom(ctx context.Context, issueKey, repo string
 	}
 	set := mergeSet{read: err == nil}
 	if err != nil {
-		slog.Warn("dispatch: read the merges of a result's issue", append([]any{"issue", issueKey, "repo", repo}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo)
 	} else {
 		set.pulls = pulls
 	}
@@ -533,7 +532,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 	q := c.server.Deps.Store.Pool
 	candidates, err := ChildContainingMerges(ctx, q, issue, repo, at.crossed)
 	if err != nil {
-		slog.WarnContext(ctx, "dispatch: read protected containing merges", append([]any{"issue", issue}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read protected containing merges", "issue", issue)
 		return nil, model.ReasonReadFailed
 	}
 	if len(candidates) == 0 {
@@ -664,7 +663,7 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRep
 	c.mergesCompared = c.mergesCompared || len(candidates) > 1
 	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.Deps.Store.Pool, at.walked, candidates)
 	if err != nil {
-		slog.Warn("dispatch: read stored containment of branch merge candidates", append([]any{"repo", at.walked}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read stored containment of branch merge candidates", "repo", at.walked)
 		return delivery.MergedPullRequest{}, mergeUnknown
 	}
 	if len(candidates) == 0 {
@@ -783,7 +782,7 @@ func (c *ComparisonReader) landingsFrom(ctx context.Context, at mergeRepository,
 	}
 	pulls, err := delivery.LandingOf(ctx, c.server.Deps.Store.Pool, walk, branch, c.Answers)
 	if err != nil {
-		slog.Warn("dispatch: read the landing of a branch", append([]any{"repo", walk.Source, "branch", branch}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read the landing of a branch", "repo", walk.Source, "branch", branch)
 	}
 	set := mergeSet{pulls: pulls, read: err == nil}
 	c.landingSets[key] = set

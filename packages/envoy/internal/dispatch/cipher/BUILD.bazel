@@ -8,6 +8,8 @@ go_library(
     deps = [
         "//packages/envoy/ciphercontrol",
         "//packages/envoy/ciphertoken",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/connwait",
     ],
 )
 
@@ -21,6 +23,7 @@ go_test(
     deps = [
         "//packages/envoy/ciphercontrol",
         "//packages/envoy/cipherwire",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/testwait",
     ],
 )

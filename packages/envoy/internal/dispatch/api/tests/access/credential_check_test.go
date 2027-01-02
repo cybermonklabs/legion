@@ -26,11 +26,13 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,31 +116,53 @@ func requireKept(t *testing.T, what string, got, n int, entry, check time.Durati
 
 func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	t.Parallel()
-	const check = time.Second
-	pair := testserver.NewCheckPair(t, check)
-	(*api.ServerSocketCheckBoundForTest(pair.B.Served)) = 200 * time.Millisecond
-	id, secret := pair.Mint(t, map[string]any{"name": "a token checked past the bound", "scopes": []string{model.ScopePerson}})
-	opened := pair.B.Clock.Now()
-	client := pair.B.OpenLive(t, http.Header{"Authorization": {"Bearer " + secret}})
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
-		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
+	const check = access.DefaultCredentialCheckForTest
+	if latest := identity.IdentityCacheTTL + check + requestkit.DefaultSocketCheckBoundForTest; latest >= 10*time.Second {
+		t.Errorf("a check that gets no answer closes its socket up to %s after the revocation, want less than 10s", latest)
 	}
-	lock, err := pair.Database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the lock: %v", err)
-	}
-	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(context.Background(), `lock table agent_tokens, agent_read_tokens in access exclusive mode`); err != nil {
-		t.Fatalf("lock the token tables: %v", err)
-	}
-	next := opened.Add(check)
-	for next.Before(opened.Add(identity.IdentityCacheTTL)) {
-		next = testserver.CheckedThrough(t, pair.B.Served, pair.B.Clock, next, 1, check, 1)
-	}
-	apitest.AwaitArmedAt(t, pair.B.Clock, "B's check at the end of its entry for the token", next)
-	pair.B.Clock.Set(next)
-	if code, _ := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose {
-		t.Fatalf("the live socket whose check waited on a held lookup past its bound closed with %d, want %d, on which the page reopens it", code, contracts.LiveSocketMaxAgeClose)
+	for name, hold := range map[string]func(t *testing.T, pair *testserver.CheckPair) (release func()){
+		"the token's rows are locked": func(t *testing.T, pair *testserver.CheckPair) func() {
+			lock, err := pair.Database.Pool.Begin(context.Background())
+			if err != nil {
+				t.Fatalf("begin the lock: %v", err)
+			}
+			release := func() { _ = lock.Rollback(context.Background()) }
+			testcleanup.Add(t, release)
+			if _, err := lock.Exec(context.Background(), `lock table agent_tokens, agent_read_tokens in access exclusive mode`); err != nil {
+				t.Fatalf("lock the token tables: %v", err)
+			}
+			return release
+		},
+		"the pool is full": func(t *testing.T, pair *testserver.CheckPair) func() {
+			return storetest.HoldConnections(t, pair.B.Database.Pool, 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pair := testserver.NewCheckPair(t, check)
+			(*api.ServerSocketCheckBoundForTest(pair.B.Served)) = 200 * time.Millisecond
+			id, secret := pair.Mint(t, map[string]any{"name": "a token checked past the bound", "scopes": []string{model.ScopePerson}})
+			presented := apitest.WithBearer(secret)
+			opened := pair.B.Clock.Now()
+			client := pair.B.OpenLive(t, presented)
+			if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+				t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
+			}
+			release := hold(t, pair)
+			next := opened.Add(check)
+			for next.Before(opened.Add(identity.IdentityCacheTTL)) {
+				next = testserver.CheckedThrough(t, pair.B.Served, pair.B.Clock, next, 1, check, 1)
+			}
+			apitest.AwaitArmedAt(t, pair.B.Clock, "B's check at the end of its entry for the token", next)
+			pair.B.Clock.Set(next)
+			if code, _ := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose {
+				t.Fatalf("the live socket whose check waited past its bound closed with %d, want %d, on which the page reopens it", code, contracts.LiveSocketMaxAgeClose)
+			}
+			release()
+			if response := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); response.Code != http.StatusUnauthorized || apitest.ResponseCode(t, response) != "TOKEN_REVOKED" {
+				t.Errorf("a request with the revoked token once its rows can be read: status=%d body=%s, want 401 TOKEN_REVOKED", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 

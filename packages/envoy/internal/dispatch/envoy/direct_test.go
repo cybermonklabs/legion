@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -164,7 +167,13 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 				t.Parallel()
 				var logs logtest.Buffer
 				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err})
-				err := ask(t.Context(), direct)
+				var err error
+				accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					err = ask(r.Context(), direct)
+					if !accesslog.TimingOf(r.Context()).CalledOutside() {
+						t.Error("the request is not noted to have called Envoy")
+					}
+				}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/r", nil))
 				if errors.Is(err, ErrNotFound) || err == nil {
 					t.Fatalf("err = %v, want a failure that says nothing of the session", err)
 				}

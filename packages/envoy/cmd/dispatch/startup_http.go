@@ -299,6 +299,7 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
+	registerConnectionWaitMetrics(met, boot.ConnectionWaits)
 	state.sendLastStamps = startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
 	deregister := deregisterAfterDrain(clock.Real(), registration)
 	var exitDeadline time.Time

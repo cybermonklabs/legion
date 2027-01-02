@@ -127,7 +127,9 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 		}
 	}
 	if err != nil {
-		s.Log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
+		if !accesslog.ClientEnded(r.Context()) {
+			s.Log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
+		}
 		return
 	}
 	for index, references := range cited {

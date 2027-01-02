@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -133,10 +134,10 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := (&platform.Server{Server: s.Server}).RetiredBuild(r.Context(), build)
-	if s.RefusedBySocketCheck(w, r) {
+	if s.RefusedBySocketCheck(w, r) || apirefusal.WriteWaitRefusal(w, r, core.RequestRefusalForm(r), err) {
 		return
 	}
-	if err != nil {
+	if err != nil && !accesslog.ClientEnded(r.Context()) {
 		s.Log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer, HandshakeTimeout: docs.UpgradeWriteWait}

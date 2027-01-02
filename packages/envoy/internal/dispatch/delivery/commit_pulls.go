@@ -317,8 +317,8 @@ func recordAnsweredRepositoryID(ctx context.Context, pool *store.Pool, payloads 
 		if id <= 0 {
 			continue
 		}
-		if err := recordProjectRepositoryIDs(store.AsideFromRequest(ctx), pool, repoFull, id); err != nil {
-			slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+		if err := recordProjectRepositoryIDs(ctx, pool, repoFull, id); err != nil {
+			apirefusal.WarnUnread(ctx, err, "dispatch: save a repository's GitHub id", "repo", repoFull)
 		}
 		return
 	}

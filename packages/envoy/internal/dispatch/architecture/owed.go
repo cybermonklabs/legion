@@ -480,7 +480,7 @@ func (i *Importer) readClaimed(claim *readClaim) {
 	counted, count := accesslog.CountGitHubCalls(ctx)
 	key := syncKey(claim.project, claim.repo)
 	background := i.ended.beginBackground(key)
-	flight, err := i.flight(counted, claim.project, claim.repo, claim)
+	flight, err := i.flight(background.shared.Carry(counted), claim.project, claim.repo, claim)
 	var result *syncFlight
 	if claim.stored {
 		flight.err = err

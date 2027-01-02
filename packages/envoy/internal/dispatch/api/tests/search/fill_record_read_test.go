@@ -5,13 +5,18 @@ package search_test
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 // A request that ends while its read of a fill's record runs must not leave the next request a
@@ -66,6 +71,48 @@ func TestRequestsThatArriveDuringAFillReadTakeItsAnswer(t *testing.T) {
 			if state := <-answers; state != core.FillDone {
 				t.Fatalf("a request that arrived while another read the record answered state %d, though that read answered done", state)
 			}
+		}
+	})
+}
+
+func TestAFillReadThatItsFirstRequestCannotAwaitAnswersTheOthers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var record core.FillRecordReadForTest
+		bounds := connwait.Bounds{First: time.Second, Later: time.Second}
+		free := make(chan struct{})
+		read := func(ctx context.Context) (bool, error) {
+			shared := connwait.SharedOf(ctx)
+			if shared == nil {
+				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+				defer wait.End(false)
+				<-wait.Done()
+				return false, wait.Err()
+			}
+			shared.Begin(bounds)
+			<-free
+			shared.End(true)
+			return true, nil
+		}
+		state := func() chan core.FillState {
+			ctx, answered := t.Context(), make(chan core.FillState, 1)
+			accesslog.HandlerOn("/search", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { ctx = r.Context() }), nil, slog.New(slog.DiscardHandler), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/search", nil))
+			go func() {
+				answered <- core.FillRecordReadStateForTest(&record, ctx, clock.Real(), read, "read the fill's record")
+			}()
+			synctest.Wait()
+			return answered
+		}
+		first := state()
+		time.Sleep(bounds.First / 2)
+		second := state()
+		if got := <-first; got != core.FillUnread {
+			t.Errorf("the request whose wait was refused got state %d, want unread", got)
+		}
+		close(free)
+		if got := <-second; got != core.FillDone {
+			t.Errorf("a request whose own wait was not refused got state %d, though the read answered done", got)
 		}
 	})
 }

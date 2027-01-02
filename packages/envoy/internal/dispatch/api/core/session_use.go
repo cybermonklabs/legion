@@ -157,7 +157,7 @@ func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUs
 }
 
 func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse) (bool, error) {
-	defer tx.Rollback(ctx)
+	defer func() { _ = store.RollbackDetached(ctx, tx) }()
 	settled := false
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
 		var err error

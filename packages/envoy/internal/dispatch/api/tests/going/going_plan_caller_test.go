@@ -245,7 +245,7 @@ func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *test
 	run := strings.TrimPrefix(w.ApproveClose(t, issue), apitest.CommandBarRuns+"/")
 	check := func() *apirefusal.AgentRefusal {
 		if err := going.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
-			return going.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
+			return going.ServerGoingRowCheckRefusalForTest(w.Server.Server, t.Context(), run, "the reviewer's sign-in is no longer current", err)
 		}
 		return nil
 	}

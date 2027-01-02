@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -529,14 +530,19 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	}
 	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
-	for room := s.nextOwingRoom(ctx, issueKey, rooms, ""); room != ""; room = s.nextOwingRoom(ctx, issueKey, rooms, room) {
-		var err error
+	for room := ""; ; {
+		if room, err = s.nextOwingRoom(ctx, issueKey, rooms, room); err != nil || room == "" {
+			return errors.Join(append(failures, err)...)
+		}
 		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
 			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
 				break
+			}
+			if _, refused := connwait.Refused(err); refused {
+				return fmt.Errorf("settle document %s: %w", room, err)
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
@@ -545,10 +551,9 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 		if errors.Is(err, store.ErrFenceRefused) {
-			break
+			return errors.Join(failures...)
 		}
 	}
-	return errors.Join(failures...)
 }
 
 // SettleDocument runs the settlement that the document owes now, one time, before a write takes
@@ -569,16 +574,19 @@ func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
 	return err
 }
 
-func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
+func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) (string, error) {
 	owing, err := listDocuments(ctx, s.store.Pool, owingIssueRooms, issueKey, s.appendingRooms(rooms))
+	if _, refused := connwait.Refused(err); refused {
+		return "", err
+	}
 	if err != nil {
 		s.log().Warn("dispatch: find the next document of an issue that owes work", "issue", issueKey, "after", last, "error", LoggedError(err))
 		owing = rooms
 	}
 	if next := slices.IndexFunc(owing, func(room string) bool { return room > last && slices.Contains(rooms, room) }); next >= 0 {
-		return owing[next]
+		return owing[next], nil
 	}
-	return ""
+	return "", nil
 }
 
 func (s *Service) appendingRooms(rooms []string) []string {

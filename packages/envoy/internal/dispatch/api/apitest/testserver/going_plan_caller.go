@@ -117,6 +117,23 @@ func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomi
 	return writes
 }
 
+// HoldFirstWrite stops the first write of a going run before its route and hands over on held the
+// function that lets it go on.
+func (w CommandWitness) HoldFirstWrite() (writes *atomic.Int32, held <-chan func()) {
+	routes, first, reached := w.writes.Load(), http.NewServeMux(), make(chan func(), 1)
+	writes = new(atomic.Int32)
+	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if writes.Add(1) == 1 {
+			proceed := make(chan struct{})
+			reached <- sync.OnceFunc(func() { close(proceed) })
+			<-proceed
+		}
+		routes.ServeHTTP(out, r)
+	})
+	w.writes.Store(first)
+	return writes, reached
+}
+
 func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words string) {
 	routes, refusing := w.writes.Load(), http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {

@@ -140,16 +140,17 @@ func WithCommitCheck(ctx context.Context, check func() error) context.Context {
 // write of a deposed daemon is refused too, and none is held to the check of the request's writes
 // (WithBeforeWrite). It can commit before the request's own: if it marked the request's key, a crash
 // between the two would answer the repeat KEY_COMMITTED for a write nobody made. Nor does it end the
-// limit on the request's waits for its turn (WithTurnRequest). A transaction that keeps the request's
-// own books alone needs no such context, since its record holds no write. The write records nothing on
-// the request's attempt, so a new attempt can make it again; a document room that it fails still holds
-// that attempt (AwaitRoom).
+// limit on the request's waits for its turn (WithTurnRequest), or for a pooled connection (connwait),
+// where it is a single statement too. A transaction that keeps the request's own books alone needs no
+// such context, since its record holds no write. The write records nothing on the request's attempt, so
+// a new attempt can make it again; a document room that it fails still holds that attempt (AwaitRoom).
 func AsideFromRequest(ctx context.Context) context.Context {
 	return asideFromAttempt(outsideRequest(ctx))
 }
 
 func outsideRequest(ctx context.Context) context.Context {
-	ctx = context.WithValue(WithoutBeforeWrite(WithoutTurnRequest(ctx)), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	ctx = WithoutBeforeWrite(WithoutTurnRequest(context.WithValue(ctx, asideFromRequestKey{}, true)))
+	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 

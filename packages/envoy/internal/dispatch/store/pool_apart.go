@@ -450,7 +450,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, row PoolRow, size int, s
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, row.Name, row.applicationName, settings)
+	config := p.separateConfig(size, row, settings)
 	if !row.throughConn {
 		p.refusePrepared(config, row.Name)
 	}
@@ -476,7 +476,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
+	config := p.separateConfig(row.Default, row, nil)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }
@@ -509,21 +509,24 @@ func (p *Pool) Identity() uuid.UUID { return p.identity }
 // caller names.
 func (p *Pool) SessionName(name string) string { return SessionName(name, p.identity) }
 
-func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
-	config := p.ConfigNamed(name)
+func (p *Pool) separateConfig(size int, row PoolRow, settings map[string]string) *pgxpool.Config {
+	config := p.ConfigNamed(row.Name)
+	if !row.boundsRequests {
+		config.ConnConfig.Tracer = withoutWaitBounds(config.ConnConfig.Tracer)
+	}
 	config.MaxConns = int32(size)
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
 	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period.
 	config.MinConns = 0
 	config.MinIdleConns = 0
-	if applicationName != "" || len(settings) > 0 {
+	if row.applicationName != "" || len(settings) > 0 {
 		if config.ConnConfig.RuntimeParams == nil {
 			config.ConnConfig.RuntimeParams = make(map[string]string)
 		}
 		maps.Copy(config.ConnConfig.RuntimeParams, settings)
-		if applicationName != "" {
-			config.ConnConfig.RuntimeParams["application_name"] = p.applicationName(applicationName)
+		if row.applicationName != "" {
+			config.ConnConfig.RuntimeParams["application_name"] = p.applicationName(row.applicationName)
 		}
 	}
 	return config

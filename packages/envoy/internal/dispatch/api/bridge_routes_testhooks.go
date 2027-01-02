@@ -158,8 +158,8 @@ var ServerReadV2QueryForTest = func(s *server, decoder *usecases.V2Decoder, hand
 	return usecases.Of(s.Server).ReadV2Query(decoder, handler)
 }
 
-var ServerRenewRequestKeyForTest = func(s *server, claim apicore.RequestKeyClaim) bool {
-	return requestkit.Of(s.Server).RenewRequestKey(claim)
+var ServerRenewRequestKeyForTest = func(s *server, renewing apicontext.Context, claim apicore.RequestKeyClaim) bool {
+	return requestkit.Of(s.Server).RenewRequestKey(renewing, claim)
 }
 
 var ServerRenewRequestKeyLeaseForTest = func(s *server, run apicontext.Context, claim apicore.RequestKeyClaim) func() {

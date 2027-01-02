@@ -182,6 +182,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -297,7 +298,7 @@ type horizonQueries interface {
 //
 // Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
 // whichever call runs: a caller here takes only an observation numbered after its own point, and none
-// that its starter abandoned or that a caller passed over, and Safe answers no horizon from one that
+// that its callers abandoned or that a caller passed over, and Safe answers no horizon from one that
 // began before a Reset.
 type Horizon struct {
 	db      horizonQueries
@@ -334,7 +335,7 @@ type Horizon struct {
 	// ended is the newest observation of this generation to have ended, recorded or failed, nil
 	// before the first. run sets it only to one that ended while it still stood in h.inFlight, the
 	// newest started then, so it is the highest numbered of those; never to one passed over, one
-	// its starter abandoned or one of an earlier generation. Reset clears it. A caller takes it
+	// its callers abandoned or one of an earlier generation. Reset clears it. A caller takes it
 	// when it is numbered above the count the caller waits past (observe).
 	ended *horizonFlight
 	// safe is H. safeThrough is the number of the newest observation H covers: proven safe, or
@@ -466,8 +467,9 @@ func (h *Horizon) SetClock(c clock.Clock) {
 // the call discards an observation that started before it, and the H of 0 the Reset leaves has no
 // gap above it, so Safe returns no H from that observation: it takes another, numbered above the
 // one discarded, until it takes one that no Reset has discarded. An observation that failed
-// answers its error, whichever generation it started in. Once ctx ends, Safe returns ctx's error
-// at once, and the observation it waited on runs on to its end for the other callers (observe).
+// answers its error, whichever generation it started in. Once ctx ends, or the request of ctx is
+// refused its wait for a connection (connwait), Safe returns that error at once, and the observation
+// it waited on runs on to its end for the other callers (observe).
 func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 	return h.safeOf(ctx, &ownRuns{})
 }
@@ -516,6 +518,8 @@ func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 // fails: its error is logged but does not reach Await. If every observation is passed over,
 // Await waits until ctx ends. No observation fails because ctx ended: the error observe returns
 // then is ctx's own, which counts for neither, and the observation runs on to its end (observe).
+// Where the request of ctx is refused its wait for a connection (connwait), Await answers that
+// refusal at once.
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
 	return h.awaitOf(ctx, &ownRuns{})
 }
@@ -529,10 +533,14 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 // answers from, it returns only once the persist write of each observation it started has ended,
 // including one started before wait ended: that write is the call's own, as Safe's and Await's are
 // (observe), and it waits for it on ctx. Once ctx ends, it answers ctx's error at once, whatever
-// either wait found, so a caller that left reads its own cancellation.
+// either wait found, so a caller that left reads its own cancellation. A refused wait for a connection
+// (connwait) it answers at once too.
 func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, bool, error) {
 	own := &ownRuns{}
 	safe, err := h.awaitOf(wait, own)
+	if _, refused := connwait.Refused(err); refused {
+		return 0, false, err
+	}
 	proven := err == nil
 	if err != nil && ctx.Err() == nil {
 		safe, err = h.safeOf(ctx, own)
@@ -566,6 +574,8 @@ func (h *Horizon) awaitOf(ctx context.Context, own *ownRuns) (int64, error) {
 				return safe, nil
 			}
 			again = gap == GapUnproven
+		} else if _, refused := connwait.Refused(err); refused {
+			return 0, fmt.Errorf("await event horizon: %w", err)
 		} else if ctx.Err() == nil {
 			now := h.clock.Now()
 			if failed == nil {
@@ -655,7 +665,7 @@ func (h *Horizon) enterLogLocked(log string) {
 // caller passed it over, records it when it succeeded and leaves flight as h.ended, failed or
 // not. One of another log than h.logID first forgets what was recorded of that one, as a Reset does,
 // and belongs to the generation that this begins. It runs on a goroutine of its own (observe) and
-// waits for its connection on ctx, its starter's: a starter that leaves first ends that wait, and
+// waits for its connection on ctx, which ends once every caller that waits on flight has left:
 // flight is then abandoned, with nothing sent, logged or recorded, so that no caller takes that
 // cancellation for its answer.
 // Its statements run on ctx's values without its cancellation or deadline, so they always run to

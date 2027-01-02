@@ -704,7 +704,7 @@ func TestAFaultInARowsChecksIsNotAMissingApproval(t *testing.T) {
 		apicode.AgentCallFailed.FrameName():        {errors.New("connection reset"), context.DeadlineExceeded},
 	} {
 		for _, fault := range faults {
-			if refusal := going.ServerGoingRowCheckRefusalForTest(server, "run", "gone", fault); refusal.Code != want {
+			if refusal := going.ServerGoingRowCheckRefusalForTest(server, t.Context(), "run", "gone", fault); refusal.Code != want {
 				t.Errorf("%v is %s, want %s", fault, refusal.Code, want)
 			}
 		}

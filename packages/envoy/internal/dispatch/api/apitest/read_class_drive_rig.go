@@ -179,8 +179,8 @@ var (
 	LastUsedUpdate    = regexp.MustCompile(`(?is)^\s*update\s+agent_(read_)?tokens\s+set\s+last_used_at\s*=`)
 	refreshUpdate     = regexp.MustCompile(`(?is)^\s*update\s+github_connections\s+set\s+(` +
 		`refresh_claimant\s*=\s*\$\d+::uuid\s*,\s*refresh_claim_until\s*=` +
-		`|(access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=\s*\$\d+` +
-		`|state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
+		`|access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=\s*\$\d+\b.*\bwhere\b.*\bconnection_generation\s*=\s*\$\d+\s+and\s+token_generation\s*=\s*\$\d+` +
+		`|(state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
 		`|refresh_claimant\s*=\s*null\s*,\s*refresh_claim_until\s*=\s*null)` +
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
 )

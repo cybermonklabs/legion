@@ -163,6 +163,10 @@ type ErrorFields struct {
 // WriteErrorWithFields includes route-specific fields in the identity error response.
 func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
+	if refusal, refused := apirefusal.WaitRefusalOf(r, err); refused {
+		refusal.Announce(w, r, form)
+		code, message = refusal.Code, refusal.Message
+	}
 	apirefusal.WriteBody(w, r, form, code, 0, func(name string) any {
 		return struct {
 			Code  string `json:"code"`

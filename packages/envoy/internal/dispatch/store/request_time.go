@@ -7,13 +7,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-type requestTimer struct{ waits *metrics.HistogramSeries }
+type requestTimer struct {
+	waits  *metrics.HistogramSeries
+	bounds *connwait.Bounds
+}
 
 func withRequestTime(tracer pgx.QueryTracer, timer requestTimer) pgx.QueryTracer {
 	if tracer == nil {
@@ -22,12 +27,37 @@ func withRequestTime(tracer pgx.QueryTracer, timer requestTimer) pgx.QueryTracer
 	return multitracer.New(timer, tracer)
 }
 
+type unboundedPoolKey struct{}
+
+type unboundedPool struct{}
+
+func withoutWaitBounds(tracer pgx.QueryTracer) pgx.QueryTracer {
+	if tracer == nil {
+		return nil
+	}
+	return multitracer.New(unboundedPool{}, tracer)
+}
+
+func (unboundedPool) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (unboundedPool) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (unboundedPool) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return context.WithValue(ctx, unboundedPoolKey{}, true)
+}
+
+func (unboundedPool) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
 type timedSpan struct {
 	context.Context
 	timing     *accesslog.Timing
 	started    time.Time
 	statements int
 	ended      atomic.Bool
+	commits    bool
+	committed  bool
 }
 
 type timedSpanKey struct{}
@@ -40,11 +70,17 @@ func (s *timedSpan) Value(key any) any {
 }
 
 func startTimed(ctx context.Context, statements int) context.Context {
+	return startSpan(ctx, statements, func(*timedSpan) {})
+}
+
+func startSpan(ctx context.Context, statements int, note func(*timedSpan)) context.Context {
 	timing := accesslog.TimingOf(ctx)
 	if timing == nil {
 		return ctx
 	}
-	return &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements}
+	span := &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements}
+	note(span)
+	return span
 }
 
 func timedSpanOf(ctx context.Context) *timedSpan {
@@ -58,53 +94,89 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if data.SQL == ClearArguments {
 		return startTimed(ctx, 0)
 	}
-	return startTimed(ctx, 1)
+	return startSpan(ctx, 1, func(span *timedSpan) { span.noteStatement(conn, data.SQL) })
 }
 
-func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	endCommit(ctx, data.CommandTag, data.Err)
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	statements := 0
-	if data.Batch != nil {
-		queued, _ := CallersStatements(data.Batch)
-		statements = len(queued)
+func (requestTimer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return startTimed(ctx, 0)
 	}
-	return startTimed(ctx, statements)
+	queued, _ := CallersStatements(data.Batch)
+	return startSpan(ctx, len(queued), func(span *timedSpan) { span.noteBatch(conn, queued) })
 }
 
 func (requestTimer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	endCommit(ctx, pgconn.CommandTag{}, data.Err)
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
-	return startTimed(ctx, 1)
+func (requestTimer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
+	return startSpan(ctx, 1, func(span *timedSpan) { span.noteCopy(conn) })
 }
 
-func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
+func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	endCommit(ctx, data.CommandTag, data.Err)
 	endStatements(ctx)
+}
+
+func (t requestTimer) boundsOf(ctx context.Context) *connwait.Bounds {
+	if t.bounds == nil || ctx.Value(unboundedPoolKey{}) != nil {
+		return nil
+	}
+	return t.bounds
 }
 
 func (t requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	if t.waits == nil {
-		return startTimed(ctx, 0)
+	bounds, shared, timing := t.boundsOf(ctx), connwait.SharedOf(ctx), accesslog.TimingOf(ctx)
+	if shared != nil && bounds != nil {
+		shared.Begin(*bounds)
 	}
-	return &timedSpan{Context: ctx, timing: accesslog.TimingOf(ctx), started: time.Now()}
+	if timing == nil && t.waits == nil {
+		return ctx
+	}
+	span := &timedSpan{Context: ctx, timing: timing, started: time.Now(), committed: timing.Committed()}
+	if timing != nil && shared == nil && bounds != nil {
+		span.Context = connwait.Begin(ctx, timing, *bounds)
+	}
+	return span
 }
 
-func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
-	if span := timedSpanOf(ctx); span != nil {
-		waited := time.Since(span.started)
-		span.timing.AddPoolWait(waited)
-		if t.waits != nil {
-			t.waits.Observe(waited.Seconds())
+func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	connected := data.Conn != nil
+	if shared := connwait.SharedOf(ctx); shared != nil {
+		switch {
+		case t.boundsOf(ctx) != nil:
+			shared.End(connected)
+		case connected:
+			shared.Connected()
 		}
+	}
+	span := timedSpanOf(ctx)
+	if span == nil {
+		return
+	}
+	waited := time.Since(span.started)
+	if t.waits != nil {
+		t.waits.Observe(waited.Seconds())
+	}
+	span.timing.AddPoolWait(waited)
+	if span.committed {
+		span.timing.AddWaitAfterCommit(waited)
+	}
+	if wait, bounded := span.Context.(*connwait.Wait); bounded {
+		wait.End(connected)
+	} else if connected {
+		span.timing.NoteConnection()
 	}
 }

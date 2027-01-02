@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -152,7 +153,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		var refused *restPermitRefusal
-		if !errors.As(err, &refused) {
+		if !errors.As(err, &refused) && refusedWait(ctx, err) == nil {
 			c.repositories.forget(name)
 		}
 		return "", cachedToken{}, err
@@ -200,6 +201,8 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	ctx, cancel := c.sharedFetchContext(ctx, 2)
 	defer cancel()
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
 	jwt, err := c.appJWT()
 	if err != nil {
 		return cachedToken{}, err
@@ -211,7 +214,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			return cachedToken{}, err
 		}
 		leaderStarted := make(chan struct{})
-		results := c.tokenMints.DoChan(key, func() (any, error) {
+		results, joined, leave := c.tokenMints.DoChan(ctx, key, func(shared context.Context) (any, error) {
 			close(leaderStarted)
 			if cached, ok := c.cachedInstallationToken(installationID); ok {
 				return tokenMintResult{token: cached}, nil
@@ -219,21 +222,28 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			if !prepared {
 				return tokenMintResult{needsGrant: true}, nil
 			}
-			minted, err := c.mintToken(ctx, installationID, jwt, installationGranted)
+			minted, err := c.mintToken(connwait.SharedOf(shared).Carry(ctx), installationID, jwt, installationGranted)
 			return tokenMintResult{token: minted}, err
 		})
 		var result singleflight.Result
 		select {
 		case result = <-results:
-		case <-ctx.Done():
+		case <-joined.Done():
+			if _, refused := connwait.Refused(joined.Err()); refused {
+				end(joined.Err())
+				leave()
+				return cachedToken{}, joined.Err()
+			}
 			select {
 			case <-leaderStarted:
 				// A GitHub refusal still needs to reach its caller after the ledger records it.
 				result = <-results
 			default:
+				leave()
 				return cachedToken{}, ctx.Err()
 			}
 		}
+		leave()
 		if result.Err == nil {
 			mint := result.Val.(tokenMintResult)
 			if !mint.needsGrant {

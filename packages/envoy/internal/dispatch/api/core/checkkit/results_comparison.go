@@ -2,7 +2,6 @@ package checkkit
 
 import (
 	"context"
-	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -378,7 +377,7 @@ func (c *ComparisonReader) ownRepositoryID(ctx context.Context, issueKey string)
 	}
 	id, err := delivery.IssueRepositoryID(ctx, c.server.Deps.Store.Pool, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: read the GitHub repository id of a check's issue", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read the GitHub repository id of a check's issue", "issue", issueKey)
 	}
 	answer := repositoryIDAnswer{id: id, read: err == nil}
 	c.repositoryIDs[issueKey] = answer

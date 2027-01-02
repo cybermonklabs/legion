@@ -69,7 +69,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	if request.Kind == agentwire.KindDecision {
 		approved, err := goingplan.ApprovedPlanWaits(ctx, a.S.Deps.Store.Pool, request.Run)
 		if err != nil {
-			return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return answer, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 		if approved {
 			return answer, GoingAgentRefusal(apicode.AgentCallRefused, "run the approved rows before making another decision")
@@ -78,7 +78,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	}
 	seen, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
-		return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return answer, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	var asked string
 	switch request.Kind {
@@ -106,7 +106,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	}
 	if err := goingrun.NoteSources(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, caller.Actor, seen,
 		goingSources(request, asked, answer, refusal)); err != nil {
-		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	return answer, refusal
 }
@@ -125,7 +125,7 @@ func (a *AgentListener) authorizeCallOn(ctx context.Context, q core.Queryer, req
 func (a *AgentListener) authorizeCallWith(ctx context.Context, q core.Queryer, request agentwire.CallRequest, grant func(context.Context, string, time.Time) (core.ResolvedCaller, error)) (core.ResolvedCaller, *apirefusal.AgentRefusal) {
 	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
 	if err != nil {
-		return core.ResolvedCaller{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return core.ResolvedCaller{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	caller, err := grant(ctx, request.Run, lease.BudgetEnds)
 	var ended GoingGrantEnded
@@ -137,12 +137,12 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q core.Queryer, r
 	case errors.Is(err, identity.ErrSignInUnavailable):
 		return core.ResolvedCaller{}, GoingAgentRefusal(apicode.AgentSignInUnavailable, "the server could not confirm the person's sign-in")
 	case err != nil:
-		return core.ResolvedCaller{}, Of(a.S).GoingAgentFailed(agentwire.CallCall, err)
+		return core.ResolvedCaller{}, Of(a.S).GoingAgentFailed(ctx, agentwire.CallCall, err)
 	case !caller.Actor.SameAs(model.Actor{Kind: "user", ID: lease.Login}):
 		return core.ResolvedCaller{}, GoingAgentRefusal(apicode.AgentGrantEnded, "the grant does not name the run's owner")
 	}
 	if _, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken); err != nil {
-		return core.ResolvedCaller{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return core.ResolvedCaller{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	return caller, nil
 }
@@ -162,7 +162,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	case errors.Is(err, goingrun.ErrDecisionTimeBudget):
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentTimeBudget, "%s", goingrun.ErrDecisionTimeBudget.Error())
 	case err != nil:
-		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	running, cancel := context.WithTimeout(ctx, remaining)
 	var watching duty.Work
@@ -220,7 +220,7 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		return answer, asked, refusal
 	}
 	answer, err := a.answerRead(ctx, caller, request.Tool, asked)
-	return answer, asked, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	return answer, asked, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 }
 
 func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCaller, tool, path string) (agentwire.CallAnswer, error) {
@@ -272,7 +272,7 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 			return "", GoingAgentRefusal(apicode.AgentBadRequest, "a read's arguments must be a JSON object")
 		}
 		if err := Of(a.S).goingPageArguments(ctx, request.Run, request.Tool, &args); err != nil {
-			return "", Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return "", Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 		switch {
 		case request.Tool == agentwire.ReadProgress && text.IsIssueKey(args.Issue):
@@ -309,7 +309,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller core.Resolved
 		err = ctx.Err()
 	}
 	if err != nil {
-		return Of(a.S).GoingAgentFailed(agentwire.CallCall, err)
+		return Of(a.S).GoingAgentFailed(ctx, agentwire.CallCall, err)
 	}
 	if answer.Status == 0 || answer.Status >= http.StatusInternalServerError {
 		return GoingAgentRefusal(apicode.AgentCallFailed, "could not re-read a saved evidence source (status %d)", answer.Status)
@@ -332,7 +332,7 @@ func withGoingCaller(ctx context.Context, caller core.ResolvedCaller) context.Co
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {
-	ctx = withGoingCaller(core.WithoutAuthTime(ctx), caller)
+	ctx = accesslog.AsBackground(withGoingCaller(core.WithoutAuthTime(ctx), caller))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.S.Deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

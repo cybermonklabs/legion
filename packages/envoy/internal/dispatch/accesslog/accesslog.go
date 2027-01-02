@@ -146,7 +146,7 @@ type recorder struct {
 	searchKey              string
 	searchShape            string
 	searchFallback         string
-	overloadRefusal        string
+	overloadRefusal        overloadRefusal
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
@@ -324,6 +324,9 @@ const (
 	fieldDatabaseCalls = "db_calls"
 
 	fieldDatabaseWaitMS = "db_wait_ms"
+	fieldFirstWaitMS    = "db_first_wait_ms"
+	fieldLaterWaitMS    = "db_later_wait_ms"
+	fieldCommitWaitMS   = "db_wait_after_commit_ms"
 
 	fieldRosterWaitMS = "roster_wait_ms"
 
@@ -506,7 +509,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.observedRoute(), observed, observedEnd.Sub(rec.start))
 	}
-	if rec.observer != nil && overloadRefusal != "" {
+	if rec.observer != nil && overloadRefusal.code != "" {
 		rec.observer.refused(rec.method, rec.observedRoute(), status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
@@ -518,7 +521,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load())
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 28)
+	attrs := make([]slog.Attr, 0, 31)
 	attrs = append(attrs,
 		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -540,6 +543,18 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
+	for _, longest := range []struct {
+		field  string
+		waited *atomic.Int64
+	}{
+		{fieldFirstWaitMS, &rec.timing.firstWait},
+		{fieldLaterWaitMS, &rec.timing.laterWait},
+		{fieldCommitWaitMS, &rec.timing.commitWait},
+	} {
+		if waited := time.Duration(longest.waited.Load()).Milliseconds(); waited > 0 {
+			attrs = append(attrs, slog.Int64(longest.field, waited))
+		}
+	}
 	if spent := rec.timing.accessCheck.Load(); spent > 0 {
 		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
 	}

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 func (r *Reader) readTurns(ctx context.Context, ids []string) (map[string]*time.Time, error) {
@@ -189,6 +191,7 @@ func (r *Reader) bigQueryCall(ctx context.Context, method, endpoint string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	accesslog.NoteOutsideCall(ctx)
 	response, err := r.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("query BigQuery: %w", err)

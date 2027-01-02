@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -524,17 +525,27 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		repo = &inputs.Basis.Repo
 	}
 	ctx = store.AsideFromRequest(ctx)
+	ctx, endReads := connwait.EndOnRefusal(ctx)
+	defer endReads()
 	reader := checkkit.NewComparisonReader(s.Server, checkkit.NoCommitNamed, true, map[string]core.RepositoryAnswer{issueKey: {Repo: repo, Answered: true}})
 	reader.ShareGitHubFacts(ctx)
 	if err := checkkit.SeedPreparedCheckWords(reader, projection, checks); err != nil {
 		return nil, err
 	}
 	reader.Learn(ctx, checks)
-	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
+	err = reader.PrepareAnswers(ctx, issueKey, checks, nil)
+	if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+		return nil, refused
+	}
+	if err != nil {
 		return nil, err
 	}
 	for i := range checks {
-		if _, err := reader.Answer(ctx, &checks[i]); err != nil {
+		_, err := reader.Answer(ctx, &checks[i])
+		if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+			return nil, refused
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -547,6 +558,9 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 			for _, merge := range mergesJudging(check, read.merges) {
 				reader.ReadCloseDeliveryCoverage(ctx, check, merge.repository, merge.commit)
 			}
+		}
+		if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+			return nil, refused
 		}
 	}
 	read.checks = checks
@@ -563,6 +577,8 @@ func (read *verifiedCloseCheckRead) readsExactBranches() bool {
 func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *verifiedCloseCheckRead) error {
 	ctx, cancel := s.Clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
+	ctx, endReads := connwait.EndOnRefusal(ctx)
+	defer endReads()
 	if githubrate.CallerOf(ctx) == core.GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, checkkit.ResultsCaller)
 	}
@@ -571,7 +587,11 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 			continue
 		}
 		after := delivery.BranchUnknown
-		if contains, err := checkkit.Of(s.Server).ExactResultCommitOnBranch(ctx, key[0], key[1], key[2]); err == nil {
+		contains, err := checkkit.Of(s.Server).ExactResultCommitOnBranch(ctx, key[0], key[1], key[2])
+		if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+			return refused
+		}
+		if err == nil {
 			after = delivery.BranchDoesNotCarry
 			if contains {
 				after = delivery.BranchCarries

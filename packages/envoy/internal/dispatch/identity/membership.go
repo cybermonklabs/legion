@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -32,7 +33,7 @@ type Membership struct {
 	Clock clock.Timeouts
 	Cache *Cache
 
-	refreshes singleflight.Group
+	refreshes connwait.Group
 }
 
 // Confirm answers how much longer email's membership stands, and asks the issuer again where its
@@ -60,30 +61,26 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
-	refresh := func() (any, error) {
-		c := m.Clock
-		if c == nil {
-			c = clock.Real()
+	answers, joined, leave := m.refreshes.DoChan(ctx, email, func(ctx context.Context) (any, error) {
+		return m.refresh(ctx, email)
+	})
+	defer leave()
+	var answer singleflight.Result
+	select {
+	case answer = <-answers:
+	case <-joined.Done():
+		if _, refused := connwait.Refused(joined.Err()); refused || cancelWait {
+			return 0, joined.Err()
 		}
-		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
-		defer cancel()
-		return m.refresh(refreshCtx, email)
-	}
-	var stands any
-	if cancelWait {
-		select {
-		case result := <-m.refreshes.DoChan(email, refresh):
-			stands, err = result.Val, result.Err
-		case <-ctx.Done():
-			return 0, ctx.Err()
+		if err := connwait.EndedOnRefusal(ctx); err != nil {
+			return 0, err
 		}
-	} else {
-		stands, err, _ = m.refreshes.Do(email, refresh)
+		answer = <-answers
 	}
-	if err != nil {
-		return 0, err
+	if answer.Err != nil {
+		return 0, answer.Err
 	}
-	return stands.(time.Duration), nil
+	return answer.Val.(time.Duration), nil
 }
 
 func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
@@ -102,7 +99,15 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 }
 
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
-	membership, found, err := m.People.Membership(ctx, email)
+	c := m.Clock
+	if c == nil {
+		c = clock.Real()
+	}
+	asking, cancel := c.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	wanted, done := connwait.WhileWanted(asking)
+	defer done()
+	membership, found, err := m.People.Membership(wanted, email)
 	if err != nil {
 		return 0, err
 	}
@@ -113,10 +118,19 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return 0, m.end(ctx, email, membership, "the address's sign-in recorded no Google account to confirm")
+		return 0, m.end(wanted, email, membership, "the address's sign-in recorded no Google account to confirm")
 	}
-	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
-	if errors.Is(err, oidc.ErrGrantRefused) {
+	done()
+	if err := connwait.EndedOnRefusal(wanted); err != nil {
+		return 0, err
+	}
+	connwait.NoteOutsideCall(ctx)
+	session, err := m.SignIn.Refresh(asking, membership.RefreshToken)
+	refused := errors.Is(err, oidc.ErrGrantRefused)
+	if err == nil || refused {
+		connwait.Unbound(ctx)
+	}
+	if refused {
 		if err := m.end(ctx, email, membership, oidc.ErrGrantRefused.Error()); !errors.Is(err, ErrSignInReplaced) {
 			return 0, err
 		}

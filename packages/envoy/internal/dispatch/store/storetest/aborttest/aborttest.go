@@ -33,6 +33,18 @@ type Request struct {
 	served    chan struct{}
 }
 
+// Handle runs handle under the context of a request made on ctx, and returns once it has.
+func Handle(ctx context.Context, handle func(ctx context.Context)) {
+	HandleOn(ctx, slog.New(slog.DiscardHandler), handle)
+}
+
+// HandleOn is Handle that writes the request's line to logger.
+func HandleOn(ctx context.Context, logger *slog.Logger, handle func(ctx context.Context)) {
+	accesslog.HandlerOn("/abort", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { handle(r.Context()) }),
+		nil, logger, nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/abort", nil))
+}
+
 // Serve runs handle under a request's context, in a handler accesslog serves, so the store reads
 // it as a request's statements: accesslog.ClientEnded holds once End ends the request's client.
 func Serve(t testing.TB, handle func(ctx context.Context) error) *Request {

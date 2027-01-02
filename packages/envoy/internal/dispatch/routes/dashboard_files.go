@@ -124,12 +124,15 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		writeRetainedAsset(w, req, key, assetEncodingOf(key, answered), asset)
 		return
 	}
-	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
-	defer cancel()
-	if err := r.retainedHeld.Acquire(ctx, MaxRetainedAssetSize); err != nil {
+	room, stopWaiting := context.WithTimeout(req.Context(), retainedAssetRoomTimeout)
+	err := r.retainedHeld.Acquire(room, MaxRetainedAssetSize)
+	stopWaiting()
+	if err != nil {
 		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
+	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
+	defer cancel()
 	held := MaxRetainedAssetSize
 	defer func() { r.retainedHeld.Release(held) }()
 
@@ -143,6 +146,9 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	}
 	if errors.Is(err, ErrAssetNotFound) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
+		return
+	}
+	if refuseWait(w, req, err) {
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -167,11 +173,11 @@ type retainedAnswer struct {
 }
 
 func (r *router) readRetainedAsset(ctx context.Context, list string, keys []string) (retainedAnswer, <-chan singleflight.Result, error) {
-	read := r.assets.reads.DoChan(list, func() (any, error) {
+	read, joined, leave := r.assets.reads.DoChan(ctx, list, func(ctx context.Context) (any, error) {
 		if answered, asset, ok := r.assets.lookup(list, keys); ok {
 			return retainedAnswer{key: answered, asset: asset}, nil
 		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
+		readCtx, cancel := context.WithTimeout(ctx, retainedAssetFetchTimeout)
 		defer cancel()
 		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {
@@ -180,14 +186,15 @@ func (r *router) readRetainedAsset(ctx context.Context, list string, keys []stri
 		r.assets.Put(assetCacheKey{keys: list, answered: answered}, asset)
 		return retainedAnswer{key: answered, asset: asset}, nil
 	})
+	defer leave()
 	select {
 	case result := <-read:
 		if result.Err != nil {
 			return retainedAnswer{}, nil, result.Err
 		}
 		return result.Val.(retainedAnswer), nil, nil
-	case <-ctx.Done():
-		return retainedAnswer{}, read, ctx.Err()
+	case <-joined.Done():
+		return retainedAnswer{}, read, joined.Err()
 	}
 }
 

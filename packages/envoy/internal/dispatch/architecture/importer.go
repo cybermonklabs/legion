@@ -12,9 +12,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -126,7 +126,7 @@ type Importer struct {
 	owner     context.Context
 	abandon   context.CancelFunc
 	running   duty.Work
-	syncs     singleflight.Group
+	syncs     connwait.Group
 	ended     endedFlights
 	drainMu   sync.Mutex
 	draining  int
@@ -207,6 +207,9 @@ func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResul
 		if errors.Is(err, ErrNoSource) {
 			continue
 		}
+		if _, refused := connwait.Refused(err); refused {
+			return nil, err
+		}
 		results = append(results, SyncResult{Source: source, Err: err})
 	}
 	return results, nil
@@ -236,11 +239,14 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	i.runAfterCalledAt()
 	for {
 		if read := i.ended.backgroundFor(key); read != nil {
+			joined, leave := read.shared.Join(ctx)
 			i.runAfterFlightTaken()
 			select {
-			case <-ctx.Done():
-				return model.ArchitectureSource{}, time.Time{}, ctx.Err()
+			case <-joined.Done():
+				leave()
+				return model.ArchitectureSource{}, time.Time{}, joined.Err()
 			case <-read.done:
+				leave()
 				if flight := read.result; flight != nil && !flight.servedAt().Before(calledAt) {
 					return i.answerFlight(ctx, flight, true)
 				}
@@ -248,23 +254,25 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			continue
 		}
 		started := false
-		answered := i.syncs.DoChan(key, func() (any, error) {
+		answered, joined, leave := i.syncs.DoChan(ctx, key, func(ctx context.Context) (any, error) {
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
 			started = true
 			flight, err := i.flight(ctx, project, repo, nil)
 			flight.err = err
-			if !refusedAtCommit(err) {
+			if _, refused := connwait.Refused(err); !refused && !refusedAtCommit(err) {
 				i.ended.record(key, flight)
 			}
 			return flight, err
 		})
 		i.runAfterFlightTaken()
 		select {
-		case <-ctx.Done():
-			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
+		case <-joined.Done():
+			leave()
+			return model.ArchitectureSource{}, time.Time{}, joined.Err()
 		case result := <-answered:
+			leave()
 			flight := result.Val.(*syncFlight)
 			ownAnswer := started || !refusedAtCommit(result.Err)
 			if ownAnswer && !flight.servedAt().Before(calledAt) {

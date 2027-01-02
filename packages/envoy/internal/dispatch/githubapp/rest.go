@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -323,7 +324,10 @@ func (c *Client) buildREST() error {
 		}
 		if call != nil && call.bounded == nil {
 			known := c.holdInLedger(call.view())
-			held, read := c.heldLimit(call.caller, call.scope, call.pastHold)
+			held, read, err := c.heldLimit(call.caller, call.scope, call.pastHold)
+			if err != nil {
+				return refuse(err)
+			}
 			if read {
 				call.known = known
 			}
@@ -349,9 +353,9 @@ func (c *Client) buildREST() error {
 					attempt.Resource = resource
 				}
 				held = func() error {
-					held, _ := c.heldLimit(call.caller, call.scope, call.pastHold)
+					held, _, err := c.heldLimit(call.caller, call.scope, call.pastHold)
 					if held == nil {
-						return nil
+						return err
 					}
 					c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
 					return held
@@ -809,9 +813,11 @@ func (c *Client) heldSince(view holdView, known *rememberedHold) *RateLimitError
 	return &RateLimitError{Wait: wait, Scope: view.scope, Held: true, Recorded: hold.recorded}
 }
 
-func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool) {
+// heldLimit is the shared limit in force on scope, and whether it was read. A refused wait for the
+// connection of that read is an error: its request is over, so GitHub is asked nothing for it.
+func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool, error) {
 	if c.limits == nil || scope == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	read := Limits.Wait
 	if pastPrimary {
@@ -819,14 +825,19 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	}
 	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
-		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
-		return nil, false
+		if refused := refusedWait(ctx, err); refused != nil {
+			return nil, false, refused
+		}
+		if !accesslog.ClientEnded(ctx) {
+			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
+		}
+		return nil, false, nil
 	}
 	if wait > 0 {
 		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, nil
 	}
-	return nil, true
+	return nil, true, nil
 }
 
 func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
@@ -960,6 +971,9 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		if held, ok := AsRateLimit(err); ok && held.Held {
 			noteFailure(call.caller, held)
 			return nil, 0, nil, held
+		}
+		if _, refused := connwait.Refused(err); refused {
+			return nil, 0, nil, err
 		}
 		if !call.oneTrip && response == nil && (err == context.Canceled || err == context.DeadlineExceeded) {
 			method := call.request.Method

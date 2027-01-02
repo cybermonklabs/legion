@@ -853,7 +853,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 // that read's route and on the context the read of several made, so each record is answered by
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
-	return s.throughLayers(routeLayerTable(), route)
+	return requestkit.AnswerRefusedWait(s.throughLayers(routeLayerTable(), route))
 }
 
 func (s *server) answers(route core.ApiRoute) http.HandlerFunc {

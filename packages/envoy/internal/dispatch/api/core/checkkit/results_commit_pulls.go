@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -49,7 +50,7 @@ func (c *ComparisonReader) Learn(ctx context.Context, checks []displaymodel.Chec
 	if learned {
 		c.clearHeadComparisons()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && connwait.EndedOnRefusal(ctx) == nil {
 		c.keepFetched(ctx, reads)
 	}
 	if c.recordedAnswer {
@@ -205,7 +206,7 @@ func (c *ComparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.Deps.Store.Pool, slices.Compact(shas), Of(c.server).ResultsNow())
 	if err != nil {
-		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", apirefusal.LogFields(err)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read which result commits' pull requests a read of any process stored")
 		return
 	}
 	c.answeredElsewhere = answered
@@ -306,8 +307,7 @@ func (c *ComparisonReader) readThroughRepository(ctx context.Context, result dis
 func (c *ComparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
 	stored, unattributed, err = delivery.HeadStoredAt(c.server.Hooks.BeforeStoredHeadsRead(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.Answers)
 	if err != nil {
-		slog.Warn("dispatch: read the stored pull request heads of a commit",
-			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read the stored pull request heads of a commit", "repo", repo, "commit", sha)
 	}
 	return stored, unattributed, err
 }

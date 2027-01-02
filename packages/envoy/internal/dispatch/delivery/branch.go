@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -190,7 +189,7 @@ func (c *Branches) ObserveCommitOnBranch(
 	read := c.readCommitOnBranch(ctx, write, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	if carry == nil && read.asked {
 		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
-			slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+			apirefusal.WarnUnread(ctx, err, "dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha)
 		} else {
 			observation = StoredBranchObservation{branch: read.branch, answer: read.answer}
 		}
@@ -255,7 +254,7 @@ func (c *Branches) readCommitOnBranch(
 		*observation = StoredBranchObservation{branch: branch, answer: effectiveStoredBranchAnswer(stored, found, now)}
 	}
 	if err != nil {
-		slog.Warn("dispatch: read a commit's branch answer", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
 		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
@@ -281,7 +280,7 @@ func (c *Branches) readCommitOnBranch(
 			}
 		}
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+			apirefusal.WarnUnread(ctx, err, "dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha)
 			return branchRead{answer: BranchUnknown}
 		}
 		return branchRead{answer: BranchUnseen}
@@ -331,11 +330,11 @@ func (c *Branches) readBranch(
 			answer, read = named, RepositoryReadable
 			if carry == nil && write != nil && write.Pool != nil && write.Broker != nil {
 				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
-					slog.Warn("dispatch: save repository default branch", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+					apirefusal.WarnUnread(ctx, err, "dispatch: save repository default branch", "repo", repoFull)
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 				if err := recordProjectRepositoryIDs(ctx, write.Pool, repoFull, answer.ID); err != nil {
-					slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+					apirefusal.WarnUnread(ctx, err, "dispatch: save a repository's GitHub id", "repo", repoFull)
 				}
 			}
 		case errors.Is(err, githubapp.ErrNoAppKey):
@@ -343,7 +342,7 @@ func (c *Branches) readBranch(
 		case RepositoryUnreadable(err):
 			read = RepositoryUnseen
 		default:
-			slog.Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+			apirefusal.WarnUnread(ctx, err, "dispatch: read the default branch of a repository", "repo", repoFull)
 			read = RepositoryReadFailed
 		}
 	}

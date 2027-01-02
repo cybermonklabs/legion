@@ -18,12 +18,12 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -232,7 +232,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
-	tokenMints        singleflight.Group
+	tokenMints        connwait.Group
 	installationOf    map[string]mintedToken
 	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]

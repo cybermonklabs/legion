@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -59,7 +60,7 @@ type originRig struct {
 func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig {
 	t.Helper()
 	failing := &apitest.FailingStatement{Marker: access.RosterSessionsSQL, Passes: math.MaxInt32}
-	serving.Tracer, serving.Settle = failing, time.Hour
+	serving.Tracer, serving.Settle = storetest.BoundingWaits(failing), time.Hour
 	rig := &originRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, serving), failing: failing, comments: map[string]string{}}
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
@@ -432,6 +433,19 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 	if failed := rig.failing.Failed.Load(); int(failed) != len(readers) {
 		t.Errorf("%d questions for the agents failed, want one for each of the %d answers", failed, len(readers))
+	}
+}
+
+func TestAnAnswerWithHiddenAgentsIsRefusedAtEachWaitForAConnection(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	rig.MakePrivate(t)
+	for _, read := range rig.reads() {
+		t.Run(read.path, func(t *testing.T) {
+			apitest.RequireEachWaitRefused(t, rig.Handler, http.StatusOK, func(int) *http.Request {
+				return apitest.NewDispatchRequest(t, http.MethodGet, read.path, nil, apitest.UnlistedPerson)
+			})
+		})
 	}
 }
 

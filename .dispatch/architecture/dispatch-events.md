@@ -10,6 +10,7 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-outbox: build
+  dispatch-platform: build
   dispatch-store: build
   envoy: build
   envoy-listener: build

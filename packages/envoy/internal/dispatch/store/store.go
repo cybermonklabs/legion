@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -133,6 +134,7 @@ type openOptions struct {
 	identity            uuid.UUID
 	systemPart          bool
 	hooks               openHooks
+	connectionWaits     connwait.Bounds
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -170,6 +172,12 @@ func WithDecorator(decorators ...Decorator) OpenOption {
 // hold from it can find its sessions.
 func WithIdentity(identity uuid.UUID) OpenOption {
 	return func(o *openOptions) { o.identity = identity }
+}
+
+// WithConnectionWaits is how long a request waits for a connection of the pools that requests share
+// (connwait.DefaultBounds without it).
+func WithConnectionWaits(bounds connwait.Bounds) OpenOption {
+	return func(o *openOptions) { o.connectionWaits = bounds }
 }
 
 // WithSystemPart opens the owner's pool with its part of the shared pool alone (Pool.SharedParts). A
@@ -225,7 +233,7 @@ func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error)
 }
 
 func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
-	options := openOptions{roles: roles.All}
+	options := openOptions{roles: roles.All, connectionWaits: connwait.DefaultBounds}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
@@ -236,6 +244,9 @@ func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
 	}
 	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
 		return openOptions{}, effectivePoolSizes{}, err
+	}
+	if err := options.connectionWaits.Check(); err != nil {
+		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithConnectionWaits: %w", err)
 	}
 	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
 		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
@@ -256,7 +267,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits}
+	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits, bounds: options.connectionWaits}
 	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
