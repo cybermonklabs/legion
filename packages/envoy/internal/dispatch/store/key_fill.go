@@ -444,7 +444,7 @@ func endKeyFillStep(step string) string {
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
-		if table.Leaving != "" || table.View {
+		if table.Leaving != "" {
 			leaving = append(leaving, name)
 		}
 	}

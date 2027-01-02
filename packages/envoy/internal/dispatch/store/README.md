@@ -416,10 +416,10 @@ It does the same for a table that a server drops while it serves (`retiredUpkeep
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
-It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
+It also takes the table out of `contentRelations`, and names the table's stamp in `stampsOfGoneTables`, which takes it out of `onePlanFunctions` and leaves it in `firstOnePlanFunctions`.
 An `init` function that names the table writes an entry for it again, so its name leaves those functions too, and each other list of the code, such as `tablesOfOneComment`.
-In the tests, `generatedStatements` leaves out the stamp of the table, because no trigger can stand on a table that is gone.
-Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
+In the tests, `generatedStatements` leaves out the stamps of that list, because no trigger can stand on a table that is gone.
+Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list. Its entry in `droppedTables` keeps it there, as long as that entry has the surface `content`.
 Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
 So give yours the highest number, and after each merge of `main` render it again with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 
