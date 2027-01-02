@@ -110,7 +110,7 @@ func (l *stepRecordsLive) writerRefused() {
 	}
 	const agent = "ses_step_agent"
 	daemon := dispatch.DaemonSession(l.cfg.Project)
-	path := "/api/v1/issues/" + l.key + "/steps/" + id
+	path := "/api/v2/issues/" + l.key + "/steps/" + id
 	status, answer := dispatchAnswerWith(t, l.dispatch.base, http.MethodPut, path, write(agent), bearing(l.dispatch.token))
 	if status != http.StatusForbidden || refusalCode(answer) != steprecord.CodeWriter {
 		t.Fatalf("PUT %s as %s = %d %s, want 403 %s", path, agent, status, answer, steprecord.CodeWriter)

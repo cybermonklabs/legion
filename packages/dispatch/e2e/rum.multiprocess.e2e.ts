@@ -9,7 +9,7 @@ import type { ProxiedRequest } from "./round-robin-proxy";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
-const rumForwardPath = "/api/v2/rum/forward";
+const rumForwardPath = "/api/internal/rum/forward";
 
 type RumWindow = Window & { DD_RUM?: DatadogRum };
 
@@ -40,7 +40,9 @@ for (const pageProcess of dispatchProcesses) {
     await context.route(
       (url) =>
         url.origin !== dashboardOrigin &&
-        (url.pathname.startsWith("/api/v2/rum") || url.hostname.startsWith("browser-intake-")),
+        (url.pathname === rumForwardPath ||
+          url.pathname.startsWith("/api/v2/rum") ||
+          url.hostname.startsWith("browser-intake-")),
       (route) => {
         offOriginRum.add(new URL(route.request().url()).origin);
         return route.abort();

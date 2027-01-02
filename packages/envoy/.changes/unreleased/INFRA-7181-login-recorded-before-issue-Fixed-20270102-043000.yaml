@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch knows which projects an agent works in as soon as the agent gets its login, and no longer
+  from its first request on. The secrets broker tells Dispatch which projects a login names before
+  it hands the login out (`POST /api/internal/access/logins`). It tells the Dispatch that
+  `BROKER_PROJECT_ACCESS_URL` names, with the account that it asks about projects with. While
+  Dispatch does not answer, or does not serve the route yet, logins go out as before, and the broker
+  tells Dispatch again every 2 seconds.
+time: 2027-01-02T04:30:00Z
+custom:
+    Issue: INFRA-7181

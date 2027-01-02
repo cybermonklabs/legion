@@ -17,6 +17,7 @@ import {
   hostRecord,
   type LegacyEvidence,
   type LegacySourcePosition,
+  type ProjectedCompletion,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -24,6 +25,7 @@ import {
 } from "@legion/envoy-client/host/records"
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
+  type AskedAt,
   relayPosition,
   type SavedFollows,
   savedFollows,
@@ -94,12 +96,25 @@ export function personIdentity(
   }
 }
 
+function endsOf(view: RecordView, identity: HandledIdentity): readonly ProjectedCompletion[] {
+  return namesOf(identity).flatMap(({ rule, text }) =>
+    rule === "event" ? (view.completionsByName.get(text) ?? []) : [],
+  )
+}
+
 function hasStopEnd(view: RecordView, identity: HandledIdentity): boolean {
-  return namesOf(identity).some(({ rule, text }) => {
-    if (rule !== "event") return false
-    const ends = view.completionsByName.get(text) ?? []
-    return ends.some(({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known")
-  })
+  return endsOf(view, identity).some(
+    ({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known",
+  )
+}
+
+function isPostUnnamed(view: RecordView, identity: HandledIdentity): boolean {
+  const ends = endsOf(view, identity)
+  return (
+    identity.postId !== undefined &&
+    ends.length > 0 &&
+    ends.every(({ identity: { person, postId } }) => person === undefined && postId === undefined)
+  )
 }
 
 interface EarlierRow {
@@ -220,7 +235,8 @@ export async function takeOverClaudeRecords(options: {
     ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
       const unhandled = rows.filter(
         ({ identity }) =>
-          decideDelivery(view, identity, undefined, now).kind !== "handled" &&
+          (decideDelivery(view, identity, undefined, now).kind !== "handled" ||
+            isPostUnnamed(view, identity)) &&
           !hasStopEnd(view, identity),
       )
       if (unhandled.length === 0) return { kind: "found", value: [] }
@@ -491,6 +507,7 @@ export interface RecordStateWriter extends ReplayStateWriter {
 export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
+  lastAskAt: AskedAt,
   earlier: Promise<void> = Promise.resolve(),
 ): RecordStateWriter {
   let newest = restored.consumer
@@ -504,18 +521,18 @@ export function claudeRecordStateWriter(
     )
     return run
   }
-  const follows = createFollowWriter({
-    binding: runtime.binding,
-    now: runtime.now,
-    inOrder: write,
-    saved: async (known) => known ?? restored.state,
-    current: async () => savedFollows(await runtime.read()),
-    append: (lines) =>
-      runtime.append(
-        lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
-      ),
-    appendIf: runtime.appendIf,
-  })
+  const follows = createFollowWriter(
+    {
+      binding: runtime.binding,
+      now: runtime.now,
+      inOrder: write,
+      saved: async (known) => known ?? restored.state,
+      current: async () => savedFollows(await runtime.read()),
+      append: runtime.append,
+      appendIf: runtime.appendIf,
+    },
+    lastAskAt,
+  )
   const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
     snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }
   return {

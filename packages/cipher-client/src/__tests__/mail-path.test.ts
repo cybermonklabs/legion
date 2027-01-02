@@ -266,10 +266,19 @@ test("a token of another list names what differs, and is traded again at its hal
   expect(client.renewalOf(token)).toBe(clock.now + 450_000);
 });
 
+test.each(["own", undefined])("an answer whose envoy_sends is %p says so", async (said) => {
+  const { client } = await rig(
+    (count) => granted(count, { envoy_path: "native", ...(said && { envoy_sends: said }) }),
+    { paths: ["native"] }
+  );
+  expect((await client.token()).sends).toBe(said ?? "");
+});
+
 test.each([
   ["envoy_path", 7, "a envoy_path that is no text"],
   ["envoy_path_problem", 7, "a envoy_path_problem that is no text"],
   ["envoy_list_differs", 7, "a envoy_list_differs that is no text"],
+  ["envoy_sends", true, "a envoy_sends that is no text"],
   ["envoy_path_place", "1", "an envoy_path_place that is no count"],
   ["envoy_path_place", -1, "an envoy_path_place that is no count"],
 ])("an answer whose %s is malformed is no token: %p", async (name, value, said) => {
@@ -324,9 +333,11 @@ const TOKEN_FILES: readonly [
     ["", "another_list", ""],
   ],
   ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again", ""]],
+  ["own sends", { envoy_path: "native", envoy_sends: "own" }, ["native", "", ""]],
   ["a path that is no text", { envoy_path: 1 }, undefined],
   ["a problem that is no text", { envoy_path_problem: ["try_again"] }, undefined],
   ["differences that are no text", { envoy_list_differs: ["projects"] }, undefined],
+  ["a word on sends that is no text", { envoy_sends: true }, undefined],
   ["a place that is no count", { envoy_path: "native", envoy_path_place: "1" }, undefined],
   ["a place below 0", { envoy_path: "native", envoy_path_place: -1 }, undefined],
 ];
@@ -368,4 +379,5 @@ test.each(
     ...want,
   ]);
   expect(token.pathPlace).toBe(place);
+  expect<unknown>(token.sends).toBe(extra["envoy_sends"] ?? "");
 });

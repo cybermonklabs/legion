@@ -117,7 +117,11 @@ func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, t
 
 func refusalSuccessorsPending(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
-	testcleanup.Add(t, tour.Listener.HoldSuccessors(apitest.TourRecipient))
+	reads := func(pending bool) {
+		tour.Set(t, sidebyside.State{Successors: &sidebyside.Successors{Session: apitest.TourRecipient, Pending: pending}})
+	}
+	reads(true)
+	testcleanup.Add(t, func() { reads(false) })
 	return testserver.TourRequest{
 		Path:  map[string]string{"id": tour.DirectMessage(t)},
 		Query: url.Values{"session": {"session-tour-successor"}},
