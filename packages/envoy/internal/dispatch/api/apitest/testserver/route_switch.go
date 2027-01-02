@@ -407,26 +407,6 @@ func ChainOf(t testing.TB, served *api.ServerForTest, table []core.ApiRouteForTe
 	return mux
 }
 
-// DriveAt is drive, which reads route at the address of its own, sent to the address where table
-// serves route.
-func DriveAt(t testing.TB, table []core.ApiRouteForTest, route core.ApiRouteForTest, drive apitest.RowDrive) apitest.RowDrive {
-	t.Helper()
-	if !route.Ref.Entry {
-		return drive
-	}
-	method, pattern := route.CalledAddress()
-	drive.Address = method + " " + pattern
-	drive.Target = AtPublicAddress(t, table, route, drive.Target, nil).Target
-	if drive.StepReportTarget != "" {
-		drive.StepReportTarget = AtPublicAddress(t, table, route, drive.StepReportTarget, nil).Target
-	}
-	if drive.Plain != nil {
-		plain := DriveAt(t, table, route, *drive.Plain)
-		drive.Plain = &plain
-	}
-	return drive
-}
-
 // BesideRows serves rows beside what old serves, through the server that old runs on. It panics for
 // a row with cases that no server starts with, but for the fault that only the lists of the command
 // bar make.
@@ -445,31 +425,6 @@ func BesideRows(served *api.ServerForTest, old http.Handler, rows ...core.RouteR
 	}
 	mux.Handle("/", old)
 	return mux
-}
-
-// OnlyACase is a route whose one case is entry. Parameters of the query hold the wildcards of the
-// entry, so the address itself names no target.
-func OnlyACase(entry core.RouteRowForTest) core.RouteRowForTest {
-	path, fields := map[string]string{}, []string{}
-	for _, wildcard := range core.PatternWildcards(entry.Pattern) {
-		path[wildcard] = "the_" + wildcard
-		fields = append(fields, path[wildcard])
-	}
-	return core.RouteRowForTest{
-		Method: entry.Method, Pattern: "/_test/only-a-case/" + strings.NewReplacer("/", "-", "{", "", "}", "").Replace(entry.Pattern), Versions: core.OnlyV2ForAPI,
-		Query: WithParameters(entry.Query, fields...), Body: entry.Body, Shape: entry.Shape, List: entry.List, NoSession: entry.NoSession,
-		Refusals: entry.Refusals, RefusalForm: entry.RefusalForm,
-		Cases: core.Cases{"only": {Entry: entry, Path: path}},
-	}
-}
-
-// OnlyACaseOf is OnlyACase of the row that served has at method and pattern, under a name that no
-// address has. A walk that looks at the addresses alone never asks for it.
-func OnlyACaseOf(t *testing.T, served *api.ServerForTest, method, pattern string) core.RouteRowForTest {
-	t.Helper()
-	entry := ServedRow(t, served, method, pattern)
-	entry.Pattern = "/_test" + pattern
-	return OnlyACase(entry)
 }
 
 // WithParameters is the query of a row with more parameters, as a route states it that reads a

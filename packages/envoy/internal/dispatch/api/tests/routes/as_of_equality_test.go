@@ -48,9 +48,7 @@ import (
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// A row names a route or the entry of a case, which is read at the address of its route with cases
-// (testserver.AsOfRow.ReadsAt). Each read at the cut must reach that address (the mux names its
-// pattern) and be served:
+// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
 // 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
@@ -74,7 +72,7 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 }
 
 func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, options testserver.TestServerOptions) {
-	visits := apptest.VisitsOfEntries(t, true, testserver.RowAnswersAsOf)
+	visits := apptest.VisitsOf(t, true, testserver.RowAnswersAsOf)
 	options.Register = apptest.RegisterModules
 	rig := testserver.NewTracedAsOfRig(t, options)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -86,14 +84,19 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			apitest.BrokerTestPerson, apitest.AsOfOtherPerson, apitest.BrokerTestPerson)
 	}
-	rows := append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow)
+	rows, mux := testserver.AsOfEqualityRows, testserver.GetRowsOf(table)
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range table {
 		routes[apptest.RouteName(route)] = route
 	}
 	reads := make([][]apitest.AsOfRead, len(rows))
 	for index, row := range rows {
-		reads[index] = row.ReadsAt(t, table, world)
+		reads[index] = row.Reads(world)
+		for _, read := range reads[index] {
+			if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); pattern != row.Route {
+				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.Route, read.Target, pattern)
+			}
+		}
 	}
 	rig.Settle(t)
 

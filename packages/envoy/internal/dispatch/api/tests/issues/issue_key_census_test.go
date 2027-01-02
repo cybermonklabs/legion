@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -550,10 +549,10 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	seen := map[string]map[string]bool{}
 	var unclassified, unread, walkable []string
 	writes := 0
-	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
-		return !testserver.MadeUp(route) && len(issueKeyWrites([]core.ApiRouteForTest{route})) == 1
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
+		return len(issueKeyWrites([]core.ApiRouteForTest{route})) == 1
 	})
-	for _, route := range issueKeyWrites(slices.DeleteFunc(testserver.ServedRoutes(served), testserver.MadeUp)) {
+	for _, route := range issueKeyWrites(testserver.ServedRoutes(served)) {
 		name := route.Method + " " + route.Pattern
 		writes++
 		classify := func(typeName, path, field, opaque string) {
@@ -623,18 +622,9 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 }
 
 func issueKeyWrites(table []core.ApiRouteForTest) []core.ApiRouteForTest {
-	return slices.DeleteFunc(core.RoutesAndEntries(table), func(route core.ApiRouteForTest) bool {
+	return slices.DeleteFunc(slices.Clone(table), func(route core.ApiRouteForTest) bool {
 		return route.Method == http.MethodGet || route.AtSecondAddress()
 	})
-}
-
-func TestTheIssueKeyCensusReadsAWriteThatOnlyACaseServes(t *testing.T) {
-	t.Parallel()
-	row := testserver.OnlyACaseOf(t, &api.ServerForTest{Server: &core.Server{}}, http.MethodPost, "/issues/{key}/comments")
-	writes := issueKeyWrites(requestkit.MountRowForTest(row))
-	if len(writes) != 1 || writes[0].Pattern != "/api/v2/_test/issues/{key}/comments" {
-		t.Errorf("the census reads %d writes of an address with one case, want the entry of the case: %+v", len(writes), writes)
-	}
 }
 
 func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {

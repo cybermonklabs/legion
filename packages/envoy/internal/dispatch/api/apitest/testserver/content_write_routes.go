@@ -98,7 +98,7 @@ func noteMountedWrites(served *api.ServerForTest) {
 		name := address.Method + " " + address.Pattern
 		mountedWrites.routes[name] = mountedWrite{
 			writesContent: mountedWrites.routes[name].writesContent || route.WritesContent,
-			testHook:      address.TestHook.Marked() || MadeUp(address),
+			testHook:      address.TestHook.Marked(),
 		}
 		if route.WritesContent {
 			mountedWrites.writers[route.Method+" "+route.Pattern] = true

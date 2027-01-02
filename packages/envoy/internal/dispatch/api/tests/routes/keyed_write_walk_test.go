@@ -829,13 +829,6 @@ type keyedServers struct {
 	tour    *testserver.RouteTour
 	callers *callerfixture.CallerWorld
 	reads   map[*store.Store]*keyedReads
-	beside  []func(*core.Server) core.RouteRow
-}
-
-func (servers *keyedServers) serveBeside(tour *testserver.RouteTour) {
-	for _, row := range servers.beside {
-		tour.ServeBeside(row(tour.Served.Server))
-	}
 }
 
 func (servers *keyedServers) readsOf(database *store.Store) *keyedReads {
@@ -928,7 +921,6 @@ func keyedTourInput(mount callerfixture.CallerMount, step testserver.TourStep) k
 		open: func(t *testing.T, servers *keyedServers) {
 			if servers.tour == nil && step.SetupIsolated == nil {
 				servers.tour = testserver.NewRouteTourServing(t, apptest.RegisterModules)
-				servers.serveBeside(servers.tour)
 			}
 		},
 		make: func(t *testing.T, servers *keyedServers) keyedCall {
@@ -970,7 +962,6 @@ func keyedCallerInput(mount callerfixture.CallerMount, write callerfixture.Calle
 		open: func(t *testing.T, servers *keyedServers) {
 			if servers.callers == nil {
 				servers.callers = callerfixture.NewCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-				servers.serveBeside(servers.callers.Tour)
 			}
 		},
 		make: func(t *testing.T, servers *keyedServers) keyedCall {

@@ -12,66 +12,30 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // RegisterModules mounts a test's server over the module list, as a deployment mounts it, and
-// answers the server it mounted. One with the test hooks serves testserver.MadeUpCases too.
+// answers the server it mounted.
 func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-	if !deps.TestHooks.Enabled {
-		return app.MountForTest(mux, lifetime, deps)
-	}
-	return app.MountTableForTest(hookedRegistries())(mux, lifetime, deps)
+	return app.MountForTest(mux, lifetime, deps)
 }
 
-var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {
-	return testserver.RegistriesWithRows(testserver.MadeUpCases()...)
-})
-
-// WithRows mounts a server as RegisterModules does, with the test hooks and rows beside the routes of
-// its table, and is that table too.
-func WithRows(rows ...func(*core.Server) core.RouteRow) (testserver.RegisterServer, []core.ApiRouteForTest) {
-	registries := testserver.RegistriesWithRows(slices.Concat(testserver.MadeUpCases(), rows)...)
-	return app.MountTableForTest(registries), tableOf(composedOf(app.ModulesForTest(registries), true))
-}
-
-func modules(hooks bool) []app.Module {
-	if !hooks {
-		return app.Modules()
-	}
-	return app.ModulesForTest(hookedRegistries())
-}
-
-// ComposedModules is each composed route with its module, testserver.MadeUpCases among them with the
-// test hooks.
-func ComposedModules(hooks bool) []app.ComposedRoute { return composedOf(modules(hooks), hooks) }
-
-func composedOf(modules []app.Module, hooks bool) []app.ComposedRoute {
-	composition := app.Build(modules, core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
+// ComposedModules is each composed route with its module.
+func ComposedModules(hooks bool) []app.ComposedRoute {
+	composition := app.Build(app.Modules(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
 	if len(composition.Faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(composition.Faults, "; "))
 	}
 	return composition.Routes
 }
 
-// Composed is ComposedModules without the modules.
-func Composed(hooks bool) []core.Route {
-	composed := ComposedModules(hooks)
-	routes := make([]core.Route, len(composed))
-	for index, route := range composed {
-		routes[index] = route.Route
-	}
-	return routes
-}
-
 // Table binds its routes to no server: a walk that runs a route's own handler takes
 // testserver.ServedRoutes in its place.
-func Table(hooks bool) []core.ApiRouteForTest { return tableOf(ComposedModules(hooks)) }
-
-func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
+func Table(hooks bool) []core.ApiRouteForTest {
+	composed := ComposedModules(hooks)
 	routes := make([]core.ApiRouteForTest, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route.Route

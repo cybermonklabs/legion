@@ -57,9 +57,6 @@ func CallerMounts(t *testing.T) []CallerMount {
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		listed[name] = true
-		if testserver.MadeUp(route) {
-			continue
-		}
 		if route.AtSecondAddress() {
 			continue
 		}

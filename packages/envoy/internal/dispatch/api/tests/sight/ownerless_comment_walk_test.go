@@ -59,7 +59,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 	walk.asOf = testserver.DatabaseNow(t, tour.Database.Pool).UTC().Format(time.RFC3339Nano)
 
 	rooted := map[string]core.ApiRouteForTest{}
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(tour.Served)) {
+	for _, route := range testserver.ServedRoutes(tour.Served) {
 		name := route.Method + " " + route.Pattern
 		if route.IDs != nil && route.IDs.Kind == "comment" {
 			walk.kinded[name] = route
@@ -677,15 +677,11 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 
 func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 	tour, other := walk.tour, walk.tour.Issue(t).Key
-	tour.ServeBeside(testserver.OnlyACaseOf(t, tour.Served, http.MethodGet, "/asks/{id}"))
-	const planted = "GET /api/v2/_test/asks/{id}"
-	answers := map[string]string{}
-	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(tour.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(tour.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
 		return strings.Contains(route.Pattern, "{id}") && (route.IDs == nil || route.IDs.Kind != "comment")
 	})
-	for _, route := range core.RoutesAndEntries(tour.Table()) {
-		name := route.Method + " " + route.Pattern
-		if _, kinded := walk.kinded[name]; kinded || !strings.Contains(route.Pattern, "{id}") {
+	for _, route := range testserver.ServedRoutes(tour.Served) {
+		if _, kinded := walk.kinded[route.Method+" "+route.Pattern]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue
 		}
 		var body any
@@ -710,16 +706,9 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 					path[name] = "x"
 				}
 			}
-			answer := tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, "")
-			requireNoOwnerlessText(t, name+" of "+id, answer)
-			answers[name] = fmt.Sprint(answer.Code, " ", apitest.RefusalCode(answer.Body.Bytes()))
+			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, ""))
 		}
-		if name != planted {
-			visits.Add(route)
-		}
-	}
-	if got, want := answers[planted], answers["GET /api/v2/asks/{id}"]; got == "" || got != want {
-		t.Errorf("the read of an ask that only a case serves is answered %q, want what it is at an address of its own: %q", got, want)
+		visits.Add(route)
 	}
 }
 
