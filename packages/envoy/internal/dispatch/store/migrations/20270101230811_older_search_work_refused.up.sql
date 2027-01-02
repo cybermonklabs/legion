@@ -35,7 +35,7 @@ begin
     if found then
         raise exception using errcode = 'object_not_in_prerequisite_state',
             message = format('search work of %s %s waits in the tables of the older search upkeep alone', owed.kind, owed.id),
-            hint = 'Run legion-envoy-v91.0.0 on this database, and migrate again once search_upkeep_state.activated_at is set.';
+            hint = 'Run legion-envoy-v91.0.0 on this database until search_upkeep_state.activated_at is set, then legion-envoy-v102.0.0 on every server, and migrate again.';
     end if;
 end
 $$;
