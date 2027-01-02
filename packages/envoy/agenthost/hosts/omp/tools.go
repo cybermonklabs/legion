@@ -280,6 +280,9 @@ func (sess *session) toolsAt(generation engine.Generation) (*toolConn, error) {
 }
 
 func (s *server) cancelCall(req *jsonrpc.Request) {
+	if req != nil {
+		return
+	}
 	var p struct {
 		RequestID json.RawMessage `json:"requestId"`
 	}
