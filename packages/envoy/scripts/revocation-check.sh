@@ -15,7 +15,7 @@ HOLDER_SOURCE="$ENVOY_DIR/cmd/cipherd/testdata/released-scalar-client/main.go"
 . "$REPO_ROOT/scripts/e2e/lib/target-go.sh"
 
 usage() {
-  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|production|production-proof, with its inputs in variables (see scripts/README.md)" >&2
+  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|loss|production|production-proof, with its inputs in variables (see scripts/README.md)" >&2
   exit 2
 }
 refuse() {
@@ -40,6 +40,9 @@ production() {
     [ -n "${!name:-}" ] || refuse "set $name for production mode"
   done
   [ -z "${REVOCATION_CHECK_CONTROL:-}" ] || refuse "production mode takes no negative control"
+  [ -z "${REVOCATION_CHECK_SCALAR_SECONDS:-}" ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
+  [ -z "${REVOCATION_CHECK_TOKENS:-}" ] || refuse "REVOCATION_CHECK_TOKENS is an input of loss mode alone"
+  [ -z "${REVOCATION_CHECK_ENDED_ROWS:-}" ] || refuse "REVOCATION_CHECK_ENDED_ROWS is an input of tenfold mode alone"
   [ -n "${REVOCATION_CHECK_SUMMARY:-}" ] || refuse "set REVOCATION_CHECK_SUMMARY"
   [ ! -s "$REVOCATION_CHECK_SUMMARY" ] || refuse "REVOCATION_CHECK_SUMMARY already holds rows"
   [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "set TMPDIR to a directory for the build"
@@ -84,7 +87,13 @@ airlock)
   RUN_DEFAULT=1500
   ;;
 tenfold)
-  CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout"
+  CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout ends-without-index"
+  ROLES=(candidate-a candidate-b)
+  EDGE_ROLE=""
+  RUN_DEFAULT=3600
+  ;;
+loss)
+  CONTROLS=""
   ROLES=(candidate-a candidate-b)
   EDGE_ROLE=""
   RUN_DEFAULT=3600
@@ -104,6 +113,18 @@ if [ -n "$CONTROL" ] && [[ " $CONTROLS " != *" $CONTROL "* ]]; then
 fi
 RUN_SECONDS="${REVOCATION_CHECK_RUN_SECONDS:-$RUN_DEFAULT}"
 [[ "$RUN_SECONDS" =~ ^[1-9][0-9]*$ ]] || refuse "REVOCATION_CHECK_RUN_SECONDS must be a whole number of seconds, not '$RUN_SECONDS'"
+SCALAR_SECONDS="${REVOCATION_CHECK_SCALAR_SECONDS:-}"
+[ -z "$SCALAR_SECONDS" ] || [ "$MODE" = tenfold ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
+[[ "$SCALAR_SECONDS" =~ ^[68]?$ ]] || refuse "REVOCATION_CHECK_SCALAR_SECONDS must be 8 or 6, not '$SCALAR_SECONDS'"
+TOKENS="${REVOCATION_CHECK_TOKENS:-}"
+[ -z "$TOKENS" ] || [ "$MODE" = loss ] || refuse "REVOCATION_CHECK_TOKENS is an input of loss mode alone"
+[[ "$TOKENS" =~ ^([1-9][0-9]*)?$ ]] || refuse "REVOCATION_CHECK_TOKENS must be a whole number of tokens, not '$TOKENS'"
+ENDED_ROWS="${REVOCATION_CHECK_ENDED_ROWS:-}"
+[ -z "$ENDED_ROWS" ] || [ "$MODE" = tenfold ] || refuse "REVOCATION_CHECK_ENDED_ROWS is an input of tenfold mode alone"
+[[ "$ENDED_ROWS" =~ ^(0|[1-9][0-9]{0,5})?$ ]] && [ "${ENDED_ROWS:-0}" -le 200000 ] ||
+  refuse "REVOCATION_CHECK_ENDED_ROWS must be a whole number from 0 to 200000, not '$ENDED_ROWS'"
+[ "$CONTROL" != ends-without-index ] || [ "${ENDED_ROWS:-0}" -gt 0 ] ||
+  refuse "the control ends-without-index needs REVOCATION_CHECK_ENDED_ROWS: a search of an empty table costs nothing"
 NEEDS_BASELINE=false
 if [ "$MODE" = tokens ] || [ "$CONTROL" = baseline ]; then
   NEEDS_BASELINE=true
@@ -111,7 +132,7 @@ fi
 
 tools=(go git jq psql curl python3)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back | ends-without-index) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -368,6 +389,12 @@ fi
 (cd "$ENVOY_DIR" && go build "${probe_flags[@]}" -ldflags "$probe_ldflags" -o "$BIN/revocation-probe" ./scripts/testdata/revocation-probe) ||
   stack_failed "the probe did not build from this checkout"
 
+if [ "$MODE" = loss ]; then
+  echo "revocation-check: building dispatch, the listener and the program of the losses from this checkout..." >&2
+  (cd "$ENVOY_DIR" && go build -o "$BIN/" ./cmd/dispatch ./cmd/listener ./cmd/dispatch-loss-test) ||
+    stack_failed "dispatch, the listener and the program of the losses did not build from this checkout"
+fi
+
 if [ "$MODE" = tokens ]; then
   echo "revocation-check: building the candidate's holder from this checkout and the baseline's from $CIPHER_BASELINE_COMMIT..." >&2
   (cd "$ENVOY_DIR" && go build -trimpath -ldflags "-X main.releaseCommit=$CIPHER_COMMIT -X main.releaseVersion=candidate" \
@@ -404,7 +431,7 @@ fi
 
 CANDIDATE_ROLE_BINARY="$CANDIDATE_BINARY"
 CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT"
-WATCH_SOURCE="$ENVOY_DIR/internal/cipher/proxy/proxy.go"
+WATCH_SOURCE="$ENVOY_DIR/internal/cipher/proxy/carried.go"
 case "$CONTROL" in
 shared-bucket)
   echo "revocation-check: building the shared-bucket control's broker from this checkout..." >&2
@@ -425,9 +452,9 @@ watch-16s)
     stack_failed "the watch-16s control's broker did not build from this checkout"
   CANDIDATE_ROLE_BINARY="$BIN/cipherd-watch-16s"
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
-  WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
+  WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/carried.go"
   ;;
-json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back)
+json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back | ends-without-index)
   echo "revocation-check: building the $CONTROL control's broker from this checkout..." >&2
   control_overlay "$CONTROL" ||
     stack_failed "controls/$CONTROL.patch does not apply to this checkout"
@@ -493,6 +520,12 @@ for role in "${ROLES[@]}"; do
   fi
 done
 PROBE_ROLE="${ROLES[0]}"
+DISPATCH_DATABASE_URL=""
+if [ "$MODE" = loss ]; then
+  create_database "revocation_loss_${RUN_SUFFIX}_dispatch" ||
+    stack_failed "Dispatch's database was not created on $(pg_url_without_password "$POSTGRES_SERVER")"
+  DISPATCH_DATABASE_URL="$DATABASE_URL_OF"
+fi
 
 roles_json="$(for role in "${ROLES[@]}"; do
   jq -nc --arg role "$role" --arg identity "${ROLE_IDENTITY[$role]}" --arg binary "${ROLE_BINARY[$role]}" \
@@ -510,11 +543,16 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 [ -z "$CONTROL" ] || probe_args+=(--control "$CONTROL")
 [ "$NEEDS_BASELINE" = false ] || probe_args+=(--baseline "$CIPHER_BASELINE_COMMIT")
 [ "$MODE" != airlock ] || probe_args+=(--watch-interval "$WATCH_INTERVAL")
+[ -z "$SCALAR_SECONDS" ] || probe_args+=(--scalar-cycle "${SCALAR_SECONDS}s")
+[ -z "$TOKENS" ] || probe_args+=(--tokens "$TOKENS")
+[ -z "$ENDED_ROWS" ] || probe_args+=(--ended-rows "$ENDED_ROWS")
+[ "$MODE" != loss ] || probe_args+=(--dispatch-binary "$BIN/dispatch" --listener-binary "$BIN/listener" --loss-binary "$BIN/dispatch-loss-test")
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi
 REVOCATION_PROBE_DATABASE_URL="${ROLE_DATABASE_URL[$PROBE_ROLE]}" REVOCATION_PROBE_ADMIN_DATABASE_URL="$ADMIN_URL" \
   REVOCATION_PROBE_DATABASE="${ROLE_DATABASE[$PROBE_ROLE]}" REVOCATION_PROBE_SCRIPT="$SCRIPT_DIR/revocation-check.sh" \
+  REVOCATION_PROBE_DISPATCH_DATABASE_URL="$DISPATCH_DATABASE_URL" \
   "$BIN/revocation-probe" "${probe_args[@]}" 2>"$WORK/probe.log" &
 PROBE_PID=$!
 waited=0

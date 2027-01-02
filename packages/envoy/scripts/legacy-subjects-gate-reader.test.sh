@@ -16,6 +16,7 @@ if [ "$(basename -- "$reader")" != legacy-subjects-gate-publishers.jq ] || [ ! -
   usage "$reader is not the reader legacy-subjects-gate-publishers.jq"
 fi
 lib=$(dirname -- "$reader")
+. "$lib/hub-file.sh"
 
 rows=(
   authorization-callout-before-timeout.golden
@@ -27,7 +28,17 @@ rows=(
   authorization-first-hold.golden
   authorization-login-level-0.golden
   authorization-login-level-1.golden
+  authorization-login-level-2.golden
+  authorization-login-level-3.golden
+  authorization-login-level-4.golden
+  authorization-login-level-5.golden
+  authorization-login-level-6.golden
+  authorization-login-level-6-judge.golden
+  authorization-login-level-7.golden
+  authorization-login-level-8.golden
+  authorization-login-level-8-judge.golden
   authorization-login-level-none.golden
+  authorization-login-level-none-judge.golden
   authorization-login-level-none-queued.golden
   authorization-no-callout-before-timeout.golden
 )
@@ -168,7 +179,12 @@ check "authorization-login-level-none.golden reads its three users and a callout
 check "authorization-login-level-none-queued.golden names the publishers of authorization-login-level-none.golden" \
   "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
   "$(publishers <"${goldens[authorization-login-level-none-queued.golden]}")"
-for level in 0 1; do
+for level in none 6 8; do
+  check "authorization-login-level-$level-judge.golden names the publishers of authorization-login-level-$level.golden" \
+    "$(publishers <"${goldens[authorization-login-level-$level.golden]}")" \
+    "$(publishers <"${goldens[authorization-login-level-$level-judge.golden]}")"
+done
+for level in 0 1 2 3 4 5 6 7 8; do
   check "authorization-login-level-$level.golden is authorization-login-level-none.golden with the marks of level $level" \
     "$(cat -- "${goldens[authorization-login-level-$level.golden]}")" \
     "$(leveled authorization-login-level-none.golden "$level")"
@@ -185,7 +201,7 @@ for level in 0 1; do
   done
 done
 
-echo "case: a render whose auth_users holds anything but its users' keys and one level's name is refused there"
+echo "case: a render whose auth_users holds anything but its users' keys, one level's name and the judge's is refused there"
 keys='"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"'
 users_line="    auth_users: [$keys, \"envoy-login-level-1\"]"
 while IFS= read -r changed; do
@@ -203,8 +219,176 @@ $keys, "envoy-login-level-"
 $keys, "envoy-login-level-x"
 $keys, envoy-login-level-1
 $keys, "envoy-login-level-9223372036854775808"
+$keys, "envoy-login-level-1", "envoy-login-judge", "envoy-login-judge"
+$keys, "envoy-login-judge", "envoy-login-level-1"
+$keys, "envoy-login-level-1", "envoy-login-judge-1"
 $keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
+
+echo "case: a ConfigMap's name holds the hash of its file without the file's own entry, as infra/hubfile gives it"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+own_text='server_metadata: {"envoy-login-level": "1"}'
+echo "$own_text" >"$work/auth.conf"
+own=example-nats-config-c4b0bd5314c975eec30478c1bcade516fafcf57d3a02c44ad460185fc3b1aa96
+check "one file has the name that infra/hubfile gives it" "$own" "$(hub_file_name example-nats "$work/auth.conf")"
+own_json=$(jq -Rs . <"$work/auth.conf")
+named() {
+  cat >"$work/auth.conf"
+  hub_file_name example-nats "$work/auth.conf"
+}
+entry='"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"'
+check "the entry after its level changes no name" "$own" "$(named <<<"${own_text%\}}, $entry}")"
+check "the entry before its level changes no name" "$own" "$(named <<<"server_metadata: {$entry, ${own_text#*\{}")"
+check "another level has another name" different "$([ "$(named <<<"${own_text/1/2}")" = "$own" ] || echo different)"
+for golden in authorization-first-hold.golden authorization-login-level-1.golden; do
+  want="example-nats-config-$(sha256sum <"${goldens[$golden]}" | cut -d' ' -f1)"
+  check "$golden without an entry is named by the hash of all of it" "$want" "$(named <"${goldens[$golden]}")"
+done
+check "a line of the entry alone changes no name" \
+  "example-nats-config-$(sha256sum <"${goldens[authorization-first-hold.golden]}" | cut -d' ' -f1)" \
+  "$({ cat "${goldens[authorization-first-hold.golden]}"; echo "server_metadata: {$entry}"; } | named)"
+
+mkdir "$work/configmaps"
+configmap() { jq -n "$2" >"$work/configmaps/$1.json"; }
+kubectl_double() {
+  local operands=() namespace="" output=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --) shift; operands+=("$@"); break ;;
+      -n) namespace=$2; shift 2 ;;
+      -o) output=$2; shift 2 ;;
+      --output=*) output=${1#--output=}; shift ;;
+      -*) echo "kubectl took $1 for an option" >&2; return 1 ;;
+      *) operands+=("$1"); shift ;;
+    esac
+  done
+  case "$output" in
+    json) ;;
+    jsonpath-file=*) echo "error parsing jsonpath $(head -n 1 "${output#*=}")" >&2; return 1 ;;
+    *) echo "kubectl was asked for the output $output" >&2; return 1 ;;
+  esac
+  case "$namespace ${operands[*]}" in
+    "example-hub get configmap example-cut") printf '{"data": {"auth.conf": "user EXAMPLE'; printf '\nit stopped half way\nand more\n' >&2; return 1 ;;
+    "example-hub get configmap "*)
+      [ ! -f "$work/hub-next.json" ] || mv "$work/hub-next.json" "$work/hub-after.json"
+      cat "$work/configmaps/${operands[2]}.json" 2>/dev/null || { echo "it is not there" >&2; return 1; }
+      ;;
+    "example-hub get statefulset example-nats") cat "$work/hub-after.json" 2>/dev/null || { echo "the hub is not there" >&2; return 1; } ;;
+    *) echo "kubectl was asked for ${operands[*]} in $namespace" >&2; return 1 ;;
+  esac
+}
+finds() {
+  local found status=0
+  jq -n "{metadata: {resourceVersion: \"41\"}, spec: {template: {spec: {volumes: $1}}}}" >"$work/hub.json"
+  rm -f "$work/hub-after.json" "$work/hub-next.json"
+  if [ "${3:-}" = meanwhile ]; then
+    cp "$work/hub.json" "$work/hub-after.json"
+    jq "$2" "$work/hub.json" >"$work/hub-next.json"
+  elif [ "${2:-}" != gone ]; then
+    jq "${2:-.}" "$work/hub.json" >"$work/hub-after.json"
+  fi
+  found=$(hub_auth_conf example-hub example-nats "$work/hub.json" "$work/found.conf" kubectl_double) || status=$?
+  if [ "$status" = 0 ]; then
+    echo "$found: $(cat "$work/found.conf")"
+  else
+    echo "refused: $found"
+  fi
+}
+configmap example-nats-config '{data: {"auth.conf": "flat", "nats.conf": "n", live: "served"}}'
+configmap "$own" "{data: {\"auth.conf\": $own_json}}"
+configmap "${own%?}0" "{data: {\"auth.conf\": $own_json}}"
+configmap example-nats-alone '{data: {"nats.conf": "n"}}'
+configmap example-binary '{binaryData: {"auth.conf": "YWJj"}}'
+configmap example-empty '{data: {"auth.conf": ""}}'
+: >"$work/configmaps/example-nothing.json"
+annotation='{downwardAPI: {items: [{path: "nats.conf", fieldRef: {fieldPath: "metadata.annotations"}}]}}'
+its_own="{configMap: {name: \"$own\", items: [{key: \"auth.conf\", path: \"auth.conf\"}]}}"
+the_hub="the StatefulSet example-hub/example-nats"
+
+echo "case: the gate finds the hub's auth.conf in what the volume config or hub-file writes, as infra/hubfile does"
+check "a whole ConfigMap" "example-nats-config: flat" \
+  "$(finds '[{name: "pid", emptyDir: {}}, {name: "config", configMap: {name: "example-nats-config"}}]')"
+check "a ConfigMap of its own beside an annotation" "$own: $own_text" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]")"
+check "another volume that mounts the old ConfigMap is no second source" "$own: $own_text" \
+  "$(finds "[{name: \"other\", configMap: {name: \"example-nats-config\"}}, {name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]")"
+check "a source that takes nats.conf alone is no second source" "$own: $own_text" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"nats.conf\", path: \"nats.conf\"}]}}]}}]")"
+check "a file auth.conf in a directory of the volume is no second source" "$own: $own_text" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"auth.conf\", path: \"old/auth.conf\"}]}}]}}]")"
+check "a whole ConfigMap without auth.conf is no second source" "$own: $own_text" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-alone\"}}]}}]")"
+check "the key that the volume writes to auth.conf, not the key of that name" "example-nats-config: served" \
+  "$(finds '[{name: "config", configMap: {name: "example-nats-config", items: [{key: "live", path: "./auth.conf"}]}}]')"
+
+echo "case: a volume that does not name one whole auth.conf is refused by the object that is wrong"
+check "a name that holds another hash" \
+  "refused: the ConfigMap example-hub/${own%?}0 is not named example-nats-config, and its name does not hold the hash of its auth.conf" \
+  "$(finds "[{name: \"config\", configMap: {name: \"${own%?}0\"}}]")"
+check "two sources, one at a path that the kubelet cleans" \
+  "refused: the volume hub-file of $the_hub names two sources of auth.conf: the ConfigMaps $own and example-nats-config" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"live\", path: \"./auth.conf\"}]}}]}}]")"
+check "auth.conf as binary data" \
+  "refused: the ConfigMap example-hub/example-binary holds its auth.conf as binary data, which no render of a hub does" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-binary\"}}]}}]")"
+check "an empty auth.conf" "refused: the ConfigMap example-hub/example-empty holds an empty auth.conf" \
+  "$(finds '[{name: "config", configMap: {name: "example-empty"}}]')"
+check "a key that is not there" \
+  "refused: the ConfigMap example-hub/example-nats-config holds no gone, which the volume config of $the_hub names" \
+  "$(finds '[{name: "config", configMap: {name: "example-nats-config", items: [{key: "gone", path: "auth.conf"}]}}]')"
+check "a ConfigMap that is not there" \
+  "refused: the ConfigMap example-hub/example-gone of $the_hub could not be read: it is not there" \
+  "$(finds '[{name: "config", configMap: {name: "example-gone"}}]')"
+check "a read that fails half way, with its first line alone and nothing of the object" \
+  "refused: the ConfigMap example-hub/example-cut of $the_hub could not be read: it stopped half way" \
+  "$(finds '[{name: "config", configMap: {name: "example-cut"}}]')"
+echo "EXAMPLE-LOCAL-TEXT" >"$work/local"
+for name in "--output=jsonpath-file=$work/local" "-example" "--"; do
+  check "a name $name that kubectl could take for an option" \
+    "refused: the ConfigMap example-hub/$name of $the_hub could not be read: it is not there" \
+    "$(finds "[{name: \"config\", configMap: {name: \"$name\"}}]")"
+done
+check "a read that answers nothing" "refused: the ConfigMap example-hub/example-nothing is no JSON object that holds auth.conf" \
+  "$(finds '[{name: "config", configMap: {name: "example-nothing"}}]')"
+check "auth.conf from an annotation" "refused: the volume hub-file of $the_hub takes auth.conf from an annotation" \
+  "$(finds '[{name: "hub-file", projected: {sources: [{downwardAPI: {items: [{path: "auth.conf", fieldRef: {fieldPath: "metadata.annotations"}}]}}]}}]')"
+check "a Secret" "refused: the volume hub-file of $the_hub takes a file from something other than a ConfigMap or an annotation" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {secret: {name: \"example\"}}]}}]")"
+check "no source of auth.conf" "refused: the volume hub-file of $the_hub gives no auth.conf" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$annotation]}}]")"
+check "no volume of the two" "refused: $the_hub has no volume config or hub-file that takes its files from a ConfigMap" \
+  "$(finds '[{name: "other", configMap: {name: "example-nats-config"}}]')"
+check "a volume config of another kind" "refused: $the_hub has no volume config or hub-file that takes its files from a ConfigMap" \
+  "$(finds '[{name: "config", emptyDir: {}}]')"
+check "the volume of each form" "refused: $the_hub has both a volume config and a volume hub-file" \
+  "$(finds "[{name: \"config\", configMap: {name: \"example-nats-config\"}}, {name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]")"
+
+echo "case: a StatefulSet that is not the same after its auth.conf was read is refused"
+moved="[{name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]"
+changed="refused: $the_hub changed while its auth.conf was read: run the gate again"
+check "a later version" "$changed" "$(finds "$moved" '.metadata.resourceVersion = "42"')"
+check "a later version from the read of the ConfigMap on" "$changed" "$(finds "$moved" '.metadata.resourceVersion = "42"' meanwhile)"
+check "no version" "$changed" "$(finds "$moved" 'del(.metadata.resourceVersion)')"
+check "a second read that answers nothing" "$changed" "$(finds "$moved" empty)"
+check "a StatefulSet that is not there or cannot be read" \
+  "refused: $the_hub could not be read again after its auth.conf: the hub is not there" "$(finds "$moved" gone)"
+
+settles() {
+  local servers
+  jq -n "{metadata: {name: \"example-nats\", generation: 7}, spec: {replicas: 3},
+    status: {observedGeneration: 7, replicas: 3, updatedReplicas: 3, currentRevision: \"b\", updateRevision: \"b\"}} | $1" >"$work/hub.json"
+  if servers=$(settled_hub_servers "$work/hub.json"); then paste -sd' ' - <<<"$servers"; else echo unsettled; fi
+}
+echo "case: a hub's servers are read from a StatefulSet that has settled, and from no other"
+check "a settled hub" "example-nats-0 example-nats-1 example-nats-2" "$(settles .)"
+check "a hub whose first ordinal is 2" "example-nats-2 example-nats-3 example-nats-4" "$(settles '.spec.ordinals.start = 2')"
+check "a hub that names no count" example-nats-0 "$(settles 'del(.spec.replicas) | .status.replicas = 1 | .status.updatedReplicas = 1')"
+check "a change that the controller has not seen" unsettled "$(settles '.status.observedGeneration = 6')"
+check "a roll that was taken back half way" unsettled "$(settles '.status.updatedReplicas = 2')"
+check "a roll" unsettled "$(settles '.status.currentRevision = "a"')"
+check "a server too many" unsettled "$(settles '.status.replicas = 4')"
+check "a status that is not written yet" unsettled "$(settles 'del(.status)')"
 
 metadata='server_metadata: {"envoy-login-level": "1"}'
 echo "case: a render that names its file beside its level reads as it reads without that name"

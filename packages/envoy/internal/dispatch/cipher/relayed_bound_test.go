@@ -10,19 +10,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var relayedCalls = []struct {
 	what string
-	call func(ctx context.Context, client *Client) error
+	call func(ctx context.Context, client *ciphercontrol.Approver) error
 }{
-	{"GET /v1/pending", func(ctx context.Context, client *Client) error {
+	{"GET /v1/pending", func(ctx context.Context, client *ciphercontrol.Approver) error {
 		_, err := client.Pending(ctx, "person@example.com")
 		return err
 	}},
-	{"POST /v1/grants/{id}/revoke-by-approver", func(ctx context.Context, client *Client) error {
+	{"POST /v1/grants/{id}/revoke-by-approver", func(ctx context.Context, client *ciphercontrol.Approver) error {
 		_, err := client.RevokeByApprover(ctx, "grant-1", "person@example.com")
 		return err
 	}},
@@ -46,7 +47,7 @@ func TestCallTimeoutOutlastsTheRelayedBound(t *testing.T) {
 // is no answer of the broker's. A call that waits carries Dispatch's whole window as its request's
 // deadline; once the stand-in has held the request for the broker's bound, which the row passes at
 // once rather than on the wall clock, it answers what the broker answers then, 500 INTERNAL, and
-// the call must read it as the broker's *Error, with its status, within what is left of the window
+// the call must read it as the broker's refusal, with its status, within what is left of the window
 // past that bound, held on the wall clock. The broker's half, internal/cipher/api's
 // TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp, holds the broker to that answer, its
 // line and its count within RelayedDeadline + CallerMargin of a stalled request's start.
@@ -69,12 +70,8 @@ func TestARelayedCallReadsTheBrokersFailureBeforeItGivesUp(t *testing.T) {
 			t.Cleanup(broker.Close)
 			t.Cleanup(release)
 
-			client := New(broker.URL, tokenFile(t, "account-token"))
-			if client.HTTP.Transport != nil {
-				t.Fatalf("client.HTTP.Transport = %T, want nil before wrapping it with recordedTransport", client.HTTP.Transport)
-			}
 			transport := &recordedTransport{}
-			client.HTTP.Transport = transport
+			client := over(broker.URL, tokenFile(t, "account-token"), transport)
 
 			ctx, leave := context.WithCancel(testwait.Context(t))
 			defer leave()
@@ -82,7 +79,7 @@ func TestARelayedCallReadsTheBrokersFailureBeforeItGivesUp(t *testing.T) {
 			go func() { left <- relayed.call(ctx, client) }()
 			testwait.Receive(t, relayed.what+" to reach the stalled store", reached)
 			leave()
-			var refused *Error
+			var refused *ciphercontrol.RefusedError
 			if err := testwait.Receive(t, relayed.what+" whose caller left to end", left); err == nil || errors.As(err, &refused) {
 				t.Fatalf("%s whose caller left ended with %v, want an error that is no answer of the broker's", relayed.what, err)
 			}
@@ -109,7 +106,7 @@ func TestARelayedCallReadsTheBrokersFailureBeforeItGivesUp(t *testing.T) {
 
 			err := testwait.Receive(t, relayed.what+" to read the broker's failure", answered)
 			if !errors.As(err, &refused) {
-				t.Fatalf("%s: the call ended with %v before reading the broker's failure, want its *Error", relayed.what, err)
+				t.Fatalf("%s: the call ended with %v before reading the broker's failure, want its refusal", relayed.what, err)
 			}
 			if refused.Status != http.StatusInternalServerError {
 				t.Fatalf("%s read the broker's failure as %d, want %d", relayed.what, refused.Status, http.StatusInternalServerError)

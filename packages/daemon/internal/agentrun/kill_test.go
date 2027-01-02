@@ -78,6 +78,7 @@ func TestNoWorkIsLostOrDoneTwiceWhereverTheLauncherDies(t *testing.T) {
 
 func scenario(t *testing.T, into string) []image {
 	r := newRig(t)
+	r.keepsLogin = true
 	c := &camera{t: t, r: r, into: into, known: make(map[string]bool)}
 	r.watch = c.take
 	turns, overloaded := 0.0, false
@@ -129,13 +130,13 @@ func scenario(t *testing.T, into string) []image {
 	wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
 	wantRefused(t, r.turn("busy", "busy").next(), launcherwire.RefusalStopped)
 	pass(time.Second)
-	r.host.refuse("all", true)
+	r.daemon.dispatchAway(true)
 	r.daemon.set(func(d *daemon) { d.down = true })
 	give("report")
 	pass(time.Minute)
 	give("busy")
 	pass(time.Minute)
-	r.host.refuse("all", false)
+	r.daemon.dispatchAway(false)
 	r.daemon.set(func(d *daemon) { d.down = false })
 	pass(10 * time.Minute)
 	wantReasons(t, r, launcherwire.EndReasonCompleted,
@@ -166,6 +167,7 @@ func wantOrder(t *testing.T, r *rig) {
 func recovers(t *testing.T, picture image) {
 	time.Sleep(time.Until(picture.at) + time.Millisecond)
 	r := newRig(t)
+	r.keepsLogin = true
 	for _, name := range []string{"config", "journal", "saved"} {
 		from := filepath.Join(picture.dir, name)
 		if _, err := os.Stat(from); err != nil {
@@ -178,12 +180,13 @@ func recovers(t *testing.T, picture image) {
 	r.daemon.states, r.daemon.got = picture.states, picture.ends
 	r.opened = r.daemon.last().Conversation
 	r.launch()
+	var gone string
 	select {
 	case err := <-r.ended:
 		if !errors.Is(err, agentrun.ErrConversationGone) {
 			t.Fatal(err)
 		}
-		r.opened = ""
+		gone, r.opened = r.opened, ""
 		r.launch()
 	default:
 	}
@@ -223,6 +226,11 @@ func recovers(t *testing.T, picture image) {
 	}
 	var next uint64 = 1
 	for _, end := range r.daemon.ends() {
+		// The conversation was not on the disk yet: the program had said that it asks the model, and had not written the
+		// prompt. So the launcher opened a new one and gave the daemon the open turn of the old one as interrupted.
+		if gone != "" && end.Conversation == gone && end.Reason == launcherwire.EndReasonInterrupted {
+			continue
+		}
 		if end.Conversation != r.opened {
 			t.Errorf("the daemon got the end %+v of another conversation", end)
 		}

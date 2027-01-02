@@ -22,9 +22,10 @@ export const DONE_WORDS = {
   anAgent: "An agent",
   agree: "Agree",
   agreed: "Agreed",
+  agreeWaiting: "Still saving the Agree mark on the earlier answer",
   change: "Change answer",
   unchangeable: {
-    approval: "An approval can't be changed",
+    approval: "An approval request's answer can't be changed",
     changed: "Changed since",
     closed: "Closed, so it can't be changed",
     reopened: "Open again: answer it from the Inbox",

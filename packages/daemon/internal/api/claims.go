@@ -28,6 +28,7 @@ const maxRequestBytes = 1 << 20
 
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
+	KeyHolders(thumbprint string) []claim.Token
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
 	Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error)
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
@@ -43,7 +44,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
 		field{"bootToken", req.BootToken}, field{"sessionId", req.SessionID},
-		field{"ompSessionFile", req.OmpSessionFile}, field{"agentId", req.AgentID},
+		field{"agentId", req.AgentID},
 	) {
 		return
 	}
@@ -58,7 +59,18 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 			return
 		}
+		if !s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile}) {
+			return
+		}
 		s.registerController(w, r, req)
+		return
+	}
+	if req.OmpSessionFile == "" && (s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation)) {
+		if s.agentRun != nil {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("register refused: this registration supplies no transcript, and the daemon does not hold agent run generation %d of %s. A legacy process must supply its native transcript.", launch.Generation, launch.Claim))
+		} else {
+			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
+		}
 		return
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)

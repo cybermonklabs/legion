@@ -56,7 +56,11 @@ describe("dispatch result --project, as a CI job writes it", () => {
   let dispatchAnswer: () => Response | Promise<Response>;
   let unkeyed = false;
   const result = storedSpecResult(43, "pass", "", 1);
-  const stored = routeAnswer<typeof result>("POST /api/v1/projects/{key}/results", result, 201);
+  const stored = routeAnswer<typeof result>(
+    "POST /api/v2/projects/{key}/spec-check-results",
+    result,
+    201
+  );
   const storedAnswer = (body: unknown = stored) => Response.json(body, { status: 201 });
 
   const runner = Bun.serve({
@@ -127,7 +131,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   const dispatchUrl = `http://127.0.0.1:${dispatch.port}`;
   const jobEnvironment = (): Record<string, string | undefined> => ({
-    PATH: process.env.PATH,
+    PATH: process.env["PATH"],
     HOME: stateDir,
     DISPATCH_STATE_DIR: stateDir,
     DISPATCH_URL: dispatchUrl,
@@ -376,7 +380,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
     expect(JSON.parse(stdout)).toEqual(stored);
     expect(written.map((seen) => [seen.method, seen.path, seen.authorization, seen.dpop])).toEqual([
-      ["POST", "/api/v1/projects/ACME/results", `DPoP ${PLACEHOLDER}`, null],
+      ["POST", "/api/v2/projects/ACME/spec-check-results", `DPoP ${PLACEHOLDER}`, null],
     ]);
     expect({ runner: runnerAsked.length, broker: trades.length }).toEqual({ runner: 0, broker: 0 });
     namesNoToken(argv, stdout, stderr);
@@ -465,7 +469,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       stderr: "",
     });
     expect(written.map((seen) => [seen.method, seen.path])).toEqual([
-      ["POST", "/api/v1/projects/ACME/results"],
+      ["POST", "/api/v2/projects/ACME/spec-check-results"],
     ]);
   });
 
@@ -481,7 +485,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         stderr: "",
       });
       expect(written.map((seen) => [seen.method, seen.path])).toEqual([
-        ["POST", "/api/v1/projects/ACME/results"],
+        ["POST", "/api/v2/projects/ACME/spec-check-results"],
       ]);
     }
   });
@@ -517,7 +521,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         async data(client, request) {
           const line = request.subarray(0, 64).toString("latin1");
           if (/^[A-Z]+ \//.test(line)) {
-            const write = line.startsWith("POST /api/v1/projects/");
+            const write = line.startsWith("POST /api/v2/projects/");
             if (write) writes += 1;
             client.data.drop = write ? drops(writes) : dropOthers;
           }
@@ -545,7 +549,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         stderr: "",
       });
       expect(written.map((seen) => [seen.method, seen.path])).toEqual([
-        ["POST", "/api/v1/projects/ACME/results"],
+        ["POST", "/api/v2/projects/ACME/spec-check-results"],
       ]);
     } finally {
       proxy.stop();
@@ -585,8 +589,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
         stderr: "",
       });
       expect(written.map((seen) => [seen.method, seen.path])).toEqual([
-        ["POST", "/api/v1/projects/ACME/results"],
-        ["POST", "/api/v1/projects/ACME/results"],
+        ["POST", "/api/v2/projects/ACME/spec-check-results"],
+        ["POST", "/api/v2/projects/ACME/spec-check-results"],
       ]);
     } finally {
       proxy.stop();
@@ -838,7 +842,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     [
       "another run's stored result of the same check, verdict and commit",
       routeAnswer(
-        "POST /api/v1/projects/{key}/results",
+        "POST /api/v2/projects/{key}/spec-check-results",
         storedSpecResult(44, "pass", "macos", 2),
         201
       ),
@@ -931,7 +935,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         pages: 0,
       });
       expect(ran.stdout).toStartWith(
-        `HTTP_302: POST http://127.0.0.1:${proxy.port}/api/v1/projects/ACME/results answered 302`
+        `HTTP_302: POST http://127.0.0.1:${proxy.port}/api/v2/projects/ACME/spec-check-results answered 302`
       );
     } finally {
       proxy.stop(true);
@@ -1232,7 +1236,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   const noRoute = (): Response =>
     Response.json(
-      { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST /api/v1/projects/ACME/results` },
+      {
+        code: "NO_ROUTE",
+        error: `${NO_ROUTE_MESSAGE_PREFIX}POST /api/v2/projects/ACME/spec-check-results`,
+      },
       { status: 404 }
     );
 
@@ -1285,6 +1292,39 @@ describe("dispatch result --project, as a CI job writes it", () => {
       askedInReserve: [],
       withinTheBound: true,
     });
+  });
+
+  test("an ended route's 410, which names no key back, is a refusal at the first attempt and an outcome unknown after a 502", async () => {
+    const error =
+      "Dispatch no longer serves POST /api/v2/projects/ACME/spec-check-results, and no route takes its place. This request stored nothing.";
+    const ended = (): Response =>
+      Response.json({ code: "API_ROUTE_ENDED", error, hint: "GET /api/v2" }, { status: 410 });
+    const bound = shortBound(10_000, 8_500);
+    const atFirst = await askedOnFakeClock(bound, ended);
+    const afterA502 = await askedOnFakeClock(bound, (asks) =>
+      asks === 1
+        ? new Response("<html><body>502 Bad Gateway</body></html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          })
+        : ended()
+    );
+    expect(
+      [atFirst, afterA502].map(({ ran, askedAt }) => ({
+        code: ran.code,
+        stdout: ran.stdout,
+        stderr: ran.stderr,
+        asks: askedAt.length,
+      }))
+    ).toEqual([
+      { code: 1, stdout: `API_ROUTE_ENDED: ${error}; GET /api/v2\n`, stderr: "", asks: 1 },
+      {
+        code: 1,
+        stdout: `${JSON.stringify({ write_outcome_unknown: "API_ROUTE_ENDED" })}\n`,
+        stderr: "",
+        asks: 2,
+      },
+    ]);
   });
 
   const airlocked = "https://dispatch.ci-results.test";
@@ -1642,10 +1682,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
       (written.at(-1)?.body ?? {}) as Record<string, string>;
     const refused = (code: string, error: string) =>
       Response.json({ code, error }, { status: code === "COMMIT_NOT_THE_RUNS" ? 403 : 409 });
-    const listing = async (answer: () => Response, extra: readonly string[] = []) => {
+    const listing = async (answer: () => Response) => {
       dispatchAnswer = answer;
       const session = {
-        PATH: process.env.PATH,
+        PATH: process.env["PATH"],
         HOME: stateDir,
         DISPATCH_STATE_DIR: stateDir,
         DISPATCH_URL: dispatchUrl,
@@ -1653,7 +1693,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         DISPATCH_SESSION_ID: "ses-results-listing",
         DISPATCH_TOKEN: fixtureSecret("session"),
       };
-      const argv = ["results", "--project", "ACME", "--commit", SPEC_COMMIT, ...extra];
+      const argv = ["results", "--project", "ACME", "--commit", SPEC_COMMIT];
       const text = await runJob(argv, session);
       const json = await runJob([...argv, "--json"], session);
       return {
@@ -1684,7 +1724,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           dispatchAnswer = () =>
             refused(
               "CHECK_NOT_THIS_JOBS",
-              `check ${sent().check} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
+              `check ${sent()["check"]} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
             );
           return runJob(withValue("--check", value), jobEnvironment());
         },
@@ -1696,7 +1736,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           dispatchAnswer = () =>
             refused(
               "COMMIT_NOT_THE_RUNS",
-              `the result is for commit ${sent().commit}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
+              `the result is for commit ${sent()["commit"]}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
             );
           return runJob(withValue("--commit", value), jobEnvironment());
         },
@@ -1782,32 +1822,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "a listed result's leg, in the listing and as --json",
         "text",
         (value) =>
-          listing(() => Response.json({ results: [storedSpecResult(44, "fail", value, 1)] })),
-      ],
-      [
-        "a listed read of a run, in the --reads listing and as --json",
-        "text",
-        (value) =>
-          listing(
-            () =>
-              Response.json({
-                results: [],
-                run_reads: [
-                  {
-                    repository: "example-org/example-repo",
-                    run_id: value,
-                    attempt: 1,
-                    workflow_path: value,
-                    event: value,
-                    outcome: "refused",
-                    reason_code: value,
-                    reason: value,
-                    results: 0,
-                    read_at: value,
-                  },
-                ],
-              }),
-            ["--reads"]
+          listing(() =>
+            Response.json({
+              items: [storedSpecResult(44, "fail", value, 1)],
+              total: 1,
+              limit: 200,
+              offset: 0,
+            })
           ),
       ],
     ];

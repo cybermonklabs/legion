@@ -9,15 +9,17 @@ import {
   capAgentStreamDiff,
   capAgentStreamList,
   capAgentStreamToolText,
+  readAgentStreamToolTime,
 } from "@legion/contracts"
 import {
   type AgentStreamToolDescriber,
+  type AgentStreamToolOutcome,
   agentStreamPlan,
   agentStreamPlanUpdate,
 } from "@legion/pi-shared/agent-stream-tools"
 import { type Fields, fields, firstLine, text } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
-import { taskList, taskPlan, todoList } from "./claude-work"
+import { type PlanUpdate, taskList, taskPlan, todoList } from "./claude-work"
 
 export const CLAUDE_TOOL_RECORDS_MAX = 256
 
@@ -197,6 +199,7 @@ function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
 
 const VIEW_TOOLS: Readonly<Record<string, readonly string[]>> = {
   edit: ["Edit", "MultiEdit", "NotebookEdit", "Write"],
+  taskEdits: ["TaskCreate", "TaskUpdate"],
   tasks: ["TaskList"],
   todo: ["TodoWrite"],
 }
@@ -252,9 +255,14 @@ export interface ClaudeToolRecord {
   readonly group?: string
   readonly view?: AgentStreamToolResultView
   readonly denied?: true
+  readonly work?: string
+  readonly subagent?: true
 }
 
-export function claudeToolRecord(row: Fields): ClaudeToolRecord | undefined {
+export function claudeToolRecord(
+  row: Fields,
+  planUpdate?: (toolCallId: string) => PlanUpdate | undefined,
+): ClaudeToolRecord | undefined {
   const content = fields(row["message"])?.["content"]
   const results = Array.isArray(content)
     ? content.flatMap((block) => text(fields(block)?.["tool_use_id"]) ?? [])
@@ -271,12 +279,26 @@ export function claudeToolRecord(row: Fields): ClaudeToolRecord | undefined {
       break
     }
   }
+  const update = described === undefined ? planUpdate?.(toolCallId) : undefined
+  if (update !== undefined) {
+    described = { group: "taskEdits", view: agentStreamPlanUpdate(update.before, update.after) }
+  }
   const stamp = text(row["timestamp"])
+  const result = fields(outcome)
+  const shell =
+    typeof result?.["stdout"] === "string"
+      ? text(result["backgroundTaskId"])
+      : typeof result?.["timeoutMs"] === "number"
+        ? text(result["taskId"])
+        : undefined
+  const subagent = result?.["status"] === "async_launched" && text(result["agentId"]) !== undefined
   const endedAt = stamp === undefined ? Number.NaN : Date.parse(stamp)
   return {
     ...(denied && { denied: true }),
     ...(Number.isFinite(endedAt) && { endedAt }),
     ...(described !== undefined && { group: described.group, view: described.view }),
+    ...(shell !== undefined && { work: shell }),
+    ...(subagent && { subagent: true, work: toolCallId }),
     toolCallId,
   }
 }
@@ -297,20 +319,29 @@ export function claudeToolRecords(): {
 
 export function claudeToolDescriber(
   live?: (toolCallId: string) => ClaudeToolRecord | undefined,
+  startedAt?: () => number,
 ): AgentStreamToolDescriber {
+  const records = ({ details, toolCallId }: AgentStreamToolOutcome) => {
+    const kept = live?.(toolCallId)
+    const held = fields(details) ?? kept
+    if (held === undefined || held["toolCallId"] !== toolCallId) return undefined
+    return { kept, record: held as unknown as ClaudeToolRecord }
+  }
   return {
     call: ({ arguments: args, name }) => {
       const view = claudeCallView(name, args)
       return { kind: claudeToolKind(name), ...(view !== undefined && { view }) }
     },
-    result: ({ details, toolCallId, toolName }) => {
-      const held = fields(details) ?? live?.(toolCallId)
-      if (held === undefined || held["toolCallId"] !== toolCallId) return {}
-      const record = held as unknown as ClaudeToolRecord
-      const group = record.group
+    result: (outcome) => {
+      const held = records(outcome)
+      if (held === undefined) return {}
+      const { kept, record } = held
+      const viewed =
+        record.view === undefined && kept?.toolCallId === outcome.toolCallId ? kept : record
+      const group = viewed.group
       const view =
-        group !== undefined && VIEW_TOOLS[group]?.includes(toolName) === true
-          ? record.view
+        group !== undefined && VIEW_TOOLS[group]?.includes(outcome.toolName) === true
+          ? viewed.view
           : undefined
       const endedAt = record.endedAt
       return {
@@ -319,5 +350,19 @@ export function claudeToolDescriber(
         ...(view !== undefined && { view }),
       }
     },
+    ...(startedAt !== undefined && {
+      work: (outcome: AgentStreamToolOutcome) => {
+        const record = records(outcome)?.record
+        const id = record?.work
+        if (record === undefined || id === undefined) return {}
+        const time = readAgentStreamToolTime(outcome.timestamp)
+        const since = startedAt()
+        const gone = record.subagent !== true && time !== undefined && time < since
+        return {
+          work: [id],
+          ...(gone && { ends: [{ at: since, id, status: "incomplete" as const }] }),
+        }
+      },
+    }),
   }
 }

@@ -63,11 +63,12 @@ test("a table of issues by priority shows each priority as Dispatch writes it", 
     <PriorityEditor
       issueKey="DEMO-1"
       write={{
+        discard: undefined,
+        error: undefined,
         failed: false,
         pending: false,
         retry: undefined,
         shown: issuePriority({ priority: 1 }),
-        stopped: undefined,
         submit: () => {},
       }}
     />
@@ -111,11 +112,12 @@ test("a table row that inherits its priority shows it with the issue it comes fr
       <PriorityEditor
         issueKey="DEMO-1"
         write={{
+          discard: undefined,
+          error: undefined,
           failed: false,
           pending: false,
           retry: undefined,
           shown: issuePriority({ priority: null, priority_from: "ACME-1", resolved_priority: 0 }),
-          stopped: undefined,
           submit: () => {},
         }}
       />

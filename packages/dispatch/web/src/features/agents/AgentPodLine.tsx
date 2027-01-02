@@ -1,5 +1,5 @@
+import type { AgentPodRow } from "@legion/contracts";
 import type { ReactNode } from "react";
-import type { AgentPodRow } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
@@ -39,7 +39,7 @@ export function AgentPodLine({ pod }: { pod: AgentPodRow }): ReactNode {
   const seriesReadTitle = readAt("series", pod.measured_at);
   return (
     <div
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-1.5 text-xs ${textMutedOnCanvas}`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 text-xs ${textMutedOnCanvas}`}
       data-agent-pod={pod.pod}
     >
       <span data-pod-state={pod.state} title={`${pod.pod} · ${seriesReadTitle}`}>

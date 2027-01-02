@@ -3,14 +3,19 @@
 # must fail: TestOfTwoFirstLoginsAtOnceOneListIsHeld/the-same
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -105,8 +105,8 @@
- }
+@@ -123,12 +123,14 @@
  
  func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
--	var id string
--	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
-+	id, stored := newID(), ""
-+	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, id, l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&stored)
- 	if errors.Is(err, pgx.ErrNoRows) {
- 		return "", nil
- 	}
+ 	var id string
++	brought := logindb.NewID()
+ 	write := logindb.Write{
+ 		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+-		Args: []any{session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts + reserve},
++		Args: []any{session, brought, l.Access, l.projects(), l.Identity, lasts + reserve},
+ 		Read: func(results pgx.BatchResults) error {
+ 			id = ""
+ 			if err := results.QueryRow().Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
++				id = brought
+ 				return err
+ 			}
+ 			return nil

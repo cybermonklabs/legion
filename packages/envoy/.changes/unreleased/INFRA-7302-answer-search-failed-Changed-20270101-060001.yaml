@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  An answer run whose own search fails ends with the error `SEARCH_FAILED`, not `ANSWER_FAILED`, and
+  the page says "The search for this answer failed." It said that Dispatch could not reach the model.
+time: 2027-01-01T06:00:01Z
+custom:
+  Issue: INFRA-7302

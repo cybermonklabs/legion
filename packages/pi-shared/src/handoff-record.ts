@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { type ExecFileException, execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
@@ -51,6 +52,17 @@ const FILE_BACKED: Readonly<Partial<Record<LegionPhase, { word: string; role: Le
 
 const execFileAsync = promisify(execFile);
 
+class MissingDirectoryError extends Error {}
+
+function failureDetail(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const { stderr, code, signal }: ExecFileException = error;
+  const said = stderr?.trim();
+  if (said) return said;
+  const ended = signal ? ` (${signal})` : typeof code === "number" ? ` (exit code ${code})` : "";
+  return `${error.message.trim()}${ended}`;
+}
+
 export function jjWithin(limitMs: number): JjRunner {
   return async (args, cwd) => {
     const limit = AbortSignal.timeout(limitMs);
@@ -69,14 +81,28 @@ export function jjWithin(limitMs: number): JjRunner {
             "Then send this call again. If jj is stopped again, tell the issue's architect."
         );
       }
-      const detail =
-        error !== null && typeof error === "object" && "stderr" in error
-          ? String(error.stderr).trim()
-          : error instanceof Error
-            ? error.message
-            : String(error);
+      if (!existsSync(cwd)) {
+        throw new MissingDirectoryError(
+          `jj ${args.join(" ")} failed: the directory ${cwd} does not exist`
+        );
+      }
+      const detail = failureDetail(error);
       const note = await staleGitLockNote(detail);
       throw new Error(`jj ${args.join(" ")} failed: ${detail}${note === "" ? "" : `\n${note}`}`);
+    }
+  };
+}
+
+function inStepCopy(jj: JjRunner, step: StepCopy | undefined): JjRunner {
+  if (step === undefined) return jj;
+  return async (args, cwd) => {
+    try {
+      return await jj(args, cwd);
+    } catch (error) {
+      if (!(error instanceof MissingDirectoryError)) throw error;
+      throw new Error(
+        `${error.message}. It is the working copy of your task's branch, ${step.bookmark}: run the \`legion working-copy --branch ${step.bookmark}\` command of your brief, which makes it and prints its path, commit and push your work there, then send this call again`
+      );
     }
   };
 }
@@ -243,8 +269,25 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
+/** The commit a workspace stands on, and the revision that names it in a command: `@-`, the
+ * commit under the working copy, or `@` where the working copy is itself a merge, as a joiner's
+ * `jj new <inputs>` makes it. `@-` of a merge names each input, and jj prints their ids with no
+ * separator, which names no commit. */
+async function standingCommit(
+  jj: JjRunner,
+  workspace: string
+): Promise<{ readonly commit: string; readonly revision: "@" | "@-" }> {
+  const under = await jj(STANDING, workspace);
+  if (COMMIT_ID_PATTERN.test(under)) return { commit: under, revision: "@-" };
+  const merge = await jj(["log", "-r", "@ & merges()", "--no-graph", "-T", "commit_id"], workspace);
+  if (COMMIT_ID_PATTERN.test(merge)) return { commit: merge, revision: "@" };
+  throw new Error(
+    `jj log -r @- in ${workspace} printed ${JSON.stringify(under)}, which is not one commit id, and the working copy is no merge: check out the commit your work is on with \`jj new <commit>\`, then complete again`
+  );
+}
+
 /** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
- * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
+ * for either object format (COMMIT_ID_PATTERN). */
 const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
 function reportHead(report: string): string | undefined {
@@ -265,7 +308,7 @@ export async function findPushedBranchHead(input: {
   readonly jj?: JjRunner;
 }): Promise<string> {
   const { env } = input;
-  const jj = input.jj ?? pathJj;
+  const jj = inStepCopy(input.jj ?? pathJj, input.step);
   const purpose = "ready_for_update cannot find the branch head to report";
   const workspace = stepWorkspace(env, input.step, purpose);
   const bookmark = input.step?.bookmark ?? issueBranch(env, purpose).bookmark;
@@ -280,12 +323,13 @@ function completionPhaseOf(input: HandoffReportInput): LegionPhase {
 }
 
 async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<HandoffReport> {
-  return { commit: await jj(STANDING, stepWorkspace(input.env, input.step, FOR_HANDOFF)) };
+  const { commit } = await standingCommit(jj, stepWorkspace(input.env, input.step, FOR_HANDOFF));
+  return { commit };
 }
 
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env, report } = input;
-  const jj = input.jj ?? pathJj;
+  const jj = inStepCopy(input.jj ?? pathJj, input.step);
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
@@ -295,6 +339,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       throw new Error("Set report.head to the commit you checked.");
     }
     return { commit: head };
+  }
+  if (of === "reviewing" && input.step?.phase === "reviewing" && role === "implementer") {
+    const head = report === undefined ? undefined : reportHead(report);
+    if (report === undefined || head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head, report };
   }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
@@ -320,7 +371,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (role !== "implementer" || !works) return { commit: head, report };
 
   const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
-  const stands = await jj(STANDING, workspace);
+  const { commit: stands, revision: standing } = await standingCommit(jj, workspace);
   const tip = await jj(
     ["log", "-r", `${pushedBranch(bookmark)} & ${stands}::`, "--no-graph", "-T", "commit_id"],
     workspace
@@ -368,7 +419,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     }
     if (origin !== "" || !input.deferMissingBookmark) {
       throw new Error(
-        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
+        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r ${standing} && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
       );
     }
   }

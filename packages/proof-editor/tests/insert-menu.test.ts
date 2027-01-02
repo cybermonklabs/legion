@@ -8,7 +8,7 @@ import type { FileInsertion } from "../src/lib";
 import { blockIdOf } from "../src/lib-headless";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { keyEvent, type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
-import { control, emptyLine, HOST, INSERT_ITEMS, key, LINE, labels, menu } from "./menu-dom";
+import { control, emptyLine, HOST, INSERT_ITEMS, items, key, LINE, labels, menu } from "./menu-dom";
 import { placeCaret } from "./paste";
 import { placeInCell } from "./table-actions";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
@@ -79,6 +79,20 @@ test("A1: Insert starts at the caret when a clipping ancestor leaves no room", a
     view.dispatch(view.state.tr);
     expect(button.style.left).toBe("38px");
     expect(menu(view)).toBeNull();
+  });
+});
+
+test("A2: a host that takes files alone shows neither Edit table nor Insert", async () => {
+  const filesAlone = { ...HOST, menus: false };
+  await inEmptyCell(({ handle, view }) => {
+    expect(control(view, "Edit table")).not.toBeNull();
+    handle.setInsertHost(filesAlone);
+    expect(control(view, "Edit table")).toBeNull();
+  });
+  await inEmptyLine(({ handle, view }) => {
+    expect(control(view, "Insert")).not.toBeNull();
+    handle.setInsertHost(filesAlone);
+    expect(control(view, "Insert")).toBeNull();
   });
 });
 
@@ -172,6 +186,7 @@ test("a host kept when access changes to comment shows no Insert and takes no fi
       view.focus();
       let calls = 0;
       handle.setInsertHost({
+        menus: true,
         receiveFiles: () => {
           calls++;
         },
@@ -208,6 +223,32 @@ test("A5: pressing Insert opens every item without moving focus or selection", a
     expect(labels(view)).toEqual(INSERT_ITEMS);
     expect(view.hasFocus()).toBe(true);
     expect(view.state.selection.eq(before)).toBe(true);
+  });
+});
+
+test("the menu closes when something outside the editor takes the focus, and not before", async () => {
+  await inEmptyLine(({ view }) => {
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      control(view, "Insert")?.click();
+      for (const pressed of [menu(view), items(view)[0]]) {
+        for (const type of ["pointerdown", "mousedown"]) {
+          const down = new window.MouseEvent(type, { bubbles: true, cancelable: true });
+          expect(pressed?.dispatchEvent(down)).toBe(false);
+        }
+      }
+      items(view)[2]?.focus();
+      expect(document.activeElement).toBe(items(view)[2] ?? null);
+      expect(labels(view)).toEqual(INSERT_ITEMS);
+      view.focus();
+      view.dom.blur();
+      expect(view.hasFocus()).toBe(false);
+      expect(labels(view)).toEqual(INSERT_ITEMS);
+      outside.focus();
+      expect(labels(view)).toEqual([]);
+    } finally {
+      outside.remove();
+    }
   });
 });
 
@@ -351,6 +392,7 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
       view.focus();
       const calls: (readonly FileInsertion[])[] = [];
       handle.setInsertHost({
+        menus: true,
         receiveFiles(insertions) {
           const paragraph = view.state.doc.child(1);
           expect(blockIdOf(paragraph)).toBe(line);

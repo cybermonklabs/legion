@@ -1,11 +1,14 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import {
   type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  type AgentStreamFailure,
   readAgentStreamBackgroundJob,
 } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
+import { jobEndsAt, recordedJobs } from "./omp-job-ends";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -609,12 +612,8 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] => {
-  const entry = fields(stored);
-  const custom = entry?.type === "message" ? fields(entry.message) : entry;
-  const jobs = fields(custom?.details)?.jobs;
-  if (!Array.isArray(jobs)) return [];
-  return jobs.flatMap((value) => {
+const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] =>
+  (recordedJobs(stored) ?? []).flatMap((value) => {
     const job = fields(value);
     if (job === undefined) return [];
     return (
@@ -625,8 +624,16 @@ const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] =>
         toolName: job.type,
       }) ?? []
     );
-  });
-});
+  })
+);
+
+const CARD_CUSTOM_TYPES = new Set([
+  "advisor",
+  "async-result",
+  "collab-prompt",
+  "irc:incoming",
+  "live-delegation",
+]);
 
 function transcriptEvent(
   entry: Record<string, unknown>,
@@ -634,6 +641,7 @@ function transcriptEvent(
 ): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
+  let eventKind: AgentStreamEventKind | undefined = "notice";
   switch (entry.type) {
     case "message": {
       if (message === undefined) return undefined;
@@ -651,11 +659,13 @@ function transcriptEvent(
           if (source === undefined) return undefined;
           origin = source;
           readContent = () => customMessageContent(message);
+          if (CARD_CUSTOM_TYPES.has(String(message.customType))) eventKind = undefined;
           break;
         }
         case "user":
           origin = "Oh My Pi generated input";
           readContent = () => conversationContent(message.content);
+          eventKind = undefined;
           break;
         case "bashExecution":
         case "pythonExecution":
@@ -665,6 +675,7 @@ function transcriptEvent(
               ? "Oh My Pi shell execution"
               : "Oh My Pi Python execution";
           readContent = () => executionContent(message);
+          eventKind = undefined;
           break;
         case "fileMention":
           origin = "Oh My Pi file mention";
@@ -680,6 +691,7 @@ function transcriptEvent(
       if (source === undefined) return undefined;
       origin = source;
       readContent = () => customMessageContent(entry);
+      if (CARD_CUSTOM_TYPES.has(String(entry.customType))) eventKind = undefined;
       break;
     }
     case "branch_summary":
@@ -690,6 +702,7 @@ function transcriptEvent(
     case "compaction":
       origin = "Oh My Pi compaction summary";
       readContent = () => text(entry.summary);
+      eventKind = "compaction";
       break;
     case "custom":
       switch (entry.customType) {
@@ -737,6 +750,7 @@ function transcriptEvent(
     origin,
     role: "event",
     timestamp,
+    ...(eventKind !== undefined && { eventKind }),
   } as const;
   const custom =
     entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;
@@ -744,6 +758,7 @@ function transcriptEvent(
     ...event,
     ...(custom?.customType === "async-result" && {
       readBackgroundJobs: () => asyncResultJobs(entry) ?? [],
+      readWorkEnds: () => jobEndsAt(entry, timestamp),
     }),
     get content(): ConversationContent {
       return readContent();
@@ -805,6 +820,16 @@ function projectEntry(
     return card;
   }
   return transcriptEvent(entry, fields(message));
+}
+
+export function replyFailure(raw: unknown): AgentStreamFailure | undefined {
+  const reply = fields(raw);
+  if (reply?.role !== "assistant" || reply.stopReason !== "error") return undefined;
+  const words = text(reply.errorDisplayMessage) ?? text(reply.errorMessage);
+  return {
+    title: "Oh My Pi reply failed",
+    ...(words !== undefined && { words: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars) }),
+  };
 }
 
 export function placedByWholeBranch(entry: unknown): boolean {

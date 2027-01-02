@@ -1,4 +1,7 @@
+import { afterEach, jest, test } from "bun:test"
 import { randomBytes } from "node:crypto"
+import { appendFile, mkdir } from "node:fs/promises"
+import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
 import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -6,6 +9,7 @@ import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyClient, SubscribeResult } from "@legion/envoy-client/transport"
+import { wallNow } from "@legion/test-fixtures/deadline"
 import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
@@ -439,8 +443,51 @@ export function observedClient(client: FakeClient): {
   }
 }
 
+const hostWrites = new Set<Promise<void>>()
+
 export function useScratchState(): TemporaryDirectoryMaker {
+  afterEach(async () => {
+    await Promise.allSettled(hostWrites)
+  })
   return temporaryDirectories("claude-envoy-state")
+}
+
+export function storeCalls() {
+  let open = 0
+  const during = async <T>(call: Promise<T>): Promise<T> => {
+    open += 1
+    try {
+      return await call
+    } finally {
+      open -= 1
+    }
+  }
+  return {
+    areOver: () => open === 0,
+    during,
+    passTime(ms: number): () => void {
+      let last = wallNow()
+      return () => {
+        const now = wallNow()
+        if (open === 0) {
+          last = now
+          if (ms > 0) jest.advanceTimersByTime(ms)
+          return
+        }
+        const gone = Math.floor(now - last)
+        if (gone < 1) return
+        last += gone
+        jest.advanceTimersByTime(gone)
+      }
+    },
+    of<Records extends object>(records: Records): Records {
+      const watched = Object.entries(records).map(([name, member]) => [
+        name,
+        typeof member === "function" ? (...args: unknown[]) => during(member(...args)) : member,
+      ])
+      return { ...records, ...Object.fromEntries(watched) }
+    },
+  }
 }
 
 export function shellQuote(path: string): string {
@@ -488,15 +535,14 @@ export function recordingClient(calls: string[], overrides: Partial<FakeClient> 
   }
 }
 
-export function testCapabilities(): readonly DeliveryCapability[] {
+function testCapabilities(): readonly DeliveryCapability[] {
   return ["aside", "steer"]
 }
 
-export function sessionOptions(
-  identity: SessionIdentity,
-  stateDirectory: string,
-  extra: Partial<ChannelSessionOptions> = {},
-): ChannelSessionOptions {
+type RecordedOptions = Extract<ChannelSessionOptions, { readonly hostRecords: object }>
+type UnrecordedOptions = Exclude<ChannelSessionOptions, RecordedOptions>
+
+function baseOptions(identity: SessionIdentity, stateDirectory: string) {
   return {
     identity,
     connection: new FakeNats(),
@@ -510,8 +556,75 @@ export function sessionOptions(
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
     transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-    ...extra,
   }
+}
+
+function writesRows(
+  notifier: ChannelNotifier,
+  identity: SessionIdentity,
+  configDir: string,
+): ChannelNotifier {
+  return {
+    async notification(notification, deliveryKey) {
+      const sessionId = identity.id
+      const outcome = (await notifier.notification(notification, deliveryKey)) ?? "taken"
+      if (outcome !== "taken" || notification.status === true) return outcome
+      const project = join(configDir, "projects", "workspace")
+      const row = {
+        type: "user",
+        sessionId,
+        uuid: notification.inputUuid ?? crypto.randomUUID(),
+        message: { role: "user", content: notification.content },
+      }
+      const write = (async () => {
+        await mkdir(project, { recursive: true })
+        await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      })()
+      hostWrites.add(write)
+      try {
+        await write
+      } finally {
+        hostWrites.delete(write)
+      }
+      return outcome
+    },
+  }
+}
+
+export function optionsWithRecords(
+  identity: SessionIdentity,
+  stateDirectory: string,
+  extra: Partial<RecordedOptions> = {},
+): RecordedOptions {
+  const options = { ...baseOptions(identity, stateDirectory), ...extra }
+  if (options.hostRecords !== undefined) return { ...options, hostRecords: options.hostRecords }
+  return {
+    ...options,
+    notifier: writesRows(options.notifier, identity, stateDirectory),
+    hostRecords: { configDir: stateDirectory, requiresKeeper: false },
+  }
+}
+
+export function optionsWithoutRecords(
+  identity: SessionIdentity,
+  stateDirectory: string,
+  extra: Partial<UnrecordedOptions> = {},
+): UnrecordedOptions {
+  return { ...baseOptions(identity, stateDirectory), ...extra }
+}
+
+export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
+  return optionsWithRecords(...args)
+}
+
+export const PATHS = [
+  ["with records", optionsWithRecords],
+  ["without records", optionsWithoutRecords],
+] as const
+export type OptionsOn = (typeof PATHS)[number][1]
+
+export function testOnBothPaths(name: string, run: (optionsOn: OptionsOn) => Promise<void>): void {
+  for (const [path, optionsOn] of PATHS) test(`${name} (${path})`, () => run(optionsOn))
 }
 
 export const directSubject = "notifications.agent.ses_claude"

@@ -1,6 +1,5 @@
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { createContext, useContext, useState } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -10,15 +9,9 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import {
-  CHECK_PATH,
-  LIST_MARK,
-  LIST_ROW,
-  PICKER_FIELD,
-  POPUP_SURFACE,
-  SCROLL_LIST,
-} from "./list-row";
+import { CHECK_PATH, LIST_MARK, LIST_ROW, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
+import { PickerFace, type PickerSizing, usePickerLook } from "./PickerFace";
 
 const SelectFocus = createContext<BaseSelect.Popup.Props["finalFocus"]>(undefined);
 
@@ -58,27 +51,38 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
 
 export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className"> & {
   className?: string;
-  sizing?: "fill" | "content";
+  sizing?: PickerSizing;
+  wordsTitle?: string | undefined;
 };
 export function SelectTrigger({
+  children,
   className,
+  onKeyDown,
   sizing = "fill",
   render,
+  wordsTitle,
   ...props
 }: SelectTriggerProps) {
   const palette = usePaletteMark();
+  const look = usePickerLook(sizing);
   return (
     <BaseSelect.Trigger
       {...props}
+      onKeyDown={(event) => {
+        const heldLetter = event.repeat && event.key.length === 1 && event.key !== " ";
+        if (heldLetter || isInputMethodKey(event.nativeEvent)) {
+          event.preventBaseUIHandler();
+          return;
+        }
+        onKeyDown?.(event);
+      }}
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={
-        render
-          ? className
-          : `${CONTROL_FACE} ${CONTROL_TARGET} ${PICKER_FIELD} ${sizing === "fill" ? "w-full" : ""} inline-flex items-center justify-between gap-2 ${className ?? ""}`
-      }
-    />
+      className={render ? className : `${look} ${className ?? ""}`}
+    >
+      {render ? children : <PickerFace wordsTitle={wordsTitle}>{children}</PickerFace>}
+    </BaseSelect.Trigger>
   );
 }
 
@@ -122,6 +126,7 @@ export function SelectPopup({
           {...usePaletteMark()}
           finalFocus={finalFocus}
           onKeyDown={(event) => {
+            if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
             onKeyDown?.(event);
             stopPopupKey(event);
           }}
@@ -133,12 +138,16 @@ export function SelectPopup({
 }
 
 export type SelectItemProps = Omit<BaseSelect.Item.Props, "className"> & { className?: string };
-export function SelectItem({ children, className, ...props }: SelectItemProps) {
+export function SelectItem({ children, className, onKeyDown, ...props }: SelectItemProps) {
   return (
     <BaseSelect.Item
       {...props}
       {...usePaletteMark()}
       data-design-focus=""
+      onKeyDown={(event) => {
+        if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
+        onKeyDown?.(event);
+      }}
       className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
     >
       <span className={LIST_MARK}>

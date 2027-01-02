@@ -22,7 +22,7 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
 	b.init()
-	_, err := b.recordGroup(ctx, repo, b.latest[repo])
+	_, err := b.recordGroup(ctx, repo, b.latest[repo], groupWaits{})
 	return err == nil
 }
 
@@ -30,6 +30,24 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 	b.stagingLogs.mu.Lock()
 	defer b.stagingLogs.mu.Unlock()
 	b.stagingLogs.refused[repo+"\x00"+permission] = time.Now().Add(-time.Hour)
+}
+
+// RulesRetryAtForTest is the time the bot asks again for the rules of repo's default branch after
+// its last read of them failed, zero where none failed.
+func RulesRetryAtForTest(b *Bot, repo string) time.Time { return b.rulesFailures[repo].until }
+
+// A GitHub tester's push still unbound StagingStallAfter after its send stalls. A build tester
+// binds no GitHub run, so its sent push stays unbound while its build runs and must not stall.
+func TestStagingUnboundSendStallsOnlyAGitHubTester(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tester := range []string{TesterGitHub, "", TesterBuild} {
+		s := Staging{SHA: "sha", Tester: tester, Pushes: []StagingPush{{N: 1, SentAt: sent}}}
+		got := stagingStallReason(s, sent.Add(StagingStallAfter))
+		if want := tester != TesterBuild; (got != "") != want {
+			t.Errorf("tester %q: stall reason %q at StagingStallAfter after an unbound send, want a stall %t", tester, got, want)
+		}
+	}
 }
 
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
@@ -79,17 +97,13 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: PrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 	} {
 		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
-	}
-	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
-		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
 }
 
@@ -145,8 +159,11 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		jobs []RunJob
 		want RunState
 	}{
-		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"completed push jobs", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
 		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"failed job beside ci-ok", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "failure")}, RunRed},
+		{"unfinished job beside ci-ok", []RunJob{job(CIOKCheck, "success"), {Name: "test-arm64 (1)", Status: "in_progress"}}, RunIncomplete},
+		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure")}, RunRed},
 		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
 		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
 		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
@@ -154,13 +171,11 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
-		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
 		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
-		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
-		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
-		{"ci-ok with no head", []RunJob{at(""), job(PrivateNamesCheck, "success")}, RunIncomplete},
+		{"dispatch verdict", []RunJob{job("ci-ok (dispatch)", "success")}, RunIncomplete},
+		{"push-mode verdict", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
+		{"ci-ok at another head", []RunJob{at("other")}, RunIncomplete},
+		{"ci-ok with no head", []RunJob{at("")}, RunIncomplete},
 		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

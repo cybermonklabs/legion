@@ -1,12 +1,9 @@
 import { type ReactNode, useState } from "react";
 
-import { textGlyph } from "../../components/bar-look";
 import type { DisplayMenuProps } from "../../components/DisplayMenu";
-import type { FilterChip } from "../../components/filter-chips";
+import type { MenuField } from "../../components/field-menu";
 import { ControlRow } from "../../components/list/ControlRow";
-import { MultiSelect } from "../../components/MultiSelect";
-import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import { useNestedPanels } from "../../components/useNestedPanels";
+import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { capSearchQuery } from "../../lib/page-address";
 import { DIMENSION_LABELS, filterCounts } from "../inbox/grouping";
 import type { InboxListRow } from "../inbox/list-row";
@@ -58,7 +55,7 @@ function fieldCounts(
   return counts;
 }
 
-const NEW_THREAD_GLYPH = textGlyph("✎");
+const NEW_THREAD_GLYPH = "pencil";
 
 export function ThreadsControls({
   closedOf,
@@ -81,7 +78,6 @@ export function ThreadsControls({
 }): ReactNode {
   const [filterOpen, setFilterOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
-  const filterPanel = useNestedPanels<ThreadsFilterField>(filterOpen);
   const [threadOrder, setThreadOrder] = useThreadOrder();
   const chooseField = (field: ThreadsFilterField, chosen: readonly string[]) => {
     const filters = { ...view.filters };
@@ -89,23 +85,18 @@ export function ThreadsControls({
     else filters[field] = chosen;
     onView({ ...view, filters });
   };
-  const chips: FilterChip[] = THREADS_FILTER_FIELDS.flatMap((field) =>
-    (view.filters[field] ?? []).map((value) => ({
-      key: `${field}:${value}`,
-      label: `${THREADS_FILTER_LABELS[field]}: ${threadsValueLabel(field, value)}`,
-      remove: () =>
-        chooseField(
-          field,
-          (view.filters[field] ?? []).filter((current) => current !== value)
-        ),
-    }))
+  const narrowed = THREADS_FILTER_FIELDS.reduce(
+    (sum, field) => sum + (view.filters[field]?.length ?? 0),
+    0
   );
   const display: DisplayMenuProps = {
     label: "View",
+    layout: "fields",
     onOpenChange: setViewOpen,
     open: viewOpen,
     sections: [
       {
+        group: "List",
         id: "sort",
         label: "Sort by",
         onChange: (next) => {
@@ -113,9 +104,11 @@ export function ThreadsControls({
           if (sort !== undefined) onView({ ...view, sort });
         },
         options: THREADS_SORTS.map((value) => ({ label: SORT_LABELS[value], value })),
+        short: "Sort",
         value: view.sort,
       },
       {
+        group: "Threads",
         id: "order",
         label: "Thread order",
         onChange: (next) => {
@@ -146,38 +139,42 @@ export function ThreadsControls({
     ],
     value: view.section,
   };
-  const fields = THREADS_FILTER_FIELDS.map((field) => {
-    const chosen = view.filters[field] ?? [];
-    const counts = fieldCounts(rows, field, view, viewer, closedOf);
-    const listed = threadsFilterValues(field);
-    const label = THREADS_FILTER_LABELS[field];
-    return (
-      <MultiSelect
-        {...filterPanel(field)}
-        emptyMessage={`No matching ${label.toLowerCase()}.`}
-        key={field}
-        label={label}
-        onChange={(next) =>
+  const fields = (): MenuField[] =>
+    THREADS_FILTER_FIELDS.map((field) => {
+      const counts = fieldCounts(rows, field, view, viewer, closedOf);
+      const listed = threadsFilterValues(field);
+      const label = THREADS_FILTER_LABELS[field];
+      const noun = label.toLowerCase();
+      return {
+        emptyMessage: `No matching ${noun}.`,
+        id: field,
+        kind: "many",
+        label,
+        name: `Filter by ${noun}`,
+        onChange: (next) =>
           chooseField(
             field,
             listed.filter((value) => next.includes(value))
-          )
-        }
-        optionDetail={(value) => `${counts.get(value) ?? 0}`}
-        optionDetailLabel={(value) => `${counts.get(value) ?? 0} rows`}
-        optionLabel={(value) => threadsValueLabel(field, value)}
-        options={listed}
-        searchLabel={`Search ${label.toLowerCase()}`}
-        selected={chosen}
-        triggerAriaLabel={`Filter by ${label.toLowerCase()}`}
-      />
-    );
-  });
+          ),
+        optionDetail: (value) => `${counts.get(value) ?? 0}`,
+        optionDetailLabel: (value) => `${counts.get(value) ?? 0} rows`,
+        optionLabel: (value) => threadsValueLabel(field, value),
+        options: listed,
+        selected: view.filters[field] ?? [],
+      };
+    });
   return (
     <ControlRow
-      chips={chips}
-      clear={chips.length === 0 ? undefined : () => onView({ ...view, filters: {} })}
+      clear={narrowed === 0 ? undefined : () => onView({ ...view, filters: {} })}
       display={display}
+      filter={{
+        actionName: "Threads filter",
+        count: narrowed + (tight && view.section !== "all" ? 1 : 0),
+        fields,
+        onOpenChange: setFilterOpen,
+        open: filterOpen,
+        switch: tight ? sections : undefined,
+      }}
       main={{ icon: NEW_THREAD_GLYPH, label: "New thread", onPress: onNewThread }}
       narrowClearInMore
       narrowDisplayInMore
@@ -188,19 +185,7 @@ export function ThreadsControls({
         value: view.q,
       }}
       switch={tight ? undefined : sections}
-      trigger={{
-        actionName: "Threads filter",
-        children: () => (
-          <>
-            {tight ? <SegmentedControl {...sections} /> : null}
-            {fields}
-          </>
-        ),
-        count: chips.length + (tight && view.section !== "all" ? 1 : 0),
-        onOpenChange: setFilterOpen,
-        open: filterOpen,
-        stacked: true,
-      }}
+      wrap
     />
   );
 }

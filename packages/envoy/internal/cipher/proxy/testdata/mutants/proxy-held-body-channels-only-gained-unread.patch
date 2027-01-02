@@ -1,0 +1,12 @@
+# must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1315,7 +1315,7 @@
+ func sameShape(before, after requests.AirlockSecret) bool {
+ 	return before.Type == after.Type &&
+ 		before.GitHubValue == after.GitHubValue &&
+-		(before.ChannelsOnly || !after.ChannelsOnly)
++		true /* MUTANT: the Legion Slack bot token gained is not read */
+ }
+ 
+ // slotReleased is whether the broker's read of a name still fills the slot a call is handled

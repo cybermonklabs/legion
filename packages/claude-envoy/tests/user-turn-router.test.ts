@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import { IDEMPOTENCY_KEY_COMMITTED, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
@@ -19,7 +19,6 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -42,18 +41,20 @@ import {
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import {
+  commandPrintedNothing,
+  commandStillRunning,
+  takeWithdrawn,
+} from "../src/recorded-user-turns"
 import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
-  commandPrintedNothing,
-  commandStillRunning,
+  type ClaudeUserTurnRouter,
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
-  takeWithdrawn,
   thinkingPicked,
-  type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
@@ -65,8 +66,8 @@ import {
 import { settled, waitFor } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
-import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -165,7 +166,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
+  readonly router: Pick<ClaudeUserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
@@ -221,6 +222,7 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken:
       input.taken ??
       (async (take) => {
@@ -2017,6 +2019,20 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
   }
 })
 
+test("a message that a Stop took back before its write is withdrawn, with no reply of its own", async () => {
+  const mod = fakeMod({
+    "session.message": () => ({ as: "row", deny: "not written yet", withdrawn: true }),
+  })
+  const session = await harness({ link: mod.link, accept: () => accepted("stop before this") })
+  try {
+    expect(await session.router.route(frame(personSends("stop before this")))).toBe("withdrawn")
+    expect(session.replies).toEqual([])
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 test("the error of a turn that Claude Code refused counts as an answer until Dispatch takes it", async () => {
   const posting = Promise.withResolvers<void>()
   const held = Promise.withResolvers<void>()
@@ -2854,7 +2870,11 @@ for (const { holds, writes } of [
     const first = fakeMod({
       "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
     })
-    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
+    const before = await harness({
+      directory,
+      link: first.link,
+      accept: () => accepted("continue"),
+    })
     expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
     await before.close()
 
@@ -2934,4 +2954,83 @@ test("a Retry that joined a message fails with it, so that its own frame comes a
   await expect(joined.settlement).rejects.toThrow("the mod went away")
   await first
   await session.close()
+})
+
+test("answerBtw: an unresolved ask does not stall idle", async () => {
+  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
+  const session = await harness({
+    link: fakeMod({ "model.fork": () => askHold.promise }).link,
+    recordTakes: true,
+  })
+  try {
+    await session.router.route(frame(personSends("held question", { mode: "btw" })))
+    await session.router.answersPosted()
+    await session.close()
+    expect(session.replies).toHaveLength(0)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+  } finally {
+    askHold.resolve({ isAnswered: true, text: "late answer" })
+  }
+})
+
+test("answerBtw: a late answer after shutdown still leaves its reply and note", async () => {
+  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
+  const session = await harness({
+    link: fakeMod({ "model.fork": () => askHold.promise }).link,
+    recordTakes: true,
+  })
+  await session.router.route(frame(personSends("held question", { mode: "btw" })))
+  await session.router.answersPosted()
+  await session.close()
+  askHold.resolve({ isAnswered: true, text: "late answer" })
+  await waitFor(
+    async () => (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    "the note of the late answer",
+  )
+  expect(session.replies).toHaveLength(1)
+  expect(session.replies[0]?.body).toBe("late answer")
+})
+
+test("answerBtw: a late rejection after shutdown still leaves its error reply", async () => {
+  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
+  const session = await harness({
+    link: fakeMod({ "model.fork": () => askHold.promise }).link,
+    recordTakes: true,
+  })
+  await session.router.route(frame(personSends("held question", { mode: "btw" })))
+  await session.router.answersPosted()
+  await session.close()
+  askHold.reject(new Error("ask failed after shutdown"))
+  await waitFor(async () => session.replies.length > 0, "the error reply of the late rejection")
+  expect(session.replies).toHaveLength(1)
+  expect(session.replies[0]?.error).toContain("ask failed after shutdown")
+  expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+})
+
+test("answerBtw: a started reply is drained by answersPosted before shutdown", async () => {
+  const replyStarted = Promise.withResolvers<void>()
+  const replyHold = Promise.withResolvers<void>()
+  const session = await harness({
+    link: fakeMod({
+      "model.fork": () => ({ isAnswered: true as const, text: "the answer" }),
+    }).link,
+    recordTakes: true,
+    beforeReply: async () => {
+      replyStarted.resolve()
+      await replyHold.promise
+    },
+  })
+  try {
+    await session.router.route(frame(personSends("question", { mode: "btw" })))
+    await replyStarted.promise
+    replyHold.resolve()
+    await session.router.answersPosted()
+    await session.close()
+    expect(session.replies).toHaveLength(1)
+    expect(session.replies[0]?.body).toBe("the answer")
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set([MESSAGE]))
+  } finally {
+    replyHold.resolve()
+    await session.close()
+  }
 })

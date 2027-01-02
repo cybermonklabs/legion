@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
@@ -27,6 +35,9 @@ const version = Bun.spawnSync([claude, "--version"], { env: process.env });
 const printed = new TextDecoder().decode(version.stdout).trim();
 if (version.exitCode !== 0 || printed !== `${claudeVersion} (Claude Code)`)
   throw new Error(`The actual Claude executable is ${printed}, not ${claudeVersion}`);
+const proofHook = readFileSync(`${plugin}/dist/envoy-channel.js`, "utf8").includes(
+  "LEGION_HOST_RECORDS_PROOF_DIR"
+);
 for (const directory of [
   root,
   `${root}/cwd`,
@@ -248,6 +259,7 @@ const server = Bun.serve({
         terminal,
         prompt: /for shortcuts|shift\+tab|❯/.test(output),
         records: recordsFile,
+        proofHook,
       });
     }
     if (request.method === "POST" && url.pathname === "/prompt") {

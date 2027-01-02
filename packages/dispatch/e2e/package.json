@@ -15,10 +15,10 @@
       "bun": "./api.ts",
       "default": "./api.ts"
     },
-    "./delivery-seed": {
-      "types": "./delivery-seed.ts",
-      "bun": "./delivery-seed.ts",
-      "default": "./delivery-seed.ts"
+    "./conversation-option": {
+      "types": "./conversation-option.ts",
+      "bun": "./conversation-option.ts",
+      "default": "./conversation-option.ts"
     },
     "./fake-broker-helpers": {
       "types": "./fake-broker-helpers.ts",

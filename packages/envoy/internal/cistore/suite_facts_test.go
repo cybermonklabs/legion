@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -13,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-func suiteRun(name string, id uint64, appID, suite string) contracts.CIObservation {
-	run := recordRunsCheck(name, id, "completed", "success", "2026-12-10T23:09:44Z")
-	run.AppID, run.SuiteID = appID, suite
-	run.StartedAt, run.CompletedAt = "2026-12-10T23:05:01Z", "2026-12-10T23:09:44Z"
-	return run
-}
 
 func suiteEvent(suite string, attempt int, startedAt string) contracts.SuiteEventObservation {
 	return contracts.SuiteEventObservation{
@@ -314,7 +309,7 @@ func TestSuiteEventDecisionComesFromTheAcceptedRetry(t *testing.T) {
 	h := head{delivery.Owner, delivery.Repo, delivery.Number, delivery.SHA}
 	putRecord(t, s, h, func(st *State) { st.Webhook = true })
 	calls := 0
-	s.casHook = func(key string) {
+	s.testHooks.casHook = func(key string) {
 		if key != h.key() {
 			return
 		}

@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,7 +57,6 @@ type recordWatchRig struct {
 	listener *cirecordtest.Store
 	conn     *natsgo.Conn
 	attaches atomic.Int64
-	barriers atomic.Uint64
 	between  atomic.Pointer[func()]
 	keyed    *Intake
 }
@@ -80,12 +78,12 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
 	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
 	hook := func() {
-		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
 			(*between)()
 		}
+		r.attaches.Add(1)
 	}
-	tuningFor(t).recordWatchAttached.Store(&hook)
+	setRecordWatchAttached(t, tuningFor(t), &hook)
 	return r
 }
 
@@ -195,7 +193,8 @@ func (r *recordWatchRig) settle(number int, sha string, claimed cirecord.State) 
 func (r *recordWatchRig) barrier() {
 	r.t.Helper()
 	before, _ := r.expiresAt(sentinelPull)
-	r.record(sentinelPull, watchH1, "sentinel", 5000+r.barriers.Add(1), "in_progress", "")
+	r.put(sentinelPull, watchH1, cirecord.State{Owner: "acme", Repo: "tools", Number: strconv.Itoa(sentinelPull), SHA: watchH1,
+		Checks: map[string]cirecord.Check{"sentinel": {Name: "sentinel", CheckRunID: 5000, Status: "in_progress"}}})
 	waitFor(r.t, func() bool {
 		at, kept := r.expiresAt(sentinelPull)
 		return kept && at.After(before)
@@ -266,9 +265,11 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *envoybust
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			var err error
-			client, err = envoybustest.Connect([]string{url}, envoybustest.WithName(name))
-			return client, err
+			connected, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
+			if name == ciRecordWatchConnectionName {
+				client = connected
+			}
+			return connected, err
 		},
 		Pool:       pool,
 		Leases:     deliveryTestIntakeLeases(r.t, pool),
@@ -308,13 +309,17 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.row("job B ended, which makes the record ready", false, func() {
 			r.record(watchedPull, watchH1, "job-b", 902, "completed", "success")
 		})
-		created, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
-		if err != nil {
-			t.Fatalf("read the record of #70: %v", err)
+		wantLatestExpiry := func(after string) {
+			t.Helper()
+			latest, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
+			if err != nil {
+				t.Fatalf("read the record of #70: %v", err)
+			}
+			if got, kept := r.expiresAt(watchedPull); !kept || !got.Equal(latest.Created().Add(time.Hour).Truncate(time.Microsecond)) {
+				t.Fatalf("after %s #70's ci_record_expires_at is %s (kept %t), want its latest put plus the bucket's hour, %s", after, got, kept, latest.Created().Add(time.Hour))
+			}
 		}
-		if got, kept := r.expiresAt(watchedPull); !kept || !got.Equal(created.Created().Add(time.Hour).Truncate(time.Microsecond)) {
-			t.Fatalf("#70's ci_record_expires_at is %s (kept %t), want its latest put plus the bucket's hour, %s", got, kept, created.Created().Add(time.Hour))
-		}
+		wantLatestExpiry("the write that makes the record ready")
 		var claimed cirecord.State
 		r.row("the listener's claim of the settlement", false, func() { claimed = r.claim(watchedPull, watchH1) })
 		r.row("MarkVerified's write of the claimed record", false, func() {
@@ -337,6 +342,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			}
 		})
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
+		wantLatestExpiry("the settled record's write")
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
 		r.row("a write of a verification the listener gave up", true, func() {
 			r.record(watchedPull, watchH3, "job-a", 931, "completed", "success")
@@ -346,6 +352,11 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			stopped := r.state(watchedPull, watchH3)
 			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
 			r.put(watchedPull, watchH3, stopped)
+		})
+		r.row("a write of an event the listener refused", true, func() {
+			refused := r.state(watchedPull, watchH3)
+			refused.VerifyStopped, refused.VerifyStops, refused.RefusedHash = "", 0, refused.Hash()
+			r.put(watchedPull, watchH3, refused)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
 			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
@@ -629,7 +640,7 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 	}
 	silences := func() (logged int) {
 		for _, record := range logs() {
-			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+kvwatch.BackoffScanIdleTimeout.String()) {
+			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+envoybustest.BackoffScanIdleTimeout.String()) {
 				logged++
 			}
 		}
@@ -651,19 +662,68 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 		}},
 		{"a written record", func() { r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "") }},
 	} {
-		timers.Advance(kvwatch.BackoffScanIdleTimeout - 3*time.Second)
+		timers.Advance(envoybustest.BackoffScanIdleTimeout - 3*time.Second)
 		entry.write()
-		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(kvwatch.BackoffScanIdleTimeout))
+		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(envoybustest.BackoffScanIdleTimeout))
 	}
 	if made, attached, logged := reads(), r.attaches.Load(), silences(); made != 1 || attached != 0 || logged != 0 {
 		t.Fatalf("while entries kept coming the watch read the records %d times, attached %d times and logged %d silences; want one read alone", made, attached, logged)
 	}
 
 	relay.OvercountPending(false)
-	timers.Advance(kvwatch.BackoffScanIdleTimeout)
+	timers.Advance(envoybustest.BackoffScanIdleTimeout)
 	r.awaitAttaches(1)
 	if made, logged := reads(), silences(); made != 1 || logged != 1 {
 		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)
+	}
+}
+
+func TestTheRecordWatchAttachesBesideADamagedRecord(t *testing.T) {
+	t.Parallel()
+	for name, newest := range map[string]bool{"the newest record": true, "an older record": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, url := testnats.Start(t)
+			r := newRecordWatchRig(t, url)
+			r.openBucket()
+			recordDamaged := func() { r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "") }
+			if !newest {
+				recordDamaged()
+			}
+			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+			r.fold(1, "2026-12-10T23:00:35Z")
+			r.settle(watchedPull, watchH1, r.claim(watchedPull, watchH1))
+			if newest {
+				recordDamaged()
+			}
+			settled := r.state(watchedPull, watchH1)
+			stored, err := r.bucket().Get(testnats.Context(t), watchKey(betweenPull, watchH1))
+			if err != nil {
+				t.Fatalf("read the record of acme/tools#%d: %v", betweenPull, err)
+			}
+			server.FlipStored(t, "KV_"+cievidence.BucketName, stored.Value())
+			r.conn = testnats.Connect(t, server.URL())
+
+			logs, timers := captureIntakeLogs(t), fakeIntakeClock()
+			tuningFor(t).clock = timers
+			r.startWatchOnly(r.pool, server.URL())
+			testwait.Until(t, "the watch to read the whole record (its limit on silence armed twice)", func() (int, bool) {
+				arms := timers.Arms()
+				return arms, arms >= 2
+			})
+			timers.Advance(envoybustest.BackoffScanIdleTimeout)
+			r.awaitAttaches(1)
+
+			r.row("a write that adds nothing to the record that the watch read at its attach", false, func() { r.put(watchedPull, watchH1, settled) })
+			r.row("a write that starts a run", true, func() {
+				settled.Checks = map[string]cirecord.Check{"job-b": {Name: "job-b", CheckRunID: 902, Status: "in_progress"}}
+				r.put(watchedPull, watchH1, settled)
+			})
+			warned := slices.DeleteFunc(logs(), func(line map[string]any) bool { return line["level"] != "WARN" })
+			if len(warned) != 1 || warned[0]["bucket"] != cievidence.BucketName || warned[0]["key"] != watchKey(betweenPull, watchH1) {
+				t.Errorf("the watch warned %v, want one line that names %s and %s", warned, cievidence.BucketName, watchKey(betweenPull, watchH1))
+			}
+		})
 	}
 }
 

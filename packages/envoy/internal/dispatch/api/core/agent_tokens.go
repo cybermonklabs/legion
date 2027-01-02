@@ -5,51 +5,15 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// Each statement of the mint and of a token's last use names its table in its own text and takes
-// what follows the table from one of these. A read-only token's mint takes no list, so each
-// table has its own; a token's last use is one text for the two tables:
-//
-//   - agentTokenInsert and agentReadTokenInsert are the mint of a body that names no expires_at:
-//     its columns, their values and the row it answers (createAgentTokenFrom). They name no
-//     expires_at either, so the column's default, 90 days after the mint, decides it (migration
-//     20261222114300_agent_token_expiry).
-//   - agentTokenInsertNamingExpiry and agentReadTokenInsertNamingExpiry are the mint of a body that
-//     names one (the last parameter). The statement holds the bound itself: it inserts nothing,
-//     and answers no row, for a time that is not after the database's now() or that is more than
-//     366 days after it, so the database's one clock judges the time whichever process mints. 366
-//     days to the microsecond is inside the bound. Its values are a select, whose parameters take
-//     no type from the columns, so each is cast.
-//   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
-//     past its expiry (lookUpPersonalToken). Its minute, and the select's that says the use is
-//     due, are identity.TokenUseInterval, the minute in which each process sends a token's use at
-//     most once (identity.Cache.TakeTokenUse): change the three together.
-const (
-	agentTokenUse = `set last_used_at = now()
-		where token_hash = $1
-		  and revoked_at is null
-		  and expires_at > now()
-		  and (last_used_at is null or last_used_at < now() - interval '1 minute')`
-)
-
-type CreateAgentTokenResponse struct {
-	model.AgentToken
-	Token string `json:"token"`
-}
 
 // personalTokenActor resolves a personal token, and answers the zero actor for a token neither
 // agent_tokens nor agent_read_tokens holds. A row of agent_read_tokens is a read-only credential
@@ -80,26 +44,15 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 			return model.Actor{}, err
 		}
 	}
-	if token.Revoked {
-		return model.Actor{}, Errorf(apicode.TokenRevoked, "agent token has been revoked")
-	}
-	if token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy) {
-		return model.Actor{}, Errorf(apicode.TokenExpired,
-			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
+	if err := tokenEnded(token.Revoked, token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
+		return model.Actor{}, err
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
 	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
 	// which no reader of a credential writes to.
 	owner := token.Owner
-	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
-}
-
-func personalTokenCredential(token identity.KeptToken) *model.Credential {
-	return &model.Credential{
-		Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
-		Projects: token.Projects,
-	}
+	return model.Actor{Kind: "session", Owner: &owner, Credential: PersonalTokenCredential(token)}, nil
 }
 
 // lookUpPersonalToken reads the token whose SHA-256 is hash from agent_tokens and
@@ -124,7 +77,7 @@ func personalTokenCredential(token identity.KeptToken) *model.Credential {
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
 func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
 	}
@@ -175,35 +128,4 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	}
 	s.Deps.IdentityCache.KeepToken(hash, token, read, stands)
 	return token, true, nil
-}
-
-// tokenExpiresHeader names, on each answer to a request a personal token makes, that token's
-// expires_at as an RFC 3339 time in UTC with every fractional digit it has: the text the token
-// lists answer for it (model.AgentToken.ExpiresAt). It is GitHub's answer,
-// GitHub-Authentication-Token-Expiration, which a script reads to warn as the date nears: the
-// holder learns when its token stops working from any answer, with no call of its own, and the
-// dispatch command warns in the token's last 7 days (packages/envoy-client). No answer to any
-// other credential carries it.
-const TokenExpiresHeader = "Dispatch-Token-Expires"
-
-// nameTokenExpiry sets tokenExpiresHeader on w where the caller r carries resolved to a personal
-// token (model.Credential.TokenExpiresAt), and sets nothing for every other request: one that
-// presents no personal token, and one whose token did not resolve (revoked, expired or unknown),
-// for which resolvedCredential answers nil. It answers the writer r's answer goes through: w, or,
-// for a socket's upgrade, whose 101 is written to the connection it takes over and not from w's
-// header map, w with the header written into that 101 too (docs.WithUpgradeHeader). Each place
-// that resolves a personal token calls it once it has and before it answers anything, the
-// limited-token gate (refuseLimitedToken) and the page's admission (pageLogin), so a refusal there
-// or by any layer behind carries the header as a success does.
-func NameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
-	credential := ResolvedCredential(r.Context())
-	if credential == nil || credential.TokenExpiresAt.IsZero() {
-		return w
-	}
-	expires := credential.TokenExpiresAt.Format(time.RFC3339Nano)
-	w.Header().Set(TokenExpiresHeader, expires)
-	if gws.IsWebSocketUpgrade(r) {
-		return docs.WithUpgradeHeader(w, TokenExpiresHeader, expires)
-	}
-	return w
 }

@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -22,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -33,6 +32,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
+	facts.LetRowsDiffer(t, database.Pool)
 	const content = "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An ask past the store's bound", "Context\n")
 	upload := func(name string) model.Artifact {
@@ -47,13 +47,12 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 			Artifact model.Artifact `json:"artifact"`
 		}](t, uploaded).Artifact
 	}
-	source := upload(apitest.RandomBlockID(t, graphstore.MaxAddressBytes))
-	if graphstore.AddressFits(source.RefKey) || len(source.RefKey) > core.MaxNewArtifactKeyBytesForTest {
-		t.Fatalf("the source document's key is %d bytes, want past the store's bound %d and within %d", len(source.RefKey), graphstore.MaxAddressBytes, core.MaxNewArtifactKeyBytesForTest)
-	}
+	sourceName := apitest.RandomBlockID(t, graphstore.MaxAddressBytes)
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, sourceName)
+	source := upload(sourceName)
 	apitest.AwaitIndexedAskBlock(t, handler, source.ID, "ship", "Ship on Monday?")
 	var askID string
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
 			askID = ask.ID
 		}
@@ -68,8 +67,8 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 	copied := upload("copy.md")
 	apitest.AwaitTextShows(t, handler, copied.ID, "a copy of the open ask", apitest.Contains(`#ship state="open" copied_from="`+askID+`"`), nil)
 
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{"Yes"}, "text": "Monday it is.",
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"}, "text": "Monday it is.",
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}

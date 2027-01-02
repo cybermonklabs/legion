@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -152,11 +153,11 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 			}
 		}
 		wantCounts(t, r.pauseWork(t), each(1), "after two Refreshes")
-		if calls := r.effects.pausedCalls(); len(calls) == 1 &&
-			(!slices.Equal(tokens(calls[0].asked), []claim.Token{claim.ControllerToken("legion"), implementer, tester}) || calls[0].flag != r.openPause(t)) {
-			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want the claims the pause's transaction asked and the flag set",
-				tokens(calls[0].asked), calls[0].flag)
+		if calls := r.effects.pausedCalls(); len(calls) == 1 && (len(calls[0].asked) != 0 || calls[0].flag != r.openPause(t)) {
+			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want no stops and the flag set",
+				calls[0].asked, calls[0].flag)
 		}
+		wantNoPauseStops(t, r.direct)
 		var standing *store.AlreadyPausedError
 		if _, err := r.svc.Pause(ctx, operator, "again"); !errors.As(err, &standing) {
 			t.Fatalf("the retry after the pause the store answered = %v, want an AlreadyPausedError", err)
@@ -302,9 +303,14 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		r, pause := pausedFaultedRig(t)
 		owed := store.PauseStopClaim{Claim: implementer, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
 		if err := store.Transact(ctx, r.direct.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return store.OwePauseLaunchTx(ctx, tx, pause, owed, pausedAt.Add(time.Minute))
+			if _, err := store.OwePauseLaunchTx(ctx, tx, pause, owed, pausedAt.Add(time.Minute)); err != nil {
+				return err
+			}
+			_, err := r.direct.PutClaim(ctx, supervise.Claim{Token: owed.Claim, Project: "legion",
+				Tree: owed.Tree, Issue: owed.Issue, Role: owed.Role, Generation: owed.Generation, State: supervise.StateQueued})
+			return err
 		}); err != nil {
-			t.Fatalf("record the launch the pause owes: %v", err)
+			t.Fatalf("record the completed pause stop and its queued claim: %v", err)
 		}
 		fired := r.fault.Cut(resumeMatch, testdb.CutAfterCommitRefusing)
 		_, _, err := r.svc.Resume(ctx, controller)
@@ -315,11 +321,19 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		if r.openPause(t) != 0 {
 			t.Fatal("the direct store still holds the pause open: the cut came before the commit")
 		}
+		stored, found, err := r.direct.ReadClaim(ctx, implementer)
+		if err != nil || !found || stored.State != supervise.StateQueued || stored.Generation != 1 ||
+			stored.Locator != nil || !stored.BootRelaunchOwed {
+			t.Fatalf("the committed resume left state %s, generation %d, locator %+v, wake owed %t (found %t, err %v), want a queued wake at generation 1 with no process",
+				stored.State, stored.Generation, stored.Locator, stored.BootRelaunchOwed, found, err)
+		}
 		wantCounts(t, r.resumeWork(t), eachResume(0), "before the store answers")
 		r.fault.Refuse(false)
 		testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-			"the resume's lines once the store says it committed", func() bool {
-				return len(lines(t, r.log, "pause: the project is resumed")) == 1 && len(lines(t, r.log, HeldRowReleasedMessage)) == 2
+			"the resume effect registered by the commit hook", func() bool {
+				r.svc.owed.mu.Lock()
+				defer r.svc.owed.mu.Unlock()
+				return slices.ContainsFunc(r.svc.owed.resumes, func(r owedResume) bool { return r.ended.ID == pause.ID })
 			})
 		wantCounts(t, r.resumeWork(t), map[string]int{"Effects.Resumed calls": 0, "flags cleared": 0},
 			"once the store answered and before a Refresh, the flag is the Refresh's to clear:")

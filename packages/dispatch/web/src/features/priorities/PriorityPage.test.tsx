@@ -1,5 +1,12 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX, type Issue, type IssueSummary } from "@legion/contracts";
+import type {
+  PatchPriorityInput,
+  PrioritiesV2,
+  Priority,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,6 +20,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerIssuePatches,
@@ -24,22 +32,13 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
-import type {
-  Issue,
-  IssueSummary,
-  PatchPriorityInput,
-  Priorities,
-  Priority,
-  PriorityAct,
-  PriorityRow,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";
@@ -128,16 +127,12 @@ const ROWS: PriorityRow[] = [
   }),
 ];
 
-const BODY: Priorities = {
-  priorities: ROWS,
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
-};
+const BODY = prioritiesAnswer(ROWS);
 
-function writtenOver(id: string, overrides: Partial<PriorityRow>): Priorities {
+function writtenOver(id: string, overrides: Partial<PriorityRow>): PrioritiesV2 {
   return {
     ...BODY,
-    priorities: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
+    items: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
   };
 }
 
@@ -188,7 +183,12 @@ function page(
     : ({ event_head: "0", kind: "token", login: "ci" } as never);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
   const patch = answerPriorityPatches().mockImplementation(async (id) => saved(id));
-  const history = spyOn(api, "getPriorityHistory").mockResolvedValue([]);
+  const history = spyOn(api, "listPriorityActs").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -222,7 +222,10 @@ function page(
       return opening;
     });
   const descriptionBuilt = async () => {
-    await (await started()).built;
+    const { built } = await started();
+    await act(async () => {
+      await built;
+    });
   };
   const description = async () => {
     const { release, result } = await started();
@@ -372,7 +375,10 @@ test("the description is the documents' editor, with no action on a selection, a
   });
   expect(screen.queryByRole("button", { name: /save/i })).toBeNull();
   await user.tab();
-  expect(document.activeElement).not.toBe(box);
+  expect(document.activeElement, "Tab alone left the text").toBe(box);
+  await user.keyboard("{Control>}m{/Control}");
+  await user.tab();
+  expect(document.activeElement, "Control+M and then Tab did not leave the text").not.toBe(box);
   expect(patch).toHaveBeenCalledTimes(1);
 });
 
@@ -459,6 +465,17 @@ test("a reader who may not write reads the description in the same editor, read-
   expect(box.getAttribute("contenteditable")).toBe("false");
   expect(box.getAttribute("aria-readonly")).toBe("true");
   expect(patch).not.toHaveBeenCalled();
+});
+
+test("a reader who may not write reads the owner, or that there is none, as text and no button", async () => {
+  const { description, writtenElsewhere } = page("rocq-lean", [], false);
+  await description();
+  const owner = screen.getByText("BET and LINUX controllers");
+  expect(owner.parentElement?.textContent).toBe("Owner BET and LINUX controllers");
+  expect(owner.closest("button")).toBeNull();
+  writtenElsewhere({ owner: "" });
+  expect(screen.getByText("No owner").closest("button")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
 });
 
 test("the owner is a chip beside the title, which opens into its field and writes the owner", async () => {
@@ -817,7 +834,7 @@ test("the work table opens with the issue, its title, its status and its project
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
     expect(within(menu).getByRole("checkbox", { name })).toBeChecked();
-  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Epic", "Assignee"])
+  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
   await description();
@@ -953,7 +970,7 @@ test("a description a reload took up and another person's change refused is kept
 });
 
 async function refusedTitle(
-  priorities: { mockResolvedValue: (body: Priorities) => unknown },
+  priorities: { mockResolvedValue: (body: PrioritiesV2) => unknown },
   patch: { mockRejectedValueOnce: (refusal: Error) => unknown }
 ) {
   const user = userEvent.setup({ delay: null });
@@ -1093,7 +1110,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
   const { client, description, patch, priorities } = page();
   const title = await openTitle(user);
   await description();
-  priorities.mockImplementation(() => Promise.withResolvers<Priorities>().promise);
+  priorities.mockImplementation(() => Promise.withResolvers<PrioritiesV2>().promise);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   const writes = writesOf(client);
   await onFakeClock(async () => {
@@ -1283,7 +1300,7 @@ function dispatchLosing(
   attribute: "description" | "title",
   lost: string
 ): {
-  read: () => Promise<Priorities>;
+  read: () => Promise<PrioritiesV2>;
   write: (id: string, input: PatchPriorityInput) => Promise<Priority>;
   writeOver: (theirs: string) => void;
 } {

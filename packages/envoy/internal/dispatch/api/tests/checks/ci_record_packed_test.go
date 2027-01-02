@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,14 +52,14 @@ type ciPackedHead struct {
 	t      *testing.T
 	rig    *apitest.ListenerCIRig
 	runs   []ciPackedRun
-	facts  map[string]cistore.SuiteFacts
+	facts  map[string]cirecord.SuiteFacts
 	nextID uint64
 	listed *ciPackedListing
 }
 
 type ciPackedListing struct {
 	workflows []contracts.SuiteEventObservation
-	runs      cistore.HeadListing
+	runs      cirecord.HeadListing
 }
 
 func (h *ciPackedHead) list(fill func()) {
@@ -97,7 +98,7 @@ func (h *ciPackedHead) workflowRun(suite uint64, path, event string, attempt int
 	id := strconv.FormatUint(suite, 10)
 	facts := h.facts[id]
 	facts.Path, facts.Event, facts.RunID = path, event, strconv.FormatUint(9000+suite, 10)
-	facts.Attempts = append(facts.Attempts, cistore.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
+	facts.Attempts = append(facts.Attempts, cirecord.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
 	h.facts[id] = facts
 }
 
@@ -153,7 +154,7 @@ func ciPackedStart(base time.Time, i int) time.Time {
 	return base.Add(time.Duration((i+1)*10) * time.Minute)
 }
 
-func (h *ciPackedHead) dispatchedPastTheBound(dispatches int, base time.Time) {
+func (h *ciPackedHead) withPackedDispatchHistory(dispatches int, base time.Time) {
 	h.t.Helper()
 	last := dispatches - 1
 	h.list(func() {
@@ -211,7 +212,7 @@ func (h *ciPackedHead) attemptEnded(suite uint64, attempt int, started, ended ti
 	h.suiteEvent(suite, facts.Path, facts.Event, attempt, started, ended.Format(time.RFC3339))
 }
 
-func (h *ciPackedHead) truth() cistore.State {
+func (h *ciPackedHead) truth() cirecord.State {
 	h.t.Helper()
 	byName := map[string][]ciPackedRun{}
 	for _, run := range h.runs {
@@ -225,20 +226,20 @@ func (h *ciPackedHead) truth() cistore.State {
 	if err != nil {
 		h.t.Fatalf("encode the uncut record: %v", err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(buf, &st); err != nil {
 		h.t.Fatalf("decode the uncut record: %v", err)
 	}
 	return st
 }
 
-func (h *ciPackedHead) recorded() (cistore.State, core.CiRecordedHeadForTest) {
+func (h *ciPackedHead) recorded() (cirecord.State, checkkit.CiRecordedHeadForTest) {
 	h.t.Helper()
 	state, held, err := h.rig.Reader.Head(testnats.Context(h.t), ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA)
 	if err != nil || !held {
 		h.t.Fatalf("read the listener's record: held %t, %v", held, err)
 	}
-	return state, core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: state, Held: true})})
+	return state, checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: state, Held: true})})
 }
 
 func (h *ciPackedHead) wantPacked() {
@@ -250,15 +251,7 @@ func (h *ciPackedHead) wantPacked() {
 
 func (h *ciPackedHead) packed() (packed bool, size int) {
 	h.t.Helper()
-	js, err := h.rig.Conn.JetStream()
-	if err != nil {
-		h.t.Fatalf("open JetStream: %v", err)
-	}
-	kv, err := js.KeyValue(bus.CIStateBucket)
-	if err != nil {
-		h.t.Fatalf("open the CI bucket: %v", err)
-	}
-	entry, err := kv.Get(cistore.Key(ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA))
+	entry, err := h.rig.Bucket().Get(testnats.Context(h.t), cirecord.Key(ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA))
 	if err != nil {
 		h.t.Fatalf("read the stored record: %v", err)
 	}
@@ -278,7 +271,7 @@ func ciPackedAnswer(answer cichecks.Answer) string {
 func (h *ciPackedHead) compare(step string) (held, all int) {
 	h.t.Helper()
 	state, recorded := h.recorded()
-	truth := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: h.truth(), Held: true})})
+	truth := checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: h.truth(), Held: true})})
 	if state.Overflowed || !recorded.RunsWhole || !state.HoldsEverySuite() {
 		h.t.Fatalf("%s: the record is overflowed %t, holds every run %t and the facts of every suite %t, want none overflowed and both",
 			step, state.Overflowed, recorded.RunsWhole, state.HoldsEverySuite())
@@ -286,7 +279,7 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 	if !reflect.DeepEqual(recorded.Suites, truth.Suites) {
 		h.t.Fatalf("%s: the record gives the suites %+v, want %+v", step, recorded.Suites, truth.Suites)
 	}
-	if core.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
+	if checkkit.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
 		h.t.Fatalf("%s: the record holds the suites %v, short of a suite of GitHub's runs %+v, so each results read asks a whole read", step, recorded.HeldSuites, truth.HeldSuites)
 	}
 	platform := map[string]string{}
@@ -301,8 +294,8 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 		{Workflows: map[string]string{"lint": ciPackedCI, contracts.CIOKJob: ciPackedCI}, Checks: map[string][]string{"verify": {"build", "test", "report"}}},
 	} {
 		for _, current := range []bool{true, false} {
-			got, _ := core.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
-			want, _ := core.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
+			got, _ := checkkit.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
+			want, _ := checkkit.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
 			gotAnswers, wantAnswers := cichecks.Select(got, names), cichecks.Select(want, names)
 			for _, name := range names {
 				if g, w := ciPackedAnswer(gotAnswers[name]), ciPackedAnswer(wantAnswers[name]); g != w {
@@ -319,7 +312,7 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 
 func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T) {
 	t.Parallel()
-	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}}
 	const suite = 500
 	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
@@ -329,11 +322,11 @@ func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T
 	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
 
 	const dispatches = 36
-	h.dispatchedPastTheBound(dispatches, base)
+	h.withPackedDispatchHistory(dispatches, base)
 	_, before := h.recorded()
 	head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
 	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciPackedPlatform}}
-	answers, _ := core.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
+	answers, _ := checkkit.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
 	if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
 		t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
 	}
@@ -344,7 +337,7 @@ func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T
 	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
 	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
 	_, recorded := h.recorded()
-	answers, _ = core.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
+	answers, _ = checkkit.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
 	if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
 		t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
 	}
@@ -357,22 +350,22 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
 	for _, marks := range []string{`"trimmed_attempt":1,"trimmed_through":1`, `"trimmed_through":1`} {
 		t.Run("a record an earlier build trimmed decides nothing: "+marks, func(t *testing.T) {
-			var st cistore.State
+			var st cirecord.State
 			if err := json.Unmarshal([]byte(`{"runs_whole":true,"checks":{"test":{"check_run_id":2,"app_id":"15368","suite_id":"11","status":"completed","conclusion":"success"}},
 			"suites":{"10":{"id":"10","app_id":"15368","status":"completed","latest_runs":1,`+marks+`}},
 			"suite_facts":{"10":{"path":"`+ciPackedCI+`","event":"push","run_id":"9","attempts":[{"number":1}]}}}`), &st); err != nil {
 				t.Fatal(err)
 			}
-			recorded := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: st, Held: true})})
+			recorded := checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: st, Held: true})})
 			head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
-			answers, _ := core.CiSelectRecordedForTest(recorded, cichecks.Map{}, []string{"test"}, true, head)
+			answers, _ := checkkit.CiSelectRecordedForTest(recorded, cichecks.Map{}, []string{"test"}, true, head)
 			if got := answers["test"]; recorded.RunsWhole || recorded.HeldSuites[10] || got.Case != cichecks.CaseReadFailed {
 				t.Fatalf("a record without the runs an earlier build trimmed reads whole %t, holds suite 10 %t and answers %+v, want no answer until the head is read whole",
 					recorded.RunsWhole, recorded.HeldSuites[10], got)
 			}
 		})
 	}
-	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}}
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
 	h.workflowRun(500, ciPackedCI, "push", 1, proving)
@@ -417,7 +410,11 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 				h.rerunFailed(lateRerun, dispatches-1, ciPackedStart(base, lateRerun), start.Add(9*time.Minute))
 			}
 		})
-		held, all = h.compare(fmt.Sprintf("after workflow run %d", i))
+		step := fmt.Sprintf("after workflow run %d", i)
+		if i < listed {
+			step = fmt.Sprintf("after the rerun of listed workflow run %d", i)
+		}
+		held, all = h.compare(step)
 		if i == listed {
 			h.wantPacked()
 		}
@@ -426,7 +423,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	if held != all {
 		t.Fatalf("the record holds %d of %d runs, want each of them", held, all)
 	}
-	if state, _ := h.recorded(); !cistore.SettlementReady(state) {
+	if state, _ := h.recorded(); !cirecordtest.SettlementReady(state) {
 		t.Fatal("the record of the head, every suite completed, is not ready to settle")
 	}
 }
@@ -440,7 +437,7 @@ func TestAPackedRecordKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *tes
 	for _, earlier := range []string{"failure", "success"} {
 		t.Run("an earlier "+earlier, func(t *testing.T) {
 			t.Parallel()
-			h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+			h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}}
 			base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 			h.workflowRun(400, ciPackedCI, "push", 1, base)
 			h.run(400, "deploy", earlier, 1, base.Add(time.Minute), base.Add(2*time.Minute))
@@ -451,7 +448,7 @@ func TestAPackedRecordKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *tes
 			h.observe(newer)
 
 			const dispatches = 36
-			h.dispatchedPastTheBound(dispatches, base)
+			h.withPackedDispatchHistory(dispatches, base)
 			h.compare("with the newer deploy run queued")
 
 			end := ciPackedStart(base, dispatches)

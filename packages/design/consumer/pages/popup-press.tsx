@@ -1,18 +1,11 @@
 import {
   Button,
-  Combobox,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
   Dialog,
   DialogClose,
   DialogPopup,
   DialogTitle,
   DialogTrigger,
   Field,
-  Icon,
   Input,
   Menu,
   MenuItem,
@@ -27,12 +20,12 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Textarea,
 } from "@legion/design/ui";
 
 export const title = "Popup presses";
 
 const PRIORITIES = ["Low", "Normal", "Urgent"] as const;
-const ASSIGNEES = ["Ari", "Jo"];
 
 export function Page() {
   return (
@@ -61,7 +54,6 @@ export function Page() {
       <Select<string> defaultValue="Normal">
         <SelectTrigger aria-label="Priority" sizing="content">
           <SelectValue />
-          <Icon name="chevron-down" />
         </SelectTrigger>
         <SelectPopup aria-label="Priorities" align="start">
           {PRIORITIES.map((priority) => (
@@ -71,21 +63,6 @@ export function Page() {
           ))}
         </SelectPopup>
       </Select>
-      <div className="w-full max-w-xs">
-        <Combobox<string> items={ASSIGNEES} openOnInputClick>
-          <ComboboxInput aria-label="Search assignee" placeholder="Search assignee" />
-          <ComboboxPopup align="start" className="w-(--anchor-width)">
-            <ComboboxEmpty>No matching assignees</ComboboxEmpty>
-            <ComboboxList aria-label="Assignees">
-              {(assignee: string) => (
-                <ComboboxItem key={assignee} value={assignee}>
-                  {assignee}
-                </ComboboxItem>
-              )}
-            </ComboboxList>
-          </ComboboxPopup>
-        </Combobox>
-      </div>
       <Dialog>
         <DialogTrigger>Open dialog</DialogTrigger>
         <DialogPopup className="flex flex-col items-start gap-3">
@@ -100,6 +77,9 @@ export function Page() {
           <MenuItem>Italic</MenuItem>
         </MenuPopup>
       </Menu>
+      <Field label="Comment">
+        <Textarea />
+      </Field>
     </div>
   );
 }

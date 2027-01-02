@@ -16,28 +16,83 @@ import (
 
 const MeaningVectorOwnerRepairBatch = 100
 
+const (
+	meaningVectorOwnerRepairTime    = 10 * time.Second
+	meaningVectorOwnerLastBatchTime = 2500 * time.Millisecond
+	meaningVectorOwnerPutLastTime   = 2 * time.Second
+)
+
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '2s'`
+
+// ErrSweepCutoff is the answer of a sweep of the maintenance or delivery pass that stopped for the
+// end of its pass.
+var ErrSweepCutoff = errors.New("the sweep pass reached its cutoff")
 
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
+// RepairMeaningVectorOwners repairs the copies of the queued owners in meaning_vectors.
+// Do not ask for all stale copies of the owner in each batch: without statistics, and beside many
+// other documents also with them, PostgreSQL answers whether each copy has a source by one lookup
+// for each copy, and for an owner of many thousand windows that takes longer than the batch, so it
+// would never end.
+// Do not let a batch work without the key, or try the key in the statement that deletes: it could
+// read that a source is gone, wait for a writer that restores the source with the same vector, and
+// then delete that vector and its own queue entry.
+//
+// meaningVectorOpenWritersQuery reads the open transactions of the logins that work as the
+// tables' owner. Servers of two releases can write under two logins side by side, so these are the
+// claim's own login and each one that has the rights of the tables' owner or may take its role.
+// Ask for USAGE, SET and not for MEMBER, which also counts a login that may only grant the role,
+// and leave out a superuser of another name: PostgreSQL counts it as a member of every role, and
+// the claim would wait for the sessions of the database's host.
+// A session in the state idle does not count, although pg_stat_activity can show an xact_start for
+// it: PostgreSQL then takes in a NOTIFY or changes of the catalog in a short transaction of its
+// own, and gives it the start of the session's last statement, which can be hours old.
+// The owner repair relies on the convention that only these logins write owners and vectors, so an
+// operator's manual write of an owner or a vector under another login is not waited for.
 func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
-	limit = min(limit, MeaningVectorOwnerRepairBatch)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	if err := observeMeaningVectorOwnerRepairs(ctx, pool, limit); err != nil {
-		return 0, err
-	}
-	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.run(ctx, limit)
+	deadline, _ := ctx.Deadline()
+	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.
+		runBefore(ctx, deadline, min(limit, MeaningVectorOwnerRepairBatch))
 }
 
 type meaningVectorOwnerRepairs struct {
-	pool             *Pool
-	clock            clock.Clock
-	hold, turn, pass time.Duration
+	pool               *Pool
+	clock              clock.Clock
+	hold, turn, pass   time.Duration
+	turnsEnd, deadline time.Time
+}
+
+func (repairs meaningVectorOwnerRepairs) runBefore(ctx context.Context, deadline time.Time, limit int) (int, error) {
+	own := repairs.clock.Now().Add(meaningVectorOwnerRepairTime)
+	end := own
+	if !deadline.IsZero() {
+		end = earlierLimit(end, deadline.Add(-meaningVectorOwnerPutLastTime))
+	}
+	repairs.turnsEnd, repairs.deadline = end.Add(-meaningVectorOwnerLastBatchTime), deadline
+	if !repairs.clock.Now().Before(repairs.turnsEnd) {
+		return 0, ErrSweepCutoff
+	}
+	ctx, cancel := repairs.clock.WithDeadline(ctx, end)
+	defer cancel()
+	if err := observeMeaningVectorOwnerRepairs(ctx, repairs.pool, limit); err != nil {
+		return 0, err
+	}
+	repaired, err := repairs.run(ctx, limit)
+	if end.Before(own) && !repairs.clock.Now().Before(repairs.turnsEnd) {
+		err = errors.Join(err, ErrSweepCutoff)
+	}
+	return repaired, err
+}
+
+func earlierLimit(at, limit time.Time) time.Time {
+	if !limit.IsZero() && limit.Before(at) {
+		return limit
+	}
+	return at
 }
 
 type meaningVectorOwnerRepair struct {
@@ -60,15 +115,17 @@ var (
 )
 
 func (repairs meaningVectorOwnerRepairs) run(ctx context.Context, limit int) (repaired int, err error) {
-	until := repairs.clock.Now().Add(repairs.pass)
+	until := earlierLimit(repairs.clock.Now().Add(repairs.pass), repairs.turnsEnd)
 	var leftOut, unfinished []*meaningVectorOwnerRepair
 	var refusals []error
 	for turns := 0; repairs.clock.Now().Before(until); {
 		var next *meaningVectorOwnerRepair
 		if turns < limit {
-			if next, err = claimMeaningVectorOwnerRepair(ctx, repairs.pool, leftOut); err != nil {
+			claimed, busy, err := repairs.claim(ctx, leftOut, until)
+			if err != nil {
 				return repaired, errors.Join(append(refusals, err)...)
 			}
+			next, leftOut = claimed, append(leftOut, busy...)
 		}
 		if next == nil {
 			if len(unfinished) == 0 {
@@ -103,7 +160,8 @@ func (repairs meaningVectorOwnerRepairs) run(ctx context.Context, limit int) (re
 }
 
 func (repairs meaningVectorOwnerRepairs) putLast(ctx context.Context, entries []int64) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	until := earlierLimit(repairs.clock.Now().Add(meaningVectorOwnerPutLastTime), repairs.deadline)
+	ctx, cancel := repairs.clock.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, repairs.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
@@ -121,14 +179,12 @@ func (repairs meaningVectorOwnerRepairs) putLast(ctx context.Context, entries []
 func (repairs meaningVectorOwnerRepairs) takeTurn(ctx context.Context, repair *meaningVectorOwnerRepair, until time.Time) (done bool, err error) {
 	if !repair.found {
 		beganLate := until.Sub(repairs.clock.Now()) < repairs.pass/2
-		done, err := repairs.find(ctx, repair, until)
+		err := repairs.find(ctx, repair, until)
 		switch {
 		case meaningVectorOwnerIsBusy(err), beganLate && errors.Is(err, errMeaningVectorReadCutOff):
 			return false, errMeaningVectorOwnerKeepsPlace
 		case err != nil:
 			return false, fmt.Errorf("find what to repair of meaning vector owner %s/%s: %w", repair.kind, repair.owner, err)
-		case done:
-			return true, nil
 		}
 	}
 	if end := repairs.clock.Now().Add(repairs.turn); end.Before(until) {
@@ -143,23 +199,24 @@ func (repairs meaningVectorOwnerRepairs) takeTurn(ctx context.Context, repair *m
 		case done || !repairs.clock.Now().Before(until):
 			return done, nil
 		case busy:
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-repairs.clock.After(20 * time.Millisecond):
+			if err := repairs.clock.Sleep(ctx, meaningVectorOwnerRepairPause); err != nil {
+				return false, err
 			}
 		}
 	}
 }
 
 func meaningVectorOwnerIsBusy(err error) bool {
-	return errors.Is(err, errMeaningVectorOwnerBusy) || ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
+	state := ReadSQLState(err)
+	attached := state.Is(pgerrcode.CheckViolation) && state.PgError().ConstraintName == ""
+	return attached || state.Is(pgerrcode.LockNotAvailable) || errors.Is(err, errMeaningVectorOwnerBusy)
 }
 
 const (
 	meaningVectorRepairsLookedAt  = 1000
 	meaningVectorOwnerStaleBatch  = 500
 	meaningVectorOwnerComparePage = 100
+	meaningVectorOwnerRepairPause = 20 * time.Millisecond
 )
 
 const meaningVectorCopyOfOwner = `v.kind = $1 and v.owner_id = case when $1 in ('issue', 'document_block') then $2 else split_part($2, '/', 2) end
@@ -189,14 +246,7 @@ func (repair *meaningVectorOwnerRepair) tryKey(ctx context.Context, tx pgx.Tx) (
 	return stands, nil
 }
 
-func (repairs meaningVectorOwnerRepairs) find(ctx context.Context, repair *meaningVectorOwnerRepair, until time.Time) (done bool, err error) {
-	if err := inMeaningVectorRepairTx(ctx, repairs.pool, func(tx pgx.Tx) error {
-		stands, err := repair.tryKey(ctx, tx)
-		done = !stands
-		return err
-	}); err != nil || done {
-		return done, err
-	}
+func (repairs meaningVectorOwnerRepairs) find(ctx context.Context, repair *meaningVectorOwnerRepair, until time.Time) error {
 	var project *string
 	var projects, copies, sources, differ []string
 	if err := inMeaningVectorRepairTx(ctx, repairs.pool, func(tx pgx.Tx) error {
@@ -204,7 +254,7 @@ func (repairs meaningVectorOwnerRepairs) find(ctx context.Context, repair *meani
 			coalesce(array_agg(v.project_key order by v.project_key, v.id), '{}'), coalesce(array_agg(v.id order by v.project_key, v.id), '{}')
 			from public.meaning_vectors v where `+meaningVectorCopyOfOwner, repair.kind, repair.owner).Scan(&project, &projects, &copies)
 	}); err != nil {
-		return false, err
+		return err
 	}
 	of := `split_part(e.id, '#', 1) = $2 and e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')`
 	if repair.kind == "issue" {
@@ -214,29 +264,43 @@ func (repairs meaningVectorOwnerRepairs) find(ctx context.Context, repair *meani
 		return tx.QueryRow(ctx, `select coalesce(array_agg(e.id order by e.id), '{}') from public.embeddings e
 			where e.kind = $1 and `+of+` and `+meaningVectorSourceHasVector, repair.kind, repair.owner).Scan(&sources)
 	}); err != nil {
-		return false, err
+		return err
 	}
-	for page := range slices.Chunk(sources, meaningVectorOwnerComparePage) {
+	for rest := sources; len(rest) != 0; {
 		if !repairs.clock.Now().Before(until) {
-			return false, errMeaningVectorReadCutOff
+			return errMeaningVectorReadCutOff
 		}
-		var ids []string
 		if err := inMeaningVectorRepairTx(ctx, repairs.pool, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select coalesce(array_agg(page.id order by page.id), '{}')
-				from public.meaning_vectors_owner($1, $3) o cross join unnest($2::text[]) page(id)
-				cross join lateral (select e.model, e.embedding from public.embeddings e
-					where e.kind = $1 and e.id = page.id and `+meaningVectorSourceHasVector+` limit 1) e
-				left join lateral (select v.model, v.embedding, v.owner_id, v.author_kind from public.meaning_vectors v
-					where v.project_key = o.project_key and v.kind = $1 and v.id = page.id limit 1) v on true
-				where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from (e.model, e.embedding::public.halfvec(1536), o.owner_id, o.author_kind)`,
-				repair.kind, page, repair.owner).Scan(&ids)
+			for end := repairs.clock.Now().Add(repairs.hold); len(rest) != 0; {
+				page := rest[:min(len(rest), meaningVectorOwnerComparePage)]
+				ids, err := repair.compare(ctx, tx, page)
+				if err != nil {
+					return err
+				}
+				differ, rest = append(differ, ids...), rest[len(page):]
+				if !repairs.clock.Now().Before(end) {
+					break
+				}
+			}
+			return nil
 		}); err != nil {
-			return false, err
+			return err
 		}
-		differ = append(differ, ids...)
 	}
 	repair.found, repair.stale, repair.differ = true, staleMeaningVectorCopies(project, projects, copies, sources), differ
-	return false, nil
+	return nil
+}
+
+func (repair *meaningVectorOwnerRepair) compare(ctx context.Context, tx pgx.Tx, page []string) (differ []string, err error) {
+	err = tx.QueryRow(ctx, `select coalesce(array_agg(page.id order by page.id), '{}')
+		from public.meaning_vectors_owner($1, $3) o cross join unnest($2::text[]) page(id)
+		cross join lateral (select e.model, e.embedding from public.embeddings e
+			where e.kind = $1 and e.id = page.id and `+meaningVectorSourceHasVector+` limit 1) e
+		left join lateral (select v.model, v.embedding, v.owner_id, v.author_kind from public.meaning_vectors v
+			where v.project_key = o.project_key and v.kind = $1 and v.id = page.id limit 1) v on true
+		where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from (e.model, e.embedding::public.halfvec(1536), o.owner_id, o.author_kind)`,
+		repair.kind, page, repair.owner).Scan(&differ)
+	return differ, err
 }
 
 func staleMeaningVectorCopies(project *string, projects, copies, sources []string) []meaningVectorStaleCopies {
@@ -323,83 +387,101 @@ func (repair *meaningVectorOwnerRepair) write(ctx context.Context, tx pgx.Tx, id
 	return err
 }
 
-func claimMeaningVectorOwnerRepair(ctx context.Context, pool *Pool, leftOut []*meaningVectorOwnerRepair) (*meaningVectorOwnerRepair, error) {
+const meaningVectorOpenWritersQuery = `with in_transaction as materialized (
+		select pid, virtualxid as name from pg_locks where locktype = 'virtualxid' and mode = 'ExclusiveLock' and granted
+	), maintenance as materialized (
+		select pid from pg_stat_progress_vacuum
+		union
+		select pid from pg_stat_progress_create_index where command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY')
+	)
+	select min(a.xact_start), least(min(a.xact_start), statement_timestamp(), $1::timestamptz),
+	       array_agg(x.name) filter (where a.xact_start is null and x.name is not null and ($2::text[] is null or x.name = any($2))),
+	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
+	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
+	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+	  and a.state is distinct from 'idle'
+	  and (a.usesysid = (select oid from pg_roles where rolname = session_user)
+	       or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.meaning_vectors'::regclass), 'USAGE, SET')
+	          and not (select rolsuper from pg_roles where oid = a.usesysid))
+	  and not ((` + MaintenanceBackend + `) and a.backend_xid is null)
+	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`
+
+func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*meaningVectorOwnerRepair, until time.Time) (next *meaningVectorOwnerRepair, busy []*meaningVectorOwnerRepair, err error) {
 	kinds, owners := make([]string, len(leftOut)), make([]string, len(leftOut))
 	for i, repair := range leftOut {
 		kinds[i], owners[i] = repair.kind, repair.owner
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return nil, fmt.Errorf("begin meaning vector owner repair: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
-		return nil, fmt.Errorf("bound meaning vector owner repair: %w", err)
-	}
-	var tracking bool
-	if err := tx.QueryRow(ctx, `select current_setting('track_activities') = 'on'`).Scan(&tracking); err != nil {
-		return nil, fmt.Errorf("read meaning vector repair statistics setting: %w", err)
-	}
-	if !tracking {
-		return nil, ErrMeaningVectorOwnerRepairStatisticsUnavailable
-	}
-	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return nil, fmt.Errorf("clear transaction statistics snapshot: %w", err)
-	}
-	var oldest *time.Time
-	var horizon time.Time
-	var oldestPID *int32
-	var unknown bool
-	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
-		select distinct pid from pg_locks where locktype = 'virtualxid'
-	)
-	select min(a.xact_start), least(min(a.xact_start), statement_timestamp()),
-	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
-	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
-	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
-	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {
-		return nil, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
-	}
-	if unknown {
-		return nil, ErrMeaningVectorOwnerRepairStatisticsUnavailable
-	}
-	var preparedGID *string
-	if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&preparedGID); err != nil {
-		return nil, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
-	}
-	if preparedGID != nil {
-		if err := warnStalledMeaningVectorRepair(ctx, tx, nil, nil, preparedGID); err != nil {
-			return nil, err
+	if err := inMeaningVectorRepairTx(ctx, repairs.pool, func(tx pgx.Tx) error {
+		var tracking bool
+		if err := tx.QueryRow(ctx, `select current_setting('track_activities') = 'on'`).Scan(&tracking); err != nil {
+			return fmt.Errorf("read the statistics setting: %w", err)
 		}
-		return nil, nil
-	}
-	repair := &meaningVectorOwnerRepair{}
-	err = tx.QueryRow(ctx, `with next as (
-			select id, kind, owner_id, seen_at from public.meaning_vectors_owner_repairs repairs
-			where seen_at < $1::timestamptz
-			  and not exists (select from unnest($2::text[], $3::text[]) left_out(kind, owner_id) where left_out.kind = repairs.kind and left_out.owner_id = repairs.owner_id)
-			order by seen_at, id limit 1 for update of repairs skip locked
-		), from_it_on as (
-			select id, kind, owner_id from public.meaning_vectors_owner_repairs
-			where (seen_at, id) >= (select seen_at, id from next) and seen_at < $1::timestamptz
-			order by seen_at, id limit $4
-		)
-		select next.kind, next.owner_id, array(select next.id union
-			select id from from_it_on where from_it_on.kind = next.kind and from_it_on.owner_id = next.owner_id) from next`,
-		horizon, kinds, owners, meaningVectorRepairsLookedAt).Scan(&repair.kind, &repair.owner, &repair.entries)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if oldest != nil {
-			if err := warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil); err != nil {
-				return nil, err
+		if !tracking {
+			return ErrMeaningVectorOwnerRepairStatisticsUnavailable
+		}
+		var oldest *time.Time
+		var horizon *time.Time
+		var oldestPID *int32
+		var hidden []string
+		for look := 1; ; look++ {
+			if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+				return fmt.Errorf("clear transaction statistics snapshot: %w", err)
+			}
+			if err := tx.QueryRow(ctx, meaningVectorOpenWritersQuery, horizon, hidden).Scan(&oldest, &horizon, &hidden, &oldestPID); err != nil {
+				return fmt.Errorf("read open transactions: %w", err)
+			}
+			if len(hidden) == 0 {
+				break
+			}
+			if look == 2 {
+				return ErrMeaningVectorOwnerRepairStatisticsUnavailable
+			}
+			if err := repairs.clock.Sleep(ctx, meaningVectorOwnerRepairPause); err != nil {
+				return err
 			}
 		}
-		return nil, nil
+		var preparedGID *string
+		if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&preparedGID); err != nil {
+			return fmt.Errorf("read prepared transactions: %w", err)
+		}
+		if preparedGID != nil {
+			return warnStalledMeaningVectorRepair(ctx, tx, nil, nil, preparedGID)
+		}
+		for repairs.clock.Now().Before(until) {
+			var free bool
+			repair := &meaningVectorOwnerRepair{}
+			err := tx.QueryRow(ctx, `with next as (
+				select id, kind, owner_id, seen_at from public.meaning_vectors_owner_repairs repairs
+				where seen_at < $1::timestamptz
+				  and not exists (select from unnest($2::text[], $3::text[]) left_out(kind, owner_id) where left_out.kind = repairs.kind and left_out.owner_id = repairs.owner_id)
+				order by seen_at, id limit 1 for update of repairs skip locked
+			), from_it_on as (
+				select id, kind, owner_id from public.meaning_vectors_owner_repairs
+				where (seen_at, id) >= (select seen_at, id from next) and seen_at < $1::timestamptz
+				order by seen_at, id limit $4
+			)
+			select next.kind, next.owner_id, array(select next.id union
+				select id from from_it_on where from_it_on.kind = next.kind and from_it_on.owner_id = next.owner_id),
+				pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || next.kind || '/' || next.owner_id, 0)) from next`,
+				horizon, kinds, owners, meaningVectorRepairsLookedAt).Scan(&repair.kind, &repair.owner, &repair.entries, &free)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows) && oldest != nil:
+				return warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil)
+			case errors.Is(err, pgx.ErrNoRows):
+				return nil
+			case err != nil:
+				return err
+			case free:
+				next = repair
+				return nil
+			}
+			busy, kinds, owners = append(busy, repair), append(kinds, repair.kind), append(owners, repair.owner)
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("claim meaning vector owner repair: %w", err)
-	}
-	return repair, nil
+	return next, busy, nil
 }
 
 func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time.Time, pid *int32, preparedGID *string) error {
@@ -423,23 +505,15 @@ func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time
 }
 
 func observeMeaningVectorOwnerRepairs(ctx context.Context, pool *Pool, limit int) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return fmt.Errorf("begin meaning vector owner observation: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
-		return fmt.Errorf("bound meaning vector owner observation: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `with batch as (
-		select id from public.meaning_vectors_owner_repairs where seen_at is null
-		order by id limit $1 for update skip locked
-	) update public.meaning_vectors_owner_repairs q set seen_at = clock_timestamp()
-	from batch where q.id = batch.id`, limit); err != nil {
+	if err := inMeaningVectorRepairTx(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `with batch as (
+			select id from public.meaning_vectors_owner_repairs where seen_at is null
+			order by id limit $1 for update skip locked
+		) update public.meaning_vectors_owner_repairs q set seen_at = clock_timestamp()
+		from batch where q.id = batch.id`, limit)
+		return err
+	}); err != nil {
 		return fmt.Errorf("observe meaning vector owner repairs: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit meaning vector owner observation: %w", err)
 	}
 	return nil
 }

@@ -1,8 +1,8 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { replaceNatively } from "../../lib/textarea-edit";
 import { listLineNewline } from "./list-line-keys";
-import { replaceNatively } from "./textarea-edit";
 
 export type NewlineKey = "Enter" | "Shift+Enter";
 

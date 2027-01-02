@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// kept for one release: decisions-step
 func DocumentStorage(t testing.TB, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -32,7 +31,6 @@ func DocumentStorage(t testing.TB, database *store.Store) []string {
 	return stored
 }
 
-// kept for one release: decisions-step
 func RequireDocumentStorageAsStored(t testing.TB, database *store.Store, before []string, during string) {
 	t.Helper()
 	after := DocumentStorage(t, database)

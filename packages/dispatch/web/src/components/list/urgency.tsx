@@ -1,6 +1,5 @@
+import type { Ask, AskUrgency } from "@legion/contracts";
 import { type HTMLAttributes, type ReactNode, useContext } from "react";
-
-import type { Ask, AskUrgency } from "../../api/types";
 import { ASK_CARD_WORDS } from "../../features/ask-body/ask-body-words";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
 import {
@@ -15,7 +14,7 @@ import {
   pageMutedText,
   pageQuietText,
   surfaceBg,
-  textMutedOnSurfaceMuted,
+  textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { dsHeight } from "../design-controls";
 import { usePageWords, useTooltips } from "../tooltips";
@@ -35,8 +34,8 @@ const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
 const ROW_TONES: Record<AskUrgency, string> = {
   blocking: dsRedText,
   high: textPrimaryOnSurface,
-  low: textMutedOnSurfaceMuted,
-  med: textMutedOnSurfaceMuted,
+  low: textMutedOnSurface,
+  med: textMutedOnSurface,
 };
 
 export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): ReactNode {
@@ -61,6 +60,7 @@ export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode
     <span
       aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
       className={`inline-flex ${dsHeight} shrink-0 items-center text-xs font-semibold ${tone}`}
+      data-ask-head-urgency=""
       data-ask-urgency={urgency}
       data-list-part="urgency"
       data-list-form="head"

@@ -124,7 +124,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 					return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{})
 				}
 			case "releaseReadExpiredRoleClaim":
-				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0); return err }
+				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0, nil); return err }
 			case "releaseReadRoleClaim":
 				call = func() error {
 					_, err := reg.releaseReadRoleClaim(r.ctx, holder, role, claim, RoleReleaseAuthority{ClientInstanceID: instance}, roleEpochStatement{})
@@ -220,87 +220,6 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 	}
 }
 
-func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"first read", "scan's stream read", "second read", "purged stream read", "purge"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			proxy := testnats.StartProxy(t, testnats.URL(t))
-			t.Cleanup(proxy.Restore)
-			client := bustest.HeldClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
-			records, logger := ownJSONLogs(t)
-			reg := openRegistry(t, bustest.Fixture(client.Connection()), WithLogger(logger))
-			reg.StopWatch()
-			kv := reg.interests()
-			seedMarkers(t, kv.Legacy(), 1)
-			seedLive(t, kv.Legacy(), 1)
-			collector := collectorOf(reg)
-			streamRead := "$JS.API.STREAM.INFO.KV_" + bus.InterestBucket
-			var gate *testnats.Withheld
-			var afterScan func(*interestPass)
-			gates := make(chan *testnats.Withheld, 1)
-			switch name {
-			case "first read", "scan's stream read":
-				gate = proxy.Withhold(streamRead, "")
-			case "purge":
-				gate = proxy.Withhold("$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "")
-			default:
-				afterScan = func(*interestPass) { gates <- proxy.Withhold(streamRead, "") }
-			}
-			answered := make(chan error, 1)
-			go func() { _, err := collector.pass(client.JS(), afterScan); answered <- err }()
-			if gate == nil {
-				gate = testwait.Receive(t, "the pass's scan to end", gates)
-			}
-			if name == "purged stream read" || name == "scan's stream read" {
-				testwait.Receive(t, "the read of the stream before the selected one", gate.Held())
-				next := proxy.Withhold(streamRead, "")
-				gate.Release()
-				gate = next
-			}
-			testwait.Receive(t, "the selected collector request", gate.Held())
-			proxy.Cut()
-			gate.Release()
-			err := testwait.Receive(t, "the collector pass to answer before reconnect", answered)
-			if name == "scan's stream read" {
-				requireScanLossRefused(t, err, records())
-			} else if !errors.Is(err, bus.ErrRequestLostWithConnection) {
-				t.Fatalf("collector answered %v, want the loss", err)
-			}
-			proxy.Restore()
-			testwait.Until(t, "the collector client to reconnect", func() (string, bool) { return client.Connection().Status().String(), client.Connection().IsConnected() })
-			if _, err := collector.pass(client.JS(), nil); err != nil {
-				t.Fatalf("next pass: %v", err)
-			}
-			state, err := kv.ReadStreamState(context.Background())
-			if err != nil || state.Msgs != 1 {
-				t.Fatalf("after the next pass: %+v, %v; want the live key alone", state, err)
-			}
-		})
-	}
-}
-
-func requireScanLossRefused(t *testing.T, err error, records []map[string]any) {
-	t.Helper()
-	if err != nil {
-		t.Fatalf("the pass whose scan lost its read of the stream answered %v, want no error: a scan short of the bucket is no reading of it", err)
-	}
-	var refused []map[string]any
-	for _, record := range records {
-		if record["msg"] == "interest marker collection refused" {
-			refused = append(refused, record)
-		}
-	}
-	if len(refused) != 1 {
-		t.Fatalf("the pass logged %d refusals, want one: %v", len(refused), records)
-	}
-	text, _ := refused[0]["error"].(string)
-	if refused[0]["level"] != "WARN" || refused[0]["reason"] != "its scan of the bucket did not complete" ||
-		!strings.Contains(text, "interest markers: read the bucket's stream state") || !strings.Contains(text, bus.ErrRequestLostWithConnection.Error()) {
-		t.Fatalf("the pass logged %v, want a WARN that its scan did not complete, naming the scan's read of the stream's state and %q", refused[0], bus.ErrRequestLostWithConnection)
-	}
-}
-
 // An adoption whose connection is lost can still land after its caller gave up on it, so a request's
 // next renewal knows the claim it tried to write whenever the loss came: while the adoption waited
 // for an epoch above the claim's, or with its write sent. Control: an adoption that raises its epoch
@@ -376,5 +295,33 @@ func TestAnAdoptionLostWithItsConnectionRefusesNothingItsRequestStated(t *testin
 				t.Errorf("the request's second renewal answered %+v with %v, want %s renewed: its own adoption refuses nothing it stated", second, err, role)
 			}
 		})
+	}
+}
+
+func TestAStatementJudgedByALaterRenewalKeepsAnEarlierRenewalsWriteAndItsRolesOnRecord(t *testing.T) {
+	t.Parallel()
+	const role, other = "judged-twice", "judged-once"
+	claimOf := func(epoch uint64, grant string) RoleClaim {
+		return RoleClaim{HolderSessionID: "ses_judged_twice", ClientInstanceID: roleClaimInstance, ClaimedAt: 1, GrantID: formatEpochGrantID(epoch, grant)}
+	}
+	adopted, otherAdopted := claimOf(8, "0123456789abcdef0123456789abcdef"), claimOf(8, "fedcba9876543210fedcba9876543210")
+	regranted := claimOf(9, "00112233445566778899aabbccddeeff")
+	stated := NewHolderStatement(HolderEpochs{role: 7, other: 7}, nil).OnRecord([]string{role})
+	first := stated.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: adopted, other: otherAdopted}})
+
+	judged := first.JudgedBy(RoleRenewal{})
+	if of := judged.of(role); !of.sent(adopted) || of.supersededBy(context.Background(), adopted) {
+		t.Errorf("after a later renewal that wrote nothing of %s, the statement refuses the earlier renewal's adoption %+v as superseded", role, adopted)
+	}
+	if !judged.of(role).onRecord {
+		t.Errorf("after two renewals the statement no longer keeps %s on record", role)
+	}
+
+	rewritten := first.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: regranted}})
+	if of := rewritten.of(role); !of.sent(regranted) || of.sent(adopted) {
+		t.Errorf("after a later renewal wrote %+v for %s, the statement takes %+v as the request's own write, want the later write alone", regranted, role, of.own)
+	}
+	if !rewritten.of(other).sent(otherAdopted) {
+		t.Errorf("after a later renewal wrote only %s, the statement lost the earlier renewal's write %+v of %s", role, otherAdopted, other)
 	}
 }

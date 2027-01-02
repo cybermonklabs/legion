@@ -1,6 +1,15 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  DeliveryLiveBody,
+  DeliveryLiveDelta,
+  DeliveryLiveRevs,
+  DeliveryLiveSnapshot,
+  DeliveryLiveView,
+  LegionIssueResponse,
+  LiveEventFrame,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -14,6 +23,8 @@ import {
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
+import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
+import testingBody from "../features/dashboard/fixtures/legion-issue/testing.json";
 import type { SocketRoundTrip } from "../lib/timing-contract";
 import { ApiError } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
@@ -32,85 +43,18 @@ import {
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
-import type {
-  DeliveryLiveBody,
-  DeliveryLiveDelta,
-  DeliveryLiveRevs,
-  DeliveryLiveSnapshot,
-  DeliveryLiveView,
-  DeliveryPR,
-  DeliveryTimelineWithMeasures,
-  LiveEventFrame,
-} from "./types";
+import { webRequestHeaders } from "./request-context";
 
-const view: DeliveryLiveView = { kind: "timeline", window: { preset: 28 }, query: "" };
-const key = ["delivery", "timeline", view] as const;
-
-const emptyCounts = {
-  repo: {},
-  parent_agent: {},
-  session: {},
-  issue: {},
-  priority: {},
-  component: {},
-  author: {},
-  rework: {},
-  deployed: {},
-};
-
-const pr: DeliveryPR = {
-  additions: null,
-  author: "octocat",
-  components: [],
-  created_at: "2026-10-01T01:00:00Z",
-  deletions: null,
-  deploy_run: null,
-  deployed_at: null,
-  deployed_status: "waiting",
-  first_commit_at: null,
-  id: "acme/widgets#1",
-  issue: null,
-  issue_title: null,
-  merged_at: "2026-10-01T01:00:00Z",
-  number: 1,
-  parent_agent: null,
-  partial: false,
-  priority: null,
-  priority_from: null,
-  repo: "acme/widgets",
-  rework: false,
-  sessions: [],
-  title: "feat: one",
-  unfetchable_reason: null,
-  url: "https://github.com/acme/widgets/pull/1",
-};
-
-const body = {
-  window: { from: "2026-09-03T00:00:00Z", to: "2026-10-01T00:00:00Z" },
-  prs: [],
-  waiting: [],
-  runs: [],
-  facet_counts: emptyCounts,
-  color_counts: { repo: {}, author: {}, priority: {}, component: {}, parent_agent: {} },
-  components: {},
-  issue_titles: {},
-  freshness: {
-    last_event_at: null,
-    last_reconcile_at: null,
-    last_error: null,
-    unfetchable_count: 0,
-  },
-  measures: {},
-  session_groups: [],
-  session_titles: {},
-  session_pr_counts: {},
-} as unknown as DeliveryTimelineWithMeasures;
+const body: LegionIssueResponse = planningBody;
+const { state: movedState }: LegionIssueResponse = testingBody;
+const view: DeliveryLiveView = { kind: "legion_issue", issue: body.issue };
+const key = ["legion-issue", body.issue] as const;
 
 const revs: DeliveryLiveRevs = {
-  items: { prs: {}, runs: {}, session_groups: {} },
+  items: {},
   maps: {},
   counts: {},
-  fields: { window: "0000000000000001" },
+  fields: { read: "0000000000000001", state: "0000000000000002" },
 };
 
 function snapshot(sub: string, seq = "40", changedAt: string | null = "2026-10-01T00:00:00Z") {
@@ -124,20 +68,17 @@ function snapshot(sub: string, seq = "40", changedAt: string | null = "2026-10-0
   } satisfies DeliveryLiveSnapshot;
 }
 
-function merged(sub: string, seq = "41"): DeliveryLiveDelta {
+function moved(sub: string, seq = "41"): DeliveryLiveDelta {
   return {
     type: "delta",
     sub,
     seq,
     changed_at: "2026-10-01T00:01:00Z",
-    set: {},
-    items: { prs: { upsert: [pr], remove: [] } },
+    set: { state: movedState },
+    items: {},
     maps: {},
-    counts: { facet_counts: { repo: { "acme/widgets": 1 } } },
-    revs: {
-      items: { prs: { "acme/widgets#1": "aaaaaaaaaaaaaaaa" } },
-      counts: { facet_counts: { repo: { "acme/widgets": "bbbbbbbbbbbbbbbb" } } },
-    },
+    counts: {},
+    revs: { fields: { state: "0000000000000003" } },
   };
 }
 
@@ -188,7 +129,7 @@ async function opened(): Promise<{ socket: FakeLiveSocket; sub: string }> {
   await settle();
   const socket = sockets.latest();
   socket.open();
-  const sub = socket.subscribed("timeline").sub;
+  const sub = socket.subscribed("legion_issue").sub;
   return { socket, sub };
 }
 
@@ -197,13 +138,13 @@ test("the snapshot is written with setQueryData and resolves the first load", as
   try {
     const { socket, sub } = await opened();
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    expect(socket.url).toBe(`${protocol}//${window.location.host}/ws/live`);
-    expect(socket.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
+    expect(socket.url.split("?")[0]).toBe(`${protocol}//${window.location.host}/ws/live`);
+    expect(socket.subscribed("legion_issue")).toEqual({ type: "subscribe", sub, view });
 
     socket.receive(snapshot(sub));
     await settle();
     expect(observer.getCurrentResult().status).toBe("success");
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)).toEqual(body);
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
   } finally {
     unsubscribe();
@@ -217,14 +158,13 @@ test("a delta updates the cached data and nothing refetches", async () => {
     socket.receive(snapshot(sub));
     await settle();
 
-    const before = queryClient.getQueryData<DeliveryTimelineWithMeasures>(key);
+    const before = queryClient.getQueryData<LegionIssueResponse>(key);
     const fetches = queryClient.getQueryState(key)?.dataUpdateCount;
-    socket.receive(merged(sub));
+    socket.receive(moved(sub));
     await settle();
-    const data = queryClient.getQueryData<DeliveryTimelineWithMeasures>(key);
-    expect(data?.prs).toEqual([pr]);
-    expect(data?.facet_counts?.repo).toEqual({ "acme/widgets": 1 });
-    expect(data?.window).toBe(before?.window);
+    const data = queryClient.getQueryData<LegionIssueResponse>(key);
+    expect(data).toEqual({ ...body, state: movedState });
+    expect(data?.read).toBe(before?.read);
     expect(queryClient.getQueryState(key)?.dataUpdateCount).toBe((fetches ?? 0) + 1);
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
     expect(socket.subscribes()).toHaveLength(1);
@@ -242,7 +182,7 @@ test("a snapshot lands in the cache even when the first load was cancelled", asy
 
     socket.receive(snapshot(sub));
     await settle();
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)).toEqual(body);
     expect(observer.getCurrentResult().status).toBe("success");
   } finally {
     unsubscribe();
@@ -266,10 +206,10 @@ test("a query collected before its observer subscribed still gets its snapshot",
     await settle();
     expect(socket.closedWith).toBeUndefined();
     socket.open();
-    socket.receive(snapshot(socket.subscribed("timeline").sub));
+    socket.receive(snapshot(socket.subscribed("legion_issue").sub));
     await settle();
     expect(observer.getCurrentResult().status).toBe("success");
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)).toEqual(body);
   } finally {
     unsubscribe();
   }
@@ -282,7 +222,7 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
   try {
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
-    socket.receive(merged(sub, "41"));
+    socket.receive(moved(sub, "41"));
     await settle();
     expect(live.state().state).toBe("open");
 
@@ -296,17 +236,13 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
 
     const again = sockets.latest();
     again.open();
-    expect(again.subscribed("timeline")).toEqual({
+    expect(again.subscribed("legion_issue")).toEqual({
       type: "subscribe",
       sub,
       view,
       resume: {
         seq: "41",
-        revs: {
-          ...revs,
-          items: { ...revs.items, prs: { "acme/widgets#1": "aaaaaaaaaaaaaaaa" } },
-          counts: { facet_counts: { repo: { "acme/widgets": "bbbbbbbbbbbbbbbb" } } },
-        },
+        revs: { ...revs, fields: { ...revs.fields, state: "0000000000000003" } },
       },
     });
 
@@ -372,17 +308,16 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     socket.receive({
       type: "error",
       sub,
-      code: "INVALID_QUERY",
-      message: "query does not parse",
+      code: "LEGION_NOT_CONFIGURED",
+      message: "no Legion daemon",
     });
     await settle();
     const result = observer.getCurrentResult();
     expect(result.status).toBe("error");
     expect(result.error).toBeInstanceOf(ApiError);
     expect(result.error).toMatchObject({
-      code: "INVALID_QUERY",
-      message: "query does not parse",
-      status: 400,
+      code: "LEGION_NOT_CONFIGURED",
+      message: "no Legion daemon",
     });
 
     void observer.refetch();
@@ -413,12 +348,36 @@ test("a view refused after its answer is subscribed again without what the page 
     jest.advanceTimersByTime(500);
     const again = sockets.latest();
     again.open();
-    expect(again.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
+    expect(again.subscribed("legion_issue")).toEqual({ type: "subscribe", sub, view });
     again.receive(snapshot(sub));
     await settle();
     expect(queryClient.getQueryState(key)?.status).toBe("success");
   } finally {
     random.mockRestore();
+    unsubscribe();
+  }
+});
+
+test("a view that is read again and refused as hidden loses the data that the page held", async () => {
+  const { observer, unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    expect(observer.getCurrentResult().data).toEqual(body);
+
+    void observer.refetch();
+    await settle();
+    const again = socket.subscribed("legion_issue").sub;
+    expect(again).not.toBe(sub);
+    socket.receive({ type: "error", sub: again, code: "NOT_FOUND", message: "not found" });
+    await settle();
+    expect(observer.getCurrentResult()).toMatchObject({
+      error: { code: "NOT_FOUND" },
+      status: "error",
+    });
+    expect(observer.getCurrentResult().data).toBeUndefined();
+  } finally {
     unsubscribe();
   }
 });
@@ -431,19 +390,19 @@ test("a delta after an error brings the view back, and the next subscribe resume
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
     await settle();
-    socket.receive({ type: "error", sub, code: "DELIVERY_NOT_CONFIGURED", message: "no settings" });
+    socket.receive({ type: "error", sub, code: "LEGION_NOT_CONFIGURED", message: "no daemon" });
     expect(queryClient.getQueryState(key)?.status).toBe("error");
 
-    socket.receive(merged(sub, "41"));
+    socket.receive(moved(sub, "41"));
     await settle();
     expect(queryClient.getQueryState(key)?.status).toBe("success");
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)?.state).toEqual(movedState);
 
     socket.drop(1006);
     jest.advanceTimersByTime(500);
     const again = sockets.latest();
     again.open();
-    expect(again.subscribed("timeline").resume).toMatchObject({ seq: "41" });
+    expect(again.subscribed("legion_issue").resume).toMatchObject({ seq: "41" });
   } finally {
     random.mockRestore();
     unsubscribe();
@@ -467,7 +426,11 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
     });
     expect(socket.closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryState(key)?.error).toMatchObject({
+      code: "INVALID_FRAME",
+      status: 400,
+    });
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)).toEqual(body);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1_249);
     expect(sockets.sockets).toHaveLength(1);
@@ -476,7 +439,7 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
 
     const again = sockets.latest();
     again.open();
-    expect(again.subscribed("timeline")).toMatchObject({ sub });
+    expect(again.subscribed("legion_issue")).toMatchObject({ sub });
     again.receive({
       type: "error",
       sub,
@@ -491,7 +454,7 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
 
     const served = sockets.latest();
     served.open();
-    served.receive(snapshot(served.subscribed("timeline").sub, "42"));
+    served.receive(snapshot(served.subscribed("legion_issue").sub, "42"));
     await settle();
     expect(live.state().state).toBe("open");
     expect(observer.getCurrentResult().data).toEqual(body);
@@ -513,8 +476,8 @@ test("the last observer leaving unsubscribes", async () => {
   expect(socket.sent.filter((frame) => frame.type === "unsubscribe")).toHaveLength(0);
   second.unsubscribe();
   expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", sub });
-  socket.receive(merged(sub));
-  expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([]);
+  socket.receive(moved(sub));
+  expect(queryClient.getQueryData<LegionIssueResponse>(key)?.state).toEqual(body.state);
   await settle();
   expect(socket.closedWith).toBe(1000);
 });
@@ -539,7 +502,7 @@ test("a socket silent past three heartbeats is replaced when the tab becomes vis
     jest.advanceTimersByTime(0);
     expect(sockets.sockets).toHaveLength(2);
     sockets.latest().open();
-    expect(sockets.latest().subscribed("timeline").resume).toMatchObject({ seq: "40" });
+    expect(sockets.latest().subscribed("legion_issue").resume).toMatchObject({ seq: "40" });
   } finally {
     unsubscribe();
   }
@@ -562,7 +525,7 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     document.dispatchEvent(new Event("visibilitychange"));
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)).toEqual(body);
 
     jest.setSystemTime(start + 106_000);
     document.dispatchEvent(new Event("visibilitychange"));
@@ -627,7 +590,7 @@ test("refreshQueries neither cancels nor invalidates a live query on its first l
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
     await settle();
-    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
+    expect(queryClient.getQueryData<LegionIssueResponse>(key)).toEqual(body);
     refreshQueries(queryClient);
     await settle();
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
@@ -779,7 +742,7 @@ test("a 4001 reopens at once, keeps state open and resubscribes every kind", asy
     expect(live.state()).toMatchObject({ state: "open", since: null, stuck: false });
     const again = sockets.latest();
     again.open();
-    expect(again.subscribed("timeline")).toEqual({
+    expect(again.subscribed("legion_issue")).toEqual({
       type: "subscribe",
       sub,
       view,
@@ -877,13 +840,18 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-test("the socket names the page's entry chunk in its address, and no capability", async () => {
+test("the socket names the page's entry chunk, its browser and its tab in its address, and no capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
     const address = new URL(sockets.latest().url);
     expect(address.pathname).toBe("/ws/live");
-    expect([...address.searchParams]).toEqual([["web_build", "/assets/index-current.js"]]);
+    const request = webRequestHeaders("background");
+    expect(Object.fromEntries(address.searchParams)).toEqual({
+      web_browser: request["Dispatch-Web-Browser"] ?? "",
+      web_build: "/assets/index-current.js",
+      web_tab: request["Dispatch-Web-Tab"] ?? "",
+    });
   } finally {
     stop();
     script.remove();
@@ -923,15 +891,15 @@ test("a 4002 fails every subscription the page holds and every one it makes afte
   try {
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
-    const loading = { ...view, window: { preset: 7 } } satisfies DeliveryLiveView;
-    const pending = observe(loading, ["delivery", "timeline", loading]);
+    const loading: DeliveryLiveView = { kind: "legion_issue", issue: "ACME-5" };
+    const pending = observe(loading, ["legion-issue", loading.issue]);
     stops.push(pending.unsubscribe, live.subscribeAgent(SESSION_A, agent.handlers));
     await settle();
 
     socket.drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
     await settle();
-    const later = { ...view, window: { preset: 14 } } satisfies DeliveryLiveView;
-    const afterwards = observe(later, ["delivery", "timeline", later]);
+    const later: DeliveryLiveView = { kind: "legion_issue", issue: "ACME-6" };
+    const afterwards = observe(later, ["legion-issue", later.issue]);
     stops.push(afterwards.unsubscribe);
     await settle();
 

@@ -8,7 +8,7 @@ package api
 // (stateReader, invalidStateReader): the operator's bearer (operator_token_file), the read-only
 // bearer Dispatch's whole read presents (state_token_file, Options.StateToken), which opens no
 // other route, or the secret a registration of this daemon issued, as the bearer, with the claim
-// it was issued for in the request header `Legion-Claim` (stateClaimHeader): a role's own claim
+// it was issued for in the request header `Legion-Claim` (StateClaimHeader): a role's own claim
 // token, or the project's controller token for the controller's registration. A secret a later
 // registration replaced, or one a claim no longer holds, is refused. Why: the routes answered
 // anyone who reached them, so any pod in the namespace every project's daemon shares could read

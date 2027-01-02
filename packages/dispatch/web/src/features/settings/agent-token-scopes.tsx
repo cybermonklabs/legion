@@ -1,14 +1,12 @@
+import type { DispatchTokenScope } from "@legion/contracts";
 import {
   DISPATCH_TOKEN_SCOPES,
   isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
 import { Checkbox } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
-import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import {
   ACT_AS_YOU,
   APPROVE,
@@ -17,7 +15,8 @@ import {
   ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
-} from "./dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 export type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 export const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(

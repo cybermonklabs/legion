@@ -98,7 +98,7 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 	if err := u.writes.Tx().QueryRow(ctx, `select clock_timestamp()`).Scan(&editedAt); err != nil {
 		return Ask{}, nil, fmt.Errorf("read the edit time of approval request %s: %w", id, err)
 	}
-	previous := model.NewAskEditPrevious(current.ask)
+	previous := current.ask.Previous()
 	before := current.ask.Approval.Documents
 	next := current
 	next.followed = true
@@ -109,19 +109,19 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 		return Ask{}, nil, err
 	}
 	if err := u.queueOpen(ctx, "renew", id, `
-		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = 'open'
+		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = '`+rows.StateOpen+`'
 	`, next.ask.Question, approval, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
-	changes, err := u.queueText(ctx, next.ask, &previous.Question, false, editedAt)
+	changes, index, err := u.planText(ctx, next.ask, &previous.Question, false, editedAt)
 	if err != nil {
 		return Ask{}, nil, fmt.Errorf("index the renewed request %s: %w", id, err)
 	}
 	ask := next.bare()
-	payload := model.NewAskEditEventPayload(ask, previous, who, changes, current.scope)
+	payload := model.NewAskEditEventPayload(ask.Wire(), previous, who, changes, current.scope)
 	payload.Quiet = movesVersion(before, renewal.Documents) && (renewal.KeepsTurn || AwaitsHandBack(before))
 	u.change(next)
-	return ask, u.handOut(ask, "ask.edited", who, payload, Event{stamps: true}), nil
+	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true, index: index}), nil
 }
 
 // HandBack gives an open approval request back to the person asked, about the versions that its
@@ -145,7 +145,7 @@ func HandBack(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, w
 	}
 	u.change(next)
 	ask := next.bare()
-	return ask, u.handOut(ask, "ask.handed_back", who, model.NewAskEventPayload(ask, model.ReferenceChanges{}, current.scope), Event{}), nil
+	return ask, handOut(u, ask, model.AskHandedBack, who, model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, current.scope), Event{}), nil
 }
 
 func (u *Unsent) takeRequest(ctx context.Context, lock store.OwnerLock, id string) (known, error) {

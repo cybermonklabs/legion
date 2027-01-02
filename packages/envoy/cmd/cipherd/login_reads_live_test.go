@@ -34,6 +34,15 @@ func (s *pathStand) reads(t *testing.T) map[string]float64 {
 	return counts
 }
 
+func (s *pathStand) requireMetricsOfThePool(t *testing.T, name string) {
+	t.Helper()
+	shown := scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_path_pool_connections")
+	want := []string{`pool="` + name + `",state="busy"`, `pool="` + name + `",state="idle"`, `pool="` + name + `",state="opening"`}
+	if got := slices.Sorted(maps.Keys(shown)); !slices.Equal(got, want) {
+		t.Errorf("the metrics show the connections %v, want %v", got, want)
+	}
+}
+
 func (s *pathStand) countedSince(t *testing.T, before map[string]float64) map[string]float64 {
 	t.Helper()
 	rose := map[string]float64{}
@@ -52,16 +61,28 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 	}
 }
 
+// requireNoFailedRead allows one late read for each sign-in that a slow machine refused path_try_again, as
+// the test then signs in again. The path and the project list each have a limit, so that read is either one.
 func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
-		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row"}
-	want := map[string]float64{"path no_answer": s.unreadPaths(t)}
-	counts := s.reads(t)
+		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row", "end no_answer"}
+	late := map[string]bool{"path no_answer": true, "project_list no_answer": true}
+	refused, counts := s.unreadPaths(t), s.reads(t)
+	unread := 0.0
 	for _, pair := range failed {
-		if count, stands := counts[pair]; !stands || count != want[pair] {
-			t.Errorf("%s the count of %s is %v (it stands: %t), want %v", when, pair, count, stands, want[pair])
+		count, stands := counts[pair]
+		switch {
+		case !stands:
+			t.Errorf("%s the count of %s does not stand", when, pair)
+		case late[pair]:
+			unread += count
+		case count != 0:
+			t.Errorf("%s the count of %s is %v, want 0", when, pair, count)
 		}
+	}
+	if unread != refused {
+		t.Errorf("%s the counts of path and project_list no_answer add up to %v, want %v, one for each sign-in refused path_try_again", when, unread, refused)
 	}
 }
 
@@ -339,9 +360,13 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	s.start(t, settings)
 	kept := connectTo(t, s.databaseURL)
 	for _, table := range []string{"person_standing", "person_member_kind"} {
-		if forgotten, err := kept.Exec(t.Context(), `delete from `+table); err != nil || forgotten.RowsAffected() == 0 {
-			t.Fatalf("%s forgot %d of Dispatch's answers (%v), want the person's, since a kept one lets the session in", table, forgotten.RowsAffected(), err)
-		}
+		testwait.Eventually(t, table+" to forget Dispatch's answer about the person, since a kept one lets the session in", func() bool {
+			forgotten, err := kept.Exec(t.Context(), `delete from `+table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return forgotten.RowsAffected() > 0
+		})
 	}
 	dispatch.SetStall(time.Minute)
 	asked, counted := dispatch.Calls(), s.reads(t)
@@ -359,6 +384,7 @@ func TestOneSlowReadCountsBesideThoseThatAreAnswered(t *testing.T) {
 	t.Parallel()
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
 	s.start(t, []string{offersNative, startsOnNative})
+	s.requireMetricsOfThePool(t, "paths")
 	slow, moved, other := s.session(t, "ses_slow"), s.session(t, "ses_moved"), s.session(t, "ses_other")
 	tokens := map[string]string{}
 	for _, p := range []pathSession{slow, moved, other} {
@@ -421,6 +447,7 @@ func TestABrokerWithoutAHubCountsThePathsThatItReadsForTokens(t *testing.T) {
 		t.Fatalf("a token names the path %q and the problem %q, want legacy", told, problem)
 	}
 	s.requireCounted(t, "the token request", counted, map[string]float64{"path ok": 1})
+	s.requireMetricsOfThePool(t, "login")
 }
 
 func TestTheListOfProjectsCountsUnderAWordOfItsOwn(t *testing.T) {

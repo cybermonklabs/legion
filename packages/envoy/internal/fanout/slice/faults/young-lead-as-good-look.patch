@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
+--- a/packages/envoy/internal/fanout/slice/reads.go
++++ b/packages/envoy/internal/fanout/slice/reads.go
+@@ -81,9 +81,6 @@
+ }
+ 
+ func (r *reads) foundRight(lead look.Lead, seen *reads) {
+-	if lead.Young {
+-		return
+-	}
+ 	r.lead, r.from = lead.Leadership, seen.newest()
+ 	maps.DeleteFunc(r.of, func(known look.Known, _ readMessage) bool { return known.Seq < r.from })
+ }

@@ -17,6 +17,11 @@ type MintRequest struct {
 	GitHub       *GitHubScope
 	Person       string
 
+	// The release's enrollment supplies Session and the verified Service.
+	// Runtime is the account slug the verified runtime may assert.
+	Session, Runtime, Service string
+	GrantEnd                  time.Time
+
 	Check bool
 }
 
@@ -49,7 +54,7 @@ var (
 	ErrMintRefused          = errors.New("the upstream refused the mint")
 	ErrMintNarrowingRefused = errors.New("the narrowing cannot be served")
 	ErrMintUpstream         = errors.New("the upstream could not be asked")
-	ErrMintNotBound         = errors.New("the deployment binds no such account or Cloud KMS key version to this secret")
+	ErrMintNotBound         = errors.New("the deployment binds no such account, client id or Cloud KMS key version to this secret")
 )
 
 var ErrMintEmptyCut = fmt.Errorf("%w: the profile's permissions, cut to what the installation holds, leave none but metadata", ErrMintNarrowingRefused)

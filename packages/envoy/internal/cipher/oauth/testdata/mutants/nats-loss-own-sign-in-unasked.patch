@@ -1,0 +1,14 @@
+# nats-loss-own-sign-in-unasked: a person's own sign-in for no project gives a good token to a limited member.
+# package: ./internal/cipher/oauth/
+# must fail: TestALimitedMembersOwnSignInGivesNoToken
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -405,7 +405,7 @@
+ 			return
+ 		}
+ 	}
+-	limited, err := p.limitedSignIn(ctx, subjectTokenType, decided)
++	limited, err := false, error(nil)
+ 	if err != nil {
+ 		p.writeError(ctx, w, request, err)
+ 		return

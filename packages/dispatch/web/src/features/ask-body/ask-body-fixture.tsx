@@ -1,7 +1,6 @@
 import { expect } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Ask } from "../../api/types";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
@@ -22,6 +21,7 @@ export function Body({
   agentNames = "live",
   ask,
   frame = "card",
+  framed = false,
   kindWords = false,
   renderText = markdownText,
   rewrite = refuse,
@@ -29,6 +29,7 @@ export function Body({
   agentNames?: AgentNames;
   ask: Ask;
   frame?: AskFrame;
+  framed?: boolean;
   kindWords?: boolean;
   renderText?: AskTextRenderer;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
@@ -45,6 +46,7 @@ export function Body({
       documentLink
       form={form}
       frame={frame}
+      framed={framed}
       kindWords={kindWords}
       renderText={renderText}
       rewrite={rewrite}

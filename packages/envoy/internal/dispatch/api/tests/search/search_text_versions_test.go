@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,7 +86,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history.keep("a reply to the issue message")
 
 	apitest.WantStatus(t, "write an ask block into the primary document", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 		}), http.StatusOK)
 	keywordSettleUntilIndexed(t, handler, documents, issue.PrimaryArtifactID, "decision")
@@ -100,24 +102,22 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}, "alice"), http.StatusOK)
 	history.keep("the ask's answer")
 	apitest.WantStatus(t, "delete the answered ask's block", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+			"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 		}, "bob"), http.StatusOK)
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
 	if _, err := database.Pool.Exec(ctx, `
-		update asks
-		   set state = 'resolved', answer = null,
-		       resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		         'kind', 'retracted',
 		         'reason', 'removed from the document in version 9',
 		         'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
-		         'at', now())
-		 where id = $1`, askID); err != nil {
+		         'at', now()))`, askID); err != nil {
 		t.Fatalf("write the retraction an older build's settlement wrote: %v", err)
 	}
 	apitest.WantStatus(t, "write the answered ask's block back", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk,
 				"Which transport?", "Which transport ships first?", 1)}},
 		}, "bob"), http.StatusOK)
@@ -205,7 +205,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history.keep("after A's commit")
 	requireReversedPair(t, database, pair.ID, aEvent.ID)
 
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 	history.keep("the end, after the fill")
@@ -218,39 +218,43 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 
 	history.requireVersion("the session's reply through the delivery callback", keywordItem{"comment", callbackReply.ID},
 		func(v keywordVersion) bool { return v.eventType == "comment.answered" }, "started by its comment.answered")
-	history.requireVersion("a reply to the issue message", keywordItem{"message", messageReply.ID},
-		func(v keywordVersion) bool { return v.eventType == "message.answered" }, "started by its message.answered")
+	history.requireVersion("a reply to the issue message", keywordItem{"comment", messageReply.ID},
+		func(v keywordVersion) bool { return v.eventType == "comment.created" }, "started by its comment.created")
 	history.requireVersion("a comment longer than an event carries whole", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
 	history.requireVersion("the long comment's edit", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
-	history.requireVersion("an issue message longer than an event carries whole", keywordItem{"message", longMessage.ID},
+	history.requireVersion("an issue message longer than an event carries whole", keywordItem{"comment", longMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
-	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"message", editedLongMessage.ID},
+	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"comment", editedLongMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
-	history.requireVersion("the issue message's edit", keywordItem{"message", message.ID},
-		func(v keywordVersion) bool { return v.eventType == "message.edited" }, "started by its message.edited")
+	history.requireVersion("the issue message's edit", keywordItem{"comment", message.ID},
+		func(v keywordVersion) bool { return v.eventType == "comment.edited" }, "started by its comment.edited")
 	history.requireVersion("the comment's delete", keywordItem{"comment", comment.ID},
 		func(v keywordVersion) bool {
 			return v.eventType == "comment.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
 		"of the empty body, started by its comment.deleted")
-	history.requireVersion("the issue message's delete", keywordItem{"message", message.ID},
+	history.requireVersion("the issue message's delete", keywordItem{"comment", message.ID},
 		func(v keywordVersion) bool {
-			return v.eventType == "message.deleted" && v.body == "" && v.bodyFrom == "event"
+			return v.eventType == "comment.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
-		"of the empty body, started by its message.deleted")
+		"of the empty body, started by its comment.deleted")
 	if rows := textversionstest.RowsOf(t, database, unchanging...); rows != 0 {
 		t.Errorf("the status-only issue.updated and the comment.resolved (events %v) have %d rows, want none", unchanging, rows)
 	}
 }
 
+// A batch of the fill takes up to 500 events, and the test needs two batches beside the requests
+// after the first.
+const keywordBacklogOfThreeBatches = 1100
+
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t), newKeywordServer(t)
-	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, 2000)
-	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, 2000)
+	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, keywordBacklogOfThreeBatches)
+	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, keywordBacklogOfThreeBatches)
 	last := backlog[len(backlog)-1].ID
 
 	turns := newKeywordBatchTurns()
@@ -311,7 +315,7 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 			t.Fatalf("empty the keyword table, its marks and its cursor (%s): %v", statement, err)
 		}
 	}
-	if err := textversions.FillToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table again on the quiet database: %v", err)
 	}
 	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
@@ -396,14 +400,14 @@ func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawLeasePo
 	serving := make(chan struct{})
 	close(serving)
 	config := textversions.Config{
-		Leases:        leases,
-		Horizon:       events.NewHorizon(server.database.Pool),
-		LoadSignal:    textversions.NewLoadSignal(leases),
-		PauseBackends: textversions.DefaultPauseBackends,
-		Serving:       serving,
+		Leases:  leases,
+		Horizon: events.NewHorizon(server.database.Pool),
+		Serving: serving,
 	}
 	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		config.Pause = textversions.NewPause(textversions.NewLoadSignal(leases), textversions.DefaultPauseBackends, clock.Real(), logger,
+			textversions.PauseLines{Paused: "paused", Continues: "continues", ReadError: "could not read database load"})
 		return textversions.Run(ctx, config)
 	})
 }
@@ -620,14 +624,10 @@ func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []
 	return answers
 }
 
-var (
-	keywordUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	keywordTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
-)
+var keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
 
 func keywordMasked(body string) string {
-	masked := keywordTime.ReplaceAllString(keywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
+	masked := apitest.KeywordTime.ReplaceAllString(apitest.KeywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
 	return keywordTook.ReplaceAllString(masked, "$1:<ms>")
 }
 
@@ -662,16 +662,7 @@ func keywordSettleUntilIndexed(t *testing.T, handler http.Handler, documents *cl
 
 func keywordSettleDocument(t *testing.T, handler http.Handler, documents *clocktest.Fake, artifactID, marker string) {
 	t.Helper()
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-		"ops": []map[string]string{{
-			"op":       "insert",
-			"after":    "end",
-			"markdown": ":::ask{#" + marker + " urgency=\"low\" multiple=\"false\"}\nMarker " + marker + "?\n:::\n",
-		}},
-	}, "alice")
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit the document to trigger settlement: status=%d body=%s", edited.Code, edited.Body.String())
-	}
+	apitest.AppendMarkerAsk(t, handler, artifactID, marker)
 	keywordSettleUntilIndexed(t, handler, documents, artifactID, marker)
 	apitest.AwaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
 }

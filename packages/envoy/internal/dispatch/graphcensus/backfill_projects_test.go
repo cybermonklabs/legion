@@ -14,10 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seeded := seedRowsWithoutNodes(t, ctx, database)
 
@@ -28,12 +30,16 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	for _, want := range []string{
 		"issue BACK-1: missing" + backfillCure, "artifact BACK-1/notes-md: missing" + backfillCure,
 		"artifact BACK/runbook-md: missing" + backfillCure,
-		"artifact agent/" + seeded.session + "/photo-png: missing" + backfillCure, "ask " + seeded.ask + ": missing" + backfillCure,
-		"message " + seeded.issueMessage + ": missing" + backfillCure, "message " + seeded.direct + ": missing" + backfillCure,
-		"message " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
+		"comment " + seeded.comment + ": unscoped" + backfillCure,
 	} {
 		if !slices.Contains(before, want) {
 			t.Errorf("before the run ProjectComplete answers %v, which lacks %q", before, want)
+		}
+	}
+	requireMovedCommentCount(t, ctx, database, 3, "before the run")
+	for _, id := range []string{seeded.issueMessage, seeded.direct, seeded.reply} {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
+			t.Errorf("before the run comment %s holds a node (held %t, %v), want none", id, held, err)
 		}
 	}
 
@@ -42,6 +48,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		t.Fatalf("run the backfill: %v\n%s", err, out.String())
 	}
 	requireComplete(t, ctx, database, "after the run")
+	requireMovedCommentCount(t, ctx, database, 0, "after the run")
 
 	direct := []string{"person:alice", "session:" + seeded.session}
 	for _, want := range []struct {
@@ -54,9 +61,9 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		{graphstore.KindArtifact, "BACK/runbook-md", "BACK", nil, seeded.at},
 		{graphstore.KindArtifact, "agent/" + seeded.session + "/photo-png", "", []string{"session:" + seeded.session}, seeded.at},
 		{graphstore.KindAsk, seeded.ask, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.issueMessage, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.direct, "", direct, seeded.at},
-		{graphstore.KindMessage, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
+		{graphstore.KindComment, seeded.issueMessage, "BACK", nil, seeded.at},
+		{graphstore.KindComment, seeded.direct, "", direct, seeded.at},
+		{graphstore.KindComment, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
 		{graphstore.KindComment, seeded.comment, "BACK", nil, seeded.at},
 	} {
 		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
@@ -128,6 +135,19 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	}
 }
 
+func requireMovedCommentCount(t *testing.T, ctx context.Context, database *store.Store, want int64, when string) {
+	t.Helper()
+	census, err := ProjectCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("take the project census %s: %v", when, err)
+	}
+	for _, kind := range census {
+		if kind.Kind == graphstore.KindComment && kind.Moved != want {
+			t.Errorf("%s the project census reads %+v for comments, want moved=%d", when, kind, want)
+		}
+	}
+}
+
 func requireComplete(t *testing.T, ctx context.Context, database *store.Store, when string) {
 	t.Helper()
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -189,22 +209,16 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 		t.Fatalf("seed the ask: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, created_at)
-		values ($1, 'BACK-1', $2, 'On the issue.', $3)
-	`, seeded.issueMessage, alice, seeded.at); err != nil {
-		t.Fatalf("seed the issue message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, created_at)
-		values ($1, null, $2, 'Directly.', 'session:' || $3, $4)
-	`, seeded.direct, alice, seeded.session, seeded.at); err != nil {
-		t.Fatalf("seed the direct message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
-		values ($1, null, jsonb_build_object('kind', 'session', 'id', $2::text), 'Answered.', 'session:' || $2, $3, $4)
-	`, seeded.reply, seeded.session, seeded.direct, seeded.at.Add(time.Minute)); err != nil {
-		t.Fatalf("seed the session's reply: %v", err)
+		select set_config('dispatch.mirroring', 'on', true);
+		insert into comments (id, issue_key, author, body, created_at, moved)
+		values ('`+seeded.issueMessage+`', 'BACK-1', '`+alice+`', 'On the issue.', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, created_at, moved)
+		values ('`+seeded.direct+`', '`+alice+`', 'Directly.', '`+seeded.session+`', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at, moved)
+		values ('`+seeded.reply+`', jsonb_build_object('kind', 'session', 'id', '`+seeded.session+`'), 'Answered.',
+		        '`+seeded.session+`', '`+seeded.direct+`', '`+seeded.direct+`', '2026-11-01 12:01:00+00', true);
+	`); err != nil {
+		t.Fatalf("seed the comments the copy carried from the messages: %v", err)
 	}
 	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{Kind: "user", ID: "alice"}, seeded.at,
 		graphstore.NoEvent, "", "", "", nil)

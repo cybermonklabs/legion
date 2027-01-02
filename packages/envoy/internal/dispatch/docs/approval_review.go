@@ -35,9 +35,6 @@ const (
 	ReviewKindParentOwner = reviewbasis.ParentOwner
 )
 
-// ReviewKinds are the kinds that may be recorded on an artifact review.
-var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
-
 const recordedParentApprovalSQL = reviewbasis.RecordedParentApprovalSQL
 const currentParentSQL = reviewbasis.CurrentParentSQL
 
@@ -89,13 +86,13 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
 // sequence was kept, its own time and id. Every review written once migration 0120 committed
-// carries a sequence, whichever release wrote it: this release's QueueReview writes it, and the
+// carries a sequence, whichever release wrote it: this release's queueReview writes it, and the
 // migration's deferred trigger gives one to a review the release before it writes during a
 // rollout or a rollback. A row without one was committed before that migration, so every row that
 // carries a sequence is newer than every row without one, which `nulls last` says. created_at is
 // the review's transaction start, so it places two reviews only when neither carries a sequence.
-// This holds only while QueueReview is the one writer of the table: an insert into or update of
-// artifact_reviews anywhere else in the module could leave a review with no sequence. Its id is
+// This holds only while queueReview is the one function that inserts a review or sets its
+// sequence: another one could leave a review with no sequence. Its id is
 // the table's column, artifact_reviews.id: a bare `id` in an order by names the output column
 // ReviewColumns selects, `id::text`, which orders the same and which no index holds, so
 // artifact_reviews_by_artifact_event_seq could not give the order whole. Every read that orders by
@@ -138,16 +135,8 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // leaves it. written receives the review and its event as the batch leaves them, and the caller,
 // which owns the transaction, publishes the event after its commit.
 //
-// It belongs to no service, so the warning of a review whose version names no stored text goes to
-// the default logger as it is when the batch runs. A caller joined to a service's transaction
-// queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
-func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
-}
-
-// QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
-// warning going to the logger of the service that joined it (Join), or where the default points
-// for a ledger of no service.
+// Its warning goes to the logger of the service that joined this ledger (Join), or where the
+// default points for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
@@ -168,9 +157,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
 	}
-	eventType := "artifact.approved"
+	verdict := model.ArtifactApproved
 	if state == "changes_requested" {
-		eventType = "artifact.changes_requested"
+		verdict = model.ArtifactChangesRequested
 	}
 	id := uuid.NewString()
 	var review model.ArtifactReview
@@ -191,7 +180,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	if err := broker.QueueAppend(b, documentOwnerEvent(
-		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
+		verdict, artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, actor,
 		model.ArtifactReviewEventPayload{
 			ArtifactID:     artifact.ID,
 			Name:           artifact.Name,
@@ -204,9 +193,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			ParentIssueKey: parentIssueKey,
 		},
 	), func(appended model.Event) { event = appended }); err != nil {
-		return fmt.Errorf("append %s: %w", eventType, err)
+		return fmt.Errorf("append %s: %w", verdict.Type(), err)
 	}
-	b.Queue("record the approved bytes' digest on "+eventType, `
+	b.Queue("record the approved bytes' digest on "+verdict.Type(), `
 		update events set payload = payload || jsonb_build_object(
 			'content_sha256', review.content_sha256,
 			'content_sha256_source', review.content_sha256_source)
@@ -216,17 +205,17 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	`, id).QueryRow(func(row pgx.Row) error {
 		var digest, source *string
 		if err := row.Scan(&digest, &source); err != nil {
-			return fmt.Errorf("record the approved bytes' digest on %s: %w", eventType, err)
+			return fmt.Errorf("record the approved bytes' digest on %s: %w", verdict.Type(), err)
 		}
 		payload, ok := event.Payload.(model.ArtifactReviewEventPayload)
 		if !ok {
-			return fmt.Errorf("%s payload must be model.ArtifactReviewEventPayload", eventType)
+			return fmt.Errorf("%s payload must be model.ArtifactReviewEventPayload", verdict.Type())
 		}
-		payload.ContentSHA256, payload.ContentSHA256Source = digest, source
+		payload.ContentSHA256, payload.ContentSHA256Source = model.ReviewHashOf(digest), model.ReviewHashOf(source)
 		event.Payload = payload
 		return nil
 	})
-	b.Queue("record the sequence of "+eventType, `
+	b.Queue("record the sequence of "+verdict.Type(), `
 		update artifact_reviews
 		set event_seq = (select seq from events where id = `+store.LatestEventID+`),
 		    recorded_at = clock_timestamp()
@@ -238,42 +227,6 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	return nil
-}
-
-// ReviewHashFill counts rows pinned by the repair and rows whose version has no stored text.
-type ReviewHashFill struct{ Filled, Unhashable int }
-
-// FillReviewContentHashes pins old reviews in bounded batches, newest first in ReviewOrder, so a
-// batch is the same set of rows on every process that runs it. The update trigger derives the
-// true hash and marks its provenance backfill; an existing pin never moves.
-func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFill, error) {
-	var result ReviewHashFill
-	for {
-		rows, err := q.Query(ctx, `
-			update artifact_reviews set content_sha256 = artifact_version_text_sha256(artifact_id, version)
-			where content_sha256 is null and id in (
-				select id from artifact_reviews
-				where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null
-				order by `+ReviewOrder+`
-				limit 500
-			)`)
-		if err != nil {
-			return result, fmt.Errorf("fill review content hashes: %w", err)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return result, fmt.Errorf("fill review content hashes: %w", err)
-		}
-		filled := int(rows.CommandTag().RowsAffected())
-		result.Filled += filled
-		if filled == 0 {
-			break
-		}
-	}
-	if err := q.QueryRow(ctx, `select count(*) from artifact_reviews where content_sha256 is null`).Scan(&result.Unhashable); err != nil {
-		return result, fmt.Errorf("count unhashable reviews: %w", err)
-	}
-	return result, nil
 }
 
 const latestApprovedReviewQuery = `
@@ -345,25 +298,6 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 		}
 	}
 	return true, nil
-}
-
-func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {
-	var requested bool
-	if err := q.QueryRow(ctx, `
-		select exists(
-			select 1 from artifact_reviews
-			where artifact_id = $1 and state = 'changes_requested'
-			and case
-				when $4::bigint is not null and event_seq is not null then event_seq > $4::bigint
-				when $4::bigint is not null then false
-				when event_seq is not null then true
-				else (created_at, id) > ($2, $3::uuid)
-			end
-		)
-	`, review.ArtifactID, review.CreatedAt, review.ID, review.EventSeq).Scan(&requested); err != nil {
-		return false, fmt.Errorf("read reviews since the approval: %w", err)
-	}
-	return requested, nil
 }
 
 func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, error) {

@@ -69,7 +69,7 @@ function prebuiltRepository(): RepositoryBuilds | undefined {
 export function repositoryAskOracleNodes(directory: string): string {
   return (
     prebuiltRepository()?.askOracleNodes ??
-    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
+    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "ownType")
   );
 }
 
@@ -227,7 +227,8 @@ export function storedTextFor(
 }
 
 export const plansPath = (project: string) =>
-  `/api/v1/projects/${project}/plans?planned_or_rated=true&limit=20`;
+  `/api/v2/projects/${project}/plans?planned_or_rated=true&limit=20`;
+export const plansCountPath = (project: string) => `/api/v2/projects/${project}/plans?limit=1`;
 
 export function capturedAnswer(path: string, body: unknown): CapturedRead {
   return { path, status: 200, contentType: "application/json", body: JSON.stringify(body) };
@@ -243,7 +244,7 @@ export function dispatchIssue(
     number: Number(key.split("-")[1]),
     project: key.slice(0, key.lastIndexOf("-")),
     title: `Issue ${key}`,
-    status: "open",
+    status: "todo",
     priority: 2,
     resolved_priority: 2,
     priority_from: null,
@@ -262,13 +263,20 @@ export function dispatchIssue(
     route_status: null,
     route_status_reason: null,
     due_date: null,
+    rank: "a0",
+    needs: [],
+    blocked_by: [],
     last_seq: 12,
     artifacts: [] as readonly object[],
     primary_artifact_id: "",
+    plan_artifact_id: "",
+    verification_artifact_id: "",
+    decisions_artifact_id: "",
     open_asks: [],
     children: [],
     progress: { tasks: null, children: null },
     created_at,
+    created_by: { kind: "session", id: "ses-architect" },
     updated_at: created_at,
     closed_at: null,
     ...fields,

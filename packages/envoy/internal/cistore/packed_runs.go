@@ -43,27 +43,49 @@ func (held packedRun) namesRun() bool {
 // listing brings the runs, so an earlier listener never settles what is left of them. An overflowed
 // record gets no such suite: no build settles one, and the suite could take it past its bound.
 func (state State) MarshalJSON() ([]byte, error) {
+	buf, _, err := state.marshal()
+	return buf, err
+}
+
+func (state State) marshal() (buf, list []byte, err error) {
 	type stateAlias State
 	if state.runsMissing && !state.RunsWhole {
 		state.Suites = state.suitesMarkedPacked()
 	}
-	plain, err := json.Marshal(stateAlias(state))
-	if err != nil || len(plain) <= maxRecordBytes || len(state.Runs) == 0 {
-		return plain, err
+	if leastRunBytes(state.Runs) <= maxRecordBytes {
+		plain, err := json.Marshal(stateAlias(state))
+		if err != nil || len(plain) <= maxRecordBytes || len(state.Runs) == 0 {
+			return plain, nil, err
+		}
 	}
-	packed, err := packRuns(state.Runs)
+	packed, list, err := packRuns(state.Runs)
 	if errors.Is(err, errNotPacked) {
-		return plain, nil
+		plain, err := json.Marshal(stateAlias(state))
+		return plain, nil, err
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	whole := state.RunsWhole
 	state.Runs, state.RunsWhole, state.Suites = nil, false, state.suitesMarkedPacked()
-	return json.Marshal(struct {
+	buf, err = json.Marshal(struct {
 		stateAlias
 		Packed packedRuns `json:"packed_runs"`
 	}{stateAlias(state), packedRuns{Whole: whole, Data: packed}})
+	return buf, list, err
+}
+
+// encode writes the record and leaves state as a decode of the bytes gives it, so the store can keep it in place of that
+// decode (writtenRecords). exact is false where the packed run list holds U+FFFD: a string there can decode to another
+// one than state holds, and writtenRecords cannot see it in the compressed bytes.
+func (state *State) encode() (buf []byte, exact bool, err error) {
+	state.Schema = recordSchema
+	buf, list, err := state.marshal()
+	if err != nil {
+		return nil, false, err
+	}
+	state.runsMissing = !state.RunsWhole && (list != nil || state.runsMissing && !state.Overflowed)
+	return buf, !bytes.Contains(list, utf8Replacement), nil
 }
 
 func (state State) suitesMarkedPacked() map[string]Suite {
@@ -78,37 +100,48 @@ func (state State) suitesMarkedPacked() map[string]Suite {
 	return held
 }
 
+func leastRunBytes(runs map[string][]Check) int {
+	least := 0
+	for _, held := range runs {
+		for _, run := range held {
+			least += len(run.Name) + len(run.URL) + len(run.Status) + len(run.Conclusion) + len(run.ObservedAt) +
+				len(run.AppID) + len(run.SuiteID) + len(run.StartedAt) + len(run.CompletedAt)
+		}
+	}
+	return least
+}
+
 var errNotPacked = errors.New("cistore: a packed run list names each run and unpacks within its bound")
 
-func packRuns(runs map[string][]Check) ([]byte, error) {
+func packRuns(runs map[string][]Check) (packed, raw []byte, err error) {
 	var list []packedRun
 	for key, held := range runs {
 		for _, run := range held {
 			list = append(list, packedRun{Key: key, Run: run})
 			if !list[len(list)-1].namesRun() {
-				return nil, errNotPacked
+				return nil, nil, errNotPacked
 			}
 		}
 	}
 	slices.SortFunc(list, func(a, b packedRun) int {
 		return cmp.Or(cmp.Compare(a.Run.SuiteID, b.Run.SuiteID), cmp.Compare(a.Run.CheckRunID, b.Run.CheckRunID), cmp.Compare(a.Key, b.Key))
 	})
-	raw, err := json.Marshal(list)
+	raw, err = json.Marshal(list)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(raw) > maxUnpackedRunBytes {
-		return nil, errNotPacked
+		return nil, nil, errNotPacked
 	}
-	var packed bytes.Buffer
-	w := gzip.NewWriter(&packed)
+	var zipped bytes.Buffer
+	w := gzip.NewWriter(&zipped)
 	if _, err := w.Write(raw); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := w.Close(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return packed.Bytes(), nil
+	return zipped.Bytes(), raw, nil
 }
 
 func unpackRuns(data []byte) (map[string][]Check, error) {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -41,7 +42,7 @@ func (h *harness) otherHook(name string) *otherHook {
 	webhook.SetClock(h.clock.Now)
 	webhook.StartIDsAt(9_000_000_000_000_000_000)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, webhook.URL(),
-		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)),
+		githubapp.WithLimits(h.limits), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)),
 		githubapp.WithAppIDScope(otherAppID))
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
@@ -178,7 +179,7 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 			t.Errorf("ValidHook(%q) = %v, want nil", name, err)
 		}
 	}
-	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing", "since"} {
+	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing", "since", "finished"} {
 		if err := redeliver.ValidHook(name); err == nil {
 			t.Errorf("ValidHook(%q) took it", name)
 		}

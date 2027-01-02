@@ -21,7 +21,7 @@ const (
 
 func TestAMergedStateReadsAsTheOldOne(t *testing.T) {
 	t.Parallel()
-	state, readBack, misread, err := fold(context.Background(), memoryUpdates(context.Background(), rewrittenRows(t)), maxUpdateItems)
+	state, readBack, misread, err := fold(context.Background(), memoryUpdates(rewrittenRows(t)), maxUpdateItems)
 	if err != nil || misread != nil {
 		t.Fatalf("fold the rewritten document: %v, misread %v", err, misread)
 	}
@@ -35,7 +35,7 @@ func TestAMergedStateReadsAsTheOldOne(t *testing.T) {
 		t.Fatalf("the comment covers %q in the old state, want %q", quote, rewrittenQuote)
 	}
 
-	merged, err := NewPgVersioned(nil).mergeDeleted(state, readBack)
+	merged, err := NewPgVersioned(nil).mergeDeleted(context.Background(), state, readBack)
 	if err != nil {
 		t.Fatalf("merge the deleted items: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestACompactionKeepsUpdatesThatWait(t *testing.T) {
 	artifactID := createDocument(t, database, "waits")
 	stored, missing := waitingHistory(t)
 	appendUpdates(t, versioned, artifactID, stored...)
-	want, readBack, misread, err := fold(context.Background(), memoryUpdates(context.Background(), stored), maxUpdateItems)
+	want, readBack, misread, err := fold(context.Background(), memoryUpdates(stored), maxUpdateItems)
 	if err != nil || misread != nil {
 		t.Fatalf("fold the stored rows: %v, misread %v", err, misread)
 	}
@@ -156,7 +156,7 @@ func rewrittenRows(t *testing.T) [][]byte {
 			return err
 		}
 		marks.Set(txn, rewrittenComment, map[string]any{"kind": "comment", "text": "Is it quick?"})
-		_, err := markQuoteInTxn(txn, fragment, tree, rewrittenQuote, nil, nil,
+		_, err := markQuoteInTxn(txn, fragment, tree, rewrittenQuote, nil,
 			MarkSpec{Kind: MarkComment, ID: rewrittenComment, By: model.Actor{Kind: "user", ID: "alice"}})
 		return err
 	})

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,6 +49,7 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 		"issues.status": {set: "status = 'done'", where: "key = 'REV-2'", owner: "issue REV-2"},
 		"issues.number": {set: "number = 1000"}, "issues.created_by": {set: `created_by = '{"kind":"user","id":"bob"}'`},
 		"issues.search":     {set: "search = to_tsvector('simple', 'walk')"},
+		"issues.route":      {set: "route = 'session:walk'"},
 		"issues.claimed_by": claim, "issues.claimed_at": claim,
 		"issues.tasks_done": tasks, "issues.tasks_total": tasks, "issues.tasks_version": tasks,
 		"projects.visibility": {set: "visibility = 'private'"}, "projects.gated_steps": {set: "gated_steps = array['spec']"},
@@ -198,7 +200,7 @@ func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) 
 		t.Fatalf("load: %v", err)
 	}
 	inputs := rankInputs{answer: deliveryrank.BuildAnswer(project, nil, starting, nil, nil, loaded)}
-	inputs.answer.ReadSet, inputs.answer.Revisions = deliveryrank.ReadSet{}, nil
+	inputs.answer.ReadSet, inputs.answer.Revisions = issues.RankReadSet{}, nil
 	inputs.ranks, err = deliveryrank.LoadEach(ctx, tx, starting, func(string, bool) bool { return true })
 	if err != nil {
 		t.Fatalf("load each: %v", err)

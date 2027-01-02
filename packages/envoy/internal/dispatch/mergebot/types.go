@@ -22,7 +22,7 @@ import (
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
 // holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
-// drain id of its own (Drain): it records no group, starts no staging and merges nothing; it reads
+// drain id of its own (drain:<id>): it records no group, starts no staging and merges nothing; it reads
 // each pending merge call until it settles, posts merge-bot failure on each head where a success
 // of the bot's stands and did not merge, keeps the success of each head that merged, and writes
 // the journal's drained row with its drain id once no call is pending and a read of each such head
@@ -76,8 +76,9 @@ type Group struct {
 // read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
 // verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
 // shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
-// kept it from judging it (WindowFactDraft; WindowFactOtherTrunk, with the trunk in Trunk and the
-// default branch in DefaultBranch; or WindowFactUnjudged), and Line is empty: the cause that names
+// kept it from judging it (WindowFactOtherTrunk, with the trunk in Trunk and the default branch in
+// DefaultBranch; WindowFactUnjudged; or, in a group the release before recorded,
+// WindowFactDraft), and Line is empty: the cause that names
 // it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
 // pass to the next.
 type WindowVerdict struct {
@@ -92,7 +93,9 @@ type WindowVerdict struct {
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
 const (
-	// WindowFactDraft is a draft that is not in the merge queue.
+	// WindowFactDraft is a draft that is not in the merge queue, as the release before recorded
+	// it. This release judges every draft, so it writes this fact no more and reads it only in
+	// a group recorded before it.
 	WindowFactDraft = "draft"
 	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
 	WindowFactOtherTrunk = "other_trunk"
@@ -107,8 +110,9 @@ type LandingWait string
 // WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
 // default branch, as the window last read them, do not require merge-bot from
 // mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). Its staging runs; once
-// it passes it stays in flight, and the bot posts no merge-bot check and merges nothing until the
-// rules are cut over.
+// it passes it stays in flight, and the bot posts no merge-bot success and merges nothing until the
+// rules are cut over. It still settles the merges it recorded and takes back the successes that no
+// merge holds.
 const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
@@ -165,8 +169,10 @@ const (
 	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
 	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
 	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
-	LeftOutFromFork                  LeftOutReason = "from_fork"
-	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
+	LeftOutFromFork = LeftOutReason(mergewindow.BotRefusesFork)
+	// LeftOutDispatchClaimUnknownIssue is a pull request whose body declares an issue key that
+	// names no issue of the repository (mergewindow.BotRefusesUnknownIssue).
+	LeftOutDispatchClaimUnknownIssue = LeftOutReason(mergewindow.BotRefusesUnknownIssue)
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
@@ -175,9 +181,11 @@ const (
 	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
-	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
-	// unknown, not published, or published by a daemon older than the verdict. A gate read that
-	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
+	// issue's design is not ready, whatever checks the base's ruleset requires. An issue whose work
+	// runs as tasks is ready once its work has started and any required first approval exists. Any
+	// other issue is ready while its design gate reads open, and not while it reads closed, unknown,
+	// not published, or published by a daemon older than the verdict. A read that fails leaves the
+	// issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -197,12 +205,14 @@ const (
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
+	// LeftOutCoolingDown is a ready pull request that waits out its retry deadline at its head after
+	// a staging that held it ended stalled or thrice cancelled. It takes no place in the group, each
+	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
+	// begins or ends.
+	LeftOutCoolingDown LeftOutReason = "cooling_down"
 )
 
-// The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
-// window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results. A parameter of the base's pull_request rules that the
-// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
+// LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -210,7 +220,7 @@ const (
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
-	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
+	LeftOutFactMergeable     = mergewindow.UnreadMergeability
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
@@ -328,6 +338,11 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftCheckNotProven is a member of a landing whose issue lists a check that the staging run
+	// did not prove: the check did not run, or it did not pass. The departure's Test names the
+	// check ID. The member leaves the landing alone while the others merge from the same staging
+	// commit, and later groups leave its head out until the head changes.
+	LeftCheckNotProven = "check_not_proven"
 	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
 	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
 	// StagingLeft.Staging, and it is recorded once for each head.
@@ -343,6 +358,10 @@ const (
 )
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
+//
+// TestRecordedAt is merge_bot_stagings.tested_at as stored: the database time at which the bot
+// stored a passed or lands verdict, zero where it stored none. TestedAt is when the run passed:
+// TestRecordedAt, or EndedAt for a passing staging that an earlier build ended without it.
 type Staging struct {
 	Repo                string
 	ID                  uuid.UUID
@@ -364,7 +383,22 @@ type Staging struct {
 	EndedAt             time.Time
 	EndedMode           string
 	TestedAt            time.Time
+	TestRecordedAt      time.Time
 	RefsDeletedAt       time.Time
+	Tester              string
+
+	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
+	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
+	// it to be the current judgment: a bot that holds an older one starts no group that a later
+	// judgment, judged under other rules, chose.
+	HeldJudgement int64 `json:"-"`
+
+	// HeldRulesRef and HeldRulesVersion are the branch and the Version of the rules that judgment
+	// was judged under. The window judges a member only where its GitHub facts were read under
+	// those rules (mergewindow.WithBranchRules), so the start needs each member's stored facts of
+	// that branch to be of that Version: facts that a readiness read stored again after a ruleset
+	// wake, under other rules, are not the facts the judgment chose the group by.
+	HeldRulesRef, HeldRulesVersion string `json:"-"`
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.
@@ -385,16 +419,38 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N           int
-	Ref         string
-	Reason      string
-	IntendedAt  time.Time
-	SentAt      time.Time
-	CompletedAt time.Time
-	Run         int64
-	HasRetry    bool
-	Retry       []RetryPair
-	BaseRuns    []BaseRun
+	N            int
+	Ref          string
+	Reason       string
+	IntendedAt   time.Time
+	SentAt       time.Time
+	CompletedAt  time.Time
+	Run          int64
+	BuildReadAt  time.Time
+	HasRetry     bool
+	Retry        []RetryPair
+	BaseRuns     []BaseRun
+	TimedOut     []string
+	Cancelled    []string
+	CancelReason string
+	// CancelNamed is merge_bot_staging_pushes.cancel_named_pull_requests as stored: nil where it is
+	// null (an earlier build stored the lost work), empty where the bot stored no names.
+	CancelNamed []int
+	// StoredCancelReason is merge_bot_staging_pushes.cancel_reason as stored, nil where an earlier
+	// build stored the lost work with no reason; CancelReason reads such lost work as an outside
+	// cancel's. Only the reads of a day's stagings fill it.
+	StoredCancelReason *string
+	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
+	// from and when the bot stored it. Only the reads of a day's stagings fill it.
+	CancelWorks []StagingCancelWork
+}
+
+// StagingCancelWork is one row of merge_bot_staging_cancels: a work the bot stored as lost from
+// Run, a run of the push, at ObservedAt, the database time of that store.
+type StagingCancelWork struct {
+	Work       string
+	Run        int64
+	ObservedAt time.Time
 }
 
 func (p StagingPush) isKeyedRetry() bool {
@@ -418,6 +474,7 @@ type StagingLeft struct {
 	IssueKey     string
 	Reason       string
 	Run          int64
+	BuildPush    int
 	Test         string
 	Log          string
 	Detail       string
@@ -430,6 +487,7 @@ type StagingLeft struct {
 // no comment when the pull request has no Dispatch issue.
 type StagingLeftTold struct {
 	StagingLeft
-	Told      bool
-	CommentID string
+	Told         bool
+	CommentID    string
+	IssueProject string
 }

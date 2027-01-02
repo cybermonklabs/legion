@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -29,9 +30,34 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"cause":"cancelled"}`,
 		},
 		{
+			name: "issue that a visible one stopped, with a cause that names a hidden one", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","by_seq":1,"cause":{"issue":"PRIV-1"},"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2","by_seq":1}`,
+		},
+		{
+			name: "issue that a visible one stopped, with a cause that is a list", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","cause":[{"issue":"PRIV-1"}],"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2"}`,
+		},
+		{
 			name: "issue folded into a hidden one", kind: "issue.closed",
 			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
+		},
+		{
+			name: "pull request that a hidden issue lost", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":"PRIV-1","to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
+		},
+		{
+			name: "pull request whose text names a third issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title"}`,
+		},
+		{
+			name: "pull request whose branch names a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"branch","reason":"the head branch legion/priv-1-work"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"branch"}`,
 		},
 		{
 			name: "comment", kind: "comment.created",
@@ -62,7 +88,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				if err := json.Unmarshal([]byte(stored), &payload); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, nil)
+				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, func() bool { return true }, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -73,6 +99,32 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			}
 			if got := apply(test.untouched); got != nil {
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
+			}
+		})
+	}
+}
+
+// TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone: the frame of a direct post carries no list of the quote's projects, and
+// its reader may have the quote all the same. The quote of another comment without the list is cut for a reader who misses a project.
+func TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone(t *testing.T) {
+	t.Parallel()
+	const quoting = `{"id":"1","direct_session_id":%s,"reply_block":{"node":"comment/2#b2","block_id":"b2","text":%q,"removed":false}}`
+	for name, row := range map[string]struct{ session, want string }{
+		"a direct post":                         {`"ses_a"`, ""},
+		"a comment of an issue":                 {`null`, fmt.Sprintf(quoting, `null`, "")},
+		"a comment whose session is empty text": {`""`, fmt.Sprintf(quoting, `""`, "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stored := fmt.Sprintf(quoting, row.session, "The quoted words")
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(stored), &payload); err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(stored), payload,
+				func(string) bool { return true }, func() bool { return false }, func() bool { return false }, nil)
+			if err != nil || string(projected) != row.want {
+				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, row.want)
 			}
 		})
 	}
@@ -98,7 +150,7 @@ func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload,
-				func(string) bool { return true }, reader.seesEverything, nil)
+				func(string) bool { return true }, func() bool { return true }, reader.seesEverything, nil)
 			if err != nil || string(projected) != reader.want {
 				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}

@@ -1,7 +1,10 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +34,7 @@ func captureRequestLines(t *testing.T) *logtest.Buffer {
 }
 
 func serveLogged(handle http.HandlerFunc) {
-	accesslog.Handler("/r", handle, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	accesslog.HandlerOn("/r", handle, nil, nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 }
 
 func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
@@ -97,8 +100,7 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 			if !errors.As(err, &preprocessing) || preprocessing.SQL() != invalidSQL {
 				t.Errorf("failed batch error = %v, want preparation failure for %q", err, invalidSQL)
 			}
-			var postgres *pgconn.PgError
-			if !errors.As(err, &postgres) || postgres.Code != pgerrcode.UndefinedColumn {
+			if !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 				t.Errorf("failed batch error = %v, want the raw undefined-column PgError", err)
 			}
 			must("roll back the failed batch's transaction", tx.Rollback(ctx))
@@ -113,7 +115,7 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 		conn, err := database.Pool.Acquire(ctx)
 		must("take a connection for a session-level lock", err)
 		if err == nil {
-			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(41004)`))
+			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn.Conn(), `select pg_catalog.pg_advisory_lock(41004)`))
 			_, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock(41004)`)
 			must("free the session-level lock", err)
 			conn.Release()
@@ -243,7 +245,7 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 		})
 	}()
 	testwait.Receive[struct{}](t, "the request to begin waiting for the pool's one connection", waiting)
-	testwait.Pause(held)
+	testwait.Span(t, held, "the span is the wait under test: the request's line must count it")
 	giveBack()
 	testwait.Receive[struct{}](t, "the request to be served", served)
 
@@ -260,9 +262,7 @@ type refusedTimedBatch struct {
 	err error
 }
 
-func (r refusedTimedBatch) RewriteQuery(context.Context, *pgx.Conn, string, []any) (string, []any, error) {
-	return "", nil, r.err
-}
+func (r refusedTimedBatch) Value() (driver.Value, error) { return nil, r.err }
 
 //nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
@@ -277,16 +277,16 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-				config.ConnConfig.Tracer = withRequestTime(config.ConnConfig.Tracer)
+				config.ConnConfig.Tracer = withRequestTime(config.ConnConfig.Tracer, requestTimer{})
 			})
 			before := snapshotBackendPID(t, database.Pool)
 			logged := captureRequestLines(t)
-			refused := errors.New("batch rewrite refused")
+			refused := errors.New("batch argument encoding refused")
 			callbackRan := false
 			serveLogged(func(_ http.ResponseWriter, r *http.Request) {
 				ctx := poolguard.WithTransactionTracking(r.Context())
 				failed := &pgx.Batch{}
-				failed.Queue("select 1", refusedTimedBatch{err: refused}).Exec(func(pgconn.CommandTag) error {
+				failed.Queue("select $1::text", refusedTimedBatch{err: refused}).Exec(func(pgconn.CommandTag) error {
 					callbackRan = true
 					return nil
 				})
@@ -304,7 +304,7 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 					_, err = database.Pool.ReadSnapshot(ctx, failed)
 				}
 				if !errors.Is(err, refused) {
-					t.Errorf("failed batch: %v, want its rewrite refusal", err)
+					t.Errorf("failed batch: %v, want its encoding refusal", err)
 				}
 				if poolguard.HoldsPooledConnection(ctx) {
 					t.Error("the failed batch retained its connection hold")
@@ -316,11 +316,20 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 			if got := requestTimingsOf(t, logged)[1]; got != row.calls {
 				t.Errorf("db_calls = %d, want %d for the opening, failed batch and any rollback", got, row.calls)
 			}
-			if got := database.Pool.Stat().AcquiredConns(); got != 0 {
-				t.Errorf("the failed batch retained %d pooled connections", got)
+			if row.close {
+				if got := database.Pool.Stat().AcquiredConns(); got != 0 {
+					t.Errorf("the failed batch retained %d pooled connections", got)
+				}
+				if after := snapshotBackendPID(t, database.Pool); after != before {
+					t.Errorf("the next read used backend %d, want the released backend %d", after, before)
+				}
+				return
 			}
-			if after := snapshotBackendPID(t, database.Pool); after != before {
-				t.Errorf("the next read used backend %d, want the released backend %d", after, before)
+			testwait.Eventually(t, "the pool to destroy the connection whose begin was queued and never sent", func() bool {
+				return database.Pool.Stat().AcquiredConns() == 0
+			})
+			if after := snapshotBackendPID(t, database.Pool); after == before {
+				t.Errorf("the next read used backend %d again, whose queued begin pgx never sent: want another", after)
 			}
 		})
 	}

@@ -12,6 +12,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryrank",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -20,8 +22,10 @@ go_library(
 go_test(
     name = "deliveryrank_test",
     srcs = [
+        "client_left_test.go",
         "explain_test.go",
         "load_test.go",
+        "order_plan_test.go",
         "rank_test.go",
         "stack_lending_test.go",
     ],
@@ -29,9 +33,14 @@ go_test(
     embed = [":deliveryrank"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

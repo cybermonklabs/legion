@@ -5,6 +5,7 @@ go_library(
     srcs = ["modeltest.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/modeltest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clock"],
 )
 
 go_test(

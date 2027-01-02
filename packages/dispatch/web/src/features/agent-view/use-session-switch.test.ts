@@ -1,8 +1,14 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { NO_LIVE_SESSION } from "@legion/contracts";
+import {
+  type Message,
+  type MessageDelivery,
+  type MessageRead,
+  NO_LIVE_SESSION,
+} from "@legion/contracts";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
+import { useMemo } from "react";
+import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Message, MessageDelivery, MessageRead } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import {
   type SessionSwitch,
@@ -72,14 +78,19 @@ function reply(id: string, inReplyTo: string, body: string, author = SESSION): M
 type SwitchHook = RenderHookResult<SessionSwitch, { thread: readonly MessageRead[] }>;
 
 function renderSwitch(stored: readonly MessageRead[] = []): SwitchHook {
-  return renderHook(({ thread }) => useSessionSwitch(SESSION, thread), {
-    initialProps: { thread: stored },
-  });
+  return renderHook(
+    ({ thread }) =>
+      useSessionSwitch(
+        SESSION,
+        useMemo(() => thread.map(agentRow), [thread])
+      ),
+    { initialProps: { thread: stored } }
+  );
 }
 
 async function pick(hook: SwitchHook, request: SwitchRequest, answer: Message): Promise<void> {
   await act(async () => {
-    await hook.result.current.run(request, async () => answer);
+    await hook.result.current.run(request, async () => movedMessage(answer));
   });
 }
 
@@ -89,7 +100,13 @@ function words(text: string): SwitchStatus {
 
 function answered(id: string, body: string): SwitchStatus {
   return {
-    reply: { body, id, questionDocument: undefined, tree: undefined },
+    reply: {
+      author: { id: SESSION, kind: "session" },
+      body,
+      id,
+      questionDocument: undefined,
+      tree: undefined,
+    },
     words: "The session answered: ",
   };
 }
@@ -102,6 +119,13 @@ test("a switch is pending until the session's reply, which it then quotes as a p
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({ thread: [{ message: sent, replies: [reply("b1", "s1", "Why?", "bob")] }] });
+  expect(hook.result.current.pending).toBe(true);
+
+  const otherSession: Message = {
+    ...reply("r0", "s1", "Model changed elsewhere."),
+    author: { id: "other-session", kind: "session" },
+  };
+  hook.rerender({ thread: [{ message: sent, replies: [otherSession] }] });
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({

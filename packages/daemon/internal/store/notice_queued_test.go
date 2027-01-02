@@ -21,8 +21,7 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 		issue   = "LEGION-1"
 		queued  = "outbox notice queued"
 	)
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect,
-		Reason: "Six architect turns ended in provider errors."}
+	notice := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Reason: "The architect's process ended."}
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	told, err := record.NewOutboxRow(issue, notice, at)
 	if err != nil {
@@ -68,7 +67,7 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 			return record.NewStore().EnqueueID(ctx, tx, row)
 		}},
 		{"insertOutboxRow", func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
-			return insertOutboxRow(ctx, tx, project, row.Issue, IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload})
+			return insertOutboxRow(ctx, tx, project, row.Issue, IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, row.NextAt)
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {

@@ -54,13 +54,17 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 				`, issue, head, other)
 				rows := func() []model.AttestationRecord {
 					t.Helper()
-					return apitest.ListedAttestations(t, handler, prefix, issue)
+					return apitest.ListedAttestations(t, handler, issue)
 				}
 				write := func(pair, readHead string, attempt int) model.AttestationRecord {
 					t.Helper()
 					body := apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass")
 					body["read_head"], body["source_head"], body["attempt"] = readHead, readHead, attempt
-					response := apitest.NamedAttestation(t, handler, prefix, issue, pair, body)
+					address := prefix
+					if pair != "" {
+						address = "/api/v2"
+					}
+					response := apitest.NamedAttestation(t, handler, address, issue, pair, body)
 					if response.Code == http.StatusNotFound {
 						stored := rows()
 						t.Logf("older route response: %d; stored attestation count: %d", response.Code, len(stored))
@@ -137,7 +141,7 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 				body := apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass")
 				apitest.RequireAttestationResponse(t, apitest.NamedAttestation(t, handler, prefix, legacy, "", body))
 				removeAttestationRuns(t, db.Pool, legacy)
-				rows := apitest.ListedAttestations(t, handler, prefix, legacy)
+				rows := apitest.ListedAttestations(t, handler, legacy)
 				if len(rows) != 1 || rows[0].Repo != nil || rows[0].PullRequest != nil || rows[0].Step != body["step"] {
 					t.Fatalf("earlier record did not survive with null pull request: %s", apitest.AsJSON(t, rows))
 				}
@@ -155,20 +159,18 @@ func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Invalid PR path does not write")
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, pair := range []string{"%20/widgets/12", "%E2%84%AAcme/widgets/12", "acme/widgets/0", "acme/widgets/-1", "acme/widgets/1.5"} {
-			response := apitest.NamedAttestation(t, handler, prefix, issue, pair, apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass"))
-			if response.Code != http.StatusBadRequest {
-				t.Errorf("%s %s: got %d %s, want 400 STEP_INPUT", prefix, pair, response.Code, response.Body.String())
-				continue
-			}
-			if code, _ := testserver.RefusalOf(t, response); code != apicode.StepInput.V1Name() {
-				t.Errorf("%s %s: got %d %s, want 400 STEP_INPUT", prefix, pair, response.Code, response.Body.String())
-			}
+	for _, pair := range []string{"%20/widgets/12", "%E2%84%AAcme/widgets/12", "acme/widgets/0", "acme/widgets/-1", "acme/widgets/1.5"} {
+		response := apitest.NamedAttestation(t, handler, "/api/v2", issue, pair, apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass"))
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d %s, want 400 STEP_INPUT", pair, response.Code, response.Body.String())
+			continue
 		}
-		if rows := apitest.ListedAttestations(t, handler, prefix, issue); len(rows) != 0 {
-			t.Fatalf("invalid PR paths stored %d records", len(rows))
+		if code, _ := testserver.RefusalOf(t, response); code != apicode.StepInput.V1Name() {
+			t.Errorf("%s: got %d %s, want 400 STEP_INPUT", pair, response.Code, response.Body.String())
 		}
+	}
+	if rows := apitest.ListedAttestations(t, handler, issue); len(rows) != 0 {
+		t.Fatalf("invalid PR paths stored %d records", len(rows))
 	}
 }
 
@@ -353,7 +355,7 @@ type attestationScenario struct {
 
 func (s attestationScenario) Rows() []model.AttestationRecord {
 	s.t.Helper()
-	return apitest.ListedAttestations(s.t, s.handler, "/api/v2", s.issue)
+	return apitest.ListedAttestations(s.t, s.handler, s.issue)
 }
 
 func (s attestationScenario) Write(number int, attempt int64, verdict string) model.AttestationRecord {

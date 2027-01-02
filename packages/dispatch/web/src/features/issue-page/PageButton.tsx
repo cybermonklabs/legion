@@ -1,12 +1,20 @@
 import { Button, type ButtonProps, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { pageChrome } from "./page-structure";
+import { pageChrome } from "./page-marks";
 
-export function PageButton(props: Omit<ButtonProps, "icon" | "variant">): ReactNode {
+export type PageButtonProps = Omit<
+  Extract<ButtonProps, { readonly children: string }>,
+  "icon" | "size" | "variant"
+> & { readonly wrap?: boolean } & (
+    | { readonly variant?: "secondary-small" }
+    | { readonly variant: "primary" | "secondary" }
+  );
+
+export function PageButton(props: PageButtonProps): ReactNode {
   return (
     <PaletteScope name="page">
-      <Button {...pageChrome} {...props} variant="secondary-small" />
+      <Button {...pageChrome} variant="secondary-small" {...props} />
     </PaletteScope>
   );
 }

@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -47,6 +49,8 @@ type holdOptions struct {
 	grant      *consumerGrantAnswer
 	unanswered *unansweredConsumer
 	youngTerm  bool
+	ledger     dedupe.Ledger
+	subject    string
 }
 
 type unansweredConsumer struct {
@@ -115,6 +119,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			sessions = registrar
 		}
 		if err := sessions.Put(target, entry); err != nil {
@@ -141,6 +146,9 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.youngTerm {
 		cfg.undecided.begin(0, 0, cfg.now())
 	}
+	if opts.ledger != nil {
+		cfg.ledger = opts.ledger
+	}
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {
 		listener := handler
@@ -150,7 +158,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 
@@ -183,7 +195,7 @@ func (r *holdRig) requireAcknowledged(t *testing.T, delivered uint64) {
 func (r *holdRig) take(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	pull, err := r.consumers.Pull(ctx, r.target, r.name)
+	pull, err := r.consumers.Pull(ctx, r.target, r.name, nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", r.target, err)
 	}
@@ -255,7 +267,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatalf("decode the wake report of %s: %v", r.target, err)
 		}
-		if want := agentWakeID(r.target, bus.MsgIDKey(r.item)); item.DedupeKey != want {
+		if want := id.Keyed(agentWakeID(r.target, bus.MsgIDKey(r.item))); item.DedupeKey != want {
 			t.Fatalf("the wake report of %s is keyed %q, want the copy's own key %q", r.target, item.DedupeKey, want)
 		}
 		break
@@ -339,6 +351,32 @@ func (r *holdRig) requireNoWake(t *testing.T) {
 	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
 		t.Fatalf("want no wake line for %s, got %+v", r.target, reports)
 	}
+}
+
+func (r *holdRig) decidedByAnotherPod(t *testing.T) {
+	t.Helper()
+	podA, attempt := r.anotherPodsAttempt(t)
+	if err := podA.Record(attempt); err != nil {
+		t.Fatalf("pod A's record of the copy to %s: %v", r.target, err)
+	}
+}
+
+func (r *holdRig) anotherPodIsDeciding(t *testing.T) {
+	t.Helper()
+	r.anotherPodsAttempt(t)
+	if verdict := ledgerVerdict(t, r.harness.config, bus.MsgIDKey(r.item).String(), r.target); verdict != dedupe.Deferred {
+		t.Fatalf("the listener's delivery ledger answers %s for pod A's attempt of the copy to %s, want %s", verdict, r.target, dedupe.Deferred)
+	}
+}
+
+func (r *holdRig) anotherPodsAttempt(t *testing.T) (*dedupe.KV, dedupe.Attempt) {
+	t.Helper()
+	podA := testDeliveryLedger(t, r.harness.client.Conn, "test-machine", "boot-pod-a")
+	attempt, err := podA.Attempt(bus.MsgIDKey(r.item).String(), r.target)
+	if err != nil || attempt.Verdict != dedupe.Proceed {
+		t.Fatalf("pod A's attempt of the copy to %s = %v, %v; want it to proceed", r.target, attempt.Verdict, err)
+	}
+	return podA, attempt
 }
 
 func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.T) {
@@ -453,6 +491,29 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 			rig.requireAcknowledged(t, 2)
 			rig.requireWake(t)
 		})
+		t.Run("to a holder with no record whose copy another pod decided: one skip on the agent subject's line", func(t *testing.T) {
+			t.Parallel()
+			holder := "ses_hold_forward_decided_" + id.New()
+			ready := make(chan struct{})
+			rig := startHold(t, holder, holdOptions{session: holdNone, item: forward(holder), front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+				select {
+				case <-ready:
+					handler(ctx, msg)
+				case <-t.Context().Done():
+				}
+			}})
+			rig.decidedByAnotherPod(t)
+			close(ready)
+			rig.requireAcknowledged(t, 1)
+			rig.requireNoWake(t)
+			logs := rig.harness.logs.String()
+			if lines := linesIn(logs, "listener dedupe skip", map[string]any{"session_id": holder, "event_id": rig.item.EventID}); len(lines) != 1 {
+				t.Errorf("want one %q line naming %s and the copy, got %v", "listener dedupe skip", holder, lines)
+			}
+			if lines := linesIn(logs, "listener role dedupe skip", map[string]any{"session_id": holder}); len(lines) != 0 {
+				t.Errorf("the copy on %s's agent subject was logged as a role lane skip: %v", holder, lines)
+			}
+		})
 	})
 
 	t.Run("the handler's last try is decided, never held", func(t *testing.T) {
@@ -480,6 +541,48 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		t.Run("consumed: no wake", func(t *testing.T) {
 			t.Parallel()
 			last(t, "ses_hold_last_taken_"+id.New(), true).requireNoWake(t)
+		})
+	})
+
+	t.Run("the delivery ledger", func(t *testing.T) {
+		t.Parallel()
+		t.Run("the hold and a copy the consumer took ask it nothing", func(t *testing.T) {
+			t.Parallel()
+			rig := startHold(t, "ses_hold_ledger_unasked_"+id.New(), holdOptions{ledger: unavailableLedger{}})
+			first := rig.requireHeld(t, 1)
+			rig.take(t)
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireNoWake(t)
+			if lines := linesIn(rig.harness.logs.String(), ledgerUnavailableLine, map[string]any{}); len(lines) != 0 {
+				t.Fatalf("the hold or the consumer's read asked the delivery ledger: %v", lines)
+			}
+		})
+		t.Run("a wake reported is recorded delivered", func(t *testing.T) {
+			t.Parallel()
+			rig := startHold(t, "ses_hold_ledger_recorded_"+id.New(), holdOptions{})
+			first := rig.requireHeld(t, 1)
+			if verdict := ledgerVerdict(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target); verdict != dedupe.Proceed {
+				t.Fatalf("the delivery ledger holds %s for the held copy to %s, want nothing: the hold writes nothing", verdict, rig.target)
+			}
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireWake(t)
+			if !ledgerDelivered(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target) {
+				t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the held copy to %s: another pod of the machine would report it again", rig.target)
+			}
+		})
+		t.Run("a copy whose wake another pod recorded is not reported again", func(t *testing.T) {
+			t.Parallel()
+			rig := startHold(t, "ses_hold_ledger_other_pod_"+id.New(), holdOptions{})
+			first := rig.requireHeld(t, 1)
+			rig.decidedByAnotherPod(t)
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireNoWake(t)
+			if lines := linesIn(rig.harness.logs.String(), "listener dedupe skip", map[string]any{"session_id": rig.target, "event_id": rig.item.EventID}); len(lines) != 1 {
+				t.Fatalf("want one %q line naming %s and the copy, got %v", "listener dedupe skip", rig.target, lines)
+			}
 		})
 	})
 
@@ -663,11 +766,19 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 	}
 	t.Run("the consumer took the copy before the stop: no wake", func(t *testing.T) {
 		t.Parallel()
-		gone(t, "ses_gone_taken_"+id.New(), true).requireNoWake(t)
+		rig := gone(t, "ses_gone_taken_"+id.New(), true)
+		rig.requireNoWake(t)
+		if verdict := ledgerVerdict(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target); verdict != dedupe.Proceed {
+			t.Fatalf("the delivery ledger holds %s for the copy to %s, which its consumer took, want nothing: the gone path's attempt stands", verdict, rig.target)
+		}
 	})
 	t.Run("control: the consumer did not take it: one wake", func(t *testing.T) {
 		t.Parallel()
-		gone(t, "ses_gone_untaken_"+id.New(), false).requireWake(t)
+		rig := gone(t, "ses_gone_untaken_"+id.New(), false)
+		rig.requireWake(t)
+		if !ledgerDelivered(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), rig.target) {
+			t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to %s", rig.target)
+		}
 	})
 	t.Run("the consumer took the copy, and one of two listeners gets no answer to its read of it: no wake", func(t *testing.T) {
 		t.Parallel()
@@ -748,6 +859,118 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 	}
 }
 
+// TestTheStreamsLastDeliveryReportsTheWakeWhateverTheLedgerAnswers: a wake this listener owes for a
+// message on a session's agent subject asks the delivery ledger first - the gone path's for a
+// session with no record (decideAgentMessage), and the wake of a copy the session's own consumer
+// holds and did not take (reportConsumerCopyWake). Below the stream's last delivery a ledger that
+// cannot be read, or another pod's attempt that may still be deciding the message, sends the
+// message back for a later delivery. The stream's last delivery (consumerMaxDeliver) has no later
+// delivery: the server sends the message no more, so a copy sent back there ended with no wake and
+// no line. It is decided there instead, under no attempt of this listener's: the session's wake is
+// reported once, and a report of it from the other pod is the same report under agentWakeID, which
+// the stream stores once. Another pod's attempt is left standing for that pod to settle.
+//
+// Each row drives one copy through the listener's own durable handler over a real durable, with a
+// handler in front that NAKs every delivery before the last, so the listener's first sight of the
+// copy is the last delivery. Each row fails on a listener that sends the copy back at its last
+// delivery: the handler's answer is then a NAK where the row wants the acknowledgement. The
+// control is an earlier delivery, which still defers to the other pod's attempt: a NAK until that
+// attempt can be taken over, and no wake.
+func TestTheStreamsLastDeliveryReportsTheWakeWhateverTheLedgerAnswers(t *testing.T) {
+	t.Parallel()
+	paths := []struct {
+		name    string
+		session holdSession
+	}{
+		{"a copy its session's consumer holds", holdLive},
+		{"a copy to a session with no record", holdNone},
+	}
+	lastDelivery := func(t *testing.T, target string, opts holdOptions, before func(*holdRig)) *holdRig {
+		t.Helper()
+		ready := make(chan struct{})
+		opts.front = func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+			if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
+				if err := msg.Nak(); err != nil {
+					t.Errorf("NAK delivery %d of the copy for %s: %v", meta.NumDelivered, target, err)
+				}
+				return
+			}
+			select {
+			case <-ready:
+				handler(ctx, msg)
+			case <-t.Context().Done():
+			}
+		}
+		rig := startHold(t, target, opts)
+		before(rig)
+		close(ready)
+		rig.requireAcknowledged(t, consumerMaxDeliver)
+		rig.requireWake(t)
+		return rig
+	}
+	for _, path := range paths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("another pod's attempt at the last delivery: one wake", func(t *testing.T) {
+				t.Parallel()
+				target := "ses_last_delivery_deciding_" + id.New()
+				rig := lastDelivery(t, target, holdOptions{session: path.session}, func(rig *holdRig) { rig.anotherPodIsDeciding(t) })
+				if lines := linesIn(rig.harness.logs.String(), lastDeliveryDecidesLine, map[string]any{"session_id": target, "ledger": dedupe.Deferred.String(), "level": "WARN"}); len(lines) != 1 {
+					t.Errorf("want one WARN %q naming %s and the other pod's attempt, got %v", lastDeliveryDecidesLine, target, lines)
+				}
+				if verdict := ledgerVerdict(t, rig.harness.config, bus.MsgIDKey(rig.item).String(), target); verdict != dedupe.Deferred {
+					t.Errorf("the delivery ledger holds %s for the copy to %s after the last delivery, want pod A's attempt still standing (%s): the listener decides it under no attempt of its own", verdict, target, dedupe.Deferred)
+				}
+			})
+			t.Run("a ledger that cannot be read at the last delivery: one wake", func(t *testing.T) {
+				t.Parallel()
+				target := "ses_last_delivery_unread_ledger_" + id.New()
+				rig := lastDelivery(t, target, holdOptions{session: path.session, ledger: unavailableLedger{}}, func(*holdRig) {})
+				if lines := linesIn(rig.harness.logs.String(), ledgerUnavailableLine, map[string]any{"session_id": target, "retry": false, "last_delivery": true}); len(lines) != 1 {
+					t.Errorf("want one %q line naming %s with no retry at the last delivery, got %v", ledgerUnavailableLine, target, lines)
+				}
+			})
+		})
+	}
+
+	t.Run("control: another pod's attempt at an earlier delivery is deferred to", func(t *testing.T) {
+		t.Parallel()
+		deferred := func(t *testing.T, rig *holdRig, delivered uint64) {
+			t.Helper()
+			answer := rig.acks.answer(t, rig.consumer, rig.seq, delivered)
+			if answer.answer != string(natsserver.AckNak) || answer.delay <= 0 || answer.delay > durableRetryDelay {
+				t.Fatalf("the handler sent %s to delivery %d of the copy for %s while pod A's attempt stands, want a NAK until that attempt can be taken over", answer, delivered, rig.target)
+			}
+			if lines := linesIn(rig.harness.logs.String(), "listener delivery deferred to another pod's attempt", map[string]any{"session_id": rig.target, "ledger": dedupe.Deferred.String()}); len(lines) != 1 {
+				t.Fatalf("want one deferral line naming %s, got %v", rig.target, lines)
+			}
+			rig.requireNoWake(t)
+		}
+		t.Run("a copy its session's consumer holds", func(t *testing.T) {
+			t.Parallel()
+			rig := startHold(t, "ses_earlier_delivery_held_"+id.New(), holdOptions{})
+			first := rig.requireHeld(t, 1)
+			rig.anotherPodIsDeciding(t)
+			rig.acks.redeliverNow(t, first)
+			deferred(t, rig, 2)
+		})
+		t.Run("a copy to a session with no record", func(t *testing.T) {
+			t.Parallel()
+			ready := make(chan struct{})
+			rig := startHold(t, "ses_earlier_delivery_gone_"+id.New(), holdOptions{session: holdNone, front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+				select {
+				case <-ready:
+					handler(ctx, msg)
+				case <-t.Context().Done():
+				}
+			}})
+			rig.anotherPodIsDeciding(t)
+			close(ready)
+			deferred(t, rig, 1)
+		})
+	})
+}
+
 func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -807,7 +1030,7 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
 		later := store(t, target)
-		pull, err := consumers.Pull(ctx, target, first.Name, bus.PullRequeued(2))
+		pull, err := consumers.Pull(ctx, target, first.Name, nil, bus.PullRequeued(2))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", target, err)
 		}

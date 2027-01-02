@@ -29,6 +29,12 @@
     "coverage_unread": {
       "type": "boolean"
     },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
+    },
+    "spec_form": {
+      "$ref": "#/components/schemas/SpecFormSummary"
+    },
     "version": {
       "type": "integer"
     },

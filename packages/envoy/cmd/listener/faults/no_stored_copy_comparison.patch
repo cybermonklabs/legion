@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/stored_copy.go
++++ b/packages/envoy/cmd/listener/stored_copy.go
+@@ -189,7 +189,7 @@
+ }
+ 
+ func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedupeKey string) (contracts.Envelope, error) {
+-	held, err := decodeStoredFrame(stored, subject, seq)
++	held, err := decodeStoredFrame(bus.StoredMessage{Data: stored.Data}, subject, seq)
+ 	if err != nil {
+ 		return contracts.Envelope{}, err
+ 	}

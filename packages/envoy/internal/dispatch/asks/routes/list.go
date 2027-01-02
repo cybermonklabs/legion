@@ -52,7 +52,7 @@ func (h *Routes) read(ctx context.Context, who model.Actor, id string, trees boo
 	if err != nil {
 		return AskRead{}, err
 	}
-	ask := found.Asks[0].Ask
+	ask := found.Asks[0].Wire()
 	if ask.AnchorPosition, err = h.Asks.PositionOf(ctx, ask.Anchor, "/ask", found.UndatedBlocks[ask.ID]); err != nil {
 		return AskRead{}, err
 	}
@@ -97,8 +97,9 @@ type AskThreadPage struct {
 	Remaining int            `json:"remaining"`
 }
 
-// ListOfIssue lists the asks on an issue, or a page of them by their threads, on /api/v1.
-func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
+// ListOfIssue lists the asks on an issue, or a page of them by their threads, on /api/v1. held
+// refuses an issue that the caller may not see.
+func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request, held asking.Held) {
 	if err := apiform.RefuseThreadPageAtCut(r); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -133,7 +134,7 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	shape := rowShape{who: caller.Actor, threads: threads == "1", trees: texttrees.Wanted(r)}
+	shape := rowShape{who: caller.Actor, held: held, threads: threads == "1", trees: texttrees.Wanted(r)}
 	if page != nil {
 		answer, err := h.threadPage(r.Context(), key, state, *page, shape)
 		if err != nil {
@@ -171,13 +172,14 @@ func ListState(r *http.Request) (string, error) {
 
 type rowShape struct {
 	who            model.Actor
+	held           asking.Held
 	threads, trees bool
 }
 
 func (h *Routes) rows(ctx context.Context, list asks.Case, shape rowShape) ([]displaymodel.IssueAskRow, error) {
 	at := asof.ElementsOf("")
 	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: shape.who}, list, asking.Showing{
-		Threads: shape.threads, Answers: true, Trees: shape.trees,
+		Held: shape.held, Threads: shape.threads, Answers: true, Trees: shape.trees,
 		AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" },
 	})
 	if err != nil {
@@ -186,7 +188,7 @@ func (h *Routes) rows(ctx context.Context, list asks.Case, shape rowShape) ([]di
 	reader := h.Kit.Trees(ctx, shape.trees)
 	rows := make([]displaymodel.IssueAskRow, len(listed.Asks))
 	for index, read := range listed.Asks {
-		rows[index].ShapedAsk.Ask, rows[index].LastReply = read.Ask, read.LastReply
+		rows[index].ShapedAsk.Ask, rows[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&rows[index].ShapedAsk)
 		if shape.threads {
 			rows[index].Thread = new(shapedThreadOf(ctx, listed.Threads, read.ID, reader))
@@ -201,7 +203,8 @@ func (h *Routes) threadPage(ctx context.Context, key, state string, page threadp
 	if err != nil {
 		return AskThreadPage{}, err
 	}
-	answer := AskThreadPage{Threads: make([]AskThreadRow, 0, len(selected.Positions)), Before: selected.Before, Remaining: selected.Remaining}
+	answer := AskThreadPage{Threads: make([]AskThreadRow, 0, len(selected.Positions))}
+	answer.Before, answer.Remaining = selected.Older()
 	if len(selected.Positions) == 0 {
 		return answer, nil
 	}
@@ -227,7 +230,7 @@ func (h *Routes) ListOfOwner(w http.ResponseWriter, r *http.Request, owner Owner
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := h.rows(r.Context(), asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, trees: texttrees.Wanted(r)})
+	rows, err := h.rows(r.Context(), asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, held: owner.Held, trees: texttrees.Wanted(r)})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

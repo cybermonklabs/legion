@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"html"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -114,6 +116,11 @@ var (
 func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
 	t.Helper()
 	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)
+	return onwardDestination(t, start)
+}
+
+func onwardDestination(t *testing.T, start *httptest.ResponseRecorder) *url.URL {
+	t.Helper()
 	refresh, link := onwardRefresh.FindStringSubmatch(start.Body.String()), onwardLink.FindStringSubmatch(start.Body.String())
 	if start.Code != http.StatusOK || start.Header().Get("Referrer-Policy") != "no-referrer" || start.Header().Get("Cache-Control") != "no-store" ||
 		refresh == nil || link == nil || refresh[1] != link[1] {
@@ -160,6 +167,9 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	if flow.Email != linkEmail || flow.Issuer != linkPrincipal.Issuer || flow.Subject != linkPrincipal.Subject ||
 		flow.Generation == nil || *flow.Generation != linkGeneration || flow.Origin != linkOrigin || flow.Nonce == "" || flow.Verifier == "" {
 		t.Errorf("the flow binds %+v, want %s, %+v, generation %d and %s", flow, linkEmail, linkPrincipal, linkGeneration, linkOrigin)
+	}
+	if drawn, err := base64.RawURLEncoding.DecodeString(flow.Nonce); err != nil || len(drawn) != 24 {
+		t.Errorf("the flow's nonce decodes to %d bytes (%v), want 24 bytes of base64url", len(drawn), err)
 	}
 	lifetime := int64(linkFlowLifetimes)
 	if flow.Exp < before.Unix()+lifetime || flow.Exp > after.Unix()+lifetime {
@@ -230,8 +240,8 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 
 	unconfigured, cookies := linkRouter(t, GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin})
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured || flowCookieOf(response) != nil {
-		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() || flowCookieOf(response) != nil {
+		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
 }
 
@@ -303,8 +313,8 @@ func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	link.ClientSecret = ""
 	handler, cookies := linkRouter(t, link)
 	response := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured {
-		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() {
+		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
 	if onwardLink.MatchString(response.Body.String()) || flowCookieOf(response) != nil {
 		t.Errorf("a start without the client secret started a link: %s, flow cookie %v", response.Body.String(), flowCookieOf(response))

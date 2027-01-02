@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, the dashboard's GitHub proxy answers a person who does not see that project as GitHub answers for what it does not have: for a pull request or an issue of GitHub's that an issue of the project holds or links, or that names one in its title or branch; for the checks and the workflow runs of a commit that only such pull requests had; and for a repository that only private projects name.
+  It answered their titles and the names of their checks to every full member.
+time: 2026-12-31T02:40:00Z
+custom:
+  Issue: INFRA-10020

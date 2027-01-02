@@ -451,6 +451,26 @@ const dispatchFrameSchemaJSON = `{
             }
           ]
         },
+        "direct_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "broadcast_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "artifact_name": {
           "type": "string"
         },
@@ -800,6 +820,121 @@ const dispatchFrameSchemaJSON = `{
               "created_at": {
                 "type": "string"
               },
+              "requested_by": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "proven": {
+                        "type": "boolean"
+                      },
+                      "act": {
+                        "type": "object",
+                        "properties": {
+                          "session": {
+                            "type": "string"
+                          },
+                          "session_proven": {
+                            "type": "boolean"
+                          },
+                          "token_id": {
+                            "type": "string"
+                          },
+                          "token_name": {
+                            "type": "string"
+                          },
+                          "scopes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "id"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accepted_as": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "user_turn"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accepted_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "withdrawn_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "urgency": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "med",
+                      "high",
+                      "blocking"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "connected_only": {
+                "type": "boolean"
+              },
+              "command_outcome": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "ran",
+                      "refused",
+                      "not_sent"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "first_tried_at": {
                 "type": "string"
               },
@@ -955,6 +1090,12 @@ const dispatchFrameSchemaJSON = `{
         },
         "payload_omitted": {
           "type": "boolean"
+        },
+        "left_out": {
+          "type": "string"
+        },
+        "under": {
+          "type": "string"
         },
         "issue_key": {
           "anyOf": [

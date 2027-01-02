@@ -1,10 +1,9 @@
 // Package subjectnames is Dispatch's one rule for a name it recorded: a session's agent subject, in
 // the old form or under any project (contracts.AgentSubject), Dispatch's form of a session's copy
 // (native.DispatchAgentSubject) and a role's topic in either form (contracts.RoleSubject), in Go and
-// as SQL twins of the same rule. Every reader of events.published_destinations, of a fallback copy's
+// as SQL twins of the same rule. Every reader of an event's published_destinations, of a fallback copy's
 // destination, of the delivered graph's far ends and of the outbox's destination keys reads a name
-// through it, so a copy a later build records on another form reads as the copy this build records
-// on the old one.
+// through it, so a copy reads as the same copy on whichever form a build recorded it.
 package subjectnames
 
 import (
@@ -16,14 +15,25 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// RoleTopic is the topic that Dispatch sends to role on, under the role's own project and never the
+// event's. Each sender takes it from here, so that all of them write one form. A name that is no
+// role claim stays in the old form, which names no project.
+func RoleTopic(role string) string {
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return contracts.RoleTopicPrefix + role
+	}
+	return contracts.RoleSubject(claim.Project, claim.Role)
+}
+
 // OldForm is the name subject's destination has in the old form, which a copy's publication id
 // and its order key are made of: for a session's agent subject, its legacy twin
 // (contracts.LegacyTwin) where it has one; for Dispatch's form of a session's copy, that session's
 // agent subject; for a role topic that names a claim, the role prefix and the claim's key
 // (RoleClaim), which is the old form for every claim keyed by its bare role and the name itself for
 // a free-form role under a project, the listener's claim of that project and another destination;
-// and subject itself for every other name. An issue's two forms are two destinations of its event,
-// each stored under its own name, so neither is the other's old form.
+// and subject itself for every other name. An issue's two forms stay two names, because an older
+// build stored its event under each, so neither is the other's old form.
 //
 // A copy sent on another form of a session's or a role's name, Dispatch's form included, keeps the
 // old form's publication id, so the stream drops the second of the two copies that two builds send
@@ -53,30 +63,6 @@ func AgentSession(subject string) (string, bool) {
 		return "", false
 	}
 	return session, true
-}
-
-// OtherAgentForms is every name but the old form of its agent subject that a copy of session's can be
-// recorded on: that subject, and Dispatch's form of the copy, under NoProject and under each of
-// projects. No build publishes on a wildcard project, so its form is left out. It holds only names
-// AgentSession reads as session, none past the longest subject the bus publishes on. A route passes
-// it an id of any length, so it builds and splits no form of an id longer than that.
-func OtherAgentForms(session string, projects []string) []string {
-	if len(session) > contracts.SubjectMaxBytes {
-		return nil
-	}
-	forms := make([]string, 0, 2*len(projects)+2)
-	add := func(form string) {
-		if named, ok := AgentSession(form); ok && named == session && len(form) <= contracts.SubjectMaxBytes {
-			forms = append(forms, form)
-		}
-	}
-	for _, project := range append([]string{contracts.NoProject}, projects...) {
-		add(contracts.AgentSubject(project, session))
-		if form, err := native.DispatchAgentSubject(project, session); err == nil {
-			add(form)
-		}
-	}
-	return forms
 }
 
 // SessionOfSubject is the session whose own subject the given subject is: one AgentSession reads,

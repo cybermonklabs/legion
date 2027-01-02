@@ -1,0 +1,15 @@
+# nats-monitored-accounts-take-an-answer-without-an-end: an answer of the monitoring port is read whole however long it is.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfAMonitoringPortThatFailsAreRefused
+# must fail: TestLiveReadersOfAMonitoringPortThatFailsAreRefused
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -224,8 +224,6 @@
+ 		return nil, silent{fmt.Errorf("%w: %q did not answer %s: %w", ErrPartial, m.Name, path, err)}
+ 	case status != http.StatusOK:
+ 		return nil, fmt.Errorf("%w: %q answered %s with the status %d", ErrPartial, m.Name, path, status)
+-	case int64(len(body)) > m.bound:
+-		return nil, fmt.Errorf("%w: %q answered %s with more than %d bytes", ErrPartial, m.Name, path, m.bound)
+ 	}
+ 	return body, nil
+ }

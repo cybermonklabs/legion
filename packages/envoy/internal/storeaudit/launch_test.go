@@ -8,13 +8,16 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +25,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
+	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -101,13 +104,10 @@ func (c *cluster) prepare(t testing.TB, p process) *launch {
 
 func (l *launch) prepareDispatch(t testing.TB, token string) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Fatalf("%s names no Postgres server, and Dispatch needs a database", storetest.DatabaseURLEnv)
-	}
 	key, pem := githubtest.Key(t)
 	l.listener = newListenerAPI(t)
 	maps.Copy(l.env, map[string]string{
-		"DATABASE_URL":                     storetest.Open(t).Pool.Config().ConnString(),
+		"DATABASE_URL":                     testpg.URL(t),
 		"DISPATCH_APP_PEM_B64":             base64.StdEncoding.EncodeToString([]byte(pem)),
 		"DISPATCH_GITHUB_API_BASE":         githubtest.NewWebhook(t, &key.PublicKey, appClientID, nil).URL(),
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -440,6 +440,54 @@ func TestAWatchEndsOneWindowAfterWhatItWaitsFor(t *testing.T) {
 				if watched := row.run.watched(at(now), began, at(row.active), at(row.named)); watched != (now == row.ends) {
 					t.Errorf("%s after the start, the watch is over: %t; want its end at %s", now, watched, row.ends)
 				}
+			}
+		})
+	}
+}
+
+func TestTheDispatchListenerAuditStartsOnlyAfterItsRoutesOpen(t *testing.T) {
+	t.Parallel()
+	for _, noConsumerGrant := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no_consumer_grant_%t", noConsumerGrant), func(t *testing.T) {
+			var open atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/healthz" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if r.URL.Path == "/readyz" {
+					if open.Load() {
+						w.WriteHeader(http.StatusOK)
+					} else {
+						http.Error(w, "service starting", http.StatusServiceUnavailable)
+					}
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			_, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(portText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := dispatchListenerProcess("starting-listener", noConsumerGrant)
+			l := &launch{process: p}
+			s := &started{port: port}
+			if l.serves(t, s) {
+				t.Fatal("audit counted a healthy listener whose routes were still starting as serving")
+			}
+			open.Store(true)
+			if !l.serves(t, s) {
+				t.Fatal("audit did not count the listener after its routes opened")
+			}
+			open.Store(false)
+			status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout)
+			if status != http.StatusOK {
+				t.Fatalf("ongoing audit health gained a route-readiness requirement: %d %s", status, answer)
 			}
 		})
 	}

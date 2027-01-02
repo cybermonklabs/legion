@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,19 +28,27 @@ func TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery(t *testing.
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	seedSpec(t, database, "T-1", alice, []model.Actor{writer, alice}, []model.Actor{editor, writer})
-	seedSpec(t, database, "T-2", editor)
+	reviewer := model.Actor{Kind: "session", ID: "session-reviewer"}
+	proven := model.Actor{Kind: "session", ID: reviewer.ID, Proven: true}
+	seedSpec(t, database, "T-2", editor, []model.Actor{alice}, nil, []model.Actor{{Kind: "session"}, reviewer, writer},
+		[]model.Actor{writer, proven}, []model.Actor{proven, writer})
 	seedDocument(t, database, new("T-1"), "notes", model.Actor{Kind: "session", ID: "session-notes"})
 
-	authors, err := loadPrimaryDocumentAuthors(context.Background(), database.Pool, []string{"T-1", "T-2", "T-9"})
-	if err != nil {
-		t.Fatalf("load primary document authors: %v", err)
-	}
 	want := map[string][]string{
 		"T-1": {writer.ID, editor.ID},
-		"T-2": {editor.ID},
+		"T-2": {editor.ID, reviewer.ID, writer.ID},
 	}
-	if !reflect.DeepEqual(authors, want) {
-		t.Fatalf("authors = %v, want %v", authors, want)
+	for _, read := range []string{"by the index of session lists", "with no such index"} {
+		authors, err := loadPrimaryDocumentAuthors(context.Background(), database.Pool, []string{"T-1", "T-2", "T-9"})
+		if err != nil {
+			t.Fatalf("load primary document authors %s: %v", read, err)
+		}
+		if !reflect.DeepEqual(authors, want) {
+			t.Errorf("authors %s = %v, want %v", read, authors, want)
+		}
+		if _, err := database.Pool.Exec(context.Background(), `drop index if exists `+recipients.SessionListsIndex); err != nil {
+			t.Fatalf("drop the index of session lists: %v", err)
+		}
 	}
 }
 
@@ -95,6 +104,33 @@ func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	}
 	if !reflect.DeepEqual(recipients, want) {
 		t.Fatalf("recipients = %v, want %v", recipients, want)
+	}
+}
+
+func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	moved := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: "session-writer"}, "Draft done.", nil)
+	posted := seedThreadComment(t, database, "T-1", "", model.Actor{Kind: "session", ID: "session-poster"}, nil)
+	const unknown = "00000000-0000-0000-0000-000000000099"
+	want := newWanted()
+	for _, id := range []string{moved, posted, unknown} {
+		if _, _, err := want.messageAuthor(id); err != nil {
+			t.Fatalf("ask for the author of %s: %v", id, err)
+		}
+	}
+	found, err := loadLookups(context.Background(), database.Pool, nil, want)
+	if err != nil {
+		t.Fatalf("load the batch's lookups: %v", err)
+	}
+	for id, session := range map[string]string{moved: "session-writer", posted: "session-poster"} {
+		if author, held, err := found.messageAuthor(id); err != nil || !held || author.Kind != "session" || author.ID != session {
+			t.Errorf("the author of %s = %+v (held %t, %v); want session %s", id, author, held, err, session)
+		}
+	}
+	if author, held, err := found.messageAuthor(unknown); err != nil || held {
+		t.Errorf("the author of a post nothing holds = %+v (held %t, %v); want none", author, held, err)
 	}
 }
 
@@ -194,6 +230,7 @@ func TestRefusedStatementKeepsTheServerClasses(t *testing.T) {
 		{"query canceled after caller left", ended, canceled, false},
 		{"admin shutdown", live, statement(pgerrcode.AdminShutdown), false},
 		{"session ended for sitting idle in a transaction", live, statement(pgerrcode.IdleInTransactionSessionTimeout), false},
+		{"an earlier statement aborted the transaction", live, statement(pgerrcode.InFailedSQLTransaction), false},
 		{"I/O error", live, statement(pgerrcode.IOError), false},
 		{"file name too long", live, statement(pgerrcode.SystemError[:2] + "P03"), false},
 		{"unique violation", live, statement(pgerrcode.UniqueViolation), true},

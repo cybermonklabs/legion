@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -95,6 +96,118 @@ func TestRenderHardBreakUsesBackslash(t *testing.T) {
 	}
 }
 
+func TestALineBreakThatEndsItsTextblockIsLeftOut(t *testing.T) {
+	t.Parallel()
+	hello, inside := typedText("hello"), []*Node{typedText("a"), typedLineBreak, typedText("b")}
+	italic := []*Node{typedText("hello "), typedText("there", typedItalic)}
+	storesAndReadsBack(t, []typedRow{
+		{"a paragraph", "x\n", []*Node{hello, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"a quote", "> x\n", []*Node{hello, typedLineBreak}, "> hello\n", []*Node{hello}},
+		{"a list item", "- x\n- next\n", []*Node{hello, typedLineBreak}, "- hello\n- next\n", []*Node{hello}},
+		{"a table cell", "| h |\n| --- |\n| x |\n", []*Node{hello, typedLineBreak}, "| h |\n| --- |\n| hello |\n", []*Node{hello}},
+		{"two breaks", "x\n", []*Node{hello, typedLineBreak, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"last words in italic", "x\n", append(slices.Clone(italic), typedLineBreak), "hello *there*\n", italic},
+		{"a break inside too", "x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n", inside},
+		{"a level-one heading", "# x\n", []*Node{hello, typedLineBreak}, "# hello\n", []*Node{hello}},
+		{"a level-one heading with a break inside too", "# x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n===\n", inside},
+		{"a level-two heading", "## x\n", []*Node{hello, typedLineBreak}, "## hello\n", []*Node{hello}},
+		{"a level-three heading", "### x\n", []*Node{hello, typedLineBreak}, "### hello\n", []*Node{hello}},
+		{"a level-six heading", "###### x\n", []*Node{hello, typedLineBreak}, "###### hello\n", []*Node{hello}},
+		{"nothing else in a document", "x\n", []*Node{typedLineBreak}, "", nil},
+		{"nothing else in a list item", "- x\n- next\n", []*Node{typedLineBreak, typedLineBreak}, "- \n- next\n", nil},
+		{"nothing else in a heading", "# x\n", []*Node{typedLineBreak}, "# \n", nil},
+	})
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	tag := html("<br>")
+	for _, row := range []typedRow{
+		{"a tag, which alone on its line is block HTML", "x\n", []*Node{tag, typedLineBreak}, "<br>\\\n\n", nil},
+		{"a tag alone in a list item, and two breaks", "- x\n- next\n", []*Node{tag, typedLineBreak, typedLineBreak}, "- <br>\\\n  \\\n  \n- next\n", nil},
+		{"a tag alone in a heading", "# x\n", []*Node{tag, typedLineBreak}, "# <br>\n", nil},
+		{"a tag of two lines in a heading, which no heading of one line holds", "# x\n", []*Node{hello, html("<b\nc>"), typedLineBreak}, "hello<b\nc>\\\n\n===\n", nil},
+		{"a tag and a word", "x\n", []*Node{tag, hello, typedLineBreak}, "<br>hello\n", nil},
+	} {
+		row.stores(t)
+	}
+}
+
+var (
+	typedLineBreak = &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	typedBold      = Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	typedStruck    = Mark{Type: "strike_through"}
+	typedItalic    = Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+)
+
+type typedRow struct {
+	name, place string
+	typed       []*Node
+	stored      string
+	reads       []*Node
+}
+
+func typedText(value string, marks ...Mark) *Node {
+	return &Node{Type: "text", Text: value, Marks: marks}
+}
+
+func (row typedRow) holding(t *testing.T, inline []*Node) *Node {
+	t.Helper()
+	doc, err := Parse(row.place)
+	if err != nil {
+		t.Fatalf("%s: Parse(%q): %v", row.name, row.place, err)
+	}
+	Walk(doc, func(node *Node) bool {
+		if len(node.Children) == 1 && node.Children[0].Text == "x" {
+			node.Children = inline
+			return false
+		}
+		return true
+	})
+	return doc
+}
+
+func (row typedRow) stores(t *testing.T) string {
+	t.Helper()
+	stored := mustRender(t, row.holding(t, row.typed))
+	if stored != row.stored {
+		t.Errorf("%s is stored as %q, want %q", row.name, stored, row.stored)
+	}
+	return stored
+}
+
+func storesAndReadsBack(t *testing.T, rows []typedRow) {
+	t.Helper()
+	stored := make([]string, len(rows))
+	for index, row := range rows {
+		stored[index] = row.stores(t)
+	}
+	readings := engineReadings(t, stored)
+	for index, row := range rows {
+		want := row.holding(t, row.reads)
+		document, documentErr := Parse(stored[index])
+		upload, uploadErr := ParseForWrite(stored[index], nil)
+		for _, reading := range []struct {
+			by   string
+			tree *Node
+			err  error
+		}{{"the document reader", document, documentErr}, {"the upload's reader", upload, uploadErr}, {"the browser editor", readings[index], nil}} {
+			if reading.tree == nil {
+				t.Errorf("%s: %s does not read %q (%v)", row.name, reading.by, stored[index], reading.err)
+			} else if err := autolinkReadsBack(want, reading.tree); err != nil {
+				t.Errorf("%s: %s reads %q otherwise than it was typed: %v", row.name, reading.by, stored[index], err)
+			}
+		}
+		if document != nil {
+			again := mustRender(t, document)
+			if back, err := Parse(again); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which it does not read: %v", row.name, stored[index], again, err)
+			} else if err := autolinkReadsBack(document, back); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which reads otherwise: %v", row.name, stored[index], again, err)
+			}
+		}
+	}
+}
+
 func TestRenderTableCellEscapesPipes(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{
@@ -167,7 +280,7 @@ func TestRenderTableEscapedPipeMapsToFlattenedText(t *testing.T) {
 		want, _ := doc.JSON()
 		t.Fatalf("Parse(Render(table)) changed escaped-pipe text\n got: %s\nwant: %s", got, want)
 	}
-	r, err := FindQuote(doc, "a|b", nil, nil)
+	r, err := FindQuote(doc, "a|b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,6 +1041,84 @@ func TestRenderIsTheSameWhereverAnAnchorMarkSplitsText(t *testing.T) {
 	}
 }
 
+func TestTwoTreesRenderAsOneWhereOnlyAnchorMarksTellThemApart(t *testing.T) {
+	t.Parallel()
+	tree := parsedDoc(t, "# Plan\n\nSay **bold words** and `code words` of [a link](https://u.test/a), then\\\n<b>stop</b> here.\n\n- one item\n- two items\n\n| key | value |\n| --- | --- |\n| snake_case | 2 |\n")
+	marked := func(markType string) *Node {
+		twin := cloneNode(tree)
+		Walk(twin, func(node *Node) bool {
+			var runs []*Node
+			for _, child := range node.Children {
+				if child.Type != "text" || len(child.Text) < 3 {
+					runs = append(runs, child)
+					continue
+				}
+				for at, text := range []string{child.Text[:1], child.Text[1 : len(child.Text)-1], child.Text[len(child.Text)-1:]} {
+					run := &Node{Type: "text", Attrs: child.Attrs, Text: text, Marks: slices.Clone(child.Marks)}
+					if at == 1 {
+						AddMarks(run, []Mark{{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "user:alice"}, false)}})
+					}
+					runs = append(runs, run)
+				}
+			}
+			node.Children = runs
+			return true
+		})
+		return twin
+	}
+	changed := func(change func(tree *Node)) *Node {
+		twin := cloneNode(tree)
+		change(twin)
+		return twin
+	}
+	paragraph := func(tree *Node) []*Node { return tree.Children[1].Children }
+	for _, test := range []struct {
+		name string
+		twin *Node
+		one  bool
+	}{
+		{name: "a comment in each text", twin: marked("proofComment"), one: true},
+		{name: "a question in each text", twin: marked("dispatchAsk"), one: true},
+		{name: "a suggestion in each text", twin: marked("proofSuggestion"), one: true},
+		{name: "another block id", twin: changed(func(tree *Node) { tree.Children[1].SetID("another") })},
+		{name: "an id that a page gave a heading", twin: changed(func(tree *Node) { nameHeadings(tree, "plan") })},
+		{name: "another word", twin: changed(func(tree *Node) { paragraph(tree)[0].Text = "Write " })},
+		{name: "words that are not bold", twin: changed(func(tree *Node) { paragraph(tree)[1].Marks = nil })},
+		{name: "a link to another page", twin: changed(func(tree *Node) {
+			for _, run := range paragraph(tree) {
+				if HasMark(run, "link") {
+					run.Marks = []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://u.test/b")}}}}
+				}
+			}
+		})},
+		{name: "a loose list", twin: changed(func(tree *Node) { setListSpread(tree.Children[2], Some(true)) })},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if tree.EqualWithBlockIDs(test.twin) {
+				t.Fatal("the twin is the tree itself")
+			}
+			if one, back := tree.RendersAs(test.twin), test.twin.RendersAs(tree); one != test.one || back != test.one {
+				t.Fatalf("the tree renders as its twin: %t, and the twin as the tree: %t, want %t", one, back, test.one)
+			}
+			if !test.one {
+				return
+			}
+			markdown, offsets, layout, err := RenderWithLayout(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotMarkdown, gotOffsets, gotLayout, err := RenderWithLayout(test.twin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotMarkdown != markdown || !reflect.DeepEqual(gotOffsets, offsets) || !reflect.DeepEqual(gotLayout, layout) {
+				t.Errorf("the twin renders as %q with the offsets %v and the layout %+v, want %q, %v and %+v", gotMarkdown, gotOffsets, gotLayout, markdown, offsets, layout)
+			}
+		})
+	}
+}
+
 func TestRenderKeepsTheBlocksOfATightListItem(t *testing.T) {
 	t.Parallel()
 	paragraph := func(value string) *Node {
@@ -1326,7 +1517,7 @@ func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 				t.Fatalf("ParseRendering(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
 					rendering, len(back.Children), back.Children[0].Type, TextContent(back.Children[0]), test.text)
 			}
-			_, read, err := ParseWritten(test.markdown, nil)
+			_, _, read, err := ParseWritten(test.markdown, nil)
 			if err != nil {
 				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
 			}
@@ -1355,7 +1546,7 @@ func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 			if rendering := mustRender(t, doc); rendering != test.want || strings.Contains(rendering, "&#xFEFF;") {
 				t.Fatalf("Render() of %q = %q, want %q, the U+FEFF written as it is", test.markdown, rendering, test.want)
 			}
-			_, read, err := ParseWritten(test.markdown, nil)
+			_, _, read, err := ParseWritten(test.markdown, nil)
 			if err != nil {
 				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
 			}

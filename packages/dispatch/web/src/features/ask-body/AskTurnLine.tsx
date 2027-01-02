@@ -1,6 +1,5 @@
+import type { Actor, Ask } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Actor, Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -35,8 +34,6 @@ export function AskTurnLine({
   ask: Ask;
   handOn: AskHandOnWrite;
   marks?: TextMarks;
-  /** The outline frame: whose turn it is shows in the row's own by-line, so the card draws no line
-   *  that comes and goes with the turn and moves the rows below it. */
   quiet?: boolean;
   turnHolder: "you" | Actor | null;
   viewer: string | undefined;
@@ -65,7 +62,7 @@ export function AskTurnLine({
       {}
       {quiet || (turnLabel === null && !handedOn) ? null : (
         <p
-          className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+          className={`mt-1 flex min-w-0 items-center gap-x-1 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >
           {turnLabel === null ? null : (
             <span
@@ -89,7 +86,7 @@ export function AskTurnLine({
           ) : null}
         </p>
       )}
-      <HandOnOutcome className="mt-1.5" marks={marks} write={handOn} />
+      <HandOnOutcome className="mt-1" marks={marks} write={handOn} />
     </>
   );
 }

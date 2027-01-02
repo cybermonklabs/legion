@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // A writer keeps one checkout per clone and slot. The job holds its work lock
@@ -47,7 +49,7 @@ func (k *keptLeanTree) load(ctx context.Context, e *leanEnv, key leanEnvKey) (*l
 		return nil, err
 	}
 	fields := strings.Fields(string(marker))
-	if len(fields) != 2 || fields[0] != k.identity || !proofObjectID(fields[1]) {
+	if len(fields) != 2 || fields[0] != k.identity || !commitid.Valid(fields[1]) {
 		return nil, nil
 	}
 	dir := filepath.Join(k.dir, "tree")

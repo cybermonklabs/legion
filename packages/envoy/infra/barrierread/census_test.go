@@ -1,10 +1,8 @@
 package barrierread
 
 import (
-	"bytes"
-	"compress/gzip"
+	"cmp"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func censusLog(t *testing.T, reading census.Reading) string {
@@ -39,12 +38,7 @@ func censusLog(t *testing.T, reading census.Reading) string {
 	require.NoError(t, err)
 	fileLine, err := json.Marshal(map[string]any{"servers": files})
 	require.NoError(t, err)
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	_, err = fmt.Fprintf(writer, "reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 %s\ncensus-files-v1 %s\n", machine, fileLine)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user PASS\nverdict static-users PASS\n"
+	return censusfixturetest.FramedLog(fmt.Sprintf("reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 %s\ncensus-files-v1 %s\n", machine, fileLine), "PASS")
 }
 
 func startCensus(t *testing.T, reading census.Reading) census.Result {
@@ -64,73 +58,91 @@ func startCensus(t *testing.T, reading census.Reading) census.Result {
 	return result
 }
 
+func oneServerReading(connections ...census.Connection) census.Reading {
+	reading := levelReading()
+	reading.Servers = reading.Servers[:1]
+	server := &reading.Servers[0]
+	server.Name = "hub-2"
+	server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
+	server.Connections, server.Login = connections, nil
+	return reading
+}
+
 func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
+	judged := func(t *testing.T, connection census.Connection, needed int) []OldClient {
+		t.Helper()
+		connection.CID, connection.Start = "1", "2026-12-23T10:10:00Z"
+		if connection.Class == "" {
+			connection.Class = census.ClassAuthService
+			connection.Kind = strings.Split(connection.AuthorizedUser, "/")[0]
+		}
+		return OldClients(*startCensus(t, oneServerReading(connection)).Reading, needed)
+	}
 	for _, row := range []struct {
 		name       string
 		connection census.Connection
 		old        bool
+		refused    bool
 	}{
-		{"an untagged end twenty-nine minutes before", census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, true},
-		{"a level-one end twenty-nine minutes before a level-two check", census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(1)}, true},
-		{"a level-one end five minutes before a level-two check", census.Connection{State: "closed", Stop: "2026-12-23T11:55:00Z", LoginLevel: new(1)}, true},
-		{"an open untagged client", census.Connection{State: "open"}, true},
-		{"a tagged client signed in before the raise", census.Connection{State: "open", LoginLevel: new(2)}, false},
-		{"a tagged client ended ten seconds before", census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(2)}, false},
-		{"an untagged end thirty-one minutes before", census.Connection{State: "closed", Stop: "2026-12-23T11:29:00Z"}, false},
-		{"an admitted client ended as authentication failure", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Reason: "Authentication Failure", Class: census.ClassNoUser}, true},
-		{"a refused sign-in", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Reason: "Authentication Failure", Class: census.ClassNoUser, AuthorizedUser: "session/refused"}, false},
-		{"an open static user", census.Connection{State: "open", Class: census.ClassStaticUser, AuthorizedUser: "example-static", User: "example-static"}, false},
-		{"an ended static login service", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Class: census.ClassStaticUser, AuthorizedUser: "example-auth", User: "example-auth"}, false},
-		{"an ended static user", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Class: census.ClassStaticUser, AuthorizedUser: "example-static", User: "example-static"}, false},
-		{"an open static login service", census.Connection{State: "open", Class: census.ClassStaticUser, AuthorizedUser: "example-auth", User: "example-auth"}, false},
-		{"an ended ClickHouse reader", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "clickhouse/example"}, false},
-		{"an open catchup-store client", census.Connection{State: "open", AuthorizedUser: "catchup-store/example"}, false},
-		{"an open ClickHouse reader", census.Connection{State: "open", AuthorizedUser: "clickhouse/example"}, false},
-		{"an ended catchup-store client", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "catchup-store/example"}, false},
+		{"an untagged end twenty-nine minutes before", census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, true, false},
+		{"a level-one end twenty-nine minutes before a level-two check", census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(1)}, true, false},
+		{"a level-one end five minutes before a level-two check", census.Connection{State: "closed", Stop: "2026-12-23T11:55:00Z", LoginLevel: new(1)}, true, false},
+		{"an open untagged client", census.Connection{State: "open"}, true, false},
+		{"a tagged client signed in before the raise", census.Connection{State: "open", LoginLevel: new(2)}, false, false},
+		{"a tagged client ended ten seconds before", census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(2)}, false, false},
+		{"an untagged end thirty-one minutes before", census.Connection{State: "closed", Stop: "2026-12-23T11:29:00Z"}, false, false},
+		{"an admitted client ended as authentication failure", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Reason: "Authentication Failure", Class: census.ClassNoUser}, true, false},
+		{"a refused sign-in", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Reason: "Authentication Failure", Class: census.ClassNoUser, AuthorizedUser: "session/refused"}, false, true},
+		{"an open static user", census.Connection{State: "open", Class: census.ClassStaticUser, AuthorizedUser: "example-static", User: "example-static"}, false, false},
+		{"an ended static login service", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Class: census.ClassStaticUser, AuthorizedUser: "example-auth", User: "example-auth"}, false, false},
+		{"an ended static user", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Class: census.ClassStaticUser, AuthorizedUser: "example-static", User: "example-static"}, false, false},
+		{"an open static login service", census.Connection{State: "open", Class: census.ClassStaticUser, AuthorizedUser: "example-auth", User: "example-auth"}, false, false},
+		{"an ended ClickHouse reader", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "clickhouse/example"}, false, false},
+		{"an open catchup-store client", census.Connection{State: "open", AuthorizedUser: "catchup-store/example"}, true, false},
+		{"an open ClickHouse reader", census.Connection{State: "open", AuthorizedUser: "clickhouse/example"}, false, false},
+		{"an ended catchup-store client", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "catchup-store/example"}, true, false},
+		{"an open catchup-store client tagged at the level", census.Connection{State: "open", LoginLevel: new(2), AuthorizedUser: "catchup-store/example"}, false, false},
+		{"an ended catchup-store client tagged at the level", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", LoginLevel: new(2), AuthorizedUser: "catchup-store/example"}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			reading := levelReading()
-			reading.Servers = reading.Servers[:1]
-			server := &reading.Servers[0]
-			server.Name = "hub-2"
-			server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
 			connection := row.connection
-			connection.CID, connection.Start = "1", "2026-12-23T10:10:00Z"
-			if connection.AuthorizedUser == "" {
-				connection.AuthorizedUser = "session/example"
-			}
-			if connection.Class == "" {
-				connection.Class = census.ClassAuthService
-				connection.Kind = strings.Split(connection.AuthorizedUser, "/")[0]
-			}
-			connection.Named = row.name != "a refused sign-in"
-			server.Connections = []census.Connection{connection}
-			server.Login = nil
-			result := startCensus(t, reading)
-			old := OldClients(*result.Reading, 2)
+			connection.AuthorizedUser = cmp.Or(connection.AuthorizedUser, "session/example")
+			connection.Named = !row.refused
+			old := judged(t, connection, 2)
 			require.Equal(t, row.old, len(old) > 0)
 			if row.old {
 				require.Equal(t, "hub-2", old[0].Server)
-				require.Equal(t, "session", old[0].Kind)
+				require.Equal(t, strings.Split(connection.AuthorizedUser, "/")[0], old[0].Kind)
 				require.ErrorContains(t, oldClientsLeft(old, 2), "hub-2")
 			}
 		})
 	}
+	t.Run("an-end-at-the-newest-level-of-this-build", func(t *testing.T) {
+		ended := "2026-12-23T11:55:00Z"
+		old := judged(t, census.Connection{State: "closed", Stop: ended, LoginLevel: new(natslevel.Newest()), AuthorizedUser: "session/example", Named: true}, natslevel.Newest()+1)
+		require.Equal(t, []OldClient{{Server: "hub-2", Kind: "session", Level: new(natslevel.Newest()), EndedAt: ended}}, old)
+	})
+	t.Run("a-refused-client-that-tries-again-all-the-time", func(t *testing.T) {
+		var connections []census.Connection
+		for i := range 200 {
+			connections = append(connections, census.Connection{CID: fmt.Sprint(i + 1), State: "closed", AuthorizedUser: "session/refused", Class: census.ClassNoUser,
+				Reason: "Authentication Failure", Start: "2026-12-23T11:59:00Z", Stop: "2026-12-23T11:59:30Z"})
+		}
+		connections = append(connections, census.Connection{CID: "201", State: "open", Class: census.ClassNoUser, Start: "2026-12-23T11:59:59Z"})
+		result := startCensus(t, oneServerReading(connections...))
+		require.Empty(t, result.Reading.Servers[0].Login.Clients)
+		require.Empty(t, OldClients(*result.Reading, 2))
+	})
 	t.Run("six-thousand-six-hundred-ended-and-two-thousand-two-hundred-open", func(t *testing.T) {
-		reading := levelReading()
-		reading.Servers = reading.Servers[:1]
-		server := &reading.Servers[0]
-		server.Name = "hub-2"
-		server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
-		for i := range 8800 {
+		connections := make([]census.Connection, 0, 8800)
+		for i := range cap(connections) {
 			connection := census.Connection{CID: fmt.Sprint(i + 1), State: "closed", AuthorizedUser: "session/" + rand.Text() + rand.Text() + rand.Text() + rand.Text() + rand.Text(), Class: census.ClassAuthService, Kind: "session", Named: true, Start: "2026-12-23T10:10:00Z", Stop: "2026-12-23T11:50:00Z"}
 			if i < 2200 {
 				connection.State, connection.Stop = "open", ""
 			}
-			server.Connections = append(server.Connections, connection)
+			connections = append(connections, connection)
 		}
-		server.Login = nil
-		result := startCensus(t, reading)
+		result := startCensus(t, oneServerReading(connections...))
 		output, err := census.EncodeEnvelope(census.Provenance{RunID: "1", Attempt: "1", Commit: strings.Repeat("a", 40)}, result)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(output), 450*1024)

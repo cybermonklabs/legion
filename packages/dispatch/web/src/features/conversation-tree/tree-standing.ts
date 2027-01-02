@@ -1,5 +1,6 @@
-import { isRemoved, rowIdOf } from "./assemble";
+import { isRemoved } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 
 function rowOf(node: ConversationNode): string {
   return rowIdOf(node.kind, node.id);
@@ -26,7 +27,7 @@ export function keepStanding(
         break;
       }
     }
-    kept.splice(after + 1, 0, isRemoved(node.state) ? node : { ...node, state: "gone" });
+    kept.splice(after + 1, 0, isRemoved(node.state) ? node : { ...node, state: "withdrawn" });
   }
   return kept;
 }

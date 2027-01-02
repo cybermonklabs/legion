@@ -13,7 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 var (
@@ -47,18 +48,15 @@ func (s proofSourceSelection) anchorFor(id proofSourceID, bindings int) string {
 }
 
 func (s proofSourceSelection) validAnchors() bool {
-	valid := func(anchor string) bool {
-		return proofObjectID(anchor) && strings.ToLower(anchor) == anchor
-	}
 	if s.WalkFromExclusive != "" {
-		return s.WalkFromExclusiveByRepositoryID == nil && valid(s.WalkFromExclusive)
+		return s.WalkFromExclusiveByRepositoryID == nil && commitid.Valid(s.WalkFromExclusive)
 	}
 	if len(s.WalkFromExclusiveByRepositoryID) == 0 {
 		return false
 	}
 	for raw, anchor := range s.WalkFromExclusiveByRepositoryID {
 		id, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || id == 0 || strconv.FormatUint(id, 10) != raw || !valid(anchor) {
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != raw || !commitid.Valid(anchor) {
 			return false
 		}
 	}
@@ -157,7 +155,7 @@ func (b proofSourceBinding) deferSource(reason string) error {
 	return proofSourceDeferred{pair: b.proofSourcePair, id: b.RepositoryID, reason: reason}
 }
 
-func readProofSourceBindings(ctx context.Context, store *telemetry.Client, pair proofSourcePair) ([]proofSourceBinding, error) {
+func readProofSourceBindings(ctx context.Context, store *eventstoreaccess.Client, pair proofSourcePair) ([]proofSourceBinding, error) {
 	if !pair.valid() {
 		return nil, pair.deferSource("source_binding_unknown")
 	}
@@ -165,7 +163,7 @@ func readProofSourceBindings(ctx context.Context, store *telemetry.Client, pair 
 FROM events.experiment_source_bindings_scoped(project = `+quote(pair.Project)+`, experiment_id = `+quote(pair.ExperimentID)+`) LIMIT 101`+jsonRows)
 	if err != nil {
 		for _, code := range []int{46, 60, 497} {
-			if telemetry.IsCode(err, code) {
+			if eventstoreaccess.IsCode(err, code) {
 				return nil, pair.deferSource("source_binding_unavailable")
 			}
 		}
@@ -255,7 +253,7 @@ func (e proofSourceEnvelope) grants(binding proofSourceBinding) bool {
 }
 
 type boundProofToken struct {
-	store    *telemetry.Client
+	store    *eventstoreaccess.Client
 	binding  proofSourceBinding
 	selected []proofSourceSelection
 	file     string

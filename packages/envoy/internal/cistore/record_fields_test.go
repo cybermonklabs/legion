@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -24,19 +28,6 @@ func waitRecordFieldsRevision(t *testing.T, s *Store, revision uint64) {
 		row, ok := s.cached(verifyRecordKey)
 		return row, ok && row.Revision >= revision
 	})
-}
-
-type recordFieldsRequests struct {
-	natsgo.KeyValue
-	puts atomic.Int64
-}
-
-func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
-	revision, err := kv.KeyValue.Put(key, value)
-	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
-		kv.puts.Add(1)
-	}
-	return revision, err
 }
 
 func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T) {
@@ -569,7 +560,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	writer := dispatchWriter(t, conn, WithWriterClock(standingFake()), WithWriterBucketWrap(func(bus.KeyValue) bus.KeyValue {
 		return s.kv()
 	}))
-	writer.store.queueHook = s.queueHook
+	writer.store.testHooks.queueHook = s.testHooks.queueHook
 
 	h := head{"example-org", "example-repo", "42", "dddddddddddddddddddddddddddddddddddddddd"}
 	held := contracts.CIObservation{
@@ -593,8 +584,8 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	newRun.ObservedAt = "2026-09-07T03:02:00Z"
 	newSuite := h.suite("9001", "completed", "success", "2026-09-07T03:02:05Z")
 	recordSuite := func() (bool, error) {
-		changed, _, err := writer.store.recordSuite(ctx, newSuite, byRead)
-		return changed, err
+		decision, err := writer.store.RecordSuite(ctx, newSuite)
+		return decision == DecisionNew, err
 	}
 
 	callers := []func() (bool, error){
@@ -676,7 +667,7 @@ func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 			if tc.generationMoved {
 				st.Generation++
 			}
-			raw, err := sealRecord(verifyRecordKey, &st, tc.existing, hash, 7)
+			raw, _, err := sealRecord(verifyRecordKey, &st, tc.existing && st.Hash() != hash, 7)
 			if err != nil {
 				t.Fatalf("seal the record: %v", err)
 			}
@@ -772,4 +763,34 @@ func TestARecordWithoutAConcludedRunHashesAsTheReleaseBefore(t *testing.T) {
 			t.Errorf("%s of the concluded run moved the snapshot %v, want %v", tc.name, moved, tc.moves)
 		}
 	}
+}
+
+func (kv *recordFieldsRequests) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &recordFieldsRequestsJS{KeyValue: inner, kv: kv}
+}
+
+type recordFieldsRequestsJS struct {
+	jetstream.KeyValue
+	kv *recordFieldsRequests
+}
+
+func (j *recordFieldsRequestsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	revision, err := j.KeyValue.Put(ctx, key, value)
+	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
+		j.kv.puts.Add(1)
+	}
+	return revision, err
+}
+
+type recordFieldsRequests struct {
+	natsgo.KeyValue
+	puts atomic.Int64
+}
+
+func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
+	revision, err := kv.KeyValue.Put(key, value)
+	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
+		kv.puts.Add(1)
+	}
+	return revision, err
 }

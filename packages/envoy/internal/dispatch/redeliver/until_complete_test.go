@@ -2,11 +2,13 @@ package redeliver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,6 +42,40 @@ func (g askedGitHub) Redeliver(ctx context.Context, id int64) error {
 		return err
 	}
 	return g.GitHub.Redeliver(ctx, id)
+}
+
+type leaseHolder struct {
+	t    *testing.T
+	conn *pgx.Conn
+}
+
+func (h *harness) nextHolder() leaseHolder {
+	h.t.Helper()
+	conn, err := pgx.Connect(h.t.Context(), h.database.Pool.Config().ConnString())
+	if err != nil {
+		h.t.Fatalf("connect the lease's next holder: %v", err)
+	}
+	h.t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return leaseHolder{h.t, conn}
+}
+
+func (l leaseHolder) takeOver() error {
+	if _, err := l.conn.Exec(testwait.Context(l.t), `
+		select pg_terminate_backend(pid) from pg_locks
+		where locktype = 'advisory' and granted and objsubid = 2
+		  and database = (select oid from pg_database where datname = current_database())
+		  and classid = $1::oid and objid = hashtext($2)::oid`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
+		return err
+	}
+	_, err := l.conn.Exec(testwait.Context(l.t), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease)
+	return err
+}
+
+func (l leaseHolder) giveBack() {
+	l.t.Helper()
+	if _, err := l.conn.Exec(l.t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
+		l.t.Fatalf("give the lease back: %v", err)
+	}
 }
 
 type gitHubCalls struct {
@@ -163,28 +201,14 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 	for i := range 3 {
 		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
 	}
-	other, err := pgx.Connect(t.Context(), h.database.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("connect the lease's next holder: %v", err)
-	}
-	t.Cleanup(func() { _ = other.Close(context.Background()) })
-	takeOver := func() error {
-		if _, err := other.Exec(testwait.Context(t), `
-			select pg_terminate_backend(pid) from pg_locks
-			where locktype = 'advisory' and granted and objsubid = 2
-			  and database = (select oid from pg_database where datname = current_database())
-			  and classid = $1::oid and objid = hashtext($2)::oid`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
-			return err
-		}
-		_, err := other.Exec(testwait.Context(t), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease)
-		return err
-	}
+	next, lost := h.nextHolder(), false
 	calls := &gitHubCalls{}
 	run := h.sweeper()
 	run.GitHub = askedGitHub{h.client, func(call string) error {
 		calls.add("run")
-		if call == "ask" && len(h.requests()) == 1 {
-			return takeOver()
+		if call == "ask" && len(h.requests()) == 1 && !lost {
+			lost = true
+			return next.takeOver()
 		}
 		return nil
 	}}
@@ -192,16 +216,14 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 
 	for try := range 2 {
 		h.clock.AwaitArmed(t, "the run's wait for its lease", 1)
-		if got := h.requests(); len(got) != 2 {
-			t.Fatalf("after try %d the run had sent %d requests, want 2: the one the loss met and none after it", try, len(got))
+		if got := h.requests(); len(got) != 1 {
+			t.Fatalf("after try %d the run had sent %d requests, want 1: the one before it lost its lease", try, len(got))
 		}
 		h.clock.Advance(5 * time.Second)
 	}
 	h.clock.AwaitArmed(t, "the run's third wait for its lease", 1)
 	held := calls.count()
-	if _, err := other.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
-		t.Fatalf("give the lease back: %v", err)
-	}
+	next.giveBack()
 	h.clock.Advance(5 * time.Second)
 	if err := testwait.Receive(t, "the run to complete", ended); err != nil {
 		t.Fatalf("the run answered %v, want nil after a complete pass", err)
@@ -213,6 +235,39 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 	slices.Sort(got)
 	if len(got) != 3 || len(slices.Compact(slices.Clone(got))) != 3 {
 		t.Errorf("requests %v, want each of the 3 deliveries asked for once", got)
+	}
+}
+
+func TestARunThatLosesItsLeaseWhileItTakesUpAListingDoesNotGiveThatListingUp(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep(redeliver.Options{})
+	h.clock.Advance(redeliver.Interval)
+	now := h.clock.Now()
+	progress, err := json.Marshal(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{
+		"next": h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1", "bound": now.Add(-4 * time.Minute),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Put("listing", progress); err != nil {
+		t.Fatalf("write the listing's progress: %v", err)
+	}
+	next, listings := h.nextHolder(), 0
+	run := h.sweeper()
+	run.GitHub = askedGitHub{h.client, func(call string) error {
+		if listings++; call == "list" && listings == 2 {
+			return next.takeOver()
+		}
+		return nil
+	}}
+	runUntilComplete(t, run, storetest.Leases(t, h.database.Pool))
+	h.clock.AwaitArmed(t, "the run's wait for its lease", 1)
+	if listings != 2 {
+		t.Errorf("the run asked for %d pages, want 2: the newest and the one it took up when it lost its lease", listings)
+	}
+	if logs := h.logs.String(); strings.Contains(logs, "cannot take up the listing") {
+		t.Errorf("the run gave the listing up, though GitHub refused nothing:\n%s", logs)
 	}
 }
 
@@ -239,5 +294,95 @@ func TestARunIsNotOverWhileAClaimThatAKilledProcessLeftStillRuns(t *testing.T) {
 	slices.Sort(failed)
 	if !slices.Equal(got, failed) {
 		t.Errorf("requests %v, want each of %v once", got, failed)
+	}
+}
+
+func TestARunThatLosesItsLeaseWhileItReadsTheLimitsAsksForNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweptUpToNow()
+	failed := h.due("guid-claimed", "push", http.StatusServiceUnavailable, 0, time.Hour)
+	next, lost := h.nextHolder(), make(chan error, 1)
+	loseTheLeaseInTheRead := sync.OnceFunc(func() {
+		lock, err := h.database.Pool.Begin(t.Context())
+		if err != nil {
+			lost <- err
+			return
+		}
+		if _, err := lock.Exec(t.Context(), `lock table github_rate_limits in access exclusive mode`); err != nil {
+			lost <- errors.Join(err, lock.Rollback(t.Context()))
+			return
+		}
+		go func() {
+			if err := testwait.InHelper(t.Name(), "the run to read the limits after its claim", func() bool {
+				waiting, err := rateLimitsLockWaits(t.Context(), next.conn)
+				return err == nil && waiting
+			}); err != nil {
+				lost <- errors.Join(err, lock.Rollback(t.Context()))
+				return
+			}
+			lost <- errors.Join(next.takeOver(), lock.Rollback(t.Context()))
+		}()
+	})
+	run, _ := h.sweeperOver(refusingCall{call: "Update", prefix: "guid." + failed.GUID}.running(h.state.Legacy(), loseTheLeaseInTheRead))
+	ended := runUntilComplete(t, run, storetest.Leases(t, h.database.Pool))
+	if err := testwait.Receive(t, "the lease to change hands while the run reads the limits", lost); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.AwaitArmed(t, "the run's wait for its lease", 1)
+	if got := h.requests(); len(got) != 0 {
+		t.Errorf("the run sent the requests %v without its lease, want none", got)
+	}
+	next.giveBack()
+	h.clock.Advance(5 * time.Second)
+	if err := testwait.Receive(t, "the run to complete", ended); err != nil {
+		t.Fatalf("the run answered %v, want nil after a complete pass", err)
+	}
+	if got := h.requests(); !slices.Equal(got, []int64{failed.ID}) {
+		t.Errorf("requests %v, want one of %d once the run held its lease again", got, failed.ID)
+	}
+}
+
+// rateLimitsLockWaits is whether a session waits for a lock of github_rate_limits. It reads the locks of its own database
+// alone: pg_locks holds those of every database on the server, and each copy of the template holds github_rate_limits
+// under the same oid.
+func rateLimitsLockWaits(ctx context.Context, q store.Queryer) (waiting bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select 1 from pg_locks where relation = 'github_rate_limits'::regclass and not granted
+		and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting)
+	return waiting, err
+}
+
+// TestTheRateLimitsWaitIsReadInItsOwnDatabase: every copy of the template holds github_rate_limits under the same oid,
+// so a wait for it in another database is no wait in this one. The control reads the same wait in the database where
+// it is.
+func TestTheRateLimitsWaitIsReadInItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	waits, quiet := storetest.Open(t), storetest.Open(t)
+	lock, err := waits.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	if _, err := lock.Exec(ctx, `lock table github_rate_limits in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := waits.Pool.Exec(ctx, `select count(*) from github_rate_limits`)
+		done <- err
+	}()
+	testwait.Eventually(t, "a second session of the first database to wait for github_rate_limits", func() bool {
+		waiting, err := rateLimitsLockWaits(ctx, lock)
+		return err == nil && waiting
+	})
+	if waiting, err := rateLimitsLockWaits(ctx, quiet.Pool); err != nil || waiting {
+		t.Errorf("in the database where nobody waits, a session waits for github_rate_limits: %t (%v); want none", waiting, err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the waiting session's read", done); err != nil {
+		t.Fatalf("the waiting session: %v", err)
 	}
 }
