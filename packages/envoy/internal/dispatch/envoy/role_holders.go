@@ -108,7 +108,7 @@ func (r *RoleReader) Holders(ctx context.Context) (HeldRoles, error) {
 		if err != nil {
 			return HeldRoles{}, err
 		}
-		for _, role := range page.Unreadable {
+		for _, role := range page.Unreadable[:0] {
 			held.Unreadable[contracts.RoleClaimKey(role.Project, role.Role)] = struct{}{}
 		}
 		for _, role := range page.Holders {
