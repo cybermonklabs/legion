@@ -439,7 +439,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A crash of the machine inside that write can leave the first of them alone in the file of Claude Code.
   The times are taken when the save is asked for, and asks from several times become several lines of one write (`linesByAsk`).
   A name whose ask is not known, such as one from an older file, gets a line with the time 0 and not with the time of its writing.
-  On the native path an ask for names that the session was asked for before saves one more such line for each of them (`saveRepeatedAsk`), and so does one on Oh My Pi's relay (`followAlways`).
+  On the native path an ask for names that the session was asked for before saves one more such line for each of them (`saveRepeatedAsk`).
+  On Oh My Pi's relay all names of one ask share a line (`followAlways`).
   Claude Code saves none on the relay, so there only the first ask counts after a start and for another process.
   Claude Code and Codex save such a line also where only another process had saved the name, since a request from between the two asks would otherwise end the topic there.
   The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name, its topic was not left since its last saved ask and no line has the time of that ask for it yet.
@@ -475,7 +476,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   After the clock was set back, a saved ask from before counts as the later one where another process made it, or this one before its last start.
   On the native path, a request from between the agent's ask and a later one of its task subagent leaves the topic to both.
   A role that is claimed while Envoy's list already has its topic asks for nothing, so that topic has no time.
-  While Envoy's list lacks a topic, an unsubscribe of the agent or a person's removal saves nothing, so where the list then brings the topic back, a request from before the ask leaves it.
+  While Envoy's list lacks a topic, an unsubscribe of the agent saves nothing, and a person's removal is saved without an end of the ask.
+  So where the list then brings the topic back, a request from before the ask leaves it.
   After a saved ask that lay ahead of the clock, a request from between the start of the process and that time leaves the topic once the clock has passed it.
   A removal counts from the person's request, which can be up to `FOLLOW_CLOCK_ALLOWANCE_MS` before the follow that it ends, so the start of that follow can count for the next one of the topic, and mail from between the two is shown after a start.
   Where two processes of a session run, one can save an older list of Envoy's after the other has saved a newer one, and a topic that was followed in between goes with no word to the agent.
