@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -171,7 +172,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	if err != nil || !ok || group.Mode != mode {
+	if err != nil || !ok || group.Mode != mode || group.OwnCIRefused {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
@@ -287,6 +288,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if b.mainMovedFrom(ctx, repo, mode, seen, group.BaseSHA) {
 			return false, nil
 		}
+		if confirmed, err := b.confirmOwnCIReuse(ctx, group); err != nil || !confirmed {
+			return false, err
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return false, err
@@ -301,6 +305,27 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		return b.Stagings.StartStaging(ctx, staging, halfDrops)
 	}
 	return false, ErrStagingHalfSelectionBudget
+}
+
+func (b *Bot) confirmOwnCIReuse(ctx context.Context, group Group) (bool, error) {
+	if len(group.OwnCIReused) == 0 {
+		return true, nil
+	}
+	if b.OwnCI == nil {
+		return false, nil
+	}
+	refused := slices.ContainsFunc(group.OwnCIReused, func(fact ReusedOwnCI) bool {
+		return b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), group.Repo, fact.Number, fact.Head, fact.Base).State != fact.State
+	})
+	settled, err := b.Store.SettleOwnCIReuse(ctx, group.Repo, group.ID, group.OwnCIReused, refused)
+	if err != nil || !settled {
+		return false, err
+	}
+	if refused {
+		b.log().Info("dispatch: merge bot: starts no staging of the group: own ci read again differs from its judged pass",
+			"repo", group.Repo, "group", group.ID)
+	}
+	return !refused, nil
 }
 
 func memberNumber(members []Member, number int) (Member, bool) {

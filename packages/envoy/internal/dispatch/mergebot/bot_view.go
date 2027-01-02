@@ -157,11 +157,14 @@ type ViewStore interface {
 // record the facts are unread (BotFacts.Unread), even with no read of a pull request's results kept
 // yet: a first read can fold a record the watch has not seen. A snapshot read in the event serving
 // mode (Snapshot.EventCIEvidence) reads no version, whatever pull requests it holds: its reads fold
-// none of those records.
+// none of those records. Facts also begins the pass's facts on the pull requests' own ci: each one
+// WouldTake reads from GitHub until the pass hands its evaluation to the bot (Bot.OnEvaluation)
+// goes with that evaluation, and none goes to a later pass.
 func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	if v.Bot.Modes.Of(s.Repo) == ModeOff {
 		return nil, nil
 	}
+	v.Bot.beginPassOwnCI(s.Repo)
 	if v.Store == nil {
 		return nil, errors.New("the merge bot has no store to read its view of the window from")
 	}
@@ -271,7 +274,9 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // Where only required checks still running keep the head from Ready (requiredChecksWhileRunning)
 // and the issue's results allow a wait (issueReadinessWithWait), the answer is a running take
 // (BotTake.Running) that names the checks and the pull request's own ci it waits on, so the bot
-// may hold the head while they run.
+// may hold the head while they run. A fact on the pull request's own ci that this call read from
+// GitHub, other than OwnCIUnread, goes with the pass's evaluation to the bot's step (Facts); a fact
+// it took from the answer before it does not.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
@@ -323,6 +328,9 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	issueAllowsHold := canHold && issueReadinessWithWait(pr.Rank.HasIssue, results, true).Ready
 	if !issueReadiness(pr.Rank.HasIssue, results).Ready && issueAllowsHold && v.Bot.OwnCI != nil {
 		results.CI = cmp.Or(ownCI, v.Bot.readOwnCI(ctx, s.Repo, pr, pr.Head))
+	}
+	if ownCI == nil {
+		v.Bot.notePassOwnCI(s.Repo, pr, results.CI)
 	}
 	if v.Takes != nil {
 		v.Takes.noteRead(key, pr.Head, results.RecordKeys)

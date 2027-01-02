@@ -1,6 +1,10 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
 
 // OwnCIState is the answer of the fact on a pull request's own ci at its current head (INFRA-7964's
 // R16, dispatch://INFRA-7964/spec#b-r-timeout-ready).
@@ -53,4 +57,39 @@ func ownCIReadiness(ci *OwnCI, ciRequired bool) (Readiness, bool) {
 		return notRead(LeftOutFactOwnCI), true
 	}
 	return Readiness{Reason: LeftOutCheckNotPassed, Check: CICheck, Copied: false}, true
+}
+
+type passOwnCIKey struct {
+	number     int
+	head, base string
+}
+
+func passOwnCIKeyOf(pr mergewindow.PullRequest) passOwnCIKey {
+	return passOwnCIKey{number: pr.Number, head: pr.Head, base: pr.BaseRef}
+}
+
+func (b *Bot) beginPassOwnCI(repo string) {
+	b.init()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.passOwnCI[repo] = map[passOwnCIKey]OwnCI{}
+}
+
+func (b *Bot) notePassOwnCI(repo string, pr mergewindow.PullRequest, fact *OwnCI) {
+	if fact == nil || fact.State == OwnCIUnread {
+		return
+	}
+	b.init()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if read, begun := b.passOwnCI[repo]; begun {
+		read[passOwnCIKeyOf(pr)] = *fact
+	}
+}
+
+func (e evaluated) passOwnCI(pr mergewindow.PullRequest) *OwnCI {
+	if fact, read := e.ownCI[passOwnCIKeyOf(pr)]; read {
+		return &fact
+	}
+	return nil
 }
