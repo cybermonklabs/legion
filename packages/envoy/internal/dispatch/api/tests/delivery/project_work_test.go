@@ -154,7 +154,7 @@ func TestTheWorkOfAProjectIsTheOrderOfToday(t *testing.T) {
 	if !slices.Equal(read.Keys, []string{higher, lower}) || read.Unread != nil || read.Ranks != nil {
 		t.Errorf("the daemon reads %+v, want the keys %v alone", read, []string{higher, lower})
 	}
-	apitest.RequireRefused(t, by(workDaemon)(workPath(apitest.BrokerTestProject)+"?include=ranks"), http.StatusBadRequest, apicode.InvalidKind.Name())
+	apitest.RequireRefused(t, by(workDaemon)(workPath(apitest.BrokerTestProject)+"?include=ranks"), http.StatusBadRequest, apicode.QueryKeyUnknown.Name())
 }
 
 func TestTheWorkOfAProjectWithNoOrderGivesTheRanksOfToday(t *testing.T) {
@@ -294,7 +294,7 @@ func TestTheRanksGoOnlyToWhoeverDeliveryRankAnswers(t *testing.T) {
 	}
 }
 
-func TestTheRanksNameNothingThatTheirReaderDoesNotSee(t *testing.T) {
+func TestTheRanksCountWhatTheirReaderSees(t *testing.T) {
 	t.Parallel()
 	rig := newWorkRig(t)
 	own := apitest.BrokerTestProject
@@ -324,7 +324,7 @@ func TestTheRanksNameNothingThatTheirReaderDoesNotSee(t *testing.T) {
 	}
 }
 
-func TestNoPartOfAProjectsWorkGoesToALimitedMember(t *testing.T) {
+func TestTheWorkAndTheHeldTasksOfAProjectKeepTheirReaders(t *testing.T) {
 	t.Parallel()
 	rig := newWorkRig(t)
 	project := apitest.BrokerTestProject
@@ -342,13 +342,9 @@ func TestNoPartOfAProjectsWorkGoesToALimitedMember(t *testing.T) {
 			return rig.Send(t, token, http.MethodGet, path, nil)
 		},
 	} {
-		for _, path := range []string{orderPath(project), workPath(project), workPath(project) + "?include=admission_block", workPath(project) + "?include=held_tasks"} {
-			answer, want := ask(path), apicode.RestrictedMember
-			if strings.HasSuffix(path, "admission_block") && name != "the limited member" {
-				want = apicode.ProjectScope
-			}
-			if answer.Code != http.StatusForbidden || apitest.GateRefusalOf(answer).Code != want.Name() {
-				t.Errorf("%s of %s: %d %s, want 403 %s", path, name, answer.Code, answer.Body, want.Name())
+		for _, path := range []string{orderPath(project), workPath(project), "/api/internal/projects/" + project + "/held-tasks"} {
+			if answer := ask(path); answer.Code != http.StatusForbidden || apitest.GateRefusalOf(answer).Code != apicode.RestrictedMember.Name() {
+				t.Errorf("%s of %s: %d %s, want 403 %s", path, name, answer.Code, answer.Body, apicode.RestrictedMember.Name())
 			}
 		}
 	}

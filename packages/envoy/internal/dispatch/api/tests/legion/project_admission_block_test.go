@@ -20,7 +20,7 @@ import (
 func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	apitest.SeedLegionProjects(t, rig.Handler, "EMPTY")
+	apitest.SeedLegionProjects(t, rig.Handler, "EMPTY", "PLAIN")
 	apitest.NameLegionDaemon(t, rig.Handler, "EMPTY", "https://no-read.internal.example")
 	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible admission issue", map[string]any{"priority": 0})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden admission issue", map[string]any{"priority": 0})
@@ -49,6 +49,9 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 			return rig.Serve(request)
 		}
 	}
+	seesPlain := func(name string) bool {
+		return name != "a restricted member on the list of a project" && name != "a restricted member on no list"
+	}
 	answered := 0
 	for name, ask := range map[string]func(string) *httptest.ResponseRecorder{
 		"the owner": as(apitest.BrokerTestPerson), "a full member": as("mallory@example.com"), "nobody": as(""),
@@ -66,30 +69,28 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 				blocks[block.Project] = entry
 			}
 		}
-		for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, "EMPTY"} {
-			now := ask("/api/internal/projects/" + project + "/work?include=admission_block")
+		for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, "EMPTY", "PLAIN"} {
+			now := ask("/api/internal/projects/" + project + "/admission-block")
 			block, held := blocks[project]
 			switch {
 			case list.Code != http.StatusOK:
 				if now.Code != list.Code || apitest.GateRefusalOf(now).Code != apitest.GateRefusalOf(list).Code {
 					t.Errorf("%s reads the block of %s: %d %s, want the refusal of the list: %d %s", name, project, now.Code, now.Body.String(), list.Code, list.Body.String())
 				}
-			case !held:
+			case !held && !(project == "PLAIN" && seesPlain(name)):
 				apitest.RequireRefused(t, now, http.StatusNotFound, apicode.ProjectNotFound.Name())
+			case !held || project == "EMPTY":
+				apitest.RequireRefused(t, now, http.StatusNotFound, apicode.AdmissionBlockNotFound.Name())
 			default:
 				answered++
-				work := apitest.DecodeBody[struct {
-					Block json.RawMessage `json:"admission_block"`
-				}](t, now)
-				if now.Code != http.StatusOK || string(apitest.SameShape(t, work.Block)) != string(apitest.SameShape(t, block)) {
+				if now.Code != http.StatusOK || string(apitest.SameShape(t, now.Body.Bytes())) != string(apitest.SameShape(t, block)) {
 					t.Errorf("%s reads the block of %s: %d %s, want its entry in the list: %s", name, project, now.Code, now.Body.String(), block)
 				}
-				testserver.RequireWorkBeside(t, ask("/api/internal/projects/"+project+"/work"), now, "admission_block")
 			}
 		}
 	}
 	if answered < 6 {
 		t.Errorf("%d blocks were compared, want those of the owner, of a full member and of a restricted one", answered)
 	}
-	apitest.RequireRefused(t, as(apitest.BrokerTestPerson)("/api/internal/projects/NONE/work?include=admission_block"), http.StatusNotFound, apicode.ProjectNotFound.Name())
+	apitest.RequireRefused(t, as(apitest.BrokerTestPerson)("/api/internal/projects/NONE/admission-block"), http.StatusNotFound, apicode.ProjectNotFound.Name())
 }
