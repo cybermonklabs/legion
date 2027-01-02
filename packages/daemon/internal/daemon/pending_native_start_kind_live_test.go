@@ -67,6 +67,11 @@ const pendingNativeDrop = "planted loss after the authenticated process-start el
 const pendingNativeBadBinding = "00000000-0000-4000-8000-000000000009"
 const pendingNativeWait = 3 * time.Minute
 
+const pendingNativeResources = `    resources:
+      issue: {cpu: 2, cpu_request: 500m, memory: 6Gi, memory_request: 2Gi, ephemeral_storage: 20Gi, ephemeral_storage_request: 2Gi}
+    repository_cache: {resources: {cpu_request: 250m}}
+`
+
 //nolint:paralleltest // The authenticated scratch rig sets the test process's environment.
 func TestInstalledAddedAgentAcrossRestart(t *testing.T) {
 	fixtureenv.Live(t)
@@ -140,7 +145,7 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	p.tasks = firstMessageTaskClient(t, r, podURLForward(t, host, origin), identity...)
 
 	path := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, p.kubeconfig, p.kubecontext,
-		firstMessagePodBroker(t, broker)+issueCreateResources)
+		firstMessagePodBroker(t, broker)+pendingNativeResources)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatal(err)
