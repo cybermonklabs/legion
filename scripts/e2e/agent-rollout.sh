@@ -7,7 +7,7 @@ agent-rollout.sh: on staging, a project moves to the launcher's agents, back, an
 
   agent-rollout.sh --roles all|ROLE[,ROLE] --busy-spec FILE --report-spec FILE --run-dir DIR
                    [--control open-task|every-role]
-  agent-rollout.sh --roles ROLE --old-pod FILE --run-dir DIR [--control open-task]
+  agent-rollout.sh --roles ROLE --old-pod FILE --run-dir DIR [--control conversation]
   agent-rollout.sh --self-test
 
 The script sets acp_roles to the roles, to none, and to the roles again. At each of these moves one
@@ -25,8 +25,8 @@ the tasks code and length of the agent first, the task wait of the agent second,
 after those three. Before the move code and length are done, and second has declared a wait in its task.
 
 --control makes the run fail on purpose:
-  open-task       the daemon loses the open tasks of the busy issue when it goes back. With --old-pod, when
-                  it starts with the new setting
+  open-task       the daemon loses the open tasks of the busy issue when it goes back
+  conversation    for --old-pod: the stored conversations of the issue are deleted when its pod has ended
   every-role      the setting gets every role, whatever --roles says. It is UNKNOWN before anything is
                   made while the launcher cannot run the program of a role of the project
 
@@ -54,6 +54,7 @@ beside this script without that setting. It finds --run-dir in AGENT_ROLLOUT_DIR
   SITE pause on|off ISSUE    pauses the project of ISSUE, or lets it go on
   SITE end-pod ISSUE         ends the pod of ISSUE and its disk, so that the next start makes a new one, and
                              returns when the pod is gone
+  SITE forget ISSUE          for --control conversation: deletes the stored conversations of the agents of ISSUE
   SITE conversation ISSUE AGENT  prints what the agent with this name in the plan got, called and said, a JSON
                              list of {"kind": "message"|"call"|"result"|"answer", "text": TEXT...}
   SITE work ISSUE            prints the answer of the staging Dispatch to
@@ -369,7 +370,7 @@ talks_now() {
 }
 
 move_old_pod() {
-  local said
+  local said who
   runner create busy --case "agent-rollout-old-pod" --spec-file "$old_pod" && busy_issue=$(issue_of busy) && runner start busy || unknown "the issue was not made"
   within "$scene_limit" "first is done with two tasks, and second waits in its task" between_now || unknown "the run never stood ready for the move"
   paused=yes
@@ -377,14 +378,18 @@ move_old_pod() {
   within "$retry_limit" "the project is paused, and no agent is in a turn" between_now && within "$retry_limit" '' talks_now before ||
     unknown "the agents did not stand between two turns in the pause"
   cp "$dir/look-answer.json" "$dir/answer.json"
-  if [ -n "$control" ]; then site lose "$busy_issue" "${forward[@]}"; else site roles "${forward[@]}"; fi || unknown "the daemon did not start again"
+  site roles "${forward[@]}" || unknown "the daemon did not start again"
   within "$retry_limit" "the daemon runs with acp_roles $roles" look "$dir/during.json" || unknown "nobody can read what the daemon says"
   site end-pod "$busy_issue" || unknown "the pod did not end"
   printf '   %s the old pod and its disk are gone\n' "$(date -u +%FT%TZ)"
+  [ -z "$control" ] || site forget "$busy_issue" || unknown "the control did not delete the stored conversations"
   site pause off "$busy_issue" || unknown "the project did not go on"
   paused=''
   within "$settle_limit" "the agents reported the two tasks" told_now || [ -e "$dir/end.json" ] || unknown "nobody can read what came after the move"
-  within "$retry_limit" '' talks_now end || unknown "the conversations after the move cannot be read"
+  within "$retry_limit" '' talks_now end || {
+    ! jq -e "$defs$one_move told" "$dir/end.json" >/dev/null || unknown "the conversations after the move cannot be read"
+    for who in first second; do [ -s "$dir/end-$who.json" ] || echo '[]' >"$dir/end-$who.json"; done
+  }
   said=$(jq -n '[inputs | {key: (input_filename | split("/") | last | rtrimstr(".json")), value: .}] | from_entries
     | {before, during, end, answer, talks: {first: {before: ."before-first", end: ."end-first"}, second: {before: ."before-second", end: ."end-second"}}}' \
     "$dir"/{before,during,end,answer,before-first,end-first,before-second,end-second}.json | judge_old_pod "$roles") || unknown "the observations cannot be read"
@@ -615,6 +620,7 @@ self_test() {
   expect "second did not get its task with dispatch task start" old-pod '.talks.second.end |= .[:1]'
   expect "first does not name the word from before the move" old-pod '.talks.first.end[3].text = "dispatch report: I do not know the code."'
   expect "the task tell has no report that counts" old-pod '.end.attempts |= .[:3]'
+  expect "the task tell has no report that counts" old-pod '.end.attempts |= .[:3] | .end.agents |= .[:2] | .talks[].end = []'
   expect "the task wait has no report that counts" old-pod '.end.attempts[2].counts = false'
   expect "the task wait was tried 2 times, want 1" old-pod '.end.attempts += [.end.attempts[2] | .id = "a-again"]'
   expect "the task wait was started 3 times, want 2 at most" old-pod '.end.attempts[2].launches = 3'
@@ -766,10 +772,11 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-case $control in '' | open-task | every-role) ;; *) unknown "control '$control'" ;; esac
+case $control in '' | open-task | every-role | conversation) ;; *) unknown "control '$control'" ;; esac
 [ -n "$roles" ] && [ -n "$dir" ] && { [ -r "$old_pod" ] || { [ -r "$busy" ] && [ -r "$reporting" ]; }; } ||
   unknown "--roles and --run-dir are needed, with --old-pod or with --busy-spec and --report-spec"
-[ -z "$old_pod" ] || { [ "$roles" != all ] && [ "$control" != every-role ]; } || unknown "--old-pod takes the roles by name, and the control open-task alone"
+[ -z "$old_pod" ] || { [ "$roles" != all ] && [[ "$control" =~ ^(conversation)?$ ]]; } || unknown "--old-pod takes the roles by name, and the control conversation alone"
+[ -n "$old_pod" ] || [ "$control" != conversation ] || unknown "the control conversation needs --old-pod"
 AGENT_ROLLOUT_SITE=${AGENT_ROLLOUT_SITE:-$root/scripts/e2e/agent-rollout-staging.ts}
 [ -x "$AGENT_ROLLOUT_SITE" ] || unknown "AGENT_ROLLOUT_SITE names no executable"
 scene_limit=${AGENT_ROLLOUT_SCENE:-7200} settle_limit=${AGENT_ROLLOUT_SETTLE:-7200}

@@ -18,7 +18,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|suspend-pod|lose-saved
+  agent-staging.ts do ISSUE end-pod|lose-pod|suspend-pod|lose-saved|lose-conversations
   agent-staging.ts do ISSUE pause-pod
   agent-staging.ts do ISSUE copy-saved agent|daemon
   agent-staging.ts do ISSUE say TEXT [ROLE]
@@ -1662,6 +1662,28 @@ function changed(map: ConfigMap, roles: string[]): { manager: string; map: Confi
   return { manager, map: { ...map, metadata, data } };
 }
 
+async function loseConversations(issue: string) {
+  const database = readFileSync(required("AGENT_STAGING_SESSIONS"), "utf8").trim();
+  if (database === "") throw new Error("AGENT_STAGING_SESSIONS names an empty file");
+  const { attempts } = await workOf(issue);
+  const sessions = attempts.flatMap(({ launches }) => launches.map(({ session }) => session));
+  const sql = new Bun.SQL(database, { max: 1 });
+  try {
+    let lost = 0;
+    for (const session of new Set(sessions)) {
+      if (!session) continue;
+      const name = `_${session.toLowerCase()}.jsonl`;
+      await sql`delete from public.omp_session_files_parts where right(path, ${name.length}) = ${name}`;
+      const files =
+        await sql`delete from public.omp_session_files where right(path, ${name.length}) = ${name} returning path`;
+      lost += files.length;
+    }
+    if (lost === 0) throw new Error(`no conversation of ${issue} is stored`);
+  } finally {
+    await sql.close();
+  }
+}
+
 async function loseTasks(issue: string, database: string) {
   const sql = new Bun.SQL(database, { max: 1 });
   try {
@@ -1941,6 +1963,7 @@ async function call(argv: string[]): Promise<unknown> {
         return restart(issue, who, Number(role));
       }
       if (what === "suspend-pod") return suspendPod(issue);
+      if (what === "lose-conversations") return loseConversations(issue);
       if (what === "pause-pod")
         return pausedOf(JSON.parse(await inPod(await needPod(issue), "bun", "-e", pausing(1))));
       if (what !== "end-pod" && what !== "lose-pod") throw new Error(`nothing is called ${what}`);

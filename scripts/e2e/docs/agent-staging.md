@@ -61,6 +61,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 - `do ISSUE suspend-pod` suspends the Sandbox of the pod, and returns when the pod is gone.
   The Sandbox stays, and the daemon writes it anew when an agent of the issue starts again.
 
+- `do ISSUE lose-conversations` deletes the stored conversations of the agents that took a task of the issue.
+  An agent that still runs can store its conversation again, so the pod must have ended.
+
 - `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
   It looks again until no process runs, and fails when one still runs after 5 seconds.
   The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
@@ -215,6 +218,7 @@ Their account needs, in that namespace only: get, list and delete pods, `pods/ex
 `project roles` also needs get and patch of the daemon's ConfigMap.
 `--lose` needs `AGENT_STAGING_DATABASE`, a file with the URL of a login that may call that one function.
 Without the file it writes nothing.
+`lose-conversations` needs `AGENT_STAGING_SESSIONS`, a file with the URL of a login that may delete in the database of the conversations.
 
 ## On a copy of the whole system
 

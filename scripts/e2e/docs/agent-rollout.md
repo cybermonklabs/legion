@@ -36,6 +36,10 @@ The run holds when all of this is so:
 The run is UNKNOWN when the word already stands in the workflow of Dispatch before the move, because the agent could read it there.
 It does not show whether the agent looked the word up in its own stored conversation with a command.
 
+Its control is `--control conversation`, which also deletes the stored conversations of the issue after its pod has ended.
+The agents then have nothing to go on with, and the run must fail.
+`--control open-task` is no control of this case: the end of the pod ends the open start too, and the daemon recovers from it.
+
 ## The result
 
 The run fails, with exit 1, in each of these cases:
