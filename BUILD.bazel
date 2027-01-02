@@ -475,6 +475,72 @@ tool_harness_test(
     ],
 )
 
+# Probe of round 8 (not for merge): the test of the three edits on b8a30073's script and checker, and on a
+# mutant of the head's reader.
+
+tool_harness_test(
+    name = "ci_daemon_rollback_r_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_r_test.ReplayPackagesTest.test_an_edit_of_the_checker_s_go_code_keeps_its_replayed_packages",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback-r.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_r_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/accepted.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/check.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/main.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/main_nocgo.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/reads.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/records.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/replay.go",
+        ".github/scripts/testdata/probe-red/packages/daemon/cmd/migration-rollback-check/sql.go",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "ci_daemon_rollback_m_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_m_test.ReplayPackagesTest.test_an_edit_of_the_checker_s_go_code_keeps_its_replayed_packages",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback-m.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_m_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+        "//packages/daemon/cmd/migration-rollback-check:replay_package_sources",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+)
+
 # ReplayClosureTest lists and dry-runs the builds of a Go workspace: 42 tests. The 44 it had then took 94.0 s alone
 # in remote run 20270102T072437Z-4940bebd2277-648f, the slowest of four runs of them (about 66 s in the others). A
 # part uses all the cores it gets (2.28 at the busiest minute of that run), so each reserves 4 (cpu:4): at most 2
