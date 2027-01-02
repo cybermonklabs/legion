@@ -508,75 +508,114 @@ func TestAToolwrapThatEndsBeforeItsReleaseEndsTheCallNotStarted(t *testing.T) {
 	settledOnce(t, r, call, event.StatusNotStarted)
 }
 
-// An executor that closes while a call's toolwrap is held at its gate changes nothing more, as a
-// crash would not: the starting record, the held toolwrap and the kept attempt stay, and the log
-// gets no row. Once that toolwrap is gone, the next executor on the directory drops the dead
-// starting record, keeping the proof that its gate never opened first, and ends the call with it
-// in the background: one not_started, and the consumed right closed. Without the proof kept
-// before the record goes, the restart could only forget the call and leave its right open.
+// An executor that closes while a call's toolwrap is held at its gate writes nothing more to the
+// log and leaves the call's record and kept attempt, as a crash would. Its end of the gate closes
+// with it, as a crashed process's does, so toolwrap reads the end of its input, records the call
+// not started and ends, rather than holding the tool for as long as this process lives. The next
+// executor on the directory ends the call from that record through the fenced door: one
+// not_started, and the consumed right closed.
+func TestAClosedExecutorLetsItsHeldToolwrapEndNotStarted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	const call = "closed-held"
+	closeAtToolStarted(t, r, call, nil)
+	testwait.Eventually(t, "the toolwrap of "+call+" to read its closed gate and record the call not started", func() bool {
+		rec := r.record(call)
+		return rec != nil && rec.State == toolwrap.StateExited && rec.Ended == toolwrap.EndedNotStarted
+	})
+
+	r.reopenWith(r.log)
+	restartSettles(t, r, call)
+}
+
+// A crash can take a held toolwrap down before it reads the closed gate, and then its record
+// stays starting. The next executor on the directory drops that dead starting record, keeping the
+// proof that its gate never opened first, and ends the call with it in the background: one
+// not_started, and the consumed right closed. Without the proof kept before the record goes, the
+// restart could only forget the call and leave its right open. The toolwrap is stopped before the
+// executor closes, so it cannot read the closed gate before it is killed.
 func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	ctx := testwait.Context(t)
 	const call = "crashed-held"
+	closeAtToolStarted(t, r, call, func(record string) error {
+		rec, err := toolwrap.ReadRecord(record)
+		if err != nil || rec == nil || rec.Supervisor <= 0 {
+			return fmt.Errorf("the held call's record is %+v (%v); want one that names its toolwrap", rec, err)
+		}
+		return syscall.Kill(rec.Supervisor, syscall.SIGSTOP)
+	})
+	if err := killHeld(recordPath(r.dir, r.sid, call)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.record(call); rec == nil || rec.State != toolwrap.StateStarting {
+		t.Fatalf("the killed toolwrap left the record %+v; want its starting record", rec)
+	}
 
-	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	r.reopenWith(r.log)
+	restartSettles(t, r, call)
+}
+
+// closeAtToolStarted runs call and closes the executor while the call's tool_started is in
+// flight, so the write fails as the executor closes, never before. atClose, when given, runs first
+// with the path of the call's record. It checks that the Run answered errClosed, that the log got
+// no result, and that the call's admitted attempt is still kept, with no proof yet.
+func closeAtToolStarted(t *testing.T, r *rig, call string, atClose func(record string) error) {
+	t.Helper()
+	ctx := testwait.Context(t)
 	closing := r.e
 	closed := make(chan struct{})
 	hooked := false
+	var hookErr error
 	r.log.mu.Lock()
 	r.log.beforeStarted = func(write context.Context, sid uuid.UUID) {
 		if sid != r.sid || hooked {
 			return
 		}
 		hooked = true
+		if atClose != nil {
+			hookErr = atClose(recordPath(r.dir, r.sid, call))
+		}
 		go func() {
 			_ = closing.Close()
 			close(closed)
 		}()
-		// The write's context ends once the executor's does, so the tool_started below fails
-		// as the executor closes, never before.
+		// The write's context ends once the executor's does.
 		select {
 		case <-write.Done():
 		case <-ctx.Done():
 		}
 	}
 	r.log.mu.Unlock()
-	err := r.e.Run(ctx, run)
+	err := closing.Run(ctx, r.command(call, shellArgs{Command: `echo ran >> ran`}))
 	r.log.mu.Lock()
 	r.log.beforeStarted = nil
 	r.log.mu.Unlock()
-	if !hooked || !errors.Is(err, errClosed) {
-		t.Fatalf("the Run answered %v (closed at tool_started: %v); want errClosed", err, hooked)
+	if !hooked || hookErr != nil || !errors.Is(err, errClosed) {
+		t.Fatalf("the Run answered %v (closed at tool_started: %v, %v); want errClosed", err, hooked, hookErr)
 	}
 	select {
 	case <-closed:
 	case <-ctx.Done():
 		t.Fatal("Close did not return after the Run ended")
 	}
-	rec := r.record(call)
-	if rec == nil || rec.State != toolwrap.StateStarting || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
-		t.Fatalf("the closed Run left the record %+v; want its starting record with its held toolwrap, as a crash would", rec)
-	}
 	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
 		t.Fatalf("the closed Run wrote %d results (%+v)", n, res)
 	}
-	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.Attempt == uuid.Nil || kept.proven() != nil {
+	if kept, ok := closing.keptAttempt(r.sid, call); !ok || kept.Attempt == uuid.Nil || kept.proven() != nil {
 		t.Fatalf("the closed Run kept %+v, %v; want its admitted attempt, with no proof yet", kept, ok)
 	}
-	if err := killHeld(recordPath(r.dir, r.sid, call)); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	r.reopenWith(r.log)
-	testwait.Eventually(t, "the restarted executor to end "+call+" with its gate proof", func() bool {
+// restartSettles waits for the rig's reopened executor to end call from what the closed one left,
+// and checks that it ended once, not started, with its record gone.
+func restartSettles(t *testing.T, r *rig, call string) {
+	t.Helper()
+	testwait.Eventually(t, "the restarted executor to end "+call+" not started", func() bool {
 		_, n, _ := r.log.result(t, r.sid, call)
 		_, kept := r.e.keptAttempt(r.sid, call)
-		return n > 0 && !kept
+		return n > 0 && !kept && r.record(call) == nil
 	})
-	if rec := r.record(call); rec != nil {
-		t.Fatalf("the restart left the record %+v", rec)
-	}
 	settledOnce(t, r, call, event.StatusNotStarted)
 }
 

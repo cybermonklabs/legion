@@ -60,6 +60,11 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// toolwrapEOF names the directory, beside the simulated toolwrap, where the replay controls when a
+// held toolwrap reads the end of its gate. "<call>.eof" ends the gate now. "<call>.held" marks a
+// toolwrap the model holds across an executor crash: the executor's end of the gate closes as the
+// executor closes, as a crashed process's would, but the model's toolwrap reads that end only at
+// its toolwrapGateClosed, so this toolwrap waits for "<call>.eof" instead.
 const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
@@ -73,10 +78,11 @@ func TestMain(m *testing.M) {
 }
 
 type toolwrapStdin struct {
-	dir  string
-	line []byte
-	call string
-	data chan []byte
+	dir    string
+	line   []byte
+	call   string
+	data   chan []byte
+	closed bool
 }
 
 func (r *toolwrapStdin) Read(p []byte) (int, error) {
@@ -109,9 +115,17 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		data := r.data
+		if r.closed {
+			data = nil
+		}
 		select {
-		case b, ok := <-r.data:
+		case b, ok := <-data:
 			if !ok {
+				if r.dir != "" && r.marked("held") {
+					r.closed = true
+					continue
+				}
 				return 0, io.EOF
 			}
 			return copy(p, b), nil
@@ -119,11 +133,16 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 			if r.dir == "" {
 				continue
 			}
-			if _, err := os.Stat(filepath.Join(r.dir, strings.TrimSuffix(r.call, "?")+".eof")); err == nil {
+			if r.marked("eof") {
 				return 0, io.EOF
 			}
 		}
 	}
+}
+
+func (r *toolwrapStdin) marked(kind string) bool {
+	_, err := os.Stat(filepath.Join(r.dir, strings.TrimSuffix(r.call, "?")+"."+kind))
+	return err == nil
 }
 
 var errCrash = errors.New("sim: the process that made this call died")

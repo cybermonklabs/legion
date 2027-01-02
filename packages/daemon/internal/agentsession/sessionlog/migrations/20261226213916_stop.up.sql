@@ -840,6 +840,15 @@ declare
     holder text;
     door_owner name;
 begin
+    -- Go reads a tool_result's keys ignoring case, where this log reads status and call_id by
+    -- their exact keys. A body that spells either another way is refused, so both readers agree on
+    -- what the result says and which call it ends. chr(383), the long s, folds to s in Go.
+    if event_kind = 'tool_result' and jsonb_typeof(event_body) = 'object' then
+        if exists (select 1 from jsonb_object_keys(event_body) k where k not in ('status', 'call_id')
+            and lower(translate(k, chr(383), 's')) in ('status', 'call_id')) then
+            raise sqlstate 'P1001' using message = 'a tool_result names its status and its call only as status and call_id';
+        end if;
+    end if;
     -- A not_started result closes a call the live lease holder may still run, so it is written only
     -- through agentsession_end_not_started, which runs as its owner and calls this function. Any
     -- other caller runs this function as itself and is refused here, before a result already in
@@ -1766,14 +1775,24 @@ $$;
 revoke execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) from public;
 grant execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) to agentsession_executor;
 
--- The same rule for a plain insert, which the driver, gateway and executor roles may make. Only
--- agentsession_end_not_started writes a not_started row: it runs as its owner, and so does the
--- append it calls, while any other insert runs as the role that makes it.
+-- The same rules for a plain insert, which the driver, gateway and executor roles may make. A
+-- tool_result names its status and its call only by their exact keys, as agentsession_append_event_v2
+-- requires. Only agentsession_end_not_started writes a not_started row: it runs as its owner, and
+-- so does the append it calls, while any other insert runs as the role that makes it.
 create function public.agentsession_guard_not_started() returns trigger
 language plpgsql set search_path = pg_catalog, public as $$
 declare
     door_owner name;
 begin
+    if jsonb_typeof(new.body) = 'object' then
+        if exists (select 1 from jsonb_object_keys(new.body) k where k not in ('status', 'call_id')
+            and lower(translate(k, chr(383), 's')) in ('status', 'call_id')) then
+            raise sqlstate 'P1001' using message = 'a tool_result names its status and its call only as status and call_id';
+        end if;
+    end if;
+    if new.body ->> 'status' is distinct from 'not_started' then
+        return new;
+    end if;
     select pg_get_userbyid(proowner) into door_owner from pg_proc
     where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
     if current_user is distinct from door_owner then
@@ -1784,7 +1803,7 @@ end
 $$;
 revoke execute on function public.agentsession_guard_not_started() from public;
 create trigger events_guard_not_started before insert or update on public.events
-    for each row when (new.kind = 'tool_result' and new.body ->> 'status' = 'not_started')
+    for each row when (new.kind = 'tool_result')
     execute function public.agentsession_guard_not_started();
 
 -- The cutoff this raises is derived here, never supplied, so a caller cannot clear an

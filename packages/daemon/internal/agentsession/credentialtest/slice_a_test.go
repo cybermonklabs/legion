@@ -68,7 +68,7 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		"a_prior_of_unknown_evidence_is_refused",
 		"a_prior_from_another_host_or_boot_is_refused",
 		"a_delegated_prior_whose_reaper_answers_is_ended_through_it",
-		"a_delegated_prior_is_recovered_and_the_session_launches_in_a_new_cgroup",
+		"a_delegated_prior_is_recovered_and_the_stop_owes_its_open_call_right",
 		"a_delegated_prior_whose_call_still_runs_is_adopted_and_ended",
 		"a_helper_admitted_before_a_crash_is_aborted_through_its_reaper",
 	})

@@ -461,35 +461,55 @@ func TestOnlyTheFencedDoorWritesANotStarted(t *testing.T) {
 		}
 		return seq
 	}
-	refusedByTheDatabase := func(door string, err error) {
+	refusedByTheDatabase := func(door string, err error, want string) {
 		t.Helper()
 		var db *pgconn.PgError
-		if !errors.As(err, &db) || db.Code != "P1001" || !strings.Contains(db.Message, "agentsession_end_not_started") {
-			t.Errorf("%s: %v; want P1001 naming agentsession_end_not_started", door, err)
+		if !errors.As(err, &db) || db.Code != "P1001" || !strings.Contains(db.Message, want) {
+			t.Errorf("%s: %v; want P1001 saying %q", door, err, want)
 		}
+	}
+	// Go reads a body's keys ignoring case, the long s folding to s, so each of these bodies is a
+	// not_started to a reader. The log refuses them for their spelling, before the status is read.
+	variants := []string{`{"call_id":"c1","Status":"not_started"}`, `{"call_id":"c1","ſtatus":"not_started"}`}
+	for _, v := range variants {
+		if got, err := event.Decode[event.ToolResult]([]byte(v)); err != nil || got.Status != event.StatusNotStarted || got.CallID != "c1" {
+			t.Fatalf("Go reads %s as %+v, %v; this case needs a body Go reads as c1's not_started", v, got, err)
+		}
+	}
+	type body struct{ text, want string }
+	bodies := func(author event.Author) []body {
+		out := []body{{string(result(author).Body), "agentsession_end_not_started"}}
+		for _, v := range variants {
+			out = append(out, body{v, "only as status and call_id"})
+		}
+		return out
 	}
 	sqlDoors := func(when string) {
 		t.Helper()
 		for _, role := range []string{"agentsession_executor", "agentsession_driver"} {
 			for _, author := range authors {
-				body, next := string(result(author).Body), head()+1
-				err := login[role].pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-					var seq int64
-					return tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event_v2($1, $2, 'tool_result', $3, $4, $5::jsonb, null, 'c1', 'agentsession')`,
-						sid, next, string(author), epoch, body)).Scan(&seq)
-				})
-				refusedByTheDatabase(when+": "+role+" appends the "+string(author)+"'s not_started", err)
+				for _, b := range bodies(author) {
+					next := head() + 1
+					err := login[role].pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+						var seq int64
+						return tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event_v2($1, $2, 'tool_result', $3, $4, $5::jsonb, null, 'c1', 'agentsession')`,
+							sid, next, string(author), epoch, b.text)).Scan(&seq)
+					})
+					refusedByTheDatabase(when+": "+role+" appends the "+string(author)+"'s "+b.text, err, b.want)
+				}
 			}
 		}
 		for _, role := range []string{"agentsession_executor", "agentsession_driver", "agentsession_gateway"} {
 			for _, author := range authors {
-				body, next := string(result(author).Body), head()+1
-				err := login[role].pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-					_, err := tx.Exec(ctx, pg.Write(`insert into public.events (session_id, seq, kind, author, epoch, body)
-						values ($1, $2, 'tool_result', $3, $4, $5::jsonb)`, sid, next, string(author), epoch, body))
-					return err
-				})
-				refusedByTheDatabase(when+": "+role+" inserts the "+string(author)+"'s not_started", err)
+				for _, b := range bodies(author) {
+					next := head() + 1
+					err := login[role].pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+						_, err := tx.Exec(ctx, pg.Write(`insert into public.events (session_id, seq, kind, author, epoch, body)
+							values ($1, $2, 'tool_result', $3, $4, $5::jsonb)`, sid, next, string(author), epoch, b.text))
+						return err
+					})
+					refusedByTheDatabase(when+": "+role+" inserts the "+string(author)+"'s "+b.text, err, b.want)
+				}
 			}
 		}
 	}

@@ -615,6 +615,11 @@ func TestASmallOutputReachesTheLogWithItsResultInOneAppend(t *testing.T) {
 	if res.Status != event.StatusOK || text(res) != "small\n" || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 1}) {
 		t.Fatalf("result %+v, output %+v; want ok with the text and output chunk 0", res, res.OutputRef)
 	}
+	// The log shows the result once its transaction commits, which is before the recorder hears
+	// that the append returned, so the recorder is read once it holds the append with the result.
+	testwait.Eventually(t, "the executor's append of the result to return", func() bool {
+		return slices.ContainsFunc(r.log.appendsOf(r.sid), func(kinds []event.Kind) bool { return slices.Contains(kinds, event.KindToolResult) })
+	})
 	want := [][]event.Kind{{event.KindOutputChunk, event.KindToolResult}}
 	if got := r.log.appendsOf(r.sid); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("the executor's appends carried %v, want %v", got, want)
@@ -937,12 +942,18 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	if got, want := text(r.result(sh.Call)), dir+"\nsession"; got != want {
 		t.Errorf("session command output %q, want %q", got, want)
 	}
+	// A call's right is reserved only for its session's workspace, so each directory below is the
+	// workspace of a session of its own: what refuses the Run is then the directory itself, not the
+	// reservation's workspace check.
+	refusedArgs := json.RawMessage(`{"command":"touch unexpected"}`)
 	missing := filepath.Join(dir, "no-directory")
-	bad := command("missing-directory", "sh", missing, json.RawMessage(`{"command":"touch unexpected"}`))
+	bad := command("missing-directory", "sh", missing, refusedArgs)
+	bad.Session = r.log.session(t, missing)
+	r.log.plan(t, bad.Session, bad.Call)
 	if err := r.e.Run(ctx, bad); err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("Run with invalid directory: %v, want refusal naming %s", err, missing)
 	}
-	if _, ok := r.log.started(t, r.sid, bad.Call); ok {
+	if _, ok := r.log.started(t, bad.Session, bad.Call); ok {
 		t.Error("invalid-directory call committed a start")
 	}
 	t.Run("a final directory the tool user cannot enter is refused in the plain directory words", func(t *testing.T) {
@@ -953,15 +964,17 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 		if err := os.Mkdir(locked, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		refused := command("locked-directory", "sh", locked, refusedArgs)
+		refused.Session = r.log.session(t, locked)
+		r.log.plan(t, refused.Session, refused.Call)
 		if err := os.Chmod(locked, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		refused := command("locked-directory", "sh", locked, json.RawMessage(`{"command":"touch unexpected"}`))
 		want := fmt.Sprintf("toolwrap: enter directory %q: permission denied", locked)
 		if err := r.e.Run(ctx, refused); err == nil || !strings.HasSuffix(err.Error(), want) {
 			t.Errorf("Run in a mode 0600 directory: %v, want an error ending %q", err, want)
 		}
-		if _, ok := r.log.started(t, r.sid, refused.Call); ok {
+		if _, ok := r.log.started(t, refused.Session, refused.Call); ok {
 			t.Error("locked-directory call committed a start")
 		}
 	})
@@ -1517,11 +1530,21 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	r.log.lease(t, r.sid, 2)
 	run := r.command("cancelled", shellArgs{Command: `touch cancelled-ran`})
 	r.log.cancel(t, r.sid, 1)
-	if err := client.Run(ctx, run); !errors.Is(err, sessionlog.ErrCancelled) {
+	err = client.Run(ctx, run)
+	if !errors.Is(err, sessionlog.ErrCancelled) {
 		t.Fatalf("a Run of a call whose turn was cancelled answered %v, want ErrCancelled", err)
+	}
+	// The log refused to reserve the call's attempt, so nothing forked for it. The answer says so,
+	// and not that whether anything forked is unknown, which the driver would reconcile.
+	if !strings.Contains(err.Error(), "the log refused this attempt of cancelled before anything forked for it") ||
+		strings.Contains(err.Error(), "whether anything forked is unknown") {
+		t.Fatalf("a Run of a call whose turn was cancelled answered %v; want the log's refusal of this attempt before any fork", err)
 	}
 	if fileExists(r.file("cancelled-ran")) || r.record("cancelled") != nil {
 		t.Fatal("a Run of a cancelled turn's call ran its tool or left its record")
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, "cancelled"); len(rights) != 0 {
+		t.Fatalf("the refused Run left the call the rights %v; want none", rights)
 	}
 }
 

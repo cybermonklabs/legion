@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -184,6 +184,8 @@ type Executor struct {
+@@ -180,6 +180,8 @@ type Executor struct {
  	mu               sync.Mutex
  	sessions         map[uuid.UUID]*session
  	watching         map[callKey]bool
@@ -9,7 +9,7 @@
  	activeNamespaces map[callKey]toolwrap.Record
  	lostErr          error
  }
-@@ -610,6 +612,14 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
+@@ -815,6 +817,14 @@ func (e *Executor) Run(ctx context.Conte
  		}
  		e.cfg.Logf("executor: release %s: %v", r.Call, err)
  	}
@@ -24,7 +24,20 @@
  	e.follow(r.Session, r.Call, sup.exited)
  	return nil
  }
-@@ -812,6 +822,12 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
+@@ -1037,6 +1047,12 @@ func (s *supervisor) release() error {
+ func (e *Executor) Kill(ctx context.Context, k command.Kill) error {
+ 	ctx, done, err := e.begin(ctx)
+ 	if err != nil {
++		e.rememberedMu.Lock()
++		rec, ok := e.remembered[callKey{k.Session, k.Call}]
++		e.rememberedMu.Unlock()
++		if ok && toolwrap.Alive(rec.PID, rec.Start) {
++			toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
++		}
+ 		return err
+ 	}
+ 	defer done()
+@@ -1047,6 +1063,12 @@ func (e *Executor) Kill(ctx context.Cont
  	s := e.session(k.Session)
  	defer s.unlock()
  	if err := e.checkIdentity(); err != nil {

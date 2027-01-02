@@ -70,6 +70,10 @@ func TestAutomaticReservationHeadMoved(t *testing.T) {
 			}
 			close(log.release)
 			if stop {
+				// The turn's tool ran, so the stop waits for this executor's evidence, which a rig
+				// with no delegated cgroup cannot give. A reboot's fence ends that wait.
+				r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+				r.fenceByNewBoot(sid)
 				r.await(sid, "the stop to complete", kind(event.KindStopComplete))
 				head := r.head(sid)
 				if summaries.Load() != 0 || head.AutomaticCompaction != nil {
