@@ -1,21 +1,42 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+# keep
+PROGRAM = [
+    "TestTheBuiltCommandGoesOnAfterEachLostConnection",
+    "TestTheBuiltCommandMovesAGroupThereAndBack",
+    "TestTheBuiltCommandNamesALeaderThatSaysNothing",
+    "TestTheBuiltCommandSignsInAgainAfterARefusedToken",
+]
 
 go_library(
     name = "role-service_lib",
     srcs = [
         "change_group.go",
         "main.go",
+        "move.go",
+        "move_call.go",
+        "move_open.go",
+        "move_print.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/role-service",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/movecheck",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemove/listenerside",
+        "//packages/envoy/internal/rolemove/serviceside",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -37,6 +58,13 @@ go_binary(
     ],
 )
 
+# keep
+go_binary(
+    name = "role-service_testhooks",
+    embed = [":role-service_lib"],
+    gotags = ["testhooks"],
+)
+
 go_test(
     name = "role-service_test",
     size = "small",
@@ -44,28 +72,60 @@ go_test(
         "change_group_test.go",
         "failure_linux_test.go",
         "main_test.go",
+        "move_anew_test.go",
+        "move_ends_test.go",
+        "move_program_test.go",
+        "move_test.go",
     ],
-    data = [":role-service"],  # keep
+    args = [
+        "-test.skip",
+        anchored(PROGRAM),
+    ],  # keep
+    data = [
+        ":role-service",
+        ":role-service_testhooks",
+    ],  # keep
     embed = [":role-service_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-role-service",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath :role-service)",
-        }],
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :role-service)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath :role-service_testhooks)",
+            },
+        ],
     })},  # keep
+    shards = 1,
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/movecheck",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemovetest",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ] + select({
@@ -77,4 +137,15 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "role-service_program_test",
+    size = "medium",
+    of = "role-service_test",
+    args = [
+        "-test.run",
+        anchored(PROGRAM),
+    ],
 )

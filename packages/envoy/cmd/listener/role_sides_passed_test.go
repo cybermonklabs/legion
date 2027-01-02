@@ -9,17 +9,24 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -75,7 +82,7 @@ func TestTheServiceGetsTheCallersOwnRightsAndNotTheListeners(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	calls := rig.watchCalls(t)
+	calls := rig.watchActs(t)
 	rig.takes(t, token, sidesHolder, sidesRole)
 	requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, "rights"), http.StatusOK, "a send")
 	requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, ""), http.StatusOK, "a lookup")
@@ -115,16 +122,60 @@ func TestTheServiceGetsTheCallersOwnRightsAndNotTheListeners(t *testing.T) {
 
 func (r *sidesRig) watchCalls(t *testing.T) <-chan *natsgo.Msg {
 	t.Helper()
+	return r.watch(t, "*")
+}
+
+func (r *sidesRig) watchActs(t *testing.T) <-chan *natsgo.Msg {
+	t.Helper()
+	return r.watch(t, native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead)
+}
+
+func (r *sidesRig) watch(t *testing.T, verbs ...string) <-chan *natsgo.Msg {
+	t.Helper()
 	conn := testnats.Connect(t, r.url)
 	t.Cleanup(conn.Close)
 	calls := make(chan *natsgo.Msg, 64)
-	if _, err := conn.ChanSubscribe(native.RoleServicePrefix+"*.listener.>", calls); err != nil {
-		t.Fatal(err)
+	for _, verb := range verbs {
+		if _, err := conn.ChanSubscribe(native.RoleServicePrefix+verb+".listener.>", calls); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	return calls
+}
+
+func TestAMessageThatIsPassedOnNamesItsSendersTitleAndRolesOfBothSides(t *testing.T) {
+	t.Parallel()
+	const own, title, folder = "INFRA.of-the-sender", "the sender's title", "/the/senders/folder"
+	rig := onlyService(t)
+	epoch := rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+	token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, "", "INFRA", "PRIV")
+	requireStatus(t, rig.claimRole(t, token, subscribeRoute, map[string]any{
+		"session_id": sidesOther, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
+		"title": title, "dir": folder, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}), http.StatusOK, "the sender's registration")
+	for _, role := range []string{sidesSmall, own, sidesSecret} {
+		rig.takes(t, token, sidesOther, role)
+	}
+	rig.makePrivate(t, "PRIV")
+	requireStatus(t, rig.publish(t, token, sidesOther, sidesRole, "stamped"), http.StatusOK, "the send")
+
+	page := asksAsSession(t, rig, sidesHolder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{
+		HeldRole: native.HeldRole{Role: "reviewer", Project: "INFRA", HolderEpoch: epoch},
+	}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	if len(page.Copies) != 1 {
+		t.Fatalf("UNKNOWN: the holder reads %+v at the service, want the one message\n%s", page, rig.serviceLogs)
+	}
+	var sent contracts.Envelope
+	if err := json.Unmarshal([]byte(page.Copies[0].Body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	want := &contracts.EnvelopeSender{SessionID: sidesOther, Title: title, Machine: "test-machine", Cwd: folder, Roles: []string{own, sidesSmall}}
+	if !reflect.DeepEqual(sent.Sender, want) {
+		t.Errorf("the message at the service names its sender as %+v, want %+v, without the role of the private project", sent.Sender, want)
+	}
 }
 
 func TestACallerWhoseSignInNamesNoProjectWorksOnTheServiceAsToday(t *testing.T) {
@@ -299,4 +350,66 @@ func (r *sidesRig) mailOf(t *testing.T, role string) int {
 		copies += int(count)
 	}
 	return copies
+}
+
+func TestAListenerCountsTheCallsForARoleThatTheServiceServes(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	calls := func(role string) {
+		t.Helper()
+		rig.takes(t, holder, sidesHolder, role)
+		requireStatus(t, rig.publish(t, sender, sidesOther, role, "for-"+role), http.StatusOK, "a send to "+role)
+		requireStatus(t, rig.call(t, http.MethodGet, holder, "/v1/roles/"+role, ""), http.StatusOK, "the lookup of "+role)
+		requireStatus(t, rig.release(t, holder, sidesHolder, "epoch-1", role), http.StatusOK, "the release of "+role)
+	}
+	counted := func() []string {
+		return metricSamples(rig.metrics(), "envoy_listener_role_calls_elsewhere_total{")
+	}
+	calls(sidesSmall)
+	if got := counted(); len(got) != 0 {
+		t.Errorf("calls for a role of the listener count as %q", got)
+	}
+	calls(sidesRole)
+	got, want := counted(), []string{}
+	for _, act := range []rolelease.Act{rolelease.ActClaim, rolelease.ActMessage, rolelease.ActReadHolder, rolelease.ActRelease} {
+		want = append(want, fmt.Sprintf("envoy_listener_role_calls_elsewhere_total{act=%q} 1", act))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("one call of each act for a role of the service counts as %q, want %q", got, want)
+	}
+}
+
+func TestASendThatIsPassedOnPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("limit_%t", limit), func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+			rig.register(t, sidesOther, "epoch-1", "INFRA")
+			rig.deps.finishedBodyLimit, rig.deps.finishedBodyRefused = limit, newFinishedBodyRefusedCounter(rig.met)
+			topic := contracts.RoleTopicPrefix + sidesRole
+			unstamped := bandText(t, func(text string) int {
+				return readersFormSize(t, marshalListenerEnvelope(t, contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: sidesOther, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+id.New())))
+			}, copyrules.MaxFinishedBody-20)
+			acts := rig.watchActs(t)
+			answer, record := serveRecorded(t, func(logger *logging.Logger) http.HandlerFunc { return publishHandler(rig.deps, logger) }, postJSON(publishRoute, sendBody(map[string]any{
+				"topic": topic, "source": "agent", "source_session": sidesOther, "message": unstamped,
+			})).WithContext(testwait.Context(t)))
+			if !limit {
+				if sent := len(rig.heard(t, acts)); sent == 0 || answer.Code != http.StatusOK {
+					t.Fatalf("limit off: status %d after %d calls of the role service, want 200 and the send; %.300s", answer.Code, sent, answer.Body.String())
+				}
+				return
+			}
+			requireFinishedBodyRefusal(t, answer, record)
+			rig.heardNothing(t, "a send past the bound", acts)
+			if refused := counterValue(t, string(rig.met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); refused != 1 {
+				t.Errorf("the refusal is counted %d times, want once", refused)
+			}
+		})
+	}
 }

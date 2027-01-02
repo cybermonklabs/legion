@@ -28,18 +28,18 @@ func newRoleSendsTooLarge(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter(roleSendsTooLargeMetric, "Role sends that are too large for the role service, by the kind of their caller and by who serves the role: the listener still delivers one to a role of its own, and one to a role of the service is refused")
 }
 
-func (s *roleSend) passedRequest(r *http.Request) (roleCaller, native.RoleSendRequest, error) {
+func (s *roleSend) passedCaller(r *http.Request) (roleCaller, error) {
 	session := s.item.SourceSession
 	if token, proved := brokerCaller(r); proved && token.Session != "" {
 		session = token.Session
 	}
-	caller, err := callerForRoleService(r, session, "")
-	if err != nil {
-		return caller, native.RoleSendRequest{}, err
-	}
+	return callerForRoleService(r, session, "")
+}
+
+func (s *roleSend) passedRequest(caller roleCaller) (native.RoleSendRequest, error) {
 	name, err := contracts.RoleClaimOf(s.role)
 	if err != nil {
-		return caller, native.RoleSendRequest{}, err
+		return native.RoleSendRequest{}, err
 	}
 	item := s.item
 	if caller.Kind == native.RoleCallerUnnamed {
@@ -47,7 +47,7 @@ func (s *roleSend) passedRequest(r *http.Request) (roleCaller, native.RoleSendRe
 	}
 	envelope, err := json.Marshal(item)
 	if err != nil {
-		return caller, native.RoleSendRequest{}, err
+		return native.RoleSendRequest{}, err
 	}
 	projects := contracts.SubjectProjects(item.Topic)
 	slices.Sort(projects)
@@ -55,7 +55,7 @@ func (s *roleSend) passedRequest(r *http.Request) (roleCaller, native.RoleSendRe
 	if s.connectedOnly {
 		mode = native.RoleDeliveryConnectedOnly
 	}
-	return caller, native.RoleSendRequest{
+	return native.RoleSendRequest{
 		PublicationID: item.DedupeKey, Role: name.Role, Project: name.Project, Projects: projects, Envelope: envelope, DeliveryMode: mode,
 	}, nil
 }
@@ -73,8 +73,11 @@ func (s *roleSend) countTooLarge(r *http.Request) {
 	if s.d.sides == nil || s.d.sides.service == nil || s.vouched != nil || texts < roleSendMeasuredFrom {
 		return
 	}
-	caller, request, err := s.passedRequest(r)
-	if err == nil && s.d.sides.service.tooLarge(caller, request, s.d.privateProjects.public) {
+	caller, err := s.passedCaller(r)
+	if err != nil {
+		return
+	}
+	if request, err := s.passedRequest(caller); err == nil && s.d.sides.service.tooLarge(caller, request, s.d.privateProjects.public) {
 		s.noteTooLarge(caller, roles.GroupListener)
 	}
 }
@@ -84,18 +87,13 @@ func (s *roleSend) noteTooLarge(caller roleCaller, side roles.GroupSide) {
 }
 
 func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, side roleSide) {
-	s.record.writeRoleSend()
 	if s.vouched == nil && (s.item.Source == "dispatch" || fromDispatch(r, s.d.dispatchPrincipal)) {
 		s.d.delivery.logger.Error("listener got a message of Dispatch for a role that the listener does not serve; Dispatch must send to the role service itself, and tries this message again until it does",
 			slog.String("role", s.role), slog.String("event_id", s.item.EventID))
 		s.notPassed(s.d.sides.away(s.role, roleDispatchLate))
 		return
 	}
-	if s.record.handedOver() || !side.service() {
-		s.notPassed(s.d.sides.away(s.role, side.away))
-		return
-	}
-	caller, send, err := s.passedRequest(r)
+	caller, err := s.passedCaller(r)
 	unknown := ""
 	switch {
 	case request.KeepFor != "":
@@ -109,6 +107,16 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 		s.settle(sendFailed)
 		return
 	}
+	if err != nil {
+		s.notPassed(err)
+		return
+	}
+	s.stamp()
+	if err := s.d.stampedTooLarge(s.item); err != nil {
+		s.refused(err)
+		return
+	}
+	send, err := s.passedRequest(caller)
 	if err != nil {
 		s.notPassed(err)
 		return
@@ -149,19 +157,29 @@ func (s *roleSend) passedForNobody(side roleSide) {
 	held = shown
 	s.holder, s.holderEpoch, s.shown = held.Holder, held.HolderEpoch, held
 	outcome := sendHolderLapsed
-	var sameName []string
 	if held.State == roles.Unclaimed {
-		outcome, sameName = sendUnclaimed, s.heldUnderProjects()
+		outcome = sendUnclaimed
 	}
 	refuse := s.record.refuseRoleNoSourceSession
 	if !s.keep {
 		refuse = s.record.refuseRoleHolder
+	}
+	s.refuseWithHolder(refuse, outcome, held)
+}
+
+func (s *roleSend) refuseWithHolder(refuse func(http.ResponseWriter, string, roles.Resolution, []string), outcome sendOutcome, held roles.Resolution) {
+	var sameName []string
+	if outcome == sendUnclaimed {
+		sameName = s.heldUnderProjects()
 	}
 	refuse(s.w, s.role, held, sameName)
 	s.settle(outcome)
 }
 
 func (s *roleSend) notPassed(err error) {
+	if s.beginsAgain(err) {
+		return
+	}
 	if away, ok := awayOf(err); ok {
 		s.record.refuseBusUnavailable(s.w, away)
 	} else if status, ok := writeRoleActRefused(s.w, err, roleActSend); ok {
@@ -198,9 +216,13 @@ func (s *roleSend) answerPassed(answer native.RoleSendAnswer) {
 		s.delivered(sendDelivered, held, held.Holder)
 	case native.RoleSendOutcomeStored:
 		s.record.charge.stored()
-		s.record.acceptWith(s.w, http.StatusAccepted, listenerwire.PublishResponse{
+		status := http.StatusOK
+		if s.keep {
+			status = http.StatusAccepted
+		}
+		s.record.acceptWith(s.w, status, listenerwire.PublishResponse{
 			Envelope: s.sender.authorization.envelope(s.item), ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
-			Kept: true, Warnings: s.warnings,
+			Kept: s.keep, Warnings: s.warnings,
 		})
 		s.settle(sendKept)
 	case native.RoleSendOutcomeEnded:
@@ -242,11 +264,11 @@ func (s *roleSend) passedRefused(reason string, held roles.Resolution) {
 	outcome := sendFailed
 	switch reason {
 	case native.RoleSendRefusalUnclaimed:
-		outcome = sendUnclaimed
-		s.record.refuseRoleHolder(s.w, s.role, roles.Resolution{State: roles.Unclaimed}, s.heldUnderProjects())
+		s.refuseWithHolder(s.record.refuseRoleHolder, sendUnclaimed, roles.Resolution{State: roles.Unclaimed})
+		return
 	case native.RoleSendRefusalHolderLapsed:
-		outcome = sendHolderLapsed
-		s.record.refuseRoleHolder(s.w, s.role, held, nil)
+		s.refuseWithHolder(s.record.refuseRoleHolder, sendHolderLapsed, held)
+		return
 	case native.RoleSendRefusalSessionStopped:
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
 			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))

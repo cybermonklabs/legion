@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -50,6 +51,7 @@ type sidesRig struct {
 	stop        func()
 	readKeys    atomic.Pointer[readKey]
 	listAge     atomic.Int64
+	callsWait   atomic.Bool
 }
 
 type readKey = func(ctx context.Context, key string) (rolestore.GroupRead, error)
@@ -82,7 +84,7 @@ func (r *sidesRig) afterGuards(t *testing.T, asks int32, then func()) {
 			then()
 		}
 		return err
-	}, r.deps.sides.namesHolder)
+	}, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 }
 
 func (r *sidesRig) stopService(t *testing.T) {
@@ -109,11 +111,16 @@ func newSidesRig(t *testing.T, small, rest roles.Group) *sidesRig {
 
 func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesRig {
 	t.Helper()
-	hub, url := testnats.StartConfig(t, config, []string{"-js"}, true)
-	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
+	hub, _ := testnats.StartConfig(t, config, []string{"-js"}, true)
+	return newSidesRigOver(t, &testnats.Cluster{Servers: []*testnats.Server{hub}}, small, rest)
+}
+
+func newSidesRigOver(t *testing.T, cluster *testnats.Cluster, small, rest roles.Group) *sidesRig {
+	t.Helper()
+	url := cluster.URLs()[0]
 	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
 	rig.privateRig = newPrivateRigWith(t, privateRigOptions{
-		url: url, now: offsetNow(&rig.listAge),
+		url: url, now: offsetNow(&rig.listAge), connect: []bus.ConnectOption{bus.WithReplicas(len(cluster.Servers))},
 	})
 	rig.admin = testnats.Connect(t, url)
 	rolestoretest.ProvisionMissing(t, cluster, rig.admin)
@@ -126,22 +133,28 @@ func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesR
 
 func (r *sidesRig) startService(t *testing.T) {
 	t.Helper()
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
 	r.stop = runRoleService(t, r.serviceLogs, dial(natsgrant.RoleServiceInbox), dial(natsgrant.RoleStorageInbox))
 }
 
-func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*natsgo.Conn, error)) (end func()) {
+func openWithoutGivingUpStops(ctx context.Context, conn, calls *natsgo.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := rolestore.Open(ctx, conn, calls, seen, signals, logger)
+	stores.GiveUpStop = func(context.Context, contracts.CutoffGroup, uint64, time.Duration) error { return nil }
+	return stores, end, err
+}
+
+func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func(context.Context) (*natsgo.Conn, error)) (end func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	shifts := &server.Shifts{
-		Calls: calls, Stores: stores, Open: rolestore.Open,
+		Calls: calls, Stores: stores, Open: openWithoutGivingUpStops,
 		Hub:  func(context.Context, *natsgo.Conn) error { return nil },
 		Left: func(context.Context, *natsgo.Conn) (time.Duration, error) { return time.Hour, nil },
 	}
@@ -176,11 +189,11 @@ func (r *sidesRig) followSides(t *testing.T) {
 
 func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	t.Helper()
-	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+	sides, err := newRoleSides(r.harness.client, "test-machine", r.projects, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	sides.clk, sides.sessions = clk, r.deps.sessions
+	sides.clk = clk
 	inner := readKey(sides.read)
 	r.readKeys.Store(&inner)
 	sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
@@ -200,15 +213,46 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 		stop()
 		<-followed
 	})
+	r.endWaitingCalls(t, sides)
 	r.deps.sides, r.deps.delivery.sides, r.deps.lists = sides, sides, &roleLists{registry: r.deps.registry, sides: sides, dispatch: listenerListedSubject}
 	useDispatchPrincipal(r.deps, listenerListedSubject)
 	r.deps.roleSendsTooLarge = newRoleSendsTooLarge(r.met)
 	r.deps.delivery.known = r.deps.known
 	r.deps.delivery.roleLaneElsewhere = r.met.NewCounter("test_role_lane_elsewhere_total", "for the test")
 	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
-	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
-	r.deps.delivery.forwardRole = startRoleForward(r.harness.client, clock.Real(), sides.serves)
+	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 	r.rebuildRoutes()
+}
+
+func (r *sidesRig) endWaitingCalls(t *testing.T, sides *roleSides) {
+	t.Helper()
+	held, ended := r.deps.clk().(interface{ Advance(time.Duration) }), make(chan struct{})
+	var runs sync.WaitGroup
+	runs.Go(func() {
+		for seen := map[*time.Time]bool{}; ; {
+			select {
+			case <-ended:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			if r.callsWait.Load() {
+				continue
+			}
+			fresh := false
+			sides.mu.Lock()
+			for call := range sides.kept {
+				fresh, seen[call] = fresh || !seen[call], true
+			}
+			sides.mu.Unlock()
+			if fresh {
+				held.Advance(max(listenerSendRequestBudget, publishDeliveryWindow))
+			}
+		}
+	})
+	t.Cleanup(func() {
+		close(ended)
+		runs.Wait()
+	})
 }
 
 func (r *sidesRig) register(t *testing.T, session, process string, projects ...string) string {
@@ -251,6 +295,9 @@ func (r *sidesRig) lease(t *testing.T, role string) native.RoleLeaseRead {
 			Kind: native.RoleCallerSession, Identity: session, Session: session,
 			Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: "person:outside@example.com"},
 		}, name)
+		if errors.Is(err, errRoleSideChanged) {
+			return native.RoleLeaseRead{}
+		}
 		if err != nil {
 			t.Fatalf("read the lease of %s: %v\n%s", role, err, r.serviceLogs)
 		}

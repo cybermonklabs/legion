@@ -28,9 +28,9 @@ func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyr
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message that the listener does not
 // admit, one on the listener's own lane, one that no session reads (readByNoSession), and one whose sender gave it a
-// shorter life than the stream does.
+// shorter life than the stream does. A copy of the role service's mail is that service's to end.
 func expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || readByNoSession(stored.Subject) || maxAge > 0 && stored.EndsBefore(maxAge)
+	return frame.Refusal() != "" || stored.Keep.RoleCopy != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || readByNoSession(stored.Subject) || maxAge > 0 && stored.EndsBefore(maxAge)
 }
 
 // expiryReceipt is the receipt before frame, by its subject and its place, where frame is the reference of a CI copy at

@@ -1,6 +1,7 @@
 package rolestore
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -14,8 +15,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 var (
@@ -37,6 +40,15 @@ type groupStore struct {
 	open   func(ctx context.Context) (*Bucket, error)
 	bucket atomic.Pointer[Bucket]
 	gone   atomic.Bool
+
+	decoded sync.Map
+}
+
+type decodedGroup struct {
+	revision uint64
+	text     []byte
+	group    roles.Group
+	err      error
 }
 
 type storedGroup struct {
@@ -57,6 +69,8 @@ type groupsRead struct {
 var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
 }
+
+var groupKey = map[contracts.CutoffGroup]string{contracts.CutoffSmall: bus.RoleGroupSmall, contracts.CutoffRest: bus.RoleGroupRest}
 
 var (
 	errNewestFailed = errors.New("the store that gave the newest record failed then")
@@ -163,7 +177,7 @@ func unread(key string, first, second storedGroup) error {
 
 func groupOf(record roles.Group) roleservice.Group {
 	return roleservice.Group{
-		Side: sides[record.Side], From: sides[record.From],
+		Side: sides[record.Side], From: sides[record.From], Goal: sides[record.Goal],
 		StartedAt: record.StartedAt, LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt, Number: record.Number,
 	}
 }
@@ -271,6 +285,17 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 	return info.TimeStamp, nil
 }
 
+func (s *groupStore) decode(key string, e bus.LeaderEntry) (roles.Group, error) {
+	if kept, known := s.decoded.Load(key); known {
+		if last := kept.(decodedGroup); last.revision == e.Revision && bytes.Equal(last.text, e.Value) {
+			return last.group, last.err
+		}
+	}
+	group, err := roles.DecodeGroup(key, e.Value)
+	s.decoded.Store(key, decodedGroup{e.Revision, e.Value, group, err})
+	return group, err
+}
+
 // record calls finds at the first value of key that a client wrote, before the store has said whether its records count.
 func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, finds func()) (storedGroup, error) {
 	var newest, readAt, refusedAt uint64
@@ -280,7 +305,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, fin
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
 		last, newest, err = bucket.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool {
 			finds()
-			group, err := roles.DecodeGroup(key, e.Value)
+			group, err := s.decode(key, e)
 			later := errors.Is(err, roles.ErrNewerGroup)
 			switch {
 			case later:
@@ -301,7 +326,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, fin
 		return fmt.Errorf("%w: %w", why, refused)
 	}
 	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Read: read}, newest: newest, silent: err != nil && !errors.Is(err, bus.ErrNoGoodValue)}
-	group, undecoded := roles.DecodeGroup(key, last.Value)
+	group, undecoded := s.decode(key, last)
 	switch {
 	case err != nil && newer || err == nil && errors.Is(undecoded, roles.ErrNewerGroup):
 		stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
@@ -403,6 +428,73 @@ func (g groups) MakeWhole(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failed...)
+}
+
+func (g groups) giveUpStop(ctx context.Context, group contracts.CutoffGroup, number uint64, known time.Duration) error {
+	key := groupKey[group]
+	read, joined := g.both(ctx, groupKeys)
+	record, first := joined[key].Group, read[0].records[key]
+	if joined[key].Stop != "" || record.Number != number {
+		return nil
+	}
+	next, may := rolelease.GiveUpStop(record.Note(true), !first.silent && first.Said == roles.GroupGood, known)
+	if !may {
+		return nil
+	}
+	record.Side, record.From, record.StartedAt, record.Goal, record.Read = record.From, "", time.Time{}, "", nil
+	record.Number, record.Place = next.Number, next.Place
+	counts, err := g.replace(ctx, key, record, read)
+	if counts {
+		g.logger.WarnContext(ctx, "a stop took too long, and the side that the group was leaving serves it again", "key", key, "side", record.Side, "number", record.Number)
+	}
+	if err != nil {
+		return fmt.Errorf("give up the stop of %s: %w", key, err)
+	}
+	return nil
+}
+
+func (g groups) endDeadMove(ctx context.Context, group contracts.CutoffGroup) error {
+	key := groupKey[group]
+	read, joined := g.both(ctx, groupKeys)
+	record, first := joined[key].Group, read[0].records[key]
+	if joined[key].Stop != "" || first.silent || first.Said != roles.GroupGood ||
+		!rolelease.MoveDied(rolelease.Side(record.Side), rolelease.Side(record.Goal), record.StartedAt, read[0].at) {
+		return nil
+	}
+	startedAt, goal := record.StartedAt, record.Goal
+	record.StartedAt, record.Goal, record.Read = time.Time{}, "", nil
+	record.Number++
+	counts, err := g.replace(ctx, key, record, read)
+	if counts {
+		g.logger.WarnContext(ctx, "a move has died before it opened the other side, and its start time is taken out of the record", "key", key,
+			"side", record.Side, "number", record.Number, "started_at", startedAt, "goal", goal)
+	}
+	if err != nil {
+		return fmt.Errorf("take the start time of a dead move out of %s: %w", key, err)
+	}
+	return nil
+}
+
+func (g groups) replace(ctx context.Context, key string, record roles.Group, read [len(groupBuckets)]groupsRead) (counts bool, err error) {
+	text, err := roles.EncodeGroup(key, record)
+	if err != nil {
+		return false, err
+	}
+	for i, store := range g.stores {
+		stored := read[i].records[key]
+		if stored.silent {
+			return counts, nil
+		}
+		landed, err := store.bucket.Load().Write(ctx, key, text, stored.newest)
+		if err != nil {
+			return counts, fmt.Errorf("bucket %s: %w", store.name, err)
+		}
+		if !landed {
+			return counts, nil
+		}
+		counts = true
+	}
+	return counts, nil
 }
 
 func waitsForAPerson(stored [len(groupBuckets)]storedGroup, counts roles.JoinedGroup) bool {

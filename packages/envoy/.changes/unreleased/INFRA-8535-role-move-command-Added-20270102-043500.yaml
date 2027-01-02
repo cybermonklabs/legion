@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-role-service move` moves a group of roles to the role service or back to the listeners, or ends a move that is not finished. Before a start to the role service, and again right before it stops the group, it looks at each NATS server's build, at the list of connections for a listener of an older release, and at stores on the wrong servers, and it names everything that stands in the way. Three conditions that no server shows are arguments of the call. After a lost connection it starts anew by itself, for 27 minutes at most. `--status` shows how a group stands and writes nothing, and `--leave` takes a group back past messages that no server can read. The command has three settings of its own, `NATS_SERVER_ADDRESSES`, `NATIVE_NATS_SERVER_ADDRESSES` and `ENVOY_DISPATCH_IDENTITY`. `packages/envoy/cmd/role-service/MOVE.md` is its guide. This release has no connection to the stores yet: the command checks its arguments and settings, moves no group, and ends with exit code 8.
+time: 2027-01-02T04:35:00Z
+custom:
+  Issue: INFRA-8535

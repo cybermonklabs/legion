@@ -47,6 +47,29 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
+func TestTheListenersHearOfMailForASessionBehindOneOfThem(t *testing.T) {
+	s := plainScene(t)
+	by := agent(sessionA)
+	by.Context = ""
+	s.holds(by)
+	s.send(sender, "m-1", nil)
+	pushes := s.world.Pushes()
+	if len(pushes) != 1 {
+		t.Fatalf("pushes = %+v, want one", pushes)
+	}
+	want := `{"protocol":1,"role":"reviewer","project":"ACME","holder_epoch":1798372800000000,"session":"ses_a"}`
+	if got := pushes[0]; got.Subject != "envoy.roles.v1.pass.mail" || string(got.Body) != want {
+		t.Errorf("a push on %s says %s, want %s", got.Subject, got.Body, want)
+	}
+	s.world.Pass(time.Minute)
+	if err := s.engine.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if again := s.world.Pushes(); len(again) != 2 || string(again[1].Body) != want {
+		t.Errorf("pushes = %+v, want a second one from the pass", again)
+	}
+}
+
 // What the pages hide from a holder, no push and no wake tells it of, or they would call it every minute for nothing.
 func TestAHolderIsToldOnlyOfWhatItReads(t *testing.T) {
 	both, own := []string{"ACME", "SECRET"}, []string{"ACME"}
@@ -160,8 +183,10 @@ func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 				ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role." + row.role.Key() })
 			})
 			var subjects []string
+			ids := map[string]bool{}
 			for _, n := range s.world.Notices() {
 				subjects = append(subjects, n.Subject)
+				ids[n.ID] = true
 				var got contracts.Envelope
 				if err := json.Unmarshal(n.Body, &got); err != nil {
 					t.Fatal(err)
@@ -169,20 +194,26 @@ func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 				if err := got.Validate(); err != nil {
 					t.Error(err)
 				}
-				wantID := got.DedupeKey
-				if n.Subject != shared {
-					wantID += ":" + n.Subject
+				if told := strings.ToLower(n.ID); (n.Subject == shared) != (n.ID == got.DedupeKey) || strings.Contains(told, "acme") ||
+					n.Subject != shared && strings.Contains(n.ID, got.DedupeKey) {
+					t.Errorf("the wake on %s has the id %s, want one that names neither its project nor what the id was made of", n.Subject, n.ID)
 				}
 				payload := `{"kind":"role_message","role":"` + row.role.Key() + `","at":1798372800000,"kept":true}`
 				if got.Topic != n.Subject || got.Source != "envoy" || got.Payload != payload || got.PayloadSummary != "legion wake: role_message "+row.role.Key() ||
-					!strings.HasPrefix(got.DedupeKey, "legion.wake.role.") || n.ID != wantID || got.EventID != got.SourceEventID || got.IssuedAt != start.UnixMilli() {
+					!strings.HasPrefix(got.DedupeKey, "legion.wake.role.") || got.EventID != got.SourceEventID || got.IssuedAt != start.UnixMilli() {
 					t.Errorf("the report on %s is %s under %s", n.Subject, n.Body, n.ID)
 				}
 			}
 			if !slices.Equal(subjects, row.subjects) {
 				t.Errorf("the reports are on %q, want %q", subjects, row.subjects)
 			}
+			if len(ids) != len(subjects) {
+				t.Errorf("%d wakes have the ids %v, want one for each", len(subjects), ids)
+			}
 			if row.public != rolelease.Unknown {
+				if err := s.engine.Pass(t.Context()); err != nil || len(s.world.Notices()) != len(subjects) {
+					t.Errorf("the same wake again = %v with %d messages, want the %d ids of before", err, len(s.world.Notices()), len(subjects))
+				}
 				return
 			}
 			if err := s.engine.Pass(t.Context()); err == nil || len(s.world.Notices()) != 0 {

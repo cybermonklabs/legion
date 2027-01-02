@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The listener joins the role service's links when it says which sessions replaced another
+  (`/v1/sessions/{session_id}/successors` and Dispatch's endpoint `sessions.successors`), once somebody
+  has written who serves a group of roles. Where the service does not answer, or the listener cannot read
+  who serves a group, it answers that it does not know, so Dispatch has the reply tried again.
+time: 2027-01-02T04:55:00Z
+custom:
+  Issue: INFRA-8537

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ type routerRig struct {
 	logs    *logtest.Buffer
 	answers map[string]keyAnswer
 	others  bool
+	asking  sync.Mutex
 	asked   []string
 }
 
@@ -56,6 +58,12 @@ func nobodyRead(stop roles.GroupStop, said ...roles.GroupSaid) rolestore.GroupRe
 	return read
 }
 
+func noCutoff(context.Context, string, string) (bus.StreamValue, error) {
+	return bus.StreamValue{}, nil
+}
+
+func oneConnection() rolePassLifetime { return rolePassLifetime{} }
+
 func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 	t.Helper()
 	rig := &routerRig{
@@ -64,16 +72,27 @@ func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 	}
 	rig.roleSides = &roleSides{
 		read: func(_ context.Context, key string) (rolestore.GroupRead, error) {
+			rig.asking.Lock()
+			defer rig.asking.Unlock()
 			rig.asked = append(rig.asked, key)
 			return rig.answers[key].read, rig.answers[key].err
 		},
 		others:   func(context.Context) (bool, error) { return rig.others, nil },
+		last:     noCutoff,
+		link:     oneConnection,
 		clk:      rig.clock,
 		logger:   logging.NewWithWriter("test", rig.logs),
 		tryAgain: metrics.New().NewCounter("test_try_again_total", "for the test"),
 		keys:     map[string]roleKey{},
+		atOnce:   map[string]chan struct{}{bus.RoleGroupSmall: make(chan struct{}, 1), bus.RoleGroupRest: make(chan struct{}, 1)},
 	}
 	return rig
+}
+
+func (r *routerRig) says(key string, answer keyAnswer) {
+	r.asking.Lock()
+	defer r.asking.Unlock()
+	r.answers[key] = answer
 }
 
 func (r *routerRig) lookAll(t *testing.T) {
@@ -183,6 +202,64 @@ func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
 	rig.require(t, "once it is finished", sidesRole, roles.GroupService, roleAtService)
 }
 
+func TestNoRoleServiceCountsForASmallGroupOnlyWhileTheOtherGroupHasNoRecord(t *testing.T) {
+	t.Parallel()
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	rig := newRouterRig(t, gone, gone)
+	servesAll := func(when string, want bool) {
+		t.Helper()
+		if got := rig.listenerServesAll(); got != want {
+			t.Errorf("%s the listener serves every role: %t, want %t", when, got, want)
+		}
+	}
+	rig.lookAll(t)
+	servesAll("on a hub without a role service", true)
+	rig.clock.Advance(roleKeyServes)
+	rig.require(t, "ten seconds after the last look", sidesRole, roles.GroupMoving, roleKeyUnread)
+	servesAll("ten seconds after the last look", true)
+	rig.lookAll(t)
+
+	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: onSide(roles.GroupListener, 1, sidesSmall), bus.RoleGroupRest: onSide(roles.GroupService, 2)}
+	_ = rig.look(t.Context(), bus.RoleGroupRest)
+	for _, role := range []string{sidesSmall, sidesRole} {
+		rig.require(t, "once the record of the other group is back", role, roles.GroupMoving, roleKeyMissing)
+	}
+	servesAll("once the record of the other group is back", false)
+	rig.lookAll(t)
+	rig.require(t, "once both records are back", sidesSmall, roles.GroupListener, "")
+	rig.require(t, "once both records are back", sidesRole, roles.GroupService, roleAtService)
+}
+
+func TestARecordOfTheOtherGroupHasTheSmallGroupLookedAtOnceMoreWithoutThePause(t *testing.T) {
+	t.Parallel()
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	rig := newRouterRig(t, gone, gone)
+	rig.lookAll(t)
+	var looks atomic.Int32
+	rig.read = func(_ context.Context, key string) (rolestore.GroupRead, error) {
+		switch {
+		case key == bus.RoleGroupRest:
+			return onSide(roles.GroupService, 2).read, nil
+		case looks.Add(1) == 1:
+			return gone.read, gone.err
+		}
+		return onSide(roles.GroupListener, 1, sidesSmall).read, nil
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	done := rig.follow(ctx)
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the end of the looks", done)
+	}()
+	testwait.Eventually(t, "the listener to read the small group's record while the clock stands still", func() bool {
+		return rig.of(sidesSmall).listener() && rig.of(sidesRole).service()
+	})
+	rig.clock.AwaitArmed(t, "the listener to wait for its next look at each group", len(roleKeys))
+	if got := looks.Load(); got != 2 {
+		t.Errorf("the listener looked at the small group %d times, want its own look and one more", got)
+	}
+}
+
 func TestStoresThatCannotBeAskedForAreNotAbsent(t *testing.T) {
 	t.Parallel()
 	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
@@ -272,9 +349,14 @@ func TestAFailedFirstLookLeavesNoGroupStoppedOnAHubWithoutARoleService(t *testin
 	stopped("once the hub has answered that it has no role service", 0)
 }
 
+func claimStream(replicas int) natsgo.StreamConfig {
+	return natsgo.StreamConfig{Name: roleClaimStream, Subjects: []string{"$KV." + bus.RoleClaimBucket + ".>"}, AllowDirect: true, Replicas: replicas}
+}
+
 func TestAListenerFarFromAHubWithoutARoleServiceServesEveryRole(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	testnats.CreateStreamOn(t, testnats.Connect(t, url), claimStream(1))
 	client, err := bus.Connect([]string{testnats.StartProxy(t, url, testnats.ProxyLatency(400*time.Millisecond)).URL()})
 	if err != nil {
 		t.Fatal(err)
@@ -535,4 +617,50 @@ func TestAValueThatOnlyALaterReleaseCanReadCountsAsAMoveAtOnce(t *testing.T) {
 	rig.answers[bus.RoleGroupRest] = keyAnswer{read: nobodyRead(roles.StopNewer, roles.GroupGood, roles.GroupNewer)}
 	rig.lookAll(t)
 	rig.require(t, "right after it", sidesRole, roles.GroupMoving, roleKeyNewer)
+}
+
+func TestACutoffThatStaysUnreadIsMeasuredFromItsFirstFailedReadToItsLast(t *testing.T) {
+	t.Parallel()
+	rig, served := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1)), metrics.New()
+	rig.registerSeries(served)
+	const broken, whole = "a cutoff that fails", "a cutoff that can be read"
+	var answer error
+	rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+		if subject == whole {
+			return bus.StreamValue{}, nil
+		}
+		return bus.StreamValue{}, answer
+	}
+	for _, step := range []struct {
+		when  string
+		later time.Duration
+		err   error
+		reads bool
+		want  int
+	}{
+		{"at its first failed read", 0, natsgo.ErrTimeout, true, 0},
+		{"a minute later", time.Minute, natsgo.ErrTimeout, true, 60},
+		{"after a caller that did not wait for the answer", time.Minute, context.Canceled, true, 60},
+		{"just before the 5 minutes without a read end", 4*time.Minute - time.Second, nil, false, 60},
+		{"5 minutes after its last failed read", time.Second, nil, false, 0},
+		{"where it fails again after that", 0, natsgo.ErrTimeout, true, 0},
+		{"10 seconds later", 10 * time.Second, natsgo.ErrTimeout, true, 10},
+		{"once a read succeeds", time.Second, nil, true, 0},
+		{"where its header is none of ours", time.Second, bus.ErrBrokenHeader, true, 0},
+	} {
+		rig.clock.Advance(step.later)
+		if answer = step.err; step.reads {
+			for _, subject := range []string{broken, whole} {
+				if _, err := rig.cutoff(t.Context(), bus.Stream, subject); (err != nil) != (subject == broken && step.err != nil && step.err != bus.ErrBrokenHeader) {
+					t.Errorf("%s the read of %s ends with %v", step.when, subject, err)
+				}
+			}
+		}
+		if got, want := string(served.Text("envoy_listener_role_cutoff_unread_seconds")), fmt.Sprintf("envoy_listener_role_cutoff_unread_seconds %d\n", step.want); !strings.Contains(got, want) {
+			t.Errorf("%s the metrics say %q, want %q", step.when, got, want)
+		}
+	}
+	if lines := strings.Count(rig.logs.String(), "listener cannot read a cutoff"); lines != 2 || !strings.Contains(rig.logs.String(), broken) || strings.Contains(rig.logs.String(), whole) {
+		t.Errorf("the log has %d lines, want one for each time that %s began to fail:\n%s", lines, broken, rig.logs)
+	}
 }

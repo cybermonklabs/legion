@@ -424,6 +424,28 @@
       }
     },
     {
+      "name": "a read of one copy",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"limit\":1}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "after": 48210,
+        "limit": 1
+      }
+    },
+    {
+      "name": "a read of the most copies",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"limit\":100}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "after": 48210,
+        "limit": 100
+      }
+    },
+    {
       "name": "an unknown field",
       "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"extra\":1}",
       "refused": true,
@@ -513,6 +535,24 @@
       "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":9007199254740992}",
       "refused": true,
       "reason": "after is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "limit 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"limit\":0}",
+      "refused": true,
+      "reason": "limit is not a whole number from 1 to 100"
+    },
+    {
+      "name": "limit above the most copies",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"limit\":101}",
+      "refused": true,
+      "reason": "limit is not a whole number from 1 to 100"
+    },
+    {
+      "name": "limit as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"limit\":\"1\"}",
+      "refused": true,
+      "reason": "limit is not a whole number from 1 to 100"
     },
     {
       "name": "a role of two subject tokens",

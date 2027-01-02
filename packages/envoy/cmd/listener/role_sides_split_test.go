@@ -80,6 +80,7 @@ func startSplitHubWithout(t *testing.T, missing func(subject string) bool, servi
 		}
 	}
 	hub.makeStores(t, func(stream string) bool { return !roleServiceStore(stream) })
+	testnats.CreateStreamOn(t, hub.adminOf(roleClaimStream), claimStream(1))
 	hub.startAuthService(t, keys, services)
 	return hub
 }
@@ -248,8 +249,8 @@ func (h *splitHub) serveRoles(t *testing.T, logs *logtest.Buffer) {
 	t.Helper()
 	calls, _ := natscred.RoleService(natscred.ServiceFile(h.tokens[passRoleService], natscred.ServiceTokenFileEnvVar))
 	stores, _ := natscred.RoleStorage(natscred.ServiceFile(h.tokens[passRoleStorage], natscred.ServiceTokenFileEnvVar))
-	dial := func(credential natsgo.Option, inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(credential natsgo.Option, inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(h.url, credential, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -54,10 +55,10 @@ func TestWhichProjectsATextNames(t *testing.T) {
 		{"such a subject, and a text that nobody can read", "notifications.dispatch.issue.PRIV.PRIV-1.comment", `not JSON`, []string{"PRIV"}, false, ""},
 	} {
 		t.Run(row.what, func(t *testing.T) {
-			got := mentionsOf(row.origin, []byte(row.text))
+			got := rolerecord.Mentions(row.origin, []byte(row.text))
 			slices.Sort(got.Projects)
 			if got.Projects = slices.Compact(got.Projects); !slices.Equal(got.Projects, row.projects) || got.Placed != row.placed || got.Login != row.login {
-				t.Errorf("mentionsOf = %+v, want %q, %t, %q", got, row.projects, row.placed, row.login)
+				t.Errorf("Mentions = %+v, want %q, %t, %q", got, row.projects, row.placed, row.login)
 			}
 		})
 	}

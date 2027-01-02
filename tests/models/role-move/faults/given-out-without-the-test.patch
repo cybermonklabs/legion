@@ -1,0 +1,11 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -228,7 +228,6 @@
+     all {
+       h.who != NOBODY, side == SERVICE implies now.setting.client != "today",
+       side == SERVICE or e.at == h.who, own(e), e.ends == NO_MARK,
+-      goesOn("give_out", side, roleCutoff(side)),
+       not(now.seen.contains(e.of)) or (h.heard and h.who != now.told), waitsFor(now, side, i) == Set(),
+       becomeAndSay(given(now, e.of, h), acts, movers, side),
+     }

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The listener's metrics say how many calls for a role reach it while the role service serves that role (`envoy_listener_role_calls_elsewhere_total`), and for how long it has failed to read a cutoff of a group that moves (`envoy_listener_role_cutoff_unread_seconds`).
+  The alert `envoy_role_cutoff_unread` fires when a cutoff can't be read for more than a minute.
+  After this change an operator sees when no program asks the wrong side any more, and why the roles of a group hear "try again".
+time: 2027-01-02T05:03:00Z
+custom:
+  Issue: INFRA-8537

@@ -1,0 +1,74 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+go_test(
+    name = "rolemove_test",
+    size = "small",  # keep
+    srcs = [
+        "rules_test.go",
+        "steps_test.go",
+        "trace_test.go",
+    ],
+    data = [
+        "//:bazel_pins",  # keep
+        "//tests/models:role-move/role_move.qnt",  # keep
+        "//tests/models:role-move/role_move_checks.qnt",  # keep
+    ],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
+    ],
+)
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + leg.replace("-", "_"),
+        size = "medium",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            leg,
+        ],
+        data = [
+            "//tests/models:role_move_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 299,
+        env = {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "MODELS_JOB_LIMIT": "16",
+        },
+        tags = [
+            "block-network",
+            "cpu:16",
+            "exclusive-if-local",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for leg in [
+        "role-move",
+        "role-move-lost",
+        "role-move-plain",
+        "role-move-records",
+        "role-move-runs",
+        "role-move-small",
+    ]
+]

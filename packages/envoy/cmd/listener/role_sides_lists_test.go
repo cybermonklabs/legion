@@ -14,11 +14,14 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -44,9 +47,35 @@ func (r *sidesRig) serveAtOnce(t *testing.T, small, rest roles.Group) {
 	r.deps.lists.forget()
 }
 
+func TestASessionsRolesAreListedWhileAHubWithoutARoleServiceGivesNoAnswer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	rig := &sidesRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}}
+	rig.admin = testnats.Connect(t, url)
+	rig.followSides(t)
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, sidesRole)
+	rig.loseKeys()
+	if rig.deps.sides.of(sidesRole).listener() {
+		t.Fatal("UNKNOWN: the listener still serves the role, so it has an answer of the hub that counts")
+	}
+	for _, path := range []string{"/v1/sessions?ids=" + sidesHolder, "/v1/registry/" + sidesHolder} {
+		answer := rig.call(t, http.MethodGet, token, path, "")
+		requireStatus(t, answer, http.StatusOK, path)
+		if !strings.Contains(answer.Body.String(), sidesRole) {
+			t.Errorf("%s answers %s, want the session with its role %s", path, answer.Body, sidesRole)
+		}
+	}
+}
+
 func (r *sidesRig) listedRoles(t *testing.T, token, session string) []string {
 	t.Helper()
-	row := listed(t, r.call(t, http.MethodGet, token, "/v1/sessions?ids="+session, ""))[session]
+	var answer *httptest.ResponseRecorder
+	testwait.Until(t, "the list of the sessions", func() (string, bool) {
+		answer = r.call(t, http.MethodGet, token, "/v1/sessions?ids="+session, "")
+		return answer.Body.String() + "\n" + r.serviceLogs.String(), answer.Code != http.StatusServiceUnavailable
+	})
+	row := listed(t, answer)[session]
 	return slices.Sorted(slices.Values(row.Roles))
 }
 
@@ -176,10 +205,50 @@ func TestAListOfRolesNeverShortensWhereTheServiceDoesNotAnswer(t *testing.T) {
 	rig := newSidesRig(t, onListener(sidesSmall), onService())
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole}), http.StatusOK, "the claim")
-	rig.stopService(t)
+	list := func() *httptest.ResponseRecorder {
+		rig.deps.lists.forget()
+		return rig.call(t, http.MethodGet, token, "/v1/sessions?ids="+sidesHolder, "")
+	}
+
+	leases, err := rig.harness.client.JS().KeyValue(bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := leases.Get(sidesRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(role string, value []byte, over uint64) uint64 {
+		t.Helper()
+		revision, err := leases.Update(role, value, over)
+		if err != nil {
+			t.Fatalf("write the lease of %s: %v", role, err)
+		}
+		return revision
+	}
+	awaitAnswer := func(want string) {
+		t.Helper()
+		testwait.Until(t, "the service to answer "+want+" for the list", func() (string, bool) {
+			page, err := rig.deps.sides.service.holders(testwait.Context(t), "")
+			return fmt.Sprintf("%s %v\n%s", page.Result, err, rig.serviceLogs), page.Result == want
+		})
+	}
+	ofALaterRelease := []byte(`{"v":99}`)
+	for i := range native.RoleHoldersMaxUnreadable {
+		write(fmt.Sprintf("INFRA.unread%d", i), ofALaterRelease, 0)
+	}
+	unread := write(sidesRole, ofALaterRelease, lease.Revision())
+	awaitAnswer(native.RoleHoldersResultUnavailable)
+	requireTryAgain(t, list(), "a list that the service cannot give", listenerwire.CodeBusUnanswered, "the role service", "it cannot list the held roles now")
+	write(sidesRole, lease.Value(), unread)
+	awaitAnswer(native.RoleHoldersResultPage)
 	rig.deps.lists.forget()
-	answer := rig.call(t, http.MethodGet, token, "/v1/sessions?ids="+sidesHolder, "")
-	requireTryAgain(t, answer, "a list whose half at the service is not read", listenerwire.CodeBusUnanswered, "the role service", "did not say who holds its roles")
+	if got := rig.listedRoles(t, token, sidesHolder); !slices.Equal(got, []string{sidesRole}) {
+		t.Errorf("once the service lists the roles again the list names %v, want %s", got, sidesRole)
+	}
+
+	rig.stopService(t)
+	requireTryAgain(t, list(), "a list whose half at the service is not read", listenerwire.CodeBusUnanswered, "the role service", "did not say who holds its roles")
 	rig.serve(t, onListener(sidesSmall), onListener())
 	if got := rig.listedRoles(t, token, sidesHolder); len(got) != 0 {
 		t.Errorf("with both groups on the listener the list names %v, want the listener's own claims alone, and those are none", got)
@@ -352,4 +421,40 @@ func TestTheStampOfASenderNamesItsRolesOfBothSidesAndWaitsForNoList(t *testing.T
 	if got := rig.stampedRoles(t, token, sidesHolder, "an-old-list"); !slices.Equal(got, both) {
 		t.Errorf("by the last list that was read the stamp names %v, want %v", got, both)
 	}
+}
+
+func TestARoleWhoseLeaseTheServiceCannotReadStaysInTheListOfItsLastHolder(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	holder, other := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.takes(t, holder, sidesHolder, sidesRole)
+	rig.takes(t, other, sidesOther, sidesFree)
+	lists := func(when string) {
+		t.Helper()
+		rig.deps.lists.forget()
+		for session, want := range map[string]string{sidesHolder: sidesRole, sidesOther: sidesFree} {
+			if got := rig.listedRoles(t, holder, session); !slices.Equal(got, []string{want}) {
+				t.Errorf("%s the list of %s names %v, want %s alone", when, session, got, want)
+			}
+		}
+	}
+	lists("while the service reads each lease")
+
+	leases, err := rig.harness.client.JS().KeyValue(bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := leases.Get(sidesRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leases.Update(sidesRole, []byte(`{"v":99}`), lease.Revision()); err != nil {
+		t.Fatalf("write a lease of a later release: %v", err)
+	}
+	testwait.Until(t, "the service to name the role whose lease it cannot read", func() (string, bool) {
+		page, err := rig.deps.sides.service.holders(testwait.Context(t), "")
+		return fmt.Sprintf("%+v %v\n%s", page, err, rig.serviceLogs), slices.Equal(page.Unreadable, []native.RoleName{{Project: "INFRA", Role: "reviewer"}})
+	})
+	lists("once it cannot read the lease of " + sidesRole)
+	lists("at the next read after that")
 }

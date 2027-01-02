@@ -351,6 +351,12 @@ func storedRepeat(ctx context.Context, d *listenerDeps, logger *logging.Logger, 
 		return nil, nil
 	}
 	repeat, err := readKeyedCopy(ctx, d.client, item, ack.Sequence)
+	if err == nil && repeat.handoff == nil {
+		var done bool
+		if done, err = d.sides.doneInLog(ctx, d.sides.place(item.Role), ack.Sequence); done {
+			return nil, nil
+		}
+	}
 	if err != nil {
 		return &keyedRepeat{unread: err}, nil
 	}

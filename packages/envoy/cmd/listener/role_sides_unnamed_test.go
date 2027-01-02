@@ -24,7 +24,19 @@ func newLaneRig(t *testing.T) (rig *sidesRig, controller string) {
 	rig = newSidesRig(t, onListener(sidesSmall, controller), onService())
 	rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	rig.makePrivate(t, "PRIV")
-	row, held := rig.deps.registry.Cached(sidesHolder)
+	rig.storesLane(t, lane)
+	testwait.Eventually(t, "the listener to hold the row with the notice lane", func() bool {
+		row, _ := rig.deps.registry.Cached(sidesHolder)
+		return slices.Contains(row.Topics, lane)
+	})
+	rig.refusesReads(controller, rig.deps.sides.away(controller, roleMoves))
+	return rig, controller
+}
+
+// storesLane writes the lane into the row itself: a registration keeps it out while the session does not hold its role.
+func (r *sidesRig) storesLane(t *testing.T, lane string) {
+	t.Helper()
+	row, held := r.deps.registry.Cached(sidesHolder)
 	if !held {
 		t.Fatal("UNKNOWN: the listener holds no interest row of the session that it has just registered")
 	}
@@ -33,19 +45,13 @@ func newLaneRig(t *testing.T) (rig *sidesRig, controller string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	rows, err := r.harness.client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rows.Put(sidesHolder, value); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the listener to hold the row with the notice lane", func() bool {
-		row, _ := rig.deps.registry.Cached(sidesHolder)
-		return slices.Contains(row.Topics, lane)
-	})
-	rig.refusesReads(controller, rig.deps.sides.away(controller, roleMoves))
-	return rig, controller
 }
 
 // refusesReads refuses each read of role's claim at its leader, and lets pass who asks beforehand whether this listener
@@ -56,7 +62,7 @@ func (r *sidesRig) refusesReads(role string, err error) {
 			return err
 		}
 		return r.deps.sides.serves(of)
-	}, r.deps.sides.namesHolder)
+	}, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 }
 
 func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string) {
@@ -120,5 +126,32 @@ func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.
 	requireStatus(t, answer, http.StatusServiceUnavailable, "the unsubscribe")
 	if said := answer.Body.String(); strings.Contains(said, controller) || !strings.Contains(said, store.ErrUnnamedRole.Error()) {
 		t.Errorf("the unsubscribe answered %s, want %q and not the role %s", said, store.ErrUnnamedRole, controller)
+	}
+}
+
+func TestADeletionThatARegistrationOvertakesNamesNoPrivateRole(t *testing.T) {
+	t.Parallel()
+	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
+	controller, _ := bus.ControllerNoticeRole(lane)
+	rig := newSidesRig(t, onListener(sidesSmall, controller), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.registersFor(t, token, sidesHolder, "notifications.team.left")
+	rig.makePrivate(t, "PRIV")
+	overtaken := false
+	rig.deps.consumers.afterStoredRowRead = func() {
+		if overtaken || !readUnder("(*sessionDelivery).refollow") {
+			return
+		}
+		overtaken = true
+		rig.storesLane(t, lane)
+		rig.refusesReads(controller, bus.ErrReconnecting)
+	}
+	answer := rig.call(t, http.MethodDelete, token, "/v1/interests/"+sidesHolder, "")
+	if !overtaken {
+		t.Fatal("UNKNOWN: the deletion read no row after it had removed the session's interests")
+	}
+	requireStatus(t, answer, http.StatusServiceUnavailable, "the deletion")
+	if said := answer.Body.String(); strings.Contains(said, controller) || !strings.Contains(said, store.ErrUnnamedRole.Error()) {
+		t.Errorf("the deletion answered %s, want %q and not the role %s", said, store.ErrUnnamedRole, controller)
 	}
 }

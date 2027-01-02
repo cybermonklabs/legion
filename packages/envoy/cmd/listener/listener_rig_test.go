@@ -91,7 +91,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
 		client:                 d.client,
-		forwardRole:            startRoleForward(d.client, clock.Real(), servesEachRole),
+		forwardRole:            startRoleForward(d.client, clock.Real()),
 		registry:               d.registry,
 		sessions:               d.sessions,
 		machineID:              rigMachineID,

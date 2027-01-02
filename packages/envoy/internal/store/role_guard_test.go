@@ -63,9 +63,9 @@ func TestARegistryActsOnNoRoleThatItsGuardRefuses(t *testing.T) {
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			registerBeforeClaim(t, reg, other, machine)
 			before := storedRoleClaim(t, reg, role)
-			reg.GuardRoles(func(string) error { return refusal }, nil)
+			reg.GuardRoles(func(string) error { return refusal }, nil, nil)
 			err := row.act(t.Context(), reg, before)
-			reg.GuardRoles(nil, nil)
+			reg.GuardRoles(nil, nil, nil)
 			if !errors.Is(err, refusal) {
 				t.Errorf("answered %v, want the guard's refusal", err)
 			}
@@ -106,9 +106,9 @@ func TestARegistryActsOnNoRoleThatItsGuardRefuses(t *testing.T) {
 						return refusal
 					}
 					return nil
-				}, nil)
+				}, nil, nil)
 				did, err := row.act(t.Context(), reg)
-				reg.GuardRoles(nil, nil)
+				reg.GuardRoles(nil, nil, nil)
 				touched := storedRoleClaim(t, reg, role).Revision != before.Revision
 				if err != nil || (did == 0) != refused || touched == refused {
 					t.Errorf("did %d and touched the claim: %t (%v), want it passed over in silence only where the guard refuses", did, touched, err)
@@ -131,7 +131,7 @@ func TestTheReaperPassesOverAClaimThatItCannotReadOfARoleThatItsGuardRefuses(t *
 			want, stay := RoleClaimSweep{Reaped: 1, Skipped: 1}, 1
 			if refused {
 				want, stay = RoleClaimSweep{}, 2
-				reg.GuardRoles(func(string) error { return errors.New("another program serves this role") }, nil)
+				reg.GuardRoles(func(string) error { return errors.New("another program serves this role") }, nil, nil)
 			}
 			sweep, err := reg.ReapRoleClaims(t.Context(), func(string) bool { return false }, time.Hour, time.Minute)
 			if err != nil || sweep != want {

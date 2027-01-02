@@ -37,7 +37,8 @@ func newPacedSides(rest keyAnswer) *pacedSides {
 			return paced.rest.read, paced.rest.err
 		},
 		others: func(context.Context) (bool, error) { return false, nil },
-		clk:    clock.Real(), logger: logging.NewWithWriter("test", &logtest.Buffer{}),
+		last:   noCutoff, link: oneConnection,
+		clk: clock.Real(), logger: logging.NewWithWriter("test", &logtest.Buffer{}),
 		tryAgain: metrics.New().NewCounter("test_try_again_total", "for the test"), keys: map[string]roleKey{},
 	}
 	return paced

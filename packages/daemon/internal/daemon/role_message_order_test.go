@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
+func roleMessageOrderRig(t *testing.T, publisher notify.Roles) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
 	t.Helper()
 	ctx := context.Background()
 	runner, sup, pool := hookRunner(t, publisher)

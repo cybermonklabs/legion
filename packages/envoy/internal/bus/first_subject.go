@@ -16,6 +16,9 @@ const HandedOverMark = ":handover:"
 // RoleCopyHeader marks a role's message on a name of an agent's own that also lies in the role's mailbox.
 const RoleCopyHeader = "Envoy-Role-Copy"
 
+// RoleCopyPlaceHeader is the number at which the message stood in the role's mailbox when it was stored here.
+const RoleCopyPlaceHeader = "Envoy-Role-Copy-Place"
+
 // FirstSubject returns the subject that a stored message first came on, and whether it is known. It is the
 // origin header's where KeepOf takes that header, and otherwise the message's own subject. It is unknown for a
 // message that a listener handed over without a usable origin header, and first is then empty.

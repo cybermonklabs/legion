@@ -227,6 +227,7 @@ func (c relayRewindCause) String() string {
 }
 
 type sessionRelays struct {
+	waiting           waitingRoleMail
 	delivery          *sessionDelivery
 	checkCounters     productionCheckCounters
 	cfg               listenerDeliveryHandlerConfig
@@ -677,6 +678,7 @@ type relayRun struct {
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
 	left              []bus.SessionAcker
+	spared            map[uint64]uint64
 	disowned          bool
 	lost              *bus.SessionPull
 	pull              *bus.SessionPull
@@ -2894,6 +2896,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 			m.acknowledged(held)
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
+		if taken.spared {
+			m.spare(run, msg.StreamSeq)
+		}
 		m.framesMu.Lock()
 		if taken.nakUntil.After(frame.nakUntil) {
 			frame.nakUntil = taken.nakUntil
@@ -3108,6 +3113,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	judged := m.judgeExpiryStart(ctx, run, start, gone)
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
+	m.pruneSpared(run, start.AckFloor)
 	pullCtx, cancelPull := context.WithCancel(ctx)
 	defer cancelPull()
 	_, fence, _ := m.fencedTerm()
@@ -3127,6 +3133,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
+		msg.Delivered = m.ownTries(run, msg)
 		raw := msg
 		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
 		held := m.messageHeld(run, streamID, msg.StreamSeq)
@@ -3153,6 +3160,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				m.framesMu.Lock()
 				run.left = append(run.left, raw.SessionAcker)
 				m.framesMu.Unlock()
+			}
+			if taken.spared {
+				m.spare(run, msg.StreamSeq)
 			}
 			return readyFrame{}, false
 		}
@@ -3648,9 +3658,16 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if owed := bus.KeepOf(msg.Subject, msg.Header).Receipt; strings.HasPrefix(owed.ID, receiptKeyPrefix) {
+	keep := bus.KeepOf(msg.Subject, msg.Header)
+	if owed := keep.Receipt; strings.HasPrefix(owed.ID, receiptKeyPrefix) {
 		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
 			frame.receipt = &relayRoleReceipt{owed: owed, item: roleReceiptItem(item), storedAt: msg.StoredAt, delivered: msg.Delivered}
+		}
+	}
+	if keep.RoleCopy != "" {
+		if checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data); refusal == "" {
+			copied, _ := roleCopyOf(msg, checked)
+			frame.receipt = &relayRoleReceipt{copied: copied}
 		}
 	}
 	if proofReply != "" {

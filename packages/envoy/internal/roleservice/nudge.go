@@ -21,6 +21,7 @@ const (
 	wakeKeyAge  = time.Minute
 
 	legionWakes = contracts.LegionNoticeTopicPrefix + "wake"
+	laneWakeID  = "legion.wake.lane."
 )
 
 type wakeSecret struct {
@@ -83,6 +84,8 @@ func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.
 		return nil
 	case n.Kind == rolelease.NudgePush:
 		return e.push(ctx, *n)
+	case n.Kind == rolelease.NudgeListener:
+		return e.tellListeners(ctx, *n)
 	case err != nil:
 		return err
 	}
@@ -99,6 +102,16 @@ func (e *Engine) push(ctx context.Context, n rolelease.Nudge) error {
 		return err
 	}
 	return e.stores.Notices.Push(ctx, subject, body)
+}
+
+func (e *Engine) tellListeners(ctx context.Context, n rolelease.Nudge) error {
+	body, err := native.EncodeRolePassMail(native.RolePassMail{
+		HeldRole: native.HeldRole{Role: n.Role.Name, Project: n.Role.Project, HolderEpoch: n.Epoch}, Session: n.Session,
+	})
+	if err != nil {
+		return err
+	}
+	return e.stores.Notices.Push(ctx, native.RolePassMailSubject, body)
 }
 
 func (e *Engine) wakeSubjects(ctx context.Context, role rolelease.Role) ([]string, error) {
@@ -140,7 +153,7 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 		}
 		noticeID := n.ID
 		if subject != legionWakes {
-			noticeID += ":" + subject
+			noticeID = laneWakeID + id.Keyed(n.ID+":"+subject)
 		}
 		if err := e.stores.Notices.Store(ctx, subject, noticeID, body); err != nil {
 			return err

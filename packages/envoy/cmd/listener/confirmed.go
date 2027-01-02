@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const publishDeliveryWindow = 4 * time.Second
@@ -62,11 +63,24 @@ func pauseBeforeRetry(ctx context.Context) bool {
 }
 
 func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
-	if err != nil {
-		return bus.StoredAck{}, err
+	forward := func(window time.Duration, msgID string) (bus.StoredAck, error) {
+		wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
+		if err != nil {
+			return bus.StoredAck{}, err
+		}
+		return wait()
 	}
-	return wait()
+	role := roleframe.RoleOf(item)
+	if cfg.sides == nil || role == "" {
+		return forward(window, msgID)
+	}
+	storeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, window)
+	defer cancel()
+	return cfg.sides.storeAnew(storeCtx, role, msgID, func(ctx context.Context, on *bus.LastOn, msgID string) (bus.StoredAck, error) {
+		keep.On = on
+		left, _ := ctx.Deadline()
+		return forward(min(window, time.Until(left)), msgID)
+	})
 }
 
 func forwardRefused(err error) bool {
@@ -94,8 +108,9 @@ func forwardRequestOf(item contracts.Envelope, key bus.MsgKey) string {
 }
 
 type unsettledForward struct {
-	msgID string
-	err   error
+	msgID  string
+	holder string
+	err    error
 }
 
 type roleSend struct {
@@ -124,10 +139,10 @@ type roleSend struct {
 	unsettled     []unsettledForward
 	missUnread    error
 	vouched       *vouchedSend
-	older         *olderKept
-	searched      bus.KeptSearch
-	handingOver   bool
-	warnedUnread  bool
+	olderLook
+	handingOver  bool
+	warnedUnread bool
+	again        error
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -234,10 +249,18 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+	claims := roles.ClaimStore(s.d.registry)
+	if s.connectedOnly {
+		claims = leaderRoleClaims{s.d.registry}
+	}
+	return roles.ResolveHolder(ctx, claims, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 }
 
 func (s *roleSend) noHolder(result roles.Resolution) {
+	if err := s.d.sides.stillServes(s.ctx, rolelease.ActAnswer, s.role); err != nil {
+		s.refused(err)
+		return
+	}
 	if s.connectedOnly {
 		s.refuse(nil, func() {
 			s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
@@ -289,21 +312,8 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 	}
 	if keeps {
-		if err := s.d.keptForwardTooLarge(s.item); err != nil {
-			s.refused(err)
+		if s.fitsNoLane() {
 			return
-		}
-		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
-			s.keepFailed(refusal)
-			return
-		}
-		if keepsNothing(*s.d.delivery, s.role) == nil {
-			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
-				s.record.charge.keepFailed(err)
-				s.refused(err)
-				return
-			}
 		}
 	} else {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
@@ -315,29 +325,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	if keeps {
 		kept, err := s.keepForNextHolder()
-		if _, away := awayOf(err); away {
-			s.record.charge.keepFailed(err)
-			s.refused(err)
-			return
+		if _, away := awayOf(err); !away {
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
-		if err == nil {
-			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
-				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
-					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
-				return
-			}
-			s.kept(result, kept)
-			return
-		}
-		if errors.Is(err, bus.ErrTooLarge) {
-			s.record.charge.keepFailed(err)
-			s.refused(err)
-			return
-		}
-		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
-			s.record.charge.keepFailed(err)
-			s.keepFailed(err)
+		if s.answersKept(kept, err, func() { s.kept(result, kept) }) {
 			return
 		}
 	}
@@ -357,9 +348,51 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	})
 }
 
-// heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
-// list of the roles has them, on whichever side each is served. It leaves out each role and each holder that the sender
-// may not know of.
+func (s *roleSend) fitsNoLane() (answered bool) {
+	if err := s.d.keptForwardTooLarge(s.item); err != nil {
+		s.refused(err)
+		return true
+	}
+	s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
+	if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+		s.keepFailed(refusal)
+		return true
+	}
+	if keepsNothing(*s.d.delivery, s.role) != nil {
+		return false
+	}
+	keep := bus.ForwardKeep(s.origin(), s.retention)
+	keep.On = s.d.sides.widestCondition()
+	if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, keep); err != nil {
+		s.record.charge.keepFailed(err)
+		s.refused(err)
+		return true
+	}
+	return false
+}
+
+func (s *roleSend) answersKept(kept keptRoleCopy, err error, answer func()) (answered bool) {
+	_, away := awayOf(err)
+	switch {
+	case err == nil:
+		if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, kept.lane, kept.sequence) {
+			s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
+				bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
+			return true
+		}
+		answer()
+	case away, errors.Is(err, bus.ErrTooLarge):
+		s.record.charge.keepFailed(err)
+		s.refused(err)
+	case keepUnanswered(err), !keepStoredNothing(err), s.vouched != nil && !errors.Is(err, errRoleNotKeepable):
+		s.record.charge.keepFailed(err)
+		s.keepFailed(err)
+	default:
+		return false
+	}
+	return true
+}
+
 func (s *roleSend) heldUnderProjects() []string {
 	asked, _ := contracts.RoleClaimOf(s.role)
 	if asked.Project != contracts.NoProject {
@@ -431,6 +464,9 @@ func (s *roleSend) shownHandoffError(err error) error {
 }
 
 func (s *roleSend) keepFailed(err error) {
+	if s.beginsAgain(err) {
+		return
+	}
 	err = s.unreadAfterForward(err)
 	s.refuse(err, func() {
 		s.record.refuseBusUnavailable(s.w, err)
@@ -494,7 +530,32 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	})
 }
 
+func (s *roleSend) beginsAgain(err error) bool {
+	if s.again != nil || s.ctx.Err() != nil || !movedMeanwhile(err) {
+		return false
+	}
+	for _, forward := range s.unsettled {
+		if _, known := s.d.sides.stores.unansweredOf(forward.msgID); !known {
+			return false
+		}
+		ack, stored, unsure := s.d.sides.settleStore(s.ctx, forward.msgID)
+		switch {
+		case unsure != nil:
+			s.maybeStored(unsure)
+			return true
+		case stored:
+			s.deliveredHeld(s.ctx, forward.holder, ack.Sequence, sendDelivered)
+			return true
+		}
+	}
+	s.unsettled, s.again = nil, err
+	return true
+}
+
 func (s *roleSend) unresolved(err error) {
+	if s.beginsAgain(err) {
+		return
+	}
 	refuseRoleClaimRead(s.w, s.record, s.role, err)
 	s.settle(sendFailed)
 }
@@ -515,6 +576,9 @@ func (s *roleSend) accept(duplicate bool, answer func()) {
 }
 
 func (s *roleSend) refused(err error) {
+	if s.beginsAgain(err) {
+		return
+	}
 	err = s.unreadAfterForward(err)
 	s.refuse(err, func() {
 		s.record.holder = s.holder
@@ -577,7 +641,7 @@ func (s *roleSend) settleForward(msgID string) {
 
 func (s *roleSend) leaveForwardUnsettled(msgID string, err error) {
 	s.settleForward(msgID)
-	s.unsettled = append(s.unsettled, unsettledForward{msgID: msgID, err: err})
+	s.unsettled = append(s.unsettled, unsettledForward{msgID: msgID, holder: s.holder, err: err})
 }
 
 func forwardMayHaveStored(err error) bool {
@@ -595,7 +659,10 @@ func forwardUnsettled(err error) bool {
 }
 
 func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.SessionEntry) bool {
-	verdict := beforeForward(s.item, s.holder, entry, s.d.confirmed.Seen)
+	verdict := beforeForward(s.item, s.holder, entry, func(key bus.MsgKey, sessionID string) bool {
+		seq, stored := s.d.confirmed.Stored(key, sessionID)
+		return stored && s.d.sides.since(s.role, seq)
+	})
 	switch verdict.kind {
 	case forwardAllowed:
 		return false
@@ -642,19 +709,28 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
-	if side := d.sides.of(role); !side.listener() {
-		send.pass(r, request, side)
-		return
-	}
 	record.writeRoleSend()
-	send.countTooLarge(r)
-	if vouched == nil {
-		named := item.SourceSession
-		if record.handedOver() && sender.daemon {
-			named = sender.tokenSession
-		}
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
+	measure := sync.OnceFunc(func() { send.countTooLarge(r) })
+	begin := func(at func()) error {
+		send.ctx, send.item, send.again = ctx, item, nil
+		at()
+		return send.again
 	}
+	err := d.sides.atSide(ctx, rolelease.ActMessage, role, record.handedOver(),
+		func() error { return begin(func() { send.toHolder(ctx, measure, retention, receiptProject) }) },
+		func(side roleSide) error { return begin(func() { send.pass(r, request, side) }) })
+	if err != nil {
+		send.again = err
+		send.notPassed(err)
+	}
+}
+
+func (send *roleSend) toHolder(ctx context.Context, measure func(), retention bus.Keep, receiptProject string) {
+	d, record, item, sender, role, vouched, arrived := send.d, send.record, send.item, send.sender, send.role, send.vouched, send.arrived
+	if vouched == nil {
+		send.stamp()
+	}
+	measure()
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
@@ -704,6 +780,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		switch {
 		case err != nil:
 		case resolved.State == roles.Unclaimed && len(send.unsettled) > 0:
+			if err := d.sides.stillServes(ctx, rolelease.ActAnswer, role); err != nil {
+				send.refused(err)
+				return
+			}
 			send.windowEnded()
 			return
 		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && len(send.unsettled) == 0):
@@ -717,7 +797,13 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				}
 			}
 			if send.behindKept(ctx) {
-				break
+				if send.goesIntoLane() {
+					send.intoLaneBehind()
+					return
+				}
+				if !send.edgeWaitOver() {
+					break
+				}
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
@@ -728,7 +814,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 			forwarded := send.forwardedTo(send.holder)
 			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
 			msgID := beyond.from(sentAs)
-			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
+			attempt.HolderEpoch, keep.On = envelopeHolderEpoch(send.holderEpoch), d.sides.widestCondition()
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)
 				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
@@ -810,6 +896,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return
+			}
+			if errors.As(err, new(earlierStoreSettled)) {
+				send.settleForward(msgID)
 			}
 			if _, away := awayOf(err); away {
 				send.refused(err)

@@ -1685,13 +1685,15 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	}
 }
 
-func countFirstHandlingReads(t *testing.T, url string) *atomic.Int32 {
+func countDirectSendReads(t *testing.T, url, record string) *atomic.Int32 {
 	t.Helper()
 	watching := testnats.Connect(t, url)
 	t.Cleanup(watching.Close)
 	reads := &atomic.Int32{}
+	inboxes := map[string]bool{}
 	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
-		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+record+".")) && !inboxes[msg.Reply] {
+			inboxes[msg.Reply] = true
 			reads.Add(1)
 		}
 	}); err != nil {
@@ -1725,7 +1727,7 @@ func TestAFirstHandlingRecordWhoseAnswerNeverComesIsReadBackWithinItsLimits(t *t
 		t.Fatal(err)
 	}
 	unanswered := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
-	looks := countFirstHandlingReads(t, url)
+	looks := countDirectSendReads(t, url, "handled")
 	standIn.claim(frame, claimKey)
 	testwait.Receive(t, "the first handling to be stored with its answer withheld", unanswered.Held())
 	steps.AwaitArmedAt(t, "the relay's limit on its record", steps.Now().Add(500*time.Millisecond))

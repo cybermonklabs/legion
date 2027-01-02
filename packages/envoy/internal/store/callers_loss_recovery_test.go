@@ -121,7 +121,8 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				}
 			case "markRoleClaimHandedBack":
 				call = func() error {
-					return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{})
+					_, err := reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{})
+					return err
 				}
 			case "releaseReadExpiredRoleClaim":
 				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0, nil); return err }
@@ -132,7 +133,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				}
 			case "renewRoleClaim":
 				call = func() error {
-					_, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
+					_, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{}, nil)
 					return err
 				}
 			case "deleteInterestAt", "putInterestAt":

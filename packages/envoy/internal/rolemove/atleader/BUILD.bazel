@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "atleader",
+    srcs = ["atleader.go"],
+    importpath = "github.com/sjawhar/envoy/internal/rolemove/atleader",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/rolemove",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "atleader_test",
+    size = "small",
+    srcs = ["atleader_test.go"],
+    embed = [":atleader"],
+    deps = [
+        "//packages/envoy/internal/rolemove",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

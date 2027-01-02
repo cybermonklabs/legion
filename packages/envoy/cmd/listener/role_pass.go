@@ -42,18 +42,19 @@ var (
 )
 
 type rolePass struct {
-	subject   string
-	name      string
-	takes     string
-	takesNone string
-	serve     func(*rolePass, *nats.Msg, time.Time)
-	turnAway  func(pass *rolePass, msg *nats.Msg, code, message string)
-	deps      *listenerDeps
-	requests  *metrics.Counter
-	logger    *logging.Logger
-	slots     chan struct{}
-	running   inflight
-	stands    *atomic.Bool
+	subject       string
+	name          string
+	takes         string
+	takesNone     string
+	serve         func(*rolePass, *nats.Msg, time.Time)
+	turnAway      func(pass *rolePass, msg *nats.Msg, code, message string)
+	everyListener bool
+	deps          *listenerDeps
+	requests      *metrics.Counter
+	logger        *logging.Logger
+	slots         chan struct{}
+	running       inflight
+	stands        *atomic.Bool
 
 	stopping context.Context
 	stop     context.CancelFunc
@@ -75,10 +76,14 @@ type rolePassLifetime struct {
 	reconnects uint64
 }
 
-func guardedRolePassLifetime(client *bus.Client) (rolePassLifetime, error) {
+func rolePassLifetimeOf(client *bus.Client) rolePassLifetime {
 	conn := client.Connection()
-	lifetime := rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
-	guarded := conn.AuthRequired()
+	return rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
+}
+
+func guardedRolePassLifetime(client *bus.Client) (rolePassLifetime, error) {
+	lifetime := rolePassLifetimeOf(client)
+	guarded := lifetime.conn.AuthRequired()
 	if !lifetime.current(client) {
 		return rolePassLifetime{}, errRolePassOvertaken
 	}
@@ -253,12 +258,12 @@ func (p *rolePass) showLocked() {
 	p.confirmed = rolePassLifetime{}
 	p.running.TryGo(func() {
 		p.logger.Info(p.name+" interrupted: the NATS connection that this listener took hand-overs on has ended; this listener "+p.takesNone+" until it has subscribed again on a connection whose server asks for a credential",
-			slog.String("subject", p.subject), slog.String("queue", native.RolePassQueue))
+			slog.String("subject", p.subject), slog.String("queue", p.queue()))
 	})
 }
 
 func (p *rolePass) note(err error) {
-	attrs := []slog.Attr{slog.String("subject", p.subject), slog.String("queue", native.RolePassQueue)}
+	attrs := []slog.Attr{slog.String("subject", p.subject), slog.String("queue", p.queue())}
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
@@ -276,15 +281,19 @@ func (p *rolePass) note(err error) {
 	}
 }
 
+func presentsServiceCredential(environment func(string) (string, bool)) bool {
+	tokenFile, _ := environment(bus.ServiceTokenFileEnvVar)
+	googleAudience, _ := environment(bus.ServiceGoogleAudienceEnvVar)
+	return tokenFile != "" || googleAudience != ""
+}
+
 func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)) string {
-	_, tokenFile := environment(bus.ServiceTokenFileEnvVar)
-	_, googleAudience := environment(bus.ServiceGoogleAudienceEnvVar)
 	switch {
 	case deps.delivery.edge != nil:
 		return "an edge listener takes no hand-over from the role service"
 	case deps.consumers.configuredNoGrant():
 		return bus.NoSessionConsumerGrantEnvVar + " says that this is the listener beside Dispatch, whose NATS grant holds no hand-over"
-	case !tokenFile && !googleAudience:
+	case !presentsServiceCredential(environment):
 		return "this listener connects to NATS with no service credential of its own, so no auth service says who may publish a hand-over"
 	case !deps.client.Connection().AuthRequired():
 		return errRolePassUnguarded.Error()
@@ -315,7 +324,7 @@ func (p *rolePass) receiveOn(lifetime rolePassLifetime) error {
 	}
 	p.installing = make(chan struct{})
 	p.mu.Unlock()
-	sub, err := p.deps.client.SubscribeCore(p.subject, p.receive(lifetime), native.RolePassQueue)
+	sub, err := p.deps.client.SubscribeCore(p.subject, p.receive(lifetime), p.queue())
 	if err != nil {
 		p.deps.client.ReleaseFailedCore(p.subject)
 	}
@@ -424,8 +433,15 @@ func (p *rolePass) receive(lifetime rolePassLifetime) nats.MsgHandler {
 	}
 }
 
+func (p *rolePass) queue() string {
+	if p.everyListener {
+		return ""
+	}
+	return native.RolePassQueue
+}
+
 func (p *rolePass) take(msg *nats.Msg) {
-	if !strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") {
+	if !p.everyListener && !strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") {
 		p.logger.Warn(p.name+" ignored: its reply address is not the role service's own", slog.String("reply", msg.Reply))
 		return
 	}
@@ -516,7 +532,7 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 func (p *rolePass) reply(msg *nats.Msg, answer *passedAnswer) {
 	body, err := answer.encoded(p.deps.client.Connection().MaxPayload())
 	if err == nil {
-		err = msg.Respond(body)
+		err = respondPassed(msg, body, answer.header)
 	}
 	if err != nil {
 		p.logger.Error("listener could not answer a role send handed over", slog.Int("status", answer.status), slog.String("error", err.Error()))

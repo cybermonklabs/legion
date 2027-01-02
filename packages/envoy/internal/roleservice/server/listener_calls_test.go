@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ const (
 
 var listenerCalls = []string{
 	native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
+	native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRefuse,
 }
 
 func served(names ...string) roles.Group { return roles.Group{Side: roles.GroupService, Roles: names} }
@@ -58,10 +60,10 @@ func startGranted(t *testing.T, small, rest roles.Group) *service {
 	trusted := TrustedScopes{{native.RoleCallerDaemon, "acme"}: behind("daemon:acme", named("ACME"))}
 	return startServiceOn(t, cluster, hub.Admin, trusted, loginLeft, func(s *service, shifts *Shifts) {
 		shifts.Options.PassEvery = time.Hour
-		shifts.Calls = func() (*nats.Conn, error) {
+		shifts.Calls = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(s.url, nats.UserInfo(natscred.RoleServiceUser, "service"), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 		}
-		shifts.Stores = func() (*nats.Conn, error) {
+		shifts.Stores = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(s.url, nats.UserInfo(natscred.RoleStorageUser, "service"), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
 		}
 		rolestoretest.Private(t, s.admin, "PRIV")
@@ -157,6 +159,27 @@ func (p speaker) read(t *testing.T, role rolelease.Role) native.RoleLeaseRead {
 	return callFor(t, p, native.RoleCallVerbRead, ask, native.EncodeRoleLeaseReadRequest, native.DecodeRoleLeaseRead)
 }
 
+func (p speaker) mail(t *testing.T, role rolelease.Role, epoch uint64) native.RoleCatchupAnswer {
+	t.Helper()
+	ask := native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: epoch}}
+	return callFor(t, p, native.RoleCallVerbCatchup, ask, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+}
+
+func (p speaker) confirms(t *testing.T, role rolelease.Role, epoch uint64, copied native.RoleMailCopy) string {
+	t.Helper()
+	ask := native.RoleReceiptRequest{HeldRole: native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: epoch}, Copy: copied.Copy, Seq: copied.Seq}
+	return callFor(t, p, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer).Result
+}
+
+func (p speaker) refuses(t *testing.T, role rolelease.Role, epoch uint64, copied native.RoleMailCopy) string {
+	t.Helper()
+	ask := native.RoleRefuseRequest{
+		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: epoch}, Copy: copied.Copy, Seq: copied.Seq},
+		Reason:             native.DeadLetterReason{Kind: "unsupported_format"},
+	}
+	return callFor(t, p, native.RoleCallVerbRefuse, ask, native.EncodeRoleRefuseRequest, native.DecodeRoleEndAnswer).Result
+}
+
 func (p speaker) holders(t *testing.T) native.RoleHoldersAnswer {
 	t.Helper()
 	return callFor(t, p, native.RoleHoldersVerb, native.RoleHoldersRequest{}, native.EncodeRoleHoldersRequest, native.DecodeRoleHoldersAnswer)
@@ -235,6 +258,10 @@ func TestAnEdgeListenerReachesTheRolesOfItsOwnProjectAlone(t *testing.T) {
 	s.seen(t, "ses_core", "p1")
 	s.seen(t, "ses_acme", "p1")
 	epoch := core.takes(t, other)
+	require.Equal(t, native.RoleSendOutcomeDelivered, core.sends(t, "publish.waits", other, nil).Outcome)
+	unread := core.mail(t, other, epoch)
+	require.Len(t, unread.Copies, 1, "%+v", unread)
+	copied := unread.Copies[0]
 	s.session(t, "ses_acme", named("ACME")).takes(t, acme("reviewer"))
 	edge := s.listener(t, edgeListener, "ACME")
 
@@ -262,6 +289,8 @@ func TestAnEdgeListenerReachesTheRolesOfItsOwnProjectAlone(t *testing.T) {
 					require.Equal(t, native.RoleEndResultUnavailable, holder.release(t, role, epoch, mode).Result)
 				}
 				require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, holder.read(t, role))
+				require.Equal(t, native.RoleCatchupAnswer{Result: native.RoleCatchupResultNotAllowed}, holder.mail(t, role, epoch))
+				require.Equal(t, native.RoleEndResultUnavailable, holder.confirms(t, role, epoch, copied))
 				id := "publish." + kind
 				require.Equal(t, native.RoleSendAnswer{PublicationID: id, Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalTopicNotInProject}, holder.sends(t, id, role, nil))
 			}
@@ -278,6 +307,8 @@ func TestAnEdgeListenerReachesTheRolesOfItsOwnProjectAlone(t *testing.T) {
 			require.Equal(t, native.RoleClaimResultUnavailable, stranger.claim(t, role, hard, "").Result)
 			require.Equal(t, native.RoleEndResultUnavailable, stranger.release(t, role, epoch, native.RoleReleaseModeRelease).Result)
 			require.Equal(t, native.LeaseResultUnavailable, stranger.read(t, role).Result)
+			require.Equal(t, native.RoleCatchupResultUnavailable, stranger.mail(t, role, epoch).Result)
+			require.Equal(t, native.RoleEndResultUnavailable, stranger.confirms(t, role, epoch, copied))
 			require.Equal(t, native.RoleSendRefusalForbiddenCaller, stranger.sends(t, "publish.stranger", role, nil).Reason)
 		}
 		require.Equal(t, before, s.written(t), "a store was written")
@@ -354,27 +385,96 @@ func TestAListenerNamesTheSessionThatHoldsARole(t *testing.T) {
 				require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}, nobody.claim(t, free, mode, ""), what)
 			}
 			require.Equal(t, native.RoleEndResultUnavailable, nobody.release(t, free, epoch, native.RoleReleaseModeRelease).Result, what)
+			require.Equal(t, native.RoleCatchupResultUnavailable, nobody.mail(t, free, epoch).Result, what)
+			require.Equal(t, native.RoleEndResultUnavailable, nobody.refuses(t, free, epoch, native.RoleMailCopy{Copy: strings.Repeat("a", 64), Seq: 1}), what)
+			require.Equal(t, native.RoleEndResultUnavailable, nobody.confirms(t, free, epoch, native.RoleMailCopy{Copy: strings.Repeat("a", 64), Seq: 1}), what)
 		}
 	}
 	require.Equal(t, before, s.written(t), "a store was written")
 	require.Equal(t, native.LeaseResultNotAllowed, hub.read(t, secret).Result, "a read for nobody sees no private project")
 	require.Equal(t, native.LeaseResultNoLease, hub.read(t, acme("free")).Result)
 	require.Equal(t, native.RoleHoldersResultUnavailable, hub.forSession("ses_a", named("ACME")).holders(t).Result, "the list is the listener's own")
+}
 
-	inbox, err := s.admin.SubscribeSync(hub.replies + ".>")
-	require.NoError(t, err)
-	for _, verb := range []string{native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRefuse} {
-		subject, err := native.RoleServiceSubject(verb, hub.kind, hub.identity, hub.contextID)
-		require.NoError(t, err)
-		require.NoError(t, s.admin.PublishRequest(subject, hub.replies+".mail", []byte("{}")))
+func TestAListenerReadsAndConfirmsTheMailOfTheSessionThatHoldsTheRole(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	for name, as := range map[string]func(id string, scope native.CanonicalScope) speaker{
+		"the-session-itself":  func(id string, scope native.CanonicalScope) speaker { return s.session(t, id, scope) },
+		"through-a-listener":  s.listener(t, hubListener).forSession,
+		"through-an-edge-one": s.listener(t, edgeListener, "ACME").forSession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			role, holder, next := acme(name), as("ses_a", named("ACME")), as("ses_b", named("ACME"))
+			s.seen(t, "ses_a", "p1")
+			s.seen(t, "ses_b", "p1")
+			epoch := holder.takes(t, role)
+			for _, id := range []string{"publish.one." + name, "publish.two." + name} {
+				require.Equal(t, native.RoleSendOutcomeDelivered, holder.sends(t, id, role, map[string]any{"source_session": "ses_a", "payload_summary": id}).Outcome)
+			}
+			page := holder.mail(t, role, epoch)
+			require.Len(t, page.Copies, 2, "%+v\n%s", page, s.logs)
+			first, second := page.Copies[0], page.Copies[1]
+			require.Contains(t, first.Body, "publish.one."+name)
+			require.Contains(t, second.Body, "publish.two."+name)
+			require.Equal(t, native.RoleEndResultDone, holder.confirms(t, role, epoch, second), "a receipt out of order")
+			require.Equal(t, native.RoleEndResultDone, holder.confirms(t, role, epoch, second), "a receipt for a copy that is gone")
+			require.Equal(t, []native.RoleMailCopy{first}, holder.mail(t, role, epoch).Copies)
+
+			for what, stranger := range map[string]struct {
+				speaker
+				epoch uint64
+			}{"another session with the holder's epoch": {next, epoch}, "the holder with an older epoch": {holder, epoch - 1}} {
+				require.Equal(t, native.RoleCatchupResultSuperseded, stranger.mail(t, role, stranger.epoch).Result, what)
+				require.Equal(t, native.RoleEndResultSuperseded, stranger.confirms(t, role, stranger.epoch, first), what)
+			}
+			taken := next.claim(t, role, hard, "")
+			require.Equal(t, native.RoleClaimResultHeld, taken.Result, "%+v", taken)
+			require.Equal(t, native.RoleCatchupResultSuperseded, holder.mail(t, role, epoch).Result, "a session that lost the role reads on")
+			require.Equal(t, native.RoleEndResultSuperseded, holder.confirms(t, role, epoch, first), "a session that lost the role ends a message of the next one")
+			left := next.mail(t, role, taken.HolderEpoch).Copies
+			require.Len(t, left, 1)
+			require.Equal(t, []string{first.Copy, first.Body}, []string{left[0].Copy, left[0].Body})
+
+			require.Equal(t, native.RoleEndResultSuperseded, holder.refuses(t, role, epoch, first), "a session that lost the role refuses a message of the next one")
+			require.Len(t, next.mail(t, role, taken.HolderEpoch).Copies, 1)
+			require.Equal(t, native.RoleEndResultDone, next.refuses(t, role, taken.HolderEpoch, first))
+			require.Empty(t, next.mail(t, role, taken.HolderEpoch).Copies)
+			require.Equal(t, 1, strings.Count(s.logs.Lines("a holder refuses a message for good"), first.Copy), "the sender hears of the refusal once")
+		})
 	}
-	testwait.Until(t, "three refusals in the log", func() (string, bool) {
-		logs := s.logs.String()
-		return logs, strings.Count(logs, "role call not answered") == 3
-	})
-	pending, _, err := inbox.Pending()
-	require.NoError(t, err)
-	require.Zero(t, pending, "a listener reads no mail and confirms none")
+}
+
+func TestASessionThatClaimsByItselfTakesItsMailFromItsListener(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, itself := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
+	behind := s.listener(t, hubListener).forSession("ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	epoch := behind.takes(t, role)
+	for _, id := range []string{"publish.one", "publish.two"} {
+		require.Equal(t, native.RoleSendOutcomeDelivered, behind.sends(t, id, role, map[string]any{"source_session": "ses_a"}).Outcome)
+	}
+	copies := behind.mail(t, role, epoch).Copies
+	require.Len(t, copies, 2)
+
+	require.Equal(t, epoch, itself.takes(t, role), "the same process keeps the role")
+	require.Equal(t, native.RoleCatchupResultSuperseded, behind.mail(t, role, epoch).Result)
+	require.Equal(t, native.RoleEndResultSuperseded, behind.refuses(t, role, epoch, copies[0]), "a listener refuses what the new client can take")
+	require.Equal(t, copies, itself.mail(t, role, epoch).Copies)
+	for _, mode := range []string{native.RoleReleaseModeRelease, native.RoleReleaseModeHandBack} {
+		require.Equal(t, native.RoleEndResultSuperseded, behind.release(t, role, epoch, mode).Result, "an older client gives up the role of the running one")
+	}
+	require.Equal(t, native.RoleEndResultDone, behind.confirms(t, role, epoch, copies[0]), "a late receipt for a message that the client has handled")
+	require.Equal(t, copies[1:], itself.mail(t, role, epoch).Copies)
+
+	require.Equal(t, epoch, behind.takes(t, role))
+	require.Equal(t, copies[1:], behind.mail(t, role, epoch).Copies, "a session that claims through its listener again")
+	require.Equal(t, copies[1:], itself.mail(t, role, epoch).Copies)
+	require.Equal(t, native.RoleEndResultDone, behind.refuses(t, role, epoch, copies[1]))
+	require.Empty(t, itself.mail(t, role, epoch).Copies)
+	require.Equal(t, native.RoleEndResultDone, behind.release(t, role, epoch, native.RoleReleaseModeRelease).Result)
+	require.Equal(t, native.RoleEndResultSuperseded, itself.release(t, role, epoch, native.RoleReleaseModeRelease).Result)
 }
 
 func TestAListenerSpeaksForNoDispatchAndNoOperator(t *testing.T) {
@@ -457,7 +557,43 @@ func TestAListenerNamesADaemonByItsOwnProjectAlone(t *testing.T) {
 	}
 }
 
-func TestAListenerHearsNoChainInItsInboxForRoleCalls(t *testing.T) {
+func TestEveryListenerOfEveryProjectHearsThatMailWaitsForASessionBehindOne(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	s.seen(t, "ses_a", "p1")
+	hub, other := s.listener(t, hubListener), s.listener(t, hubListener)
+	heard := map[string]chan *nats.Msg{"the listener": make(chan *nats.Msg, 9), "another one": make(chan *nats.Msg, 9), "the session": make(chan *nats.Msg, 9)}
+	listens := func(name string, conn *nats.Conn, subject string) {
+		_, err := conn.ChanSubscribe(subject, heard[name])
+		require.NoError(t, err)
+		require.NoError(t, conn.Flush())
+	}
+	itself := s.session(t, "ses_a", named("ACME"))
+	live, err := native.SessionLiveSubject("ses_a", itself.contextID)
+	require.NoError(t, err)
+	listens("the listener", hub.conn, native.RolePassMailSubject)
+	listens("another one", other.conn, native.RolePassMailSubject)
+	listens("the session", itself.conn, live)
+
+	role := acme("reviewer")
+	behind := hub.forSession("ses_a", named("ACME"))
+	epoch := behind.takes(t, role)
+	require.Equal(t, native.RoleSendOutcomeDelivered, behind.sends(t, "publish.one", role, map[string]any{"source_session": "ses_a"}).Outcome)
+	for _, name := range []string{"the listener", "another one"} {
+		mail, err := native.DecodeRolePassMail(testwait.Receive(t, "the word for "+name, heard[name]).Data)
+		require.NoError(t, err)
+		require.Equal(t, native.RolePassMail{HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: epoch}, Session: "ses_a"}, mail)
+	}
+	require.Empty(t, heard["the session"])
+
+	require.Equal(t, epoch, itself.takes(t, role))
+	require.Equal(t, native.RoleSendOutcomeDelivered, behind.sends(t, "publish.two", role, map[string]any{"source_session": "ses_a"}).Outcome)
+	testwait.Receive(t, "the push to the session itself", heard["the session"])
+	require.NoError(t, hub.conn.Flush())
+	require.Empty(t, heard["the listener"], "a word to the listeners for a session that reads by itself")
+}
+
+func TestAListenerOfEveryProjectAloneHearsWhoFollowedASession(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
 	role := rolelease.Role{Project: "CORE", Name: "reviewer"}
@@ -466,23 +602,38 @@ func TestAListenerHearsNoChainInItsInboxForRoleCalls(t *testing.T) {
 	s.session(t, "ses_before", named("CORE")).takes(t, role)
 	require.Equal(t, native.RoleClaimResultHeld, s.session(t, "ses_after", named("CORE")).claim(t, role, soft, "ses_before").Result)
 	require.True(t, s.linked(t, "ses_after", "ses_before"), "no chain to read")
-	request, err := native.EncodeRoleChainRequest(native.RoleChainRequest{Kind: "chain", Session: "ses_after"})
+	hub, edge := s.listener(t, hubListener), s.listener(t, edgeListener, "ACME")
+	ask := native.RoleChainRequest{Kind: "chain", Session: "ses_after"}
+	request, err := native.EncodeRoleChainRequest(ask)
 	require.NoError(t, err)
-	for asked, through := range []speaker{s.listener(t, hubListener), s.listener(t, edgeListener, "ACME")} {
-		subject, err := native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(through.identity))
-		require.NoError(t, err)
-		heard, err := through.conn.SubscribeSync(through.replies + ".chain")
-		require.NoError(t, err)
-		require.NoError(t, through.conn.PublishRequest(subject, through.replies+".chain", request))
-		testwait.Until(t, "the service to turn the question away", func() (string, bool) {
-			logs := s.logs.String()
-			return logs, strings.Count(logs, "role call not answered") == asked+1
-		})
-		require.NoError(t, through.conn.Flush())
-		pending, _, err := heard.Pending()
-		require.NoError(t, err)
-		require.Zero(t, pending, "%s reads the chain of a session of another project", through.identity)
-	}
+
+	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, hub.identity)
+	require.NoError(t, err)
+	chain, err := native.DecodeRoleChainAnswer(s.askOn(t, hub.conn, subject, nil, request), ask)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleChainOutcomePage, chain.Outcome, "%+v", chain)
+	require.Len(t, chain.Rows, 1)
+	require.Equal(t, "ses_before", chain.Rows[0].Predecessor)
+
+	require.NoError(t, edge.conn.Flush())
+	subject, err = native.RoleChainSubject(native.RoleChainCallerListener, edge.identity)
+	require.NoError(t, err)
+	heard, err := s.admin.SubscribeSync(edge.replies + ".>")
+	require.NoError(t, err)
+	refused := make(chan error, 1)
+	edge.conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refused <- err })
+	require.NoError(t, edge.conn.PublishRequest(subject, edge.replies+".chain", request))
+	require.ErrorIs(t, testwait.Receive(t, "NATS to refuse the edge its question", refused), nats.ErrPermissionViolation)
+
+	require.NoError(t, s.admin.PublishRequest(subject, edge.replies+".chain", request))
+	testwait.Until(t, "the service to turn the question away", func() (string, bool) {
+		logs := s.logs.String()
+		return logs, strings.Count(logs, "role call not answered") == 1
+	})
+	require.NoError(t, s.admin.Flush())
+	pending, _, err := heard.Pending()
+	require.NoError(t, err)
+	require.Zero(t, pending, "a listener of some projects reads the chain of a session of another project")
 }
 
 func TestAHolderEndsItsRoleOfAPrivateProjectWithoutNamingTheProject(t *testing.T) {
@@ -677,6 +828,46 @@ func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {
 	require.Empty(t, again.Context, "a push would go to an address that nobody reads")
 	s.session(t, "ses_d", named("ACME")).claim(t, own, soft, "ses_c")
 	require.True(t, s.linked(t, "ses_d", "ses_c"), "the next session of the same person does not follow it")
+}
+
+func TestAMessageNamesMoreOfItsSenderThanItsSessionOnlyOnTheWordOfItsListener(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, holder := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	held := native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: holder.takes(t, role)}
+	stamp := func(session, title string) map[string]any {
+		return map[string]any{"sender": map[string]any{"session_id": session, "title": title, "roles": []string{"ACME.architect"}}}
+	}
+	through, itself := s.listener(t, hubListener).forSession("ses_b", named("ACME")), s.session(t, "ses_b", named("ACME"))
+	first := through.sends(t, "publish.through", role, stamp("ses_b", "the first title"))
+	require.Equal(t, native.RoleSendOutcomeDelivered, first.Outcome, "%+v\n%s", first, s.logs)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "another title")), "a repeat with another stamp")
+	through.sends(t, "publish.of-another", role, stamp("ses_c", "the title of another session"))
+	itself.sends(t, "publish.itself", role, stamp("ses_b", "a title by its own word"))
+
+	page := callFor(t, holder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: held}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	require.Len(t, page.Copies, 3, "%+v", page)
+	senders := map[string]*contracts.EnvelopeSender{}
+	for _, stored := range page.Copies {
+		var item contracts.Envelope
+		require.NoError(t, json.Unmarshal([]byte(stored.Body), &item))
+		senders[item.DedupeKey] = item.Sender
+	}
+	require.Equal(t, map[string]*contracts.EnvelopeSender{
+		"publish.through":    {SessionID: "ses_b", Title: "the first title", Roles: []string{"ACME.architect"}},
+		"publish.of-another": {SessionID: "ses_b"},
+		"publish.itself":     {SessionID: "ses_b"},
+	}, senders)
+
+	confirmed := page.Copies[0]
+	require.Contains(t, confirmed.Body, "publish.through")
+	receipt := native.RoleReceiptRequest{HeldRole: held, Copy: confirmed.Copy, Seq: confirmed.Seq}
+	done := callFor(t, holder, native.RoleCallVerbReceipt, receipt, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+	require.Equal(t, native.RoleEndResultDone, done.Result)
+	before := s.written(t)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "a third title")), "a repeat with another stamp after the receipt")
+	require.Equal(t, before, s.written(t), "a store was written")
 }
 
 func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
@@ -880,7 +1071,7 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	moving := func(from roles.GroupSide, names ...string) roles.Group {
 		return roles.Group{Side: roles.GroupMoving, From: from, StartedAt: time.Now().Truncate(time.Millisecond), Roles: names}
 	}
-	rolestoretest.Serve(t, s.admin, moving(roles.GroupService, "ACME.leaves"), moving(roles.GroupListener))
+	rolestoretest.Stop(t, s.admin, moving(roles.GroupService, "ACME.leaves"), moving(roles.GroupListener))
 	page := testwait.Until(t, "the service to read that both groups move", func() (native.RoleHoldersAnswer, bool) {
 		page := hub.holders(t)
 		return page, page.Small.Side == native.RoleGroupSideMoving && page.Rest.Side == native.RoleGroupSideMoving
@@ -888,6 +1079,120 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	require.Equal(t, map[string]string{"ACME/leaves": "ses_a"}, holdersOf(page))
 	require.Equal(t, native.RoleClaimResultUnavailable, hub.forSession("ses_a", named("ACME")).claim(t, acme("leaves"), hard, "").Result)
 	awaitReady(t, s.base, http.StatusOK)
+}
+
+func TestAListenerHearsThatTheSideHasChanged(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, roles.Group{Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}}, served())
+	s.seen(t, "ses_a", "p1")
+	hub := s.listener(t, hubListener)
+	behindIt, number := hub.forSession("ses_a", named("ACME")), hub.holders(t).Small.Number
+	asks := func(subject string, authority *native.RoleRequestAuthority, request []byte) string {
+		t.Helper()
+		answer, err := hub.conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, authority, request))
+		require.NoError(t, err)
+		return answer.Header.Get(native.RoleSideChangedHeader)
+	}
+	for name, want := range map[string]string{"reviewer": strconv.FormatUint(number, 10), "tester": ""} {
+		claim, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: name, Project: "ACME", ClientInstanceID: "p1", Mode: soft})
+		require.NoError(t, err)
+		subject, err := native.RoleServiceSubject(native.RoleCallVerbClaim, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, claim), "a claim of %s", name)
+
+		send, err := native.EncodeRoleSendRequest(behindIt.request(t, "publish."+name, acme(name), nil))
+		require.NoError(t, err)
+		subject, err = native.RoleSendSubject(hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, nil, send), "a send to %s", name)
+
+		release, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+			HeldRole: native.HeldRole{Role: name, Project: "ACME", HolderEpoch: 1}, Mode: native.RoleReleaseModeRelease,
+		})
+		require.NoError(t, err)
+		subject, err = native.RoleServiceSubject(native.RoleCallVerbRelease, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, release), "a release of %s", name)
+
+		question, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: name, Project: "ACME"})
+		require.NoError(t, err)
+		subject, err = native.RoleServiceSubject(native.RoleCallVerbRead, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, question), "a question who holds %s", name)
+	}
+}
+
+// The service has just read that it serves both groups. The cutoff among the leases is newer, so the service reads the
+// records again and answers with a page after all.
+func TestAPageOfHoldersDoesNotSayThatTheSideHasChanged(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub := s.listener(t, hubListener)
+	number := hub.holders(t).Small.Number + 1
+	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupListener}, served())
+	rolestoretest.Put(t, s.admin, bus.RoleLeasesBucket, contracts.CutoffKey(contracts.CutoffSmall), contracts.CutoffValue(number))
+	request, err := native.EncodeRoleHoldersRequest(native.RoleHoldersRequest{})
+	require.NoError(t, err)
+	subject, err := native.RoleServiceSubject(native.RoleHoldersVerb, hub.kind, hub.identity, hub.contextID)
+	require.NoError(t, err)
+	answer, err := hub.conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, &hub.authority, request))
+	require.NoError(t, err)
+	page, err := native.DecodeRoleHoldersAnswer(answer.Data)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleHoldersResultPage, page.Result)
+	require.Equal(t, native.RoleGroupState{Side: native.RoleGroupSideListener, Number: number}, page.Small)
+	require.Empty(t, answer.Header.Get(native.RoleSideChangedHeader))
+}
+
+func TestTheServiceEndsAStopWhoseMoverIsGone(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub, role := s.listener(t, hubListener), acme("reviewer")
+	s.seen(t, "ses_a", "p1")
+	epoch := s.session(t, "ses_a", named("ACME")).takes(t, role)
+	before := hub.holders(t).Rest.Number
+	stop := roles.Group{Side: roles.GroupMoving, From: roles.GroupService, StartedAt: time.Now().Truncate(time.Millisecond)}
+	rolestoretest.Serve(t, s.admin, stop, stop)
+	testwait.Until(t, "the service to serve both groups again", func() (native.RoleHoldersAnswer, bool) {
+		page := hub.holders(t)
+		return page, page.Small.Side == native.RoleGroupSideService && page.Rest == (native.RoleGroupState{Side: native.RoleGroupSideService, Number: before + 2})
+	})
+	require.Equal(t, epoch, s.session(t, "ses_a", named("ACME")).takes(t, role))
+}
+
+func TestAListenerSaysWhoMayEndACopyThatTheServiceStillHas(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, hub, holder := acme("reviewer"), s.listener(t, hubListener), s.session(t, "ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	held := native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: holder.takes(t, role)}
+	require.Equal(t, native.RoleSendOutcomeDelivered, holder.sends(t, "publish.a", role, map[string]any{"source_session": "ses_a"}).Outcome)
+	page := callFor(t, holder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: held}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	require.Len(t, page.Copies, 1, "%+v", page)
+	receipt := func() native.RoleEndAnswer {
+		ask := native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}
+		return callFor(t, holder, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+	}
+
+	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
+	testwait.Until(t, "the service to read that a listener serves both groups", func() (native.RoleHoldersAnswer, bool) {
+		page := hub.holders(t)
+		return page, page.Small.Side == native.RoleGroupSideListener && page.Rest.Side == native.RoleGroupSideListener
+	})
+	require.Equal(t, native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: laterMs}, receipt(), "no listener runs")
+
+	lease, _ := leaseText(t)
+	lease.HolderEpoch, lease.Holder.Session = held.HolderEpoch, "ses_a"
+	text, err := native.EncodeRoleLeaseRead(lease)
+	require.NoError(t, err)
+	asked := answersQuestions(t, s.signIn(t, hubListener), func(*nats.Msg) []byte { return text })
+	for _, what := range []string{"the copy is there", "the copy is gone"} {
+		require.Equal(t, native.RoleEndAnswer{Result: native.RoleEndResultDone}, receipt(), what)
+	}
+	require.Equal(t, native.RolePassRead{Role: role.Name, Project: role.Project, Caller: native.VerifiedDelegatedCaller{
+		Kind: native.RoleCallerSession, Identity: "ses_a", Session: "ses_a", Scope: named("ACME"),
+	}}, testwait.Receive(t, "the question", asked))
+	require.Empty(t, asked, "a listener was asked about a copy that is gone")
 }
 
 func TestTheHoldersNameARoleWhoseLeaseALaterReleaseWrote(t *testing.T) {

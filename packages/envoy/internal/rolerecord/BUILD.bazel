@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "rolerecord",
+    srcs = ["rolerecord.go"],
+    importpath = "github.com/sjawhar/envoy/internal/rolerecord",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)

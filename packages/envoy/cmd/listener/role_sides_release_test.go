@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -118,6 +119,7 @@ func TestAReleaseGivesNoRoleOfTheServiceBackWhereAnotherOneHearsTryAgain(t *test
 				}
 				away(t, rig)
 				requireTryAgain(t, rig.release(t, token, sidesHolder, "epoch-1", named...), "the release", listenerwire.CodeBusUnanswered, "", "")
+				rig.serveAtOnce(t, onService(sidesSmall), onService())
 				for role, epoch := range epochs {
 					if lease := rig.lease(t, role); lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
 						t.Errorf("after the refused release the lease of %s is %+v (holder %+v), want %s with epoch %d", role, lease, lease.Holder, sidesHolder, epoch)
@@ -204,7 +206,7 @@ func TestARemovalOfAllThatStopsOnceARoleIsFreeSaysThatItMayHaveBeenCarriedOut(t 
 			return sides.away(role, roleKeyUnread)
 		}
 		return sides.serves(role)
-	}, sides.namesHolder)
+	}, sides.namesHolder, storeMoves{sides})
 	answer := rig.release(t, token, sidesHolder, "epoch-1")
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a removal of all that stops at its second role")
 	if said := answer.Body.String(); !strings.Contains(said, "The call may have been carried out: send the same call again") || strings.Contains(said, "Nothing was stored or changed") {
@@ -213,7 +215,7 @@ func TestARemovalOfAllThatStopsOnceARoleIsFreeSaysThatItMayHaveBeenCarriedOut(t 
 	if first, second := rig.claimAtListener(t, sidesRole), rig.claimAtListener(t, sidesSmall); first.HolderSessionID != "" || second.HolderSessionID != sidesHolder {
 		t.Errorf("after the removal the claims are %+v and %+v, want the first role free and the second held", first, second)
 	}
-	rig.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
+	rig.deps.registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 	requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1"), http.StatusOK, "the same removal again")
 	if second := rig.claimAtListener(t, sidesSmall); second.HolderSessionID != "" {
 		t.Errorf("after the same removal again the second role has the claim %+v", second)
@@ -248,6 +250,12 @@ func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 			if then.Side == roles.GroupMoving {
 				rig.serve(t, onListener(sidesSmall), then)
 			}
+			why := "Dispatch asks the listener for it"
+			cause := roleDispatchLate
+			if then.Side == roles.GroupMoving {
+				why = saysThatItMove
+				cause = roleMoves
+			}
 			before, calls := rig.heldNow(t), rig.watchCalls(t)
 			for what, claim := range map[string][2]string{
 				"a hard claim":              {"/v1/roles/set", `false`},
@@ -256,14 +264,14 @@ func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 				"a soft one with condition": {"/v1/roles/set-if-holder", `true`},
 			} {
 				answer := rig.callDispatch(t, http.MethodPost, claim[0], `{"session_id":"`+sidesOther+`","role":"`+sidesRole+`","soft":`+claim[1]+`}`)
-				requireTryAgain(t, answer, what+" by Dispatch", listenerwire.CodeRoleClaimNotWritten, "", "Dispatch asks the listener for it")
+				requireTryAgain(t, answer, what+" by Dispatch", listenerwire.CodeRoleClaimNotWritten, "", why)
 			}
 			rig.heardNothing(t, "a claim by Dispatch", calls)
 			if after := rig.heldNow(t); after != before {
 				t.Errorf("the claims by Dispatch moved the stores from %+v to %+v, want nothing written", before, after)
 			}
-			if counted := rig.triedAgain(); !slices.Equal(counted, []string{`envoy_listener_role_try_again_total{cause="dispatch_through_listener"} 4`}) {
-				t.Errorf("the metrics count %v, want the four claims under Dispatch's own cause", counted)
+			if counted := rig.triedAgain(); !slices.Equal(counted, []string{`envoy_listener_role_try_again_total{cause="` + string(cause) + `"} 4`}) {
+				t.Errorf("the metrics count %v, want four claims under %q", counted, cause)
 			}
 		})
 	}
@@ -342,4 +350,35 @@ func TestTheRemovalOfASessionsInterestsNamesNoRoleThatItsCallerMayNotKnowOf(t *t
 		t.Errorf("the removal names the private role: %s", outsider.Body)
 	}
 	requireTryAgain(t, rig.call(t, http.MethodDelete, owner, "/v1/interests/"+sidesHolder, ""), "a removal by a caller who may know of the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
+}
+
+func TestTheRemovalOfASessionsInterestsFreesARoleOfAProjectThatItsRegistrationDoesNotName(t *testing.T) {
+	t.Parallel()
+	const unserved = "PRIV.tester"
+	rig := onlyService(t)
+	nowhere, infra := rig.registerAs(t, sidesHolder, sidesPerson, ""), rig.registerAs(t, sidesOther, sidesPerson, "", "INFRA")
+	epoch := rig.takes(t, nowhere, sidesHolder, sidesSecret)
+	rig.takes(t, infra, sidesOther, unserved)
+	rig.makePrivate(t, "PRIV")
+	rig.stopService(t)
+	rig.startService(t)
+	stranger := roleCaller{Kind: native.RoleCallerSession, Identity: sidesOther, Session: sidesOther, Scope: publicScope(native.RoleUnverified)}
+	if read, err := rig.deps.sides.service.holder(testwait.Context(t), &stranger, contracts.RoleClaimName{Project: "PRIV", Role: "reviewer"}); err != nil || read.Result != native.LeaseResultNotAllowed {
+		t.Fatalf("UNKNOWN: the service answers another session with %+v (%v), want that PRIV is closed to it", read, err)
+	}
+	requireStatus(t, rig.call(t, http.MethodDelete, nowhere, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "the removal for a session whose registration names no project")
+	if now := rig.storedHolder(t, sidesSecret); now != (leaseHolder{epoch: epoch}) {
+		t.Errorf("after the removal the lease is %+v, want no holder and the epoch %d", now, epoch)
+	}
+
+	edge, held := rig.edgeBeside(t, "INFRA"), rig.storedHolder(t, unserved)
+	testwait.Eventually(t, "the edge listener to know the session", func() bool {
+		_, err := edge.deps.sessions.Get(sidesOther)
+		return err == nil
+	})
+	refused := edge.call(t, http.MethodDelete, infra, "/v1/interests/"+sidesOther, "")
+	requireStatus(t, refused, http.StatusForbidden, "the removal at a listener that does not serve the role's project")
+	if now := rig.storedHolder(t, unserved); now != held || strings.Contains(refused.Body.String(), "PRIV") {
+		t.Errorf("the refused removal answered %s and moved the lease from %+v to %+v", refused.Body, held, now)
+	}
 }

@@ -40,7 +40,7 @@ import (
 )
 
 func inMemory(url string, side roleservice.Side) *Shifts {
-	dial := func() (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
+	dial := func(context.Context) (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
 	world := storetest.NewWorldOn(time.Now)
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
@@ -91,6 +91,8 @@ type service struct {
 	base    string
 	logs    *logtest.Buffer
 	dials   chan *nats.Conn
+
+	unanswered atomic.Int32
 }
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
@@ -105,10 +107,10 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	return startServiceOn(t, cluster, func(t testing.TB, options ...nats.Option) *nats.Conn {
 		return testnats.Connect(t, cluster.Servers[0].URL(), options...)
 	}, trusted, left, func(s *service, shifts *Shifts) {
-		shifts.Calls = func() (*nats.Conn, error) {
+		shifts.Calls = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(s.url, testnats.SeedOption(t, seeds.calls), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 		}
-		shifts.Stores = func() (*nats.Conn, error) {
+		shifts.Stores = func(context.Context) (*nats.Conn, error) {
 			conn, err := nats.Connect(cluster.URL(), testnats.SeedOption(t, seeds.stores), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
 			if err == nil {
 				s.dials <- conn
@@ -187,6 +189,7 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 		if err == nil {
 			return answer.Data
 		}
+		s.unanswered.Add(1)
 		require.ErrorIs(t, err, context.DeadlineExceeded, s.logs.String())
 		require.NoError(t, whole.Err(), s.logs.String())
 	}
@@ -433,8 +436,7 @@ func TestTheProgramGoesOnWithNewStores(t *testing.T) {
 // TestNoCallIsLostWhileOneShiftFollowsAnother sends claims without a pause through three changes of the shift.
 func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	t.Parallel()
-	const life, late = 4 * time.Second, 2 * time.Second
-	s := startService(t, nil, leaves(life))
+	s := startService(t, nil, leaves(4*time.Second))
 	epoch, acme := s.holds(t, "ses_holder"), named("ACME")
 	first := testwait.Receive(t, "the first connection to the stores", s.dials)
 	var over atomic.Bool
@@ -443,10 +445,9 @@ func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	for i := range calls {
 		callers.Go(func() {
 			for ; !over.Load() && !t.Failed(); calls[i]++ {
-				began := time.Now()
 				answer := s.claim(t, "ses_holder", acme, &acme)
-				if took := time.Since(began); answer.Result != native.RoleClaimResultHeld || answer.HolderEpoch != epoch || took > late {
-					t.Errorf("a claim hears %+v after %v", answer, took)
+				if answer.Result != native.RoleClaimResultHeld || answer.HolderEpoch != epoch {
+					t.Errorf("a claim hears %+v", answer)
 				}
 			}
 		})
@@ -458,6 +459,7 @@ func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	over.Store(true)
 	callers.Wait()
 	require.NotContains(t, calls, 0, "a caller made no call")
+	require.Zero(t, s.unanswered.Load(), "the calls that ended without an answer")
 }
 
 func fill(t *testing.T, s *service, role string, messages int) {
@@ -543,8 +545,8 @@ func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 		fill(t, s, "tester", waitingMessages)
 		shifts.Options.PassEvery = time.Second
 		calls := shifts.Calls
-		shifts.Calls = func() (*nats.Conn, error) {
-			conn, err := calls()
+		shifts.Calls = func(ctx context.Context) (*nats.Conn, error) {
+			conn, err := calls(ctx)
 			if p.calls == nil {
 				p.calls = conn
 			}
@@ -692,13 +694,13 @@ func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 	var first *nats.Conn
 	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
 		calls := shifts.Calls
-		shifts.Calls = func() (*nats.Conn, error) {
-			conn, err := calls()
+		shifts.Calls = func(ctx context.Context) (*nats.Conn, error) {
+			conn, err := calls(ctx)
 			if first == nil {
 				first = conn
 				return conn, err
 			}
-			shifts.Stores = func() (*nats.Conn, error) { return nil, errors.New("no stores any more") }
+			shifts.Stores = func(context.Context) (*nats.Conn, error) { return nil, errors.New("no stores any more") }
 			return conn, err
 		}
 	})

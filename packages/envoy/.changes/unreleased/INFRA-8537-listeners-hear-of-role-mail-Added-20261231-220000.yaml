@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The role service tells the listeners of every project that mail waits for a role whose holder claimed
+  it through a listener, on `envoy.roles.v1.pass.mail`. The word names the role, its project, the
+  holder's epoch and its session, and holds no text. The auth service grants these listeners the
+  subscription, and gives it to no edge listener and not to the listener beside Dispatch.
+time: 2026-12-31T22:00:00Z
+custom:
+  Issue: INFRA-8537

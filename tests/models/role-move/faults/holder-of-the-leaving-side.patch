@@ -1,0 +1,13 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -617,9 +617,6 @@
+     val there = now.holder.get(other(p.leaves))
+     val n = p.number + 1
+     if (p.carries != NONE) writeHolder(p, p.leaves)
+-    else if (there.epoch > here.epoch) all { isApart, carry(p, there) }
+-    else if (there.epoch == here.epoch and here.who != NOBODY and here.who != there.who)
+-      all { isApart, carry(p, { ...here, who: NOBODY, heard: false }) }
+     else all {
+       isApart,
+       val w = { ...now, holder: now.holder.setBy(p.leaves, h => { ...h, heard: h.heard and h.who != NOBODY }) }

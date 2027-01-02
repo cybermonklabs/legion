@@ -3,10 +3,10 @@
 # must fail: TestALogOfARefusalHoldsNoTextOfTheHolder
 --- a/packages/envoy/internal/roleservice/receipt.go
 +++ b/packages/envoy/internal/roleservice/receipt.go
-@@ -23,7 +23,7 @@
- func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
- 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse,
- 		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
+@@ -32,7 +32,7 @@
+ func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest, listener AtListener) native.RoleEndAnswer {
+ 	return e.settle(ctx, by, ask.RoleReceiptRequest, listener, rolelease.ActRefusal, native.RoleCallVerbRefuse,
+ 		func(ctx context.Context, of rolemailbox.Name, r rolemailbox.Reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
 -			_, err := e.mail.Refuse(ctx, of, r, ends, ref, loggedCase(ask.Reason))
 +			_, err := e.mail.Refuse(ctx, of, r, ends, ref, ask.Reason.Case)
  			return err

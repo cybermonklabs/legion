@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The listener takes part when a group of roles moves between it and the role service. During the
+  stop of about a second it holds each send, claim, release and question for a role of the group, and
+  then does it on the side that serves. A caller whose time ends first hears "try again". A heartbeat
+  succeeds and names the same roles. Each store of a role's message and each claim rests on the
+  group's cutoff, so none that was sent before the stop lands after it. After a group came back, a new
+  message to a role waits behind the older ones, also one that asked for a holder that is connected.
+  A message that a program publishes on a role's own subject goes to the side that serves the role.
+
+  Three gauges and counters show a move: `envoy_listener_role_calls_waiting`,
+  `envoy_listener_role_call_longest_wait_seconds` and `envoy_listener_role_messages_carried_over_total`.
+  `envoy_listener_role_lane_messages_elsewhere_total` counts the messages that were published on the
+  subject of a role that the other side serves. Nothing changes while no group is on the role
+  service's side. The auth service gives a listener one right more, `$JS.API.DIRECT.GET.KV_envoy_roles`,
+  so deploy it before the listeners. The image's label `org.cybermonklabs.envoy.role-rules` is 2 now:
+  move no group while a listener of the stack says less.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-8537

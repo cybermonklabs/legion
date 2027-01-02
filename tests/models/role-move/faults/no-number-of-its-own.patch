@@ -1,0 +1,50 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -50,7 +50,7 @@
+   type Act = { kind: str, of: str, side: str, cutoff: int, note: int, at: str }
+   /// carries is the holder that the mover has read on the leaving side and not written yet. phase is how far it is with a
+   /// cutoff of the holders, and over the value that its next write goes over.
+-  type Mover = { number: int, leaves: str, at: str, carries: Holder, phase: str, over: Value }
++  type Mover = { number: int, leaves: str, at: str, carries: Holder, try: int, phase: str, over: Value }
+ 
+   /// last has the number of the newest note that ever named each side as the one that serves, and quiet is the newest
+   /// note without a start time: the best that an old note can say. place is up to where the messages at the listener are
+@@ -454,13 +454,13 @@
+ 
+   /// Step 1. A start first ends step 9 of the move that opened the listener, if that has not been done.
+   action beginMove: bool =
+-    val n = highestNumber + 1
++    val n = now.note.number
+     val left = if (now.note.started and now.note.side == LISTENER and not(now.apart))
+       now.box.setBy(SERVICE, b => b.select(e => not(own(e)) or e.era >= now.note.number)) else now.box
+     all {
+       now.moves < now.setting.moves, now.note.side != MOVING,
+-      become({ ...opened(now, { ...now.note, number: n, started: true }), moves: now.moves + 1, box: left }, acts,
+-        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE, phase: "reads", over: NO_VALUE }))),
++      become({ ...now, moves: now.moves + 1, box: left }, acts,
++        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE, try: now.moves, phase: "reads", over: NO_VALUE }))),
+     }
+ 
+   /// A start after two different records under one number. Its first number stands above each other one. A store tells it
+@@ -470,7 +470,7 @@
+     all {
+       now.moves < now.setting.moves, now.note.side == MOVING, now.note.leaves == NOBODY,
+       become({ ...now, moves: now.moves + 1 }, acts,
+-        movers.union(Set({ number: n, leaves: other(goal), at: "hold back the mail there", carries: NONE, phase: "reads", over: NO_VALUE }))),
++        movers.union(Set({ number: n, leaves: other(goal), at: "hold back the mail there", carries: NONE, try: now.moves, phase: "reads", over: NO_VALUE }))),
+     }
+ 
+   /// Any replica of the service gives a stop up at any moment, but never after two different records.
+@@ -486,7 +486,10 @@
+   /// once, unless the cutoff can be lost: then "none stands" can be true again.
+   action cutOffMail(p: Mover, side: str, n: int, at: str): bool = all {
+     standing(now.mailCut.get(side)) <= n,
+-    goes(p, at, { ...now, mailCut: now.mailCut.setBy(side, c => { number: n, stands: true, high: higher(n, c.high) }) },
++    goes(p, at, {
++      ...now, mailCut: now.mailCut.setBy(side, c => { number: n, stands: true, high: higher(n, c.high) }),
++      box: now.box.setBy(side, b => b.foldl([], (l, e) => l.append({ ...e, era: if (e.era == n) n - 1 else e.era }))),
++    },
+       acts.filter(a => a.kind != "send" or a.side != side or canLose or storeTakes(a.cutoff, n))),
+   }
+   action cutOffRoles(p: Mover, side: str, n: int, at: str): bool = all {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -35,7 +36,8 @@ const (
 // answer on a subject. Barriers puts into each part what may lie there beside the copies: the message of a hold,
 // and in a store with real subjects one of a cutoff. Stray puts messages into the store that lie where no copy
 // does, one of them with the header of ours, and says under which subjects. Stored lists the subject of every
-// message as it lies in the store, those of Barriers too.
+// message as it lies in the store, those of Barriers too. CutOff writes a cutoff of a group over the last one into each
+// part, as a mover does.
 type Rig struct {
 	Store      rolemailbox.Store
 	Others     []rolemailbox.Store
@@ -44,6 +46,7 @@ type Rig struct {
 	Barriers   func(t *testing.T)
 	Stray      func(t *testing.T, ours map[string]string) (foreign []string, own string)
 	Stored     func(t *testing.T) []string
+	CutOff     func(t *testing.T, group contracts.CutoffGroup, number uint64)
 	StopLeader func(t *testing.T) (start func())
 	StandStill func(t *testing.T) (goOn func())
 }
@@ -56,6 +59,7 @@ func Run(t *testing.T, start func(t *testing.T) Rig) {
 	}{
 		{"a message comes back as it was", comesBack},
 		{"a second copy is refused", secondCopy},
+		{"a cutoff refuses what was written before it", cutOff},
 		{"an end takes one copy", endTakesOne},
 		{"an end without one exact copy is not sent", endIsExact},
 		{"a listing knows mailboxes and copies", listing},
@@ -87,7 +91,7 @@ var ours = map[string]string{"Envoy-Role-Record": "record"}
 
 func (r Rig) put(t *testing.T, subject, body string) rolemailbox.Copy {
 	t.Helper()
-	if err := r.Store.Put(t.Context(), subject, ours, []byte(body)); err != nil {
+	if err := r.Store.Put(t.Context(), subject, ours, []byte(body), rolemailbox.Cutoff{}); err != nil {
 		t.Fatalf("put %s: %v", subject, err)
 	}
 	return r.read(t, subject)
@@ -146,7 +150,7 @@ func comesBack(t *testing.T, r Rig) {
 	} {
 		subject := r.subject("a.b", fmt.Sprint(i))
 		before := time.Now().Add(-time.Second)
-		if err := r.Store.Put(t.Context(), subject, c.Meta, c.Body); err != nil {
+		if err := r.Store.Put(t.Context(), subject, c.Meta, c.Body, rolemailbox.Cutoff{}); err != nil {
 			t.Fatalf("put %d: %v", i, err)
 		}
 		got := r.read(t, subject)
@@ -183,7 +187,7 @@ func secondCopy(t *testing.T, r Rig) {
 	var group sync.WaitGroup
 	for i := range 40 {
 		group.Go(func() {
-			err := r.Others[i%len(r.Others)].Put(t.Context(), subject, nil, fmt.Append(nil, i))
+			err := r.Others[i%len(r.Others)].Put(t.Context(), subject, nil, fmt.Append(nil, i), rolemailbox.Cutoff{})
 			if err != nil && !errors.Is(err, rolemailbox.ErrThere) && !errors.Is(err, rolemailbox.ErrTryAgain) {
 				t.Errorf("put %d of 40 at once: %v", i, err)
 			}
@@ -191,7 +195,7 @@ func secondCopy(t *testing.T, r Rig) {
 	}
 	group.Wait()
 	first := r.read(t, subject)
-	if err := r.Store.Put(t.Context(), subject, ours, []byte("again")); !errors.Is(err, rolemailbox.ErrThere) {
+	if err := r.Store.Put(t.Context(), subject, ours, []byte("again"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrThere) {
 		t.Errorf("a later put: %v", err)
 	}
 	if again := r.read(t, subject); again.Ref != first.Ref || !bytes.Equal(again.Body, first.Body) {
@@ -206,6 +210,57 @@ func secondCopy(t *testing.T, r Rig) {
 	if after := r.put(t, subject, "after"); string(after.Body) != "after" {
 		t.Errorf("a put after the end left %+v", after)
 	}
+}
+
+func cutOff(t *testing.T, r Rig) {
+	of := rolemailbox.Name(mailbox("a.b"))
+	stands := func(group contracts.CutoffGroup, number uint64) rolemailbox.Cutoff {
+		t.Helper()
+		got, err := r.Store.Cutoff(t.Context(), of, group)
+		if err != nil || got.Group != group || got.Number != number {
+			t.Fatalf("the cutoff of %s is %+v (%v), want the number %d", group, got, err, number)
+		}
+		return got
+	}
+	put := func(id string, read rolemailbox.Cutoff) error {
+		return r.Store.Put(t.Context(), r.subject("a.b", id), ours, []byte(id), read)
+	}
+	rest, before := stands(contracts.CutoffRest, 0), stands(contracts.CutoffSmall, 0)
+	if before.Sequence != 0 {
+		t.Errorf("where none stands the cutoff is %+v, want no sequence", before)
+	}
+	if err := put("0", before); err != nil {
+		t.Errorf("a put where none stands: %v", err)
+	}
+	for _, number := range []uint64{7, 9} {
+		r.CutOff(t, contracts.CutoffSmall, number)
+		late := fmt.Sprint("late-", number)
+		if err := put(late, before); !errors.Is(err, rolemailbox.ErrCutOff) {
+			t.Errorf("a put that arrives after cutoff %d: %v, want %v", number, err, rolemailbox.ErrCutOff)
+		}
+		if got, err := r.Store.Read(t.Context(), r.subject("a.b", late)); !errors.Is(err, rolemailbox.ErrGone) {
+			t.Errorf("the refused put left %+v (%v)", got, err)
+		}
+		if err := put(fmt.Sprint("rest-", number), rest); err != nil {
+			t.Errorf("a put of the other group after cutoff %d: %v", number, err)
+		}
+		before = stands(contracts.CutoffSmall, number)
+		if err := put(late, before); err != nil {
+			t.Errorf("the same put once it has read cutoff %d: %v", number, err)
+		}
+		if err := put(late, before); !errors.Is(err, rolemailbox.ErrThere) {
+			t.Errorf("a second put: %v, want %v", err, rolemailbox.ErrThere)
+		}
+	}
+	var group sync.WaitGroup
+	for i := range 40 {
+		group.Go(func() {
+			if err := r.Others[i%len(r.Others)].Put(t.Context(), r.subject("a.b", fmt.Sprint("at-once-", i)), ours, nil, before); err != nil {
+				t.Errorf("put %d of 40 at once on one cutoff: %v", i, err)
+			}
+		})
+	}
+	group.Wait()
 }
 
 func endTakesOne(t *testing.T, r Rig) {
@@ -326,7 +381,7 @@ func fullStore(t *testing.T, r Rig) {
 	var stored []rolemailbox.Ref
 	for i := 0; ; i++ {
 		subject := r.subject("a.b", fmt.Sprint(i))
-		err := r.Store.Put(t.Context(), subject, nil, large(i))
+		err := r.Store.Put(t.Context(), subject, nil, large(i), rolemailbox.Cutoff{})
 		if errors.Is(err, rolemailbox.ErrFull) && i > 0 {
 			break
 		}
@@ -380,13 +435,13 @@ func aimed(t *testing.T, r Rig) {
 		if got, err := box.Find(t.Context(), to, id); !errors.Is(err, rolemailbox.ErrTryAgain) {
 			t.Errorf("the answer with %s counts as the copy %+v, %v", answer, got, err)
 		}
-		if _, err := box.Put(t.Context(), to, id, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		if _, err := box.Put(t.Context(), to, id, ours, []byte("lands"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) {
 			t.Errorf("put a copy where the answer with %s stands: %v", answer, err)
 		}
 		if _, _, err := box.All(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := box.Put(t.Context(), to, id, ours, []byte("lands")); err != nil {
+		if _, err := box.Put(t.Context(), to, id, ours, []byte("lands"), rolemailbox.Cutoff{}); err != nil {
 			t.Errorf("the same put once the answer with %s is deleted: %v", answer, err)
 		}
 		if got := r.read(t, subject); string(got.Body) != "lands" {
@@ -417,7 +472,7 @@ func unreadable(t *testing.T, r Rig) {
 		if got, err := r.Store.Read(t.Context(), subject); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("read %s: %+v, %v", c.ID, got, err)
 		}
-		if _, err := r.box().Put(t.Context(), rolemailbox.Name(mailbox(name)), c.ID, ours, []byte("second")); !errors.Is(err, rolemailbox.ErrUnreadable) {
+		if _, err := r.box().Put(t.Context(), rolemailbox.Name(mailbox(name)), c.ID, ours, []byte("second"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("put %s again: %v", c.ID, err)
 		}
 	}
@@ -429,7 +484,7 @@ func unreadable(t *testing.T, r Rig) {
 	if err := r.Store.End(t.Context(), probe, r.read(t, probe).Sequence); err != nil {
 		t.Fatal(err)
 	}
-	page, err := r.box().Page(t.Context(), rolemailbox.Name(mailbox(name)), reader{}, noEnds{}, 0)
+	page, err := r.box().Page(t.Context(), rolemailbox.Name(mailbox(name)), reader{}, noEnds{}, 0, 0)
 	if err != nil || len(page.Copies) != 1 || page.Copies[0].Ref != good.Ref || page.More || page.Next != good.Sequence {
 		t.Errorf("the page around them: %+v, %v", page, err)
 	}
@@ -453,7 +508,9 @@ func standsStill(t *testing.T, r Rig) {
 	began := time.Now()
 	var group sync.WaitGroup
 	for name, call := range map[string]func() error{
-		"put":  func() error { return r.Store.Put(t.Context(), r.subject("a.b", "new"), nil, []byte("x")) },
+		"put": func() error {
+			return r.Store.Put(t.Context(), r.subject("a.b", "new"), nil, []byte("x"), rolemailbox.Cutoff{})
+		},
 		"read": func() (err error) { got, err = r.Store.Read(t.Context(), kept); return err },
 		"end":  func() error { return r.Store.End(t.Context(), ends, ending.Sequence) },
 	} {
@@ -488,7 +545,9 @@ func noLeader(t *testing.T, r Rig) {
 		name string
 		call func(context.Context) error
 	}{
-		{"put", func(ctx context.Context) error { return r.Store.Put(ctx, r.subject("a.b", "new"), nil, nil) }},
+		{"put", func(ctx context.Context) error {
+			return r.Store.Put(ctx, r.subject("a.b", "new"), nil, nil, rolemailbox.Cutoff{})
+		}},
 		{"read", func(ctx context.Context) error { _, err := r.Store.Read(ctx, stays); return err }},
 		{"all subjects", func(ctx context.Context) error { _, err := every(ctx, r.Store); return err }},
 		{"end", func(ctx context.Context) error {

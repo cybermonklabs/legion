@@ -28,6 +28,7 @@ type reader struct {
 	facts rolelease.Facts
 	by    rolelease.Caller
 	epoch uint64
+	may   func(f rolelease.Facts, by rolelease.Caller, epoch uint64) rolelease.Standing
 	page  map[rolemailbox.ID]native.RoleMailCopy
 	list  *visible.PrivateList
 }
@@ -43,7 +44,7 @@ func (r *reader) MayAct(ctx context.Context) error {
 			return errProject
 		}
 	}
-	switch rolelease.MayAct(r.facts, r.by, r.epoch) {
+	switch r.may(r.facts, r.by, r.epoch) {
 	case rolelease.StandingHeld:
 		return nil
 	case rolelease.StandingSuperseded:
@@ -153,7 +154,7 @@ func (r *reader) private(ctx context.Context) visible.PrivateList {
 
 // Page gives the holder of a role its unread messages in stored order.
 func (e *Engine) Page(ctx context.Context, by rolelease.Caller, ask native.RoleCatchupRequest) native.RoleCatchupAnswer {
-	answer, err := e.page(ctx, by, ask)
+	answer, err := afterStop(ctx, e, func() (native.RoleCatchupAnswer, error) { return e.page(ctx, by, ask) })
 	if refusal, ok := errors.AsType[refused](err); ok {
 		return native.RoleCatchupAnswer{Result: string(refusal)}
 	}
@@ -173,12 +174,12 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	defer end()
-	f, _, err := e.read(ctx, group, role)
+	f, _, seen, err := e.read(ctx, rolelease.ActGiveOut, group, role)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
-	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), ask.After)
+	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayDecide, page: map[rolemailbox.ID]native.RoleMailCopy{}}
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, seen.group.note().Side), ask.After, ask.Limit)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

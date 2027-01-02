@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/nats-io/nats.go"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 type serviceClaim struct {
@@ -43,6 +45,7 @@ func (e *roleHeld) Error() string {
 const epochOfNoHolder uint64 = 1
 
 func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, claim serviceClaim) (serviceGrant, error) {
+	defer d.roleCleanup.unsettle(claim.session)
 	name, err := contracts.RoleClaimOf(claim.role)
 	if err != nil {
 		return serviceGrant{}, err
@@ -125,23 +128,20 @@ type landedClaim struct {
 	drains           bool
 }
 
-func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, caller roleCaller, claim serviceClaim, present session.SessionEntry, landed landedClaim) bool {
+func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, caller roleCaller, claim serviceClaim, present session.SessionEntry, landed landedClaim) (bool, error) {
 	caller.Process = claim.process
 	if err := d.claimPresent(ctx, present, claim.process); err != nil {
 		writeRoleClaimNotWritten(w, fmt.Sprintf("%s: the role service serves role %s and gives it to no session without a presence record, which was not written: %s", busUnansweredPrefix, claim.role, err))
-		return false
+		return false, nil
 	}
 	granted, err := d.claimAtService(ctx, caller, claim)
 	var held *roleHeld
 	switch {
 	case errors.As(err, &held):
 		d.answerRoleHeld(ctx, w, r, logger, held)
-		return false
+		return false, nil
 	case err != nil:
-		if _, ok := writeRoleActRefused(w, err, roleActClaim); !ok {
-			writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err))
-		}
-		return false
+		return false, err
 	}
 	landed.former, landed.epoch = granted.former, granted.epoch
 	sent := sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")
@@ -151,12 +151,16 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		narrowFormerHolder(ctx, d, logger, claim.role, claim.session, granted.former)
 	}
 	if err != nil {
-		writeStoreError(ctx, w, hideClaimant(logger, "listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; its answer names no session",
-			claim.role, claim.session, "write the topic of role "+claim.role+" on the claimant's interest record", err), http.StatusServiceUnavailable)
-		return true
+		logger.Warn("listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; the claim is answered as it stands",
+			slog.String("role", claim.role), slog.String("session_id", claim.session), slog.String("error", err.Error()))
+		row, held := d.registry.Cached(claim.session)
+		if !held {
+			row = store.Interest{SessionID: claim.session, MachineID: landed.registration.MachineID}
+		}
+		landed.item = row
 	}
 	d.answerLandedClaim(ctx, w, r, logger, landed)
-	return true
+	return true, nil
 }
 
 func (d *listenerDeps) answerRoleHeld(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, held *roleHeld) {
@@ -187,8 +191,13 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 	leaves := func(stands bool) store.ReleaseElsewhere {
 		return func(context.Context) (bool, error) { return stands, nil }
 	}
-	return func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
-		caller, err := d.callerFor(r, role, d.sides.of(role), sessionID, process)
+	asked := func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
+		side, err := d.sides.route(ctx, rolelease.ActRelease, role, false)
+		d.sides.reached(rolelease.ActRelease, side)
+		if err != nil || side.listener() {
+			return nil, err
+		}
+		caller, err := d.callerFor(r, role, side, sessionID, process)
 		if err != nil {
 			return nil, err
 		}
@@ -201,8 +210,13 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 		if err != nil {
 			return nil, err
 		}
-		asks := d.sides.ownHold(caller, name.Project)
-		read, err := d.leaseAtService(ctx, &asks, role)
+		read, err := d.leaseAtService(ctx, &caller, role)
+		if errors.Is(err, errRoleNotAllowed) && !d.sides.service.serves(name.Project) {
+			if force {
+				return nil, err
+			}
+			return leaves(true), nil
+		}
 		switch {
 		case errors.Is(err, errRoleNotAllowed):
 			return leaves(false), nil
@@ -214,8 +228,20 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 			return leaves(true), nil
 		}
 		return func(ctx context.Context) (bool, error) {
-			return d.releaseAtService(ctx, caller, role, read.HolderEpoch, epoch, handsBack)
+			stands, err := d.releaseAtService(ctx, caller, role, read.HolderEpoch, epoch, handsBack)
+			if d.sides.movedSince(ctx, role, side, err) {
+				err = fmt.Errorf("%w: %w", store.ErrRoleMoved, err)
+			}
+			return stands, err
 		}, nil
+	}
+	return func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
+		release, err := asked(ctx, role, epoch, handsBack)
+		if errors.Is(err, errRoleSideChanged) {
+			d.sides.freshKeys(ctx)
+			return asked(ctx, role, epoch, handsBack)
+		}
+		return release, err
 	}
 }
 
