@@ -36,6 +36,7 @@ func storedQueueRows(stored string, queues ...string) []string {
 func TestTheFormsQueueOwesWhatAWriteOwedInTheGrammarQueues(t *testing.T) {
 	t.Parallel()
 	earlier, current := openMigratedTestStore(t, beforeTheRefsFormsRule), openTestStore(t)
+	facts.LoadHandWrittenRows(t, earlier.Pool)
 	facts.LoadHandWrittenRows(t, current.Pool)
 	seedQueueRows(t, earlier)
 	seedQueueRows(t, current)
@@ -102,6 +103,7 @@ func TestTheFormsQueueOwesWhatAWriteOwedInTheGrammarQueues(t *testing.T) {
 func TestTheFormsQueueTakesTheTextsThatWait(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, refsScopesOweBothQueues)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
 	setup := []string{
 		`insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'A message before')`,
@@ -146,6 +148,7 @@ func TestTheFormsQueueTakesTheTextsThatWait(t *testing.T) {
 func TestTheFormsQueueTakesEachTextOfAKindTheSeedDidNotFinish(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, refsScopesOweBothQueues)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedCoreWithADefaultAssignee(t, database)
 	fixture := writeOwedTexts(t, database)
 	for _, statement := range append([]string{
@@ -165,6 +168,7 @@ func TestTheFormsQueueTakesEachTextOfAKindTheSeedDidNotFinish(t *testing.T) {
 func TestTheFormsQueueTakesTheLastBatchOfASeedThatEndsDuringTheCopy(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, refsScopesOweBothQueues)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedCoreWithADefaultAssignee(t, database)
 	fixture := writeOwedTexts(t, database)
 	for _, statement := range append(deleteEach(queuesNoBuildDrains),
@@ -198,6 +202,7 @@ func deleteEach(tables []string) []string {
 func TestTheCopyWaitsForAScopeOwedByTheFunctionsBefore(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, refsScopesOweBothQueues-1)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
 	writer, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -231,6 +236,7 @@ func TestTheCopyWaitsForAScopeOwedByTheFunctionsBefore(t *testing.T) {
 func TestTheScopesLeaveTheFormsQueueAfterARollback(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, refsFormsOwedTakesWaitingRows)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
 	down := readMigrationText(t, "20270101050001_refs_scopes_owe_both_queues.down.sql")
 	execFixture(t, t.Context(), database, "roll back", down)

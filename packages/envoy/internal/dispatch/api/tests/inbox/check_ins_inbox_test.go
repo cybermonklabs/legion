@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 var checkInInboxStart = time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
@@ -362,11 +363,9 @@ func TestInboxReplyPreviewsWithholdHiddenDaemonID(t *testing.T) {
 		"reply_to": thread, "body": sentence,
 	}, apitest.AnswersSession)
 	daemon := "legion-daemon:" + private
-	apitest.SeedExec(t, f.Database, "give the visible reply its recorded daemon author",
-		`update comments
-		 set author = jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text,
-		                                 'act', jsonb_build_object('session', $2::text))
-		 where id = $1::uuid`, comment, daemon, private)
+	facts.SetAuthor(t, f.Database.Pool, "comment", comment, map[string]any{
+		"kind": "session", "id": daemon, "project": private, "act": map[string]string{"session": daemon},
+	})
 
 	handler := f.Handler
 	f.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const searchTermQueueOff = 20270101032000
@@ -15,6 +17,7 @@ func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, searchTermQueueOff-1)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 
 	writeEveryKind := func(number int) map[string]int {

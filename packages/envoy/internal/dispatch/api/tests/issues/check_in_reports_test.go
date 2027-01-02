@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type checkInReportRead struct {
@@ -1037,7 +1038,7 @@ func TestInboxFlagFollowsTheAgentReplyWhenReportTimesTie(t *testing.T) {
 	}
 	left, right := post(), post()
 	newest, older := max(left, right), min(left, right)
-	apitest.SeedExec(t, f.Database, "give both reports the same creation time",
+	facts.ExecItems(t, f.Database.Pool,
 		`update comments set created_at = (select created_at from comments where id = $1::uuid) where id = $2::uuid`, newest, older)
 	fields.FromYou = []string{"Approve the rollout."}
 	requireStatus(t, "edit the report with the greater ID", f.send(t, http.MethodPatch, "/api/v2/comments/"+newest,
