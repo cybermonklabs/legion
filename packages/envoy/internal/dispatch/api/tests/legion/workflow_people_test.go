@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -466,6 +467,35 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	}
 	apitest.WantStatus(t, "declare with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, newWaitPath, legacy, declare), http.StatusOK)
 	apitest.WantStatus(t, "acknowledge with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
+}
+
+func TestTheArchitectOfALimitedMemberDeclaresAWaitAndAcknowledgesIt(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewPeopleReviewFixture(t)
+	project := core.LegionProjectOfForTest(f.Issue.Key)
+	architectOf := func(person, sees string, listed ...string) testserver.TourCaller {
+		t.Helper()
+		testserver.SeedMember(t, f.Tour.Database, *api.ServerDepsForTest(f.Tour.Served), person, "restricted", sees)
+		caller := testserver.TourCaller{Token: "architect-of-" + person, Broker: testserver.NewBrokerCaller(t)}
+		answer := apitest.LiveNamedToken(caller.Broker.Jkt)
+		answer.Person, answer.Session, answer.Projects = person, apitest.TourSession, listed
+		f.Tour.BrokerSays(caller.Token, answer)
+		return caller
+	}
+	f.Architect = architectOf("inside@example.com", project, project)
+	outside := architectOf("outside@example.com", "")
+	ask, wait := f.Wait(t)
+	f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
+	received := map[string]any{"answer_event_id": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered").ID, "disposition": "received"}
+	acknowledge := func(caller testserver.TourCaller) *httptest.ResponseRecorder {
+		return testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/workflow/waits/"+wait+"/acknowledgement", caller, received)
+	}
+	apitest.RequireRefused(t, acknowledge(outside), http.StatusNotFound, apicode.IssueNotFound.Name())
+
+	unlisted := architectOf("unlisted@example.com", "", project)
+	testserver.MakeProjectPrivateFor(t, f.Tour.Database, *api.ServerDepsForTest(f.Tour.Served), project, "alice")
+	apitest.RequireRefused(t, acknowledge(unlisted), http.StatusForbidden, apicode.ProjectScope.Name())
+	apitest.WantStatus(t, "acknowledge the answer", acknowledge(f.Architect), http.StatusOK)
 }
 
 func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {

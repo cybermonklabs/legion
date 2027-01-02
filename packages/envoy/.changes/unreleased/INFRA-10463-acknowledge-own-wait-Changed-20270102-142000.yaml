@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement` answers a limited member like any other: an
+  architect that acts for one ends its own wait in a project that its person sees.
+time: 2027-01-02T14:20:00Z
+custom:
+  Issue: INFRA-10463
