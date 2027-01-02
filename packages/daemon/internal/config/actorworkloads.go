@@ -40,6 +40,8 @@ type ActorWorkloads struct {
 	IdentityProvider string
 	CAFile           string
 	ClusterDomain    string
+	// Grants are the roles of the project's worker account that each live issue actor also holds.
+	Grants []ActorGrantCluster
 }
 
 // ActorUser is the Kubernetes user of an actor: the principal of its workload identity, whose
@@ -141,6 +143,9 @@ func readActorWorkloads(value *yaml.Node) (*ActorWorkloads, error) {
 	}
 	if !dnsName(block.ClusterDomain) {
 		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase", key, block.ClusterDomain)
+	}
+	if block.Grants, err = readActorGrants(fields["grants"]); err != nil {
+		return nil, err
 	}
 	return block, nil
 }

@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "cleanup.go",
         "github.go",
+        "grants.go",
         "names.go",
         "optional.go",
         "owners.go",
@@ -58,6 +59,7 @@ go_library(
         "@io_k8s_client_go//listers/batch/v1:batch",
         "@io_k8s_client_go//listers/core/v1:core",
         "@io_k8s_client_go//tools/cache",
+        "@io_k8s_client_go//util/retry",
     ],
 )
 
@@ -66,6 +68,7 @@ go_test(
     size = "small",
     srcs = [
         "cleanup_test.go",
+        "grants_test.go",
         "names_test.go",
         "owners_fake_test.go",
         "policy_test.go",
