@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -32,6 +33,222 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestTmuxLauncherHelloRequiresItsRecordedUnixPeer(t *testing.T) {
+	t.Parallel()
+	token := claim.Token("legion-legion-26-implementer")
+	const generation = 3
+	log := slog.New(slog.DiscardHandler)
+	resolve := func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		if bootToken == "earlier" {
+			return token, generation - 1, true, true, nil
+		}
+		return token, generation, false, bootToken == "current", nil
+	}
+	resolveStop := func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		return token, generation - 1, false, bootToken == "retired", nil
+	}
+	for _, tc := range []struct {
+		name, bootToken string
+		pid             int
+		tickOffset      uint64
+		generation      uint64
+		admitted        bool
+	}{
+		{"exact", "current", os.Getpid(), 0, generation, true},
+		{"different_pid", "current", os.Getppid(), 0, generation, false},
+		{"different_start_ticks", "current", os.Getpid(), 1, generation, false},
+		{"earlier_generation", "earlier", os.Getpid(), 0, generation - 1, false},
+		{"exact_retired", "retired", os.Getpid(), 0, generation - 1, true},
+		{"different_retired_pid", "retired", os.Getppid(), 0, generation - 1, false},
+		{"retired_token_for_another_generation", "retired", os.Getpid(), 0, generation - 1, false},
+		{"detached_child", "current", os.Getpid(), 0, generation, true},
+		{"sudo_parent", "current", os.Getppid(), 0, generation, false},
+		{"hello_before_record", "current", os.Getpid(), 0, generation, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "lgt-peer-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			rt := &Runtime{stateDir: dir, readProc: os.ReadFile, paneLaunchers: launcherconn.New(nil, nil, log), log: log,
+				stopGrace: time.Second, commandTimeout: time.Second}
+			ticks, alive, err := rt.startTicks(tc.pid)
+			if err != nil || !alive {
+				t.Fatalf("read process %d: alive=%t, %v", tc.pid, alive, err)
+			}
+			peer := incarnation{pid: tc.pid, ticks: ticks + tc.tickOffset}.String()
+			loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: peer,
+				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: tc.generation, LauncherIncarnation: peer}}
+			switch tc.name {
+			case "detached_child":
+				loc.Incarnation = "1000000000:1"
+			case "sudo_parent":
+				ticks, _, err := rt.startTicks(os.Getpid())
+				if err != nil {
+					t.Fatal(err)
+				}
+				loc.Incarnation = incarnation{pid: os.Getpid(), ticks: ticks}.String()
+			}
+			retired := tc.bootToken == "retired"
+			saved := loc
+			if retired {
+				rt.executionScopes = &paneScopeLedger{scope: runtime.ExecutionScope{Claim: token, Generation: tc.generation,
+					Locator: &loc, StopRequestedAt: time.Now()}}
+				next := *loc.Tmux
+				next.Generation = generation
+				saved.Tmux = &next
+			}
+			if tc.name != "hello_before_record" {
+				if err := rt.recordLauncher(saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			socket := filepath.Join(dir, "stream.sock")
+			listener, err := stream.Listen(t.Context(), "unix://"+socket, resolve, stream.Options{RPCTimeout: time.Second, Log: log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener.SetLocalLauncherResolver(rt.LauncherResolver(resolve, resolveStop))
+			hello := shimwire.LauncherHello{Token: tc.bootToken, PodUID: loc.LauncherID(), LauncherID: "test", Sandbox: "test", Role: "implementer"}
+			if tc.name == "retired_token_for_another_generation" {
+				hello.PodUID = saved.LauncherID()
+			}
+			dial := func() (*shimwire.Writer, *shimwire.Reader) {
+				conn, err := net.DialTimeout("unix", socket, time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				writer := shimwire.NewWriter(conn)
+				if err := writer.WriteFrame(hello); err != nil {
+					t.Fatal(err)
+				}
+				return writer, shimwire.NewReader(bufio.NewReader(conn))
+			}
+			writer, reader := dial()
+			line, err := reader.ReadLine()
+			if !tc.admitted {
+				if err == nil {
+					t.Fatalf("launcher with %s was admitted: %s", tc.name, line)
+				}
+				if !errors.Is(err, io.EOF) {
+					t.Fatalf("refused Hello closed with %v, want EOF", err)
+				}
+				if tc.name != "hello_before_record" {
+					return
+				}
+				if err := rt.recordLauncher(loc); err != nil {
+					t.Fatal(err)
+				}
+				writer, reader = dial()
+				line, err = reader.ReadLine()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, err := shimwire.Decode(line)
+			if ack, ok := frame.(shimwire.LauncherHelloAck); err != nil || !ok || ack.AgentRuns == retired {
+				t.Fatalf("exact launcher received %s: %v", line, err)
+			}
+			if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: tc.generation - 1, ScopeEnded: true}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.paneLaunchers.Await(t.Context(), token, loc.LauncherID()); err != nil {
+				t.Fatal(err)
+			}
+			if rt.launcherScopeEnded(loc, tc.generation) {
+				t.Fatal("an earlier generation's LastExit proved the current scope ended")
+			}
+			stop := make(chan error, 1)
+			go func() { stop <- rt.requestLauncherScopeEnd(t.Context(), loc, tc.generation) }()
+			line, err = reader.ReadLine()
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, err = shimwire.Decode(line)
+			command, ok := frame.(shimwire.LauncherStop)
+			if err != nil || !ok || !command.ProveScope || command.Generation != tc.generation {
+				t.Fatalf("bound launcher received %s, want an exact Stop: %v", line, err)
+			}
+			if err := writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-stop; err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: tc.generation, ScopeEnded: true}}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the exact launcher's scope receipt", func() bool {
+				return rt.launcherScopeEnded(loc, tc.generation)
+			})
+		})
+	}
+}
+
+func TestTmuxLauncherScopeEvidenceRequiresTheBoundSession(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	token := claim.Token("legion-legion-26-implementer")
+	rt := &Runtime{readProc: os.ReadFile, paneLaunchers: launcherconn.New(nil, nil, log), log: log, stopGrace: time.Second, commandTimeout: time.Second}
+	rt.run = func(context.Context, []string) (result, error) {
+		return result{stdout: fmt.Sprintf("%%1 %d\n", os.Getpid())}, nil
+	}
+	ticks, alive, err := rt.startTicks(os.Getpid())
+	if err != nil || !alive {
+		t.Fatalf("read test process: alive=%t, %v", alive, err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: incarnation{pid: os.Getpid(), ticks: ticks}.String(),
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: 3}}
+	for _, stop := range []bool{false, true} {
+		name := "last_exit"
+		if stop {
+			name = "stop_result"
+		}
+		t.Run(name, func(t *testing.T) {
+			server, client := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			session := rt.paneLaunchers.Accept(token, "LEGION-26", time.Time{}, shimwire.LauncherHello{LauncherID: "unbound", PodUID: loc.LauncherID()})
+			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			state := shimwire.LauncherState{}
+			if !stop {
+				state.LastExit = &shimwire.LauncherExit{Generation: 3, ScopeEnded: true}
+			}
+			writer := shimwire.NewWriter(client)
+			if err := writer.WriteFrame(state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.paneLaunchers.Await(t.Context(), token, loc.LauncherID()); err != nil {
+				t.Fatal(err)
+			}
+			if !stop {
+				if rt.launcherScopeEnded(loc, 3) {
+					t.Fatal("LastExit from an unbound session proved a scope ended")
+				}
+				return
+			}
+			go func() {
+				line, err := shimwire.NewReader(bufio.NewReader(client)).ReadLine()
+				if err != nil {
+					return
+				}
+				frame, err := shimwire.Decode(line)
+				if stop, ok := frame.(shimwire.LauncherStop); err == nil && ok {
+					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true, ScopeEnded: true})
+				}
+			}()
+			if err := rt.requestLauncherScopeEnd(t.Context(), loc, 3); err == nil {
+				t.Fatal("StopResult from an unbound session proved a scope ended")
+			}
+		})
+	}
+}
 
 const agentProgramArgument = "--legion-test-agent-program"
 
@@ -156,7 +373,7 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 			return l.taskDir(task.Name), os.MkdirAll(l.taskDir(task.Name), 0o700)
 		}
 	}}, l.adjust...)...)
-	listener.SetLauncherResolver(l.rt.LauncherResolver(resolve))
+	listener.SetLocalLauncherResolver(l.rt.LauncherResolver(resolve))
 }
 
 func (l *launcherPaneRig) taskDir(name string) string { return filepath.Join(l.dir, "task-"+name) }
@@ -648,9 +865,9 @@ func TestRealTmuxSilentLauncherCannotHoldAnExactStop(t *testing.T) {
 	})
 	server, client := net.Pipe()
 	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
-	session := rt.paneLaunchers.Accept(loc.Claim, spec.Issue, time.Time{}, shimwire.LauncherHello{
+	session := rt.paneLaunchers.AcceptPane(loc, shimwire.LauncherHello{
 		LauncherID: "silent", PodUID: loc.LauncherID(),
-	})
+	}, false)
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
 	if err := shimwire.NewWriter(client).WriteFrame(shimwire.LauncherState{}); err != nil {
 		t.Fatal(err)
@@ -1074,7 +1291,17 @@ func TestTheLauncherOfAPaneIsAdmittedForItsOwnRunOnly(t *testing.T) {
 	t.Parallel()
 	token := claim.Token("legion-legion-26-implementer")
 	quiet := slog.New(slog.DiscardHandler)
-	rt := &Runtime{paneLaunchers: launcherconn.New(&paneRuns{}, nil, quiet), log: quiet}
+	rt := &Runtime{stateDir: t.TempDir(), readProc: os.ReadFile, paneLaunchers: launcherconn.New(&paneRuns{}, nil, quiet), log: quiet}
+	ticks, alive, err := rt.startTicks(os.Getpid())
+	if err != nil || !alive {
+		t.Fatalf("read test process: alive=%t, %v", alive, err)
+	}
+	inc := incarnation{pid: os.Getpid(), ticks: ticks}.String()
+	loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: inc,
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: 3, LauncherIncarnation: inc}}
+	if err := rt.recordLauncher(loc); err != nil {
+		t.Fatal(err)
+	}
 	resolve := func(bootToken string) (claim.Token, uint64, bool, bool, error) {
 		switch bootToken {
 		case "current":
@@ -1098,7 +1325,7 @@ func TestTheLauncherOfAPaneIsAdmittedForItsOwnRunOnly(t *testing.T) {
 		{"an unknown token", "other", own, false},
 		{"a token that could not be read", "fault", own, false},
 	} {
-		handler, ack, reason := rt.LauncherResolver(resolve)(shimwire.LauncherHello{Token: tc.token, PodUID: tc.id, Role: "implementer"})
+		handler, ack, reason := rt.LauncherResolver(resolve)(t.Context(), shimwire.LauncherHello{Token: tc.token, PodUID: tc.id, Role: "implementer"}, os.Getpid())
 		if (handler != nil) != tc.admitted || tc.admitted != ack.AgentRuns || tc.admitted == (reason != "") {
 			t.Errorf("%s: admitted %t with %+v and reason %q, want admitted %t", tc.name, handler != nil, ack, reason, tc.admitted)
 		}

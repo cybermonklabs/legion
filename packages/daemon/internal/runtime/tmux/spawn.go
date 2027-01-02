@@ -740,6 +740,14 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Tmux:        &own,
 	}
 	if own.Generation != 0 {
+		launcher := incarnation{pid: report.pid, ticks: ticks}
+		if r.pane != nil {
+			launcher, err = r.awaitPaneLauncherProcess(ctx, launcher)
+			if err != nil {
+				return afterCreateFailed(err)
+			}
+		}
+		loc.Tmux.LauncherIncarnation = launcher.String()
 		if err := r.recordLauncher(loc); err != nil {
 			return afterCreateFailed(err)
 		}

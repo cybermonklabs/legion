@@ -209,7 +209,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	if panes, ok := rt.(*tmux.Runtime); ok {
-		listener.SetLauncherResolver(panes.LauncherResolver(hello))
+		listener.SetLocalLauncherResolver(panes.LauncherResolver(hello))
 	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)

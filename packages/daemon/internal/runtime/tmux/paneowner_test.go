@@ -299,6 +299,43 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 	}
 }
 
+func TestPaneLauncherFindsTheSudoChildAndKeepsItsIncarnation(t *testing.T) {
+	t.Parallel()
+	const wrapper, launcher = 4242, 4243
+	s := newPaneUserServer(t, true, map[int]paneProc{
+		wrapper:  {uids: same(os.Getuid()), argv: sudoOf(launcherArgv()), parent: 1, ticks: paneTicks, children: []int{launcher}},
+		launcher: {uids: same(paneUserAccount().UID), argv: launcherArgv(), parent: wrapper, ticks: paneTicks + 1},
+	})
+	loc := paneLocator()
+	loc.Tmux.Generation = 3
+	_, pane, err := s.paneOf(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process, err := s.awaitPaneLauncherProcess(t.Context(), pane)
+	if err != nil || process.pid != launcher || process.ticks != paneTicks+1 {
+		t.Fatalf("launcher found below sudo = %+v, %v", process, err)
+	}
+	loc.Tmux.LauncherIncarnation = process.String()
+	if err := s.recordLauncher(loc); err != nil {
+		t.Fatal(err)
+	}
+
+	s.mu.Lock()
+	delete(s.procs, wrapper)
+	s.mu.Unlock()
+	detached, alive, err := s.recordedLauncher(loc.Claim)
+	if err != nil || !alive || detached.Tmux.LauncherIncarnation != "4243:"+strconv.Itoa(paneTicks+1) {
+		t.Fatalf("recorded launcher after its wrapper exited = %+v, alive=%t, %v", detached, alive, err)
+	}
+	if err := s.verifyLauncherPeer(detached, launcher); err != nil {
+		t.Fatalf("the recorded launcher was refused after its wrapper exited: %v", err)
+	}
+	if err := s.verifyLauncherPeer(detached, wrapper); err == nil {
+		t.Fatal("the wrapper was admitted as the launcher")
+	}
+}
+
 func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testing.T) {
 	t.Parallel()
 	shell := []string{"/bin/sh", "-c", "exec /usr/bin/sudo -n -E -H -u legion-pane -- /opt/legion worker-shim -- omp"}

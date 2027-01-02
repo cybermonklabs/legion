@@ -615,8 +615,7 @@ func (r *Runtime) storedScope(ctx context.Context, loc runtime.Locator, generati
 }
 
 func (r *Runtime) launcherScopeEnded(loc runtime.Locator, generation uint64) bool {
-	state, connected := r.paneLaunchers.State(loc.Claim, loc.LauncherID())
-	return connected && state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded
+	return loc.Tmux != nil && loc.Tmux.Generation == generation && r.paneLaunchers.PaneScopeEnded(loc)
 }
 
 func scopeEndUnconfirmed(loc runtime.Locator, generation uint64, err error) error {
@@ -657,22 +656,11 @@ func (r *Runtime) stopLauncherScope(ctx context.Context, loc runtime.Locator, ge
 }
 
 func (r *Runtime) requestLauncherScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	pane, inc, err := r.paneOf(loc)
-	if err != nil {
-		return err
-	}
-	v, err := r.verifyPane(ctx, pane, inc)
-	if err != nil {
-		return err
-	}
-	if !v.verified() && !v.launcherRuns {
-		return scopeEndUnconfirmed(loc, generation, fmt.Errorf("the launcher did not prove the scope ended: %s", describeVerdict(pane, inc, v)))
-	}
 	command := shimwire.LauncherStop{ID: "scope-stop-" + rand.Text(), Generation: generation, ProveScope: true,
 		GraceMs: int(r.stopGrace.Milliseconds())}
 	request, cancel := context.WithTimeout(ctx, r.stopGrace+r.commandTimeout)
 	defer cancel()
-	if err := r.paneLaunchers.Stop(request, loc.Claim, loc.LauncherID(), command); err != nil {
+	if err := r.paneLaunchers.StopPane(request, loc, command); err != nil {
 		return scopeEndUnconfirmed(loc, generation, fmt.Errorf("launcher did not confirm the scope ended: %w", err))
 	}
 	return nil
