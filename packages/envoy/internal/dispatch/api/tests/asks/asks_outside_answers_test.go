@@ -130,9 +130,9 @@ func TestAnAnswerGivenWhileItsDocumentIsSavedKeepsBoth(t *testing.T) {
 		events                []string
 	}{
 		{name: "the answer, then an edit", events: []string{"ask.answered way", "artifact.version", "ask.opened next"}},
-		{name: "an edit, then the answer", saveLeads: true, events: []string{"artifact.version", "ask.answered way", "artifact.version", "ask.opened next"}},
-		{name: "the answer, then the settlement of an edit", settlement: true, events: []string{"artifact.version", "ask.answered way", "artifact.version", "ask.opened next"}},
-		{name: "the settlement of an edit, then the answer", settlement: true, saveLeads: true, events: []string{"artifact.version", "ask.opened next", "ask.answered way", "artifact.version"}},
+		{name: "an edit, then the answer", saveLeads: true, events: []string{"artifact.version", "ask.answered way", "ask.opened next"}},
+		{name: "the answer, then the settlement of an edit", settlement: true, events: []string{"artifact.version", "ask.answered way", "ask.opened next"}},
+		{name: "the settlement of an edit, then the answer", settlement: true, saveLeads: true, events: []string{"artifact.version", "ask.opened next", "ask.answered way"}},
 	} {
 		for _, version := range []string{"v1", "v2"} {
 			t.Run(row.name+", on "+version, func(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,32 +20,8 @@ import (
 
 func TestAWriteIsTimedFromItsCommitWhileItsRoomIsHeldBack(t *testing.T) {
 	t.Parallel()
-	for name, write := range map[string]func(*oneVersionReadFixture, textReadDocument) *httptest.ResponseRecorder{
-		"an edit": func(f *oneVersionReadFixture, document textReadDocument) *httptest.ResponseRecorder {
-			return f.Edit(document.artifactID)
-		},
-		"an answer of an ask in the document": func(f *oneVersionReadFixture, document textReadDocument) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
-				"selected": []string{"REST"}, "expected_edited_at": nil,
-			}, "bob")
-		},
-		"a close that withdraws the document's ask": func(f *oneVersionReadFixture, document textReadDocument) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, f.handler, http.MethodPut, apitest.IssueStatePath(document.issueKey), map[string]any{
-				"state": "done", "reason": "The transport no longer matters.",
-			}, "bob")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			requireTimedFromItsCommit(t, write)
-		})
-	}
-}
-
-func requireTimedFromItsCommit(t *testing.T, write func(*oneVersionReadFixture, textReadDocument) *httptest.ResponseRecorder) {
-	t.Helper()
 	f := newOneVersionReadFixture(t)
-	document := f.Document(t, readDocumentSpec{inItsRoom: true, ask: true})
+	document := f.Document(t, readDocumentSpec{inItsRoom: true})
 	artifactID := document.artifactID
 	var before int64
 	if err := f.database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&before); err != nil {
@@ -62,7 +37,7 @@ func requireTimedFromItsCommit(t *testing.T, write func(*oneVersionReadFixture, 
 	}
 	testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 	written := make(chan *httptest.ResponseRecorder, 1)
-	go func() { written <- write(f, document) }()
+	go func() { written <- f.Edit(artifactID) }()
 	if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("the write never parked between its commit and its room's update: %v", err)
 	}

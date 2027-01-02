@@ -605,7 +605,7 @@ func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
 	}
 }
 
-func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
+func TestACloseEndsTheQuestionThatIsOpenInItsRowAlone(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	alice := apitest.OutsidePerson("alice")
@@ -617,8 +617,11 @@ func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+answered+"/state",
 		map[string]any{"state": "answered", "text": "North.", "expected_edited_at": nil}, http.StatusOK)
 	apitest.PutAsksAtOdds(t, rig.database, answered, open)
+	before := len(outsideEventsOf(t, rig.handler, issue.Key))
 
 	alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
 
-	apitest.RequireLiveText(t, rig.handler, issue.Spec, `#way state="answered"`, `#day state="resolved"`)
+	if lines, want := outsideEventLines(outsideEventsOf(t, rig.handler, issue.Key)[before:]), []string{"ask.resolved day", "issue.closed"}; !slices.Equal(lines, want) {
+		t.Errorf("the close appends %q, want %q: the question answered in its row keeps its answer", lines, want)
+	}
 }
