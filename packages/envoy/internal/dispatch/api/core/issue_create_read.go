@@ -43,7 +43,7 @@ func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, st
 		Project string `json:"project"`
 	}
 	caller, _, _ := AdmittedCallerOf(r)
-	writer, err := s.IssueWriterAs(r, caller, caller)
+	writer, err := IssueWriterAs(r.Context(), caller, caller)
 	if err == nil {
 		err = json.Unmarshal(stored, &issue)
 	}
