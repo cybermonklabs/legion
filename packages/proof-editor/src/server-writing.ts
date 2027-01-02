@@ -112,6 +112,18 @@ function mostBytesWithEveryEscape(text: string): number {
 
 export type Escapes = "every" | "fewest" | "each tried";
 
+const LONE_RETURN = /\r(?!\n)/g;
+
+function withLineFeeds(write: Handle): Handle {
+  const literal: Handle = (node, parent, state, info) => {
+    const value = node.value?.replace(LONE_RETURN, "\n");
+    return write(value === node.value ? node : { ...node, value }, parent, state, info);
+  };
+  return Object.assign(literal, write);
+}
+
+const writeFrontmatter: Handle = ({ value }) => (value ? `---\n${value}\n---` : "---\n---");
+
 export class ServerWriting {
   readonly trace = new BlockTrace();
   #escapes: Escapes = "each tried";
@@ -152,6 +164,10 @@ export class ServerWriting {
         list: listUnderTable(defaultHandlers.list),
         table: tableHandler(writeTable),
         thematicBreak: writeRule,
+        code: withLineFeeds(defaultHandlers.code),
+        html: withLineFeeds(editor.handlers.html),
+        inlineCode: withLineFeeds(editor.handlers.inlineCode),
+        yaml: withLineFeeds(writeFrontmatter),
       },
     };
   }

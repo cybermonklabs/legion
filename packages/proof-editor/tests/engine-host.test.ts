@@ -87,6 +87,33 @@ describe("write", () => {
     expect(write(read(markdown)).markdown).toBe(markdown);
   });
 
+  test("writes a lone carriage return in literal text as a line feed", () => {
+    const words = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const inCode = (type: string, text: string) => ({ type, content: [{ type: "text", text }] });
+    const html = (value: string) => ({
+      type: "paragraph",
+      content: [{ type: "html", attrs: { value } }],
+    });
+    const span = { type: "text", text: "x\ry", marks: [{ type: "inlineCode" }] };
+    for (const [blocks, markdown, lines] of [
+      [
+        [words("a"), inCode("code_block", "x\ry"), words("b")],
+        "a\n\n```\nx\ny\n```\n\nb",
+        [0, 2, 7],
+      ],
+      [[inCode("code_block", "x\r\ry"), words("b")], "```\nx\n\ny\n```\n\nb", [0, 6]],
+      [[inCode("code_block", "x\r\ny"), words("b")], "```\nx\r\ny\n```\n\nb", [0, 5]],
+      [[html("<div>\rx\n</div>"), words("b")], "<div>\nx\n</div>\n\nb", [0, 4]],
+      [[inCode("frontmatter", "a: 1\rb: 2"), words("b")], "---\na: 1\nb: 2\n---\n\nb", [0, 5]],
+      [[{ type: "paragraph", content: [span] }, words("b")], "`x\ny`\n\nb", [0, 3]],
+    ] as const) {
+      expect(write({ type: "doc", content: [...blocks] } as DocumentJSON)).toMatchObject({
+        markdown,
+        lines: [...lines],
+      });
+    }
+  });
+
   test("gives the line on which each block starts", () => {
     const { markdown, lines } = write(read(document));
     const blocks = read(document).content ?? [];
