@@ -28,7 +28,7 @@ interface LinkedImageData {
   linkTitle?: string | null;
 }
 
-export function writableAddress(address: string): boolean {
+function writableAddress(address: string): boolean {
   for (let index = 0; index < address.length; index += 1) {
     const code = address.charCodeAt(index);
     if (code < 9 || code === 11 || (code > 13 && code < 32) || code === 127) return false;
@@ -36,11 +36,19 @@ export function writableAddress(address: string): boolean {
   return address !== "";
 }
 
+export function wholeLinkedImage(
+  link: MdastNode,
+  address: string | undefined
+): MdastNode | undefined {
+  if (address === undefined || !writableAddress(address)) return undefined;
+  if (link.children?.length !== 1 || link.children[0].type !== "image") return undefined;
+  return link.children[0];
+}
+
 function asLinkedImage(node: MdastNode): MdastNode | undefined {
-  if (node.type !== "link" || node.children?.length !== 1) return undefined;
-  if (node.url === undefined || !writableAddress(node.url)) return undefined;
-  const [image] = node.children;
-  if (image.type !== "image") return undefined;
+  if (node.type !== "link") return undefined;
+  const image = wholeLinkedImage(node, node.url);
+  if (image === undefined) return undefined;
   const data: LinkedImageData = { link: node.url, linkTitle: node.title };
   return { ...image, data: { ...image.data, ...data }, position: node.position ?? image.position };
 }

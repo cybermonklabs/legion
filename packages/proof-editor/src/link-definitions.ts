@@ -2,7 +2,7 @@ import type { CompileContext, Extension, Token } from "mdast-util-from-markdown"
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
 import { decodeString } from "micromark-util-decode-string";
 import type { Processor } from "unified";
-import { writableAddress } from "./editor/schema/linked-image.js";
+import { wholeLinkedImage } from "./editor/schema/linked-image.js";
 import { markdownSource } from "./typed-block-drawing.js";
 import { keepAddressesWhole } from "./whole-addresses.js";
 
@@ -29,7 +29,16 @@ const definitionSourceFromMarkdown: Extension = {
   },
 };
 
-const AUTOLINK_TRANSFORMS = gfmAutolinkLiteralFromMarkdown().transforms ?? [];
+type Definition = MdastNode & { type: "definition"; identifier: string; url: string };
+
+type Reference = MdastNode & { type: "imageReference" | "linkReference"; identifier: string };
+
+const isDefinition = (node: MdastNode): node is Definition => node.type === "definition";
+
+const isReference = (node: MdastNode): node is Reference =>
+  node.type === "imageReference" || node.type === "linkReference";
+
+const AUTOLINKS = gfmAutolinkLiteralFromMarkdown();
 
 const BLANK = /^[\t\n\r ]*$/;
 
@@ -41,11 +50,8 @@ const SPACES_A_LIST = new Set<string | undefined>(["blockquote", "footnoteDefini
 
 const SPACED_WITH_ITS_ITEM = new Set(["containerDirective", "footnoteDefinition"]);
 
-function collectDefinitions(node: MdastNode, found: Map<string, MdastNode>): void {
-  if (node.type === "definition") {
-    const name = node.identifier ?? "";
-    if (!found.has(name)) found.set(name, node);
-  }
+function collectDefinitions(node: MdastNode, found: Map<string, Definition>): void {
+  if (isDefinition(node) && !found.has(node.identifier)) found.set(node.identifier, node);
   for (const child of node.children ?? []) collectDefinitions(child, found);
 }
 
@@ -59,31 +65,27 @@ function holdsText(node: MdastNode, source: string): boolean {
   });
 }
 
-function linksWholeImage(link: MdastNode, address: string): boolean {
-  return (
-    link.children?.length === 1 && link.children[0].type === "image" && writableAddress(address)
-  );
-}
-
 function inlineReferences(
   node: MdastNode,
   source: string,
-  definitions: ReadonlyMap<string, MdastNode>,
+  definitions: ReadonlyMap<string, Definition>,
   used: Set<MdastNode>
 ): void {
   const { children } = node;
   if (children === undefined) return;
   for (const [index, child] of children.entries()) {
     inlineReferences(child, source, definitions, used);
-    if (child.type !== "imageReference" && child.type !== "linkReference") continue;
-    const definition = definitions.get(child.identifier ?? "");
+    if (!isReference(child)) continue;
+    const definition = definitions.get(child.identifier);
     if (definition === undefined) continue;
-    const { url = "", title } = definition;
+    const { url, title } = definition;
     if (child.type === "imageReference") {
       used.add(definition);
       children[index] = { type: "image", url, title, alt: child.alt };
     } else {
-      if (holdsText(child, source) || linksWholeImage(child, url)) used.add(definition);
+      if (holdsText(child, source) || wholeLinkedImage(child, url) !== undefined) {
+        used.add(definition);
+      }
       children[index] = { type: "link", url, title, children: child.children };
     }
   }
@@ -95,8 +97,19 @@ function withoutEdges(line: string): string {
   return line.slice(0, end).replace(/^[\t ]+/, "");
 }
 
-function asParagraph(definition: MdastNode): MdastNode {
-  const lines = (definition.data?.definitionSource ?? "").split("\n");
+function linkAddresses(root: MdastNode): void {
+  const { transforms } = AUTOLINKS;
+  if (transforms === undefined) {
+    throw new Error("mdast-util-gfm-autolink-literal gives no transform that links an address");
+  }
+  for (const transform of transforms) transform(root as Parameters<typeof transform>[0]);
+}
+
+function asParagraph(definition: Definition): MdastNode {
+  const source = definition.data?.definitionSource;
+  if (source === undefined)
+    throw new Error("a link definition reached the tree without its source");
+  const lines = source.split("\n");
   const children: MdastNode[] = [];
   let text = "";
   for (const [index, line] of lines.entries()) {
@@ -112,9 +125,7 @@ function asParagraph(definition: MdastNode): MdastNode {
   }
   const paragraph = { type: "paragraph", children, position: definition.position };
   const root = { type: "root", children: [paragraph] };
-  for (const transform of AUTOLINK_TRANSFORMS) {
-    transform(root as Parameters<typeof transform>[0]);
-  }
+  linkAddresses(root);
   keepAddressesWhole(root, "");
   return paragraph;
 }
@@ -153,7 +164,7 @@ function settleDefinitions(
   if (children === undefined) return false;
   let held = false;
   const settled = children.flatMap((child) => {
-    if (child.type !== "definition") return [child];
+    if (!isDefinition(child)) return [child];
     held = true;
     return used.has(child) ? [] : [asParagraph(child)];
   });
@@ -185,7 +196,7 @@ export function remarkLinkDefinitions(this: Processor) {
   data.fromMarkdownExtensions ??= [];
   data.fromMarkdownExtensions.push(definitionSourceFromMarkdown);
   return (tree: MdastNode, file: { toString(): string }): void => {
-    const definitions = new Map<string, MdastNode>();
+    const definitions = new Map<string, Definition>();
     collectDefinitions(tree, definitions);
     if (definitions.size === 0) return;
     const used = new Set<MdastNode>();
