@@ -100,8 +100,8 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 // and not one at 90 KB, takes the snippet of a hit by the file's name from the first 64 KiB, and does
 // not put the file first for a whole number that its first 64 KiB hold in a link address alone. The
 // answer says how far files are read, an empty one too, and so does the hit in the longer file and not
-// the one in a file of 10 KB. A search that reads no file says nothing: of comments alone, for an issue
-// key, at a past time, and of a server that lets no file into its search.
+// the one in a file of 10 KB. A search that reads no file says nothing: of comments alone, at a past
+// time, and of a server that lets no file into its search.
 func TestSearchReadsTheFirst64KiBOfAnUploadedFile(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -158,7 +158,6 @@ func TestSearchReadsTheFirst64KiBOfAnUploadedFile(t *testing.T) {
 	off, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: later})
 	for what, answer := range map[string]displaymodel.SearchResponse{
 		"of comments alone":                  search(handler, "q=quokkaline&kind=comment"),
-		"for an issue key":                   search(handler, "q="+issue),
 		"at a past time":                     search(handler, "q=quokkaline&as_of="+url.QueryEscape(cut.String())),
 		"of a server that searches no files": search(off, "q=quokkaline"),
 	} {

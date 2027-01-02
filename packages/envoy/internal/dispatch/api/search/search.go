@@ -243,7 +243,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	response.FileBytesSearched = searchkit.Of(s.Server).FileBytesSearched(parameters)
 	trace := searchkit.SearchTraceOf(ctx)
 	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
-		response.Query.Operators, response.FileBytesSearched = []string{}, 0
+		response.Query.Operators = []string{}
 	}
 	response.SearchID = trace.RecordID()
 	return response, nil

@@ -1860,7 +1860,7 @@ test("a search that reads the first part of each file says so under an empty res
   const atHit = "Only the first 64 KiB of this file is searched.";
 
   try {
-    await searchFor(user, "brass astrolabe");
+    await typeAndWait(user, "brass astrolabe", 150);
     const line = await screen.findByTestId("search-files-in-part");
     expect(line.textContent).toBe(
       "Only the first 64 KiB of an uploaded file is searched, so words further back are not found."

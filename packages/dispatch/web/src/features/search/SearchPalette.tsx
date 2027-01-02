@@ -229,9 +229,7 @@ function ResultOption({
           <DeletedBody className="mt-1 block" deleted={deleted} onGrey />
         )}
         {result.file_bytes_searched === undefined ? null : (
-          <p
-            className={`mt-1 text-xs ${muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface}`}
-          >
+          <p className={`mt-1 text-xs ${muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface}`}>
             {searchedFileHitNotice(result.file_bytes_searched)}
           </p>
         )}
