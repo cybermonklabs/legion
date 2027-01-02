@@ -171,8 +171,8 @@ func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 	for bucket, writers := range map[string][]string{
 		bus.RoleLeasesBucket:     {"RoleStorage()", "Operator(held)"},
 		bus.RoleSuccessionBucket: {"RoleStorage()"},
-		bus.RoleGroupsBucket:     {"RoleStorage()"},
-		bus.RoleGroupsCopyBucket: {"RoleStorage()"},
+		bus.RoleGroupsBucket:     {"RoleStorage()", "Topology()"},
+		bus.RoleGroupsCopyBucket: {"RoleStorage()", "Topology()"},
 		bus.RoleOutcomesBucket:   {"RoleStorage()"},
 	} {
 		var publish []string

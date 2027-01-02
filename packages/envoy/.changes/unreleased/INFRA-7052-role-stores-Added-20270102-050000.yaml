@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  **`envoy-infra topology apply` makes the nine stores of the role service.** Until now each had to be made by
+  hand before the service could start. A run with `--set native` makes `envoy_role_leases`,
+  `envoy_role_succession`, `envoy_role_outcomes` and the four streams `ENVOY_ROLE_MAILBOXES_<n>`, a run on
+  today's servers makes `envoy_role_groups` and `envoy_role_groups_copy`, and a run with `--set one` makes all
+  nine.
+
+  **Before you run it,** deploy this release's auth service on every deployment that answers the hub, and then
+  the servers with `accountLayout: native` from this release. The run's rights come from the first, and the
+  accounts' imports from the second. Set the login level to 4 or higher first, since no run looks at it. The two
+  buckets `envoy_role_groups` and `envoy_role_groups_copy` can be made only on a hub with no layout step.
+
+  **Set `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` where the hub gets its first role service,** for the
+  run on today's servers or the one with `--set one`. That run makes the two buckets and writes the first record
+  of each role group, which leaves the roles with the listeners. Without the variable a run that finds no store
+  of the role service makes neither bucket, and with `--set one` none of the nine. It prints a line that says so
+  and does not fail.
+
+  **On a hub with two sets of servers, take the variable out before you move a group to the role service.** If
+  both buckets were lost later, a run with it would hand moved roles back to the listeners while the role service
+  still serves them. On one set of servers the variable can stay: where another of the nine stands without the
+  two buckets, no run makes them again, whatever its `--set` is, and the run ends with exit code 1.
+
+  A hub that needs no role service can leave the variable unset. Each run with `--set native` makes its seven
+  stores all the same. They add 27.41 GiB of file store on each of these servers, and the two buckets add
+  0.14 GiB on today's servers. `--max-store-bytes` makes them smaller.
+
+  `--stores` takes the two buckets only together.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-7052
