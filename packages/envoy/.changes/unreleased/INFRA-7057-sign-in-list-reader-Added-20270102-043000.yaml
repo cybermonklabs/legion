@@ -2,6 +2,7 @@ kind: Added
 body: |-
   The NATS auth service can read the signed list of what has ended at a sign-in service. It then cuts the connections of each record on the list within 10 seconds, and refuses the record's next sign-in.
   `BROKER_NATS_SIGNIN_LIST_URL`, `BROKER_NATS_SIGNIN_LIST_SOURCE` and `BROKER_NATS_SIGNIN_LIST_KEYS` turn it on together, beside `BROKER_NATS_SERVER_NAMES`. This release has no client for such a service yet, so the broker refuses to start with them. Without them nothing changes.
+  A list that has gone back or contradicts itself lets no session in until the service begins a new history, or until an operator who has looked at it runs the new `envoy-broker clear-signin-doubt <source>`.
   The Go package `signinends` reads the list for any program that lets agents in by that service's word.
 time: 2027-01-02T04:30:00Z
 custom:

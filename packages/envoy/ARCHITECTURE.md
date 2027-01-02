@@ -5885,12 +5885,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The next request tells the service that the ends so far are applied, so it goes out only once a look has begun to close their connections.
   Each process waits so for the ends that another one stored too, and its next look begins at once.
   A hub of which no server can be reached therefore stops the requests of that process.
-  A list that does not go on from the stored position, or contradicts itself, lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
+  A list with a gap after the stored position lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
   That stop is stored, so it outlives a restart.
-  The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
-  A list that has lost entries in one and the same history stays stopped until the service begins a new history.
   A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
+  A list that has gone back or contradicts itself is in doubt, and no number of good replies ends that stop.
+  Only a new history of the service does, or an operator who has looked at it and runs `envoy-broker clear-signin-doubt`.
+  The stop names the history that is in doubt, and a gap or an unknown kind does not take its place.
+  The command deletes the stored position, and a list without one lets nobody in until it is read whole and confirmed.
+  So a fault before the first position has nothing to stop, and only the log and a counter tell of it.
+  The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
+  A reply that names a record by more than 2,048 bytes puts the list in doubt too, since an end that cannot be stored must not be skipped.
   An end is for good: its row stays when the service begins a new history.
+  The row that had its connections cut goes a day after it is finished (`signinlist.Store.Sweep`), found by its cause, while the broker's own rows of a credential or a binding stay.
 
 - A session's sign-in also rests on that list, where the login reads one.
   It is refused where the list has ended a record of it, where that cannot be read, during a stop, and ten minutes after the request of the last confirmation, less two seconds.

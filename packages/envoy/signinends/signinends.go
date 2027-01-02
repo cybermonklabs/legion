@@ -145,7 +145,7 @@ type flaw struct {
 func gap(format string, args ...any) *flaw { return &flaw{why: fmt.Sprintf(format, args...)} }
 
 func doubt(format string, args ...any) *flaw {
-	return gap(format, args...)
+	return &flaw{why: fmt.Sprintf(format, args...), doubt: true}
 }
 
 func (t *turn) hand(ctx context.Context, reply Reply) error {
@@ -234,7 +234,12 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, unsu
 	return fmt.Errorf("signinends: %w", unsupported)
 }
 
-func tooLong(Entry) *flaw { return nil }
+func tooLong(entry Entry) *flaw {
+	if len(entry.RecordID) <= MaxRecordID {
+		return nil
+	}
+	return doubt("the record of entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.RecordID), MaxRecordID)
+}
 
 type entryIDs map[string]bool
 

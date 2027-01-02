@@ -894,20 +894,45 @@ With them, `broker_nats_callout_decisions_total` has two more reasons for a refu
 
 - `signin_ended`: the list has ended the token of the session, its credential, its sign-in, its registration, or the person or the service that the session acts for, or it has ended the account of a service that signs in.
 
-- `signin_list_not_current`: no session gets in, since the service has not confirmed the list for ten minutes, since the list does not go on from where the broker had applied it or contradicts itself, or since it has an end of a kind that this release does not know.
-  The broker then reads the whole list by itself and lets sessions in with the confirmation after that.
+- `signin_list_not_current`: no session gets in, since the list does not count.
   Services sign in all the same.
 
 A session that gets in is out again ten minutes after the last confirmation at the latest.
+
+The list does not count for one of these reasons, and the log says which:
+
+| Why | How it ends |
+| --- | --- |
+| No broker has read the list yet, so `signin_list_positions` has no row of the source | once a broker has read the whole list and the service has confirmed it |
+| No confirmation for ten minutes | with the next confirmation |
+| Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in |
+| An end of a kind that this release does not know | in the same way, once a release that knows the kind runs |
+| The list went back to a lower number, or has another entry at the place that was applied last | only by somebody who looks at the service |
+| A signed reply contradicts itself, has one entry ID two times, or names a record by more than 2,048 bytes | only by somebody who looks at the service |
+
+For the last two, no good reply, no restart and no other broker ends the stop.
+Find out whether the service was restored from a backup.
+If it was, it has to begin a new history, and with that the stop ends by itself.
+If the list is right as it is, run this in a one-off pod of the auth process's image that has its settings:
+
+```sh
+envoy-broker clear-signin-doubt <source>
+```
+
+The source is the value of `BROKER_NATS_SIGNIN_LIST_SOURCE`.
+The command prints the source, the reason, the time of the stop and the last number that was applied.
+It exits 1 and changes nothing where the source has no such stop.
+It deletes the source's row in `signin_list_positions`, so a broker reads the whole list again, and the confirmation after that lets sessions in.
+Each end that the list has named stays ended, also one that the list has lost.
+If the reply at fault comes again, the list stays closed, and the log says so again.
 
 Three series tell how the list is read:
 
 - `broker_nats_signin_list_confirmed_timestamp_seconds` is the time of the request that the service last confirmed.
   Alert where it is a minute old.
 
-- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on or contradicted itself.
-  Alert on each: the log says why.
-  Where it says that the list has lost entries, no session gets in until the service begins a new history: find out whether it was restored from a backup.
+- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on, had gone back or contradicted itself.
+  Alert on each: the log says why, and whether somebody has to look at the service.
 
 - `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
   Alert on each: their connections stay, and no session gets in until a release that knows the kind has read the whole list.

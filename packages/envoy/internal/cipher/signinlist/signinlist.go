@@ -212,12 +212,35 @@ type Doubt struct {
 // ClearDoubt ends the doubt in the list and answers it. It forgets the position, so nobody gets in by the list
 // until it is read whole and confirmed. Each end that the list has named stays. Where the list has no such stop
 // it changes nothing and answers ErrNoDoubt.
-func (s Store) ClearDoubt(context.Context) (Doubt, error) { return Doubt{}, ErrNoDoubt }
+func (s Store) ClearDoubt(ctx context.Context) (Doubt, error) {
+	var cleared Doubt
+	var stopped string
+	err := s.Pool.QueryRow(ctx, `delete from `+s.positions()+` where source = $1 and starts_with(stopped_why, $2)
+		returning history, number, entry, stopped_at, stopped_why`, s.Source, inDoubt).
+		Scan(&cleared.At.History, &cleared.At.Number, &cleared.At.EntryID, &cleared.Since, &stopped)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Doubt{}, ErrNoDoubt
+	case err != nil:
+		return Doubt{}, fmt.Errorf("signinlist: end the doubt in the list: %w", err)
+	}
+	cleared.History, cleared.Why = doubted(stopped)
+	return cleared, nil
+}
 
 // Sweep deletes the rows of the list's ends that had their connections cut a day ago, the oldest first and at
 // most 10,000. Each end itself stays, so unlike a row that the broker wrote, such a row is needed no more. The
 // rows of tokens and paths go with ends.Store.Sweep.
-func (s Store) Sweep(context.Context) error { return nil }
+func (s Store) Sweep(ctx context.Context) error {
+	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
+		where cause = '`+Cause+`' and finished_at <= clock_timestamp() - interval '1 day' and kind not in ('token', 'path')
+		order by finished_at limit $1 for update skip locked)
+		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+	if err != nil {
+		return fmt.Errorf("signinlist: delete the finished rows of the list's ends: %w", err)
+	}
+	return nil
+}
 
 func (s Store) selectStanding() string {
 	return `select coalesce((select true from ` + s.table("signin_list_ends") + ` where kind = asked.kind and record = asked.record), false),
