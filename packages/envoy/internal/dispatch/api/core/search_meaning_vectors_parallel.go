@@ -114,6 +114,9 @@ func meaningArmsBoundSQL(p meaningVectorParams, gate int, arms []*meaningVectorA
 	columns := append([]string{searchParam(gate) + "::boolean as current"}, meaningVectorReachColumns(p)...)
 	bound := "meaning_vector_graphs as materialized (\n  select " + strings.Join(columns, ",\n         ") + "\n),\n"
 	for index, arm := range arms {
+		if arm == nil {
+			continue
+		}
 		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(gate+1+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
 	}
 	return bound
@@ -276,12 +279,17 @@ type meaningQueue struct {
 	filteredPlace           bool
 }
 
-func meaningQueueArms(parameters SearchParameters, armsRun bool) []*meaningVectorArmKind {
-	if !armsRun {
-		return nil
+func meaningQueueArms(parameters SearchParameters, run MeaningVectorArms) []*meaningVectorArmKind {
+	var kinds, arms []*meaningVectorArmKind
+	switch run {
+	case MeaningVectorArmsOn:
+		if parameters.Versions == nil {
+			kinds = []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm}
+		}
+	case MeaningVectorArmsAll:
+		kinds = meaningVectorArmKinds
 	}
-	var arms []*meaningVectorArmKind
-	for _, arm := range meaningVectorArmKinds {
+	for _, arm := range kinds {
 		if arm.rankedIn(parameters.Kinds) && (parameters.Versions == nil || !slices.Contains(meaningVectorFormArms, arm)) {
 			arms = append(arms, arm)
 		}
@@ -862,7 +870,8 @@ func (q *meaningQueue) mergeDepth(arm *meaningVectorArmKind) int {
 }
 
 func (q *meaningQueue) walkSearch(arm *meaningVectorArmKind) string {
-	return strconv.Itoa(min(q.walkDepth(arm), meaningWalkSearchTop))
+	width := cmp.Or(q.s.meaningGraphKindOf(arm).Width, q.walkDepth(arm))
+	return strconv.Itoa(min(width, meaningWalkSearchTop))
 }
 
 const meaningWalkSearchTop = 1000
@@ -1233,7 +1242,7 @@ func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
 	for index, row := range exact {
 		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
 	}
-	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
+	return []any{walkProjects, walkIDs, walkOwners, projects, exactProjects, exactIDs, exactOwners, distances}
 }
 
 func meaningRawRows(rows []meaningRow) string {

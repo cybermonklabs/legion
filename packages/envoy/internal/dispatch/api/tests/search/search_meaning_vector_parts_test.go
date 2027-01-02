@@ -617,7 +617,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		apitest.IssueEmbeddingText(laterTitle, ""):   apitest.AngledVector(0.9, 3),
 		"barometer": apitest.QueryVector(),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll})
 	ctx := t.Context()
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "VLKA", "name": "Vector A",

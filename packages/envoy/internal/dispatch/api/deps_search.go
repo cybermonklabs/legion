@@ -34,7 +34,7 @@ type SearchDepsInput struct {
 	// where it does not run. See Deps.EmbedKeepWarmInterval.
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
+	MeaningVectorArms     core.MeaningVectorArms
 	MeaningSlots          int
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration

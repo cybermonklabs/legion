@@ -30,7 +30,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	t.Parallel()
 	const query = "brontalwick"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll})
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long message", "Body text.")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)

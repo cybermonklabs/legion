@@ -222,7 +222,7 @@ func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArm
 	options := hiddenRowsServerOptions(t, database)
 	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}}
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, mode.tracer
-	options.MeaningVectorArms = !off
+	options.MeaningVectorArms = allVectorArms(!off)
 	mode.handler, _, _, mode.served = testserver.NewRegisteredTestServer(t, options)
 	return mode
 }
@@ -729,7 +729,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
 		query: apitest.QueryVector(), unshared: apitest.QueryVector(), apitest.IssueEmbeddingText(meant, ""): apitest.AngledVector(0.9, 2),
 	}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder, MeaningVectorArms: arms})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder, MeaningVectorArms: allVectorArms(arms)})
 	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "Second producer", nil)

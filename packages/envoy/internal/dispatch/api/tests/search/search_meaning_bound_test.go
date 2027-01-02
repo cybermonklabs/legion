@@ -1976,7 +1976,7 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 		hedge               time.Duration
 	}{
 		{name: "a meaning statement its bound ends", ended: meaning},
-		{name: "one of a search that asks for the vector arms, on a hedged server", header: "on",
+		{name: "one of a search that asks for the vector arms, on a hedged server", header: "all",
 			ended: "rollback to " + core.MeaningItemSavepointForTest, hedge: 100 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
