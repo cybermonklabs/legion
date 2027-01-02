@@ -115,7 +115,7 @@ Move in this order, so that each program finds what it uses:
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
    `envoy_listener_presence_writes_total` counts them under the `outcome` `failed`, and a holder with no record counts as gone here.
-   The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that promises too little: `0` takes hand-overs, `1` also reads who serves a role and passes the calls about a role of this service on, and an image with no label does neither.
+   The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that promises too little: `0` takes hand-overs, `1` also reads who serves a role and passes the calls about a role of this service on, `2` also takes part when a group moves, and an image with no label does none of these.
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
    A listener that runs says the same in the name of its connection to NATS, `envoy-listener <instance> role-rules=<value> role-keys=<yes or no>`: `no` is one that signs in with no service credential, and it serves every role whatever the records say.
    Move no group while a listener of the stack says less than the program that moves the group asks for.
@@ -221,6 +221,9 @@ While a group moves, has no record or still has `started_at`, no message of its 
 It ends with the first pass after that.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
 Where the group has no record, that waits too.
+
+Where the stream `ENVOY_NOTIFICATIONS` has one copy (`ENVOY_NATS_REPLICAS` is 1 by default), a message to a role can come twice, once from each side.
+That takes a listener that gets no answer when it stores the message, and a move of the group in the same seconds.
 
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.

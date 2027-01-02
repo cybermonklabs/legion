@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// groupMover stands in for the program that moves a group of roles. It writes the same records in the same order, and
-// copies every message in the stop, none ahead of it. It looks after the rest alone, and after one move at a time.
 type groupMover struct {
 	p         *programs
 	listeners []*programs
@@ -44,7 +42,6 @@ type groupMover struct {
 	first     uint64
 }
 
-// letter is an unread role message. at is its place in the store that it leaves, and key the id that its sender gave it.
 type letter struct {
 	role rolelease.Role
 	at   uint64
@@ -75,7 +72,10 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		m.note.Place = left[len(left)-1]
 	} else {
 		m.awaitEveryCallToWait(t)
-		testwait.Eventually(t, "the service to go by the note of the stop", func() bool { return time.Since(began) >= serviceLooks })
+		testwait.Until(t, "the service to go by the note of the stop", func() (native.RoleLeaseRead, bool) {
+			read := m.p.daemon.asks(t, m.roles[0])
+			return read, read.Result == native.LeaseResultUnavailable
+		})
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)
@@ -92,8 +92,6 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 	m.writesNote(t)
 }
 
-// bringsBack lets the agents that were away listen again while no side gives out a message. The relay sends ahead of
-// the answers, so an agent that came back later could get a newer message before one that it missed.
 func (m *groupMover) bringsBack(t *testing.T) {
 	t.Helper()
 	if len(m.away) == 0 {
@@ -114,7 +112,6 @@ func (m *groupMover) writesNote(t *testing.T) {
 	}
 }
 
-// cutsOff writes the cutoffs of one side, and returns where those in the listeners' log lie.
 func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Place {
 	t.Helper()
 	value, key := contracts.CutoffValue(m.note.Number), contracts.CutoffKey(contracts.CutoffRest)
@@ -142,14 +139,8 @@ func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Pla
 	return places
 }
 
-// listenerLooks is how long a listener waits at the most before it reads the note again while no move is open. A look
-// for a call shows it the note of a move and does not shorten that pause.
 const listenerLooks = 2 * time.Second
 
-// serviceLooks is how long the service goes by a note before it reads it again.
-const serviceLooks = 10 * time.Second
-
-// awaitNote returns once each listener goes by the newest note, and so reads the next one at its short pace.
 func (m *groupMover) awaitNote(t *testing.T) {
 	t.Helper()
 	m.awaitNoteRead(t)
@@ -168,8 +159,6 @@ func (m *groupMover) awaitNoteRead(t *testing.T) {
 	}
 }
 
-// awaitEveryCallToWait returns once no call is or gets inside the role service, whose own writes do not hold to the
-// cutoffs here.
 func (m *groupMover) awaitEveryCallToWait(t *testing.T) {
 	t.Helper()
 	m.awaitNoteRead(t)
@@ -231,7 +220,6 @@ func (m *groupMover) mailToTheService(t *testing.T, after, through uint64) []let
 	return still
 }
 
-// copyID is a name of its own for each copy that a move writes.
 func (m *groupMover) copyID(one letter) string {
 	sender := rolelease.Sender{Kind: rolelease.CallerSession, Session: one.item.SourceSession}
 	return rolelease.CopyID(sender, fmt.Sprintf("%s in move %d", one.key, m.first), one.role)
@@ -252,8 +240,6 @@ func (m *groupMover) awaitStored(t *testing.T) {
 	require.Zero(t, m.p.stream.PublishAsyncPending())
 }
 
-// unreadInTheLog are the role messages that no holder has confirmed, each once, in the order in which they were first
-// stored. It waits for the confirmation of each message that an agent got before the stop.
 func (m *groupMover) unreadInTheLog(t *testing.T, log []readMessage) []letter {
 	t.Helper()
 	floors := map[string]uint64{}
@@ -294,7 +280,6 @@ func (m *groupMover) unreadInTheLog(t *testing.T, log []readMessage) []letter {
 	return slices.DeleteFunc(mail, func(one letter) bool { return !unread[one.role.Key()+" "+one.key] })
 }
 
-// isDone says whether an earlier move has carried a message over.
 func (m *groupMover) isDone(t *testing.T, stored readMessage) bool {
 	t.Helper()
 	place, err := stored.Metadata()
@@ -302,7 +287,6 @@ func (m *groupMover) isDone(t *testing.T, stored readMessage) bool {
 	return m.note.Place.Done(stored.at, place.Timestamp, stored.Header.Get(nats.MsgIdHdr))
 }
 
-// awaitNothingUnread returns once the log has no message of the group that a listener would still give out.
 func (m *groupMover) awaitNothingUnread(t *testing.T) {
 	t.Helper()
 	var left []string
@@ -343,8 +327,6 @@ func (m *groupMover) mailToTheListeners(t *testing.T) (mail []letter, void []str
 	return still, void
 }
 
-// unreadAtTheService are the copies in the mailboxes, in the order of each mailbox. It waits for the receipt of each
-// message that an agent got before the stop.
 func (m *groupMover) unreadAtTheService(t *testing.T) []letter {
 	t.Helper()
 	got := map[string]bool{}
@@ -380,7 +362,6 @@ func (m *groupMover) unreadAtTheService(t *testing.T) []letter {
 	})
 }
 
-// holdersToTheService copies each claim into a lease, and returns the leases.
 func (m *groupMover) holdersToTheService(t *testing.T) []rolelease.Lease {
 	t.Helper()
 	var holders []rolelease.Lease
@@ -439,7 +420,6 @@ func (m *groupMover) holdersToTheListeners(t *testing.T) []rolelease.Lease {
 	return holders
 }
 
-// empties leaves no holder and no unread message on the side that the group has left.
 func (m *groupMover) empties(t *testing.T, side roles.GroupSide, mail []letter, holders []rolelease.Lease) {
 	t.Helper()
 	if side == roles.GroupService {
@@ -479,7 +459,6 @@ func (p *programs) metrics(t *testing.T) string {
 	return string(body)
 }
 
-// record is the newest value of a key, if it is no mark of a delete.
 func (p *programs) record(t *testing.T, bucket, key string) (*nats.RawStreamMsg, bool) {
 	t.Helper()
 	stored, err := p.stream.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key)
@@ -495,7 +474,6 @@ type readMessage struct {
 	at uint64
 }
 
-// read reads a stream from a sequence on, up to the message that is the last one by its sequence or by how many lie behind it.
 func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last func(message *nats.Msg, at, behind uint64) bool) []readMessage {
 	t.Helper()
 	sub, err := p.stream.SubscribeSync(subjects, nats.BindStream(stream), nats.OrderedConsumer(), nats.StartSequence(max(from, 1)))
