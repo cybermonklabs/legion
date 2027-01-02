@@ -37,6 +37,21 @@ harness_test(
     tags = ["block-network"],
 )
 
+harness_test(
+    name = "github_probe_rules_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_rules_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github_probe_rules_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 workspace_sources(name = "tree")
 
 workspace_sources(
