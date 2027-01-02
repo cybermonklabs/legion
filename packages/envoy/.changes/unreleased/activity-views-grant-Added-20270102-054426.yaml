@@ -1,4 +1,4 @@
 kind: Added
 body: |-
-  The event store's migrations grant `legion_dispatch_reader` `SELECT` on the transcript store's fourteen activity views (`events.activity_*_public`: loads, load starts, host invalidations, sessions, session batches, resets and invalidations, issue links, message facts, tool calls, skill offers, state sets, interval cuts and interval epochs), and on nothing else. The store defines the views; the grant can apply before they exist, and takes effect once the store makes them. `legion_reader` reads none of them.
+  The event store's migrations grant `legion_dispatch_reader` `SELECT` on the event store's two activity span views (`events.activity_spans_public` and `events.activity_issue_spans_public`), and on nothing else. The store defines the views; the grant can apply before they exist, and takes effect once the store makes them. `legion_reader` reads neither.
 time: 2027-01-02T05:44:26Z
