@@ -55,12 +55,9 @@ func checkACPRoles(cfg Config) error {
 		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:
 			return fmt.Errorf("%s names %s, and %s gives some issues a %s on Codex, which the launcher does not run so far: take one of the two settings out",
 				acpRolesKey, role, codexIssuesKey, role)
-		case cfg.BackendFor(role) == runtime.BackendOmp && cfg.Runtime.Kubernetes == nil:
-			return fmt.Errorf("%s names %s on Oh My Pi, which needs runtime.kubernetes: under %s the launcher runs Claude Code only. Name claude in worker_backends.%s, or take %s out of %s",
+		case cfg.BackendFor(role) == runtime.BackendOmp:
+			return fmt.Errorf("%s names %s on Oh My Pi, and under %s the launcher runs Claude Code only this way so far. Name claude in worker_backends.%s, or take %s out of %s",
 				acpRolesKey, role, cfg.Runtime.Name, role, role, acpRolesKey)
-		case cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.Sandbox.selectsVirtual():
-			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
-				acpRolesKey, role, virtualKey, acpRolesKey)
 		}
 	}
 	return nil

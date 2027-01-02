@@ -66,22 +66,6 @@ func (c Config) CheckCodex() error {
 	}
 	var env map[string]string
 	switch {
-	case c.Runtime.Kubernetes != nil:
-		block := c.Runtime.Kubernetes
-		env = block.Pod.Env
-		sandbox := block.Sandbox
-		if !scoped && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
-			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
-		}
-		if !scoped && sandbox.MicroVM.KeepVolumeLimit != nil {
-			return fmt.Errorf("%s: Kubernetes Codex needs a kept volume for every issue, and runtime.kubernetes.sandbox.microvm.keep_volume_limit would make some issue Sandboxes without one", field)
-		}
-		if err := c.CheckKubernetesCodexIdentity(); err != nil {
-			return fmt.Errorf("%s: %w", field, err)
-		}
-		if !codexGatewayProjection(block.Pod) {
-			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", field, runtime.CodexPodTokenFile)
-		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
 		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
@@ -106,57 +90,7 @@ func (c Config) CheckCodex() error {
 }
 
 func (c Config) checkScopedCodex() error {
-	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
-		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
-	}
-	if c.Runtime.Kubernetes == nil {
-		return fmt.Errorf("%s requires Kubernetes to retain the selected issue's workspace", codexIssuesKey)
-	}
-	sandbox := c.Runtime.Kubernetes.Sandbox
-	for index, issue := range c.CodexIssues {
-		entry := index + 1
-		switch {
-		case claim.ProjectOfKey(issue) != c.Project:
-			return fmt.Errorf("%s entry %d must belong to project %s", codexIssuesKey, entry, c.Project)
-		case sandbox.MicroVM == nil || !sandbox.runsInMicroVM(issue):
-			return fmt.Errorf("%s entry %d needs a microVM. Check %s.type and %s.canary_issues", codexIssuesKey, entry, sandboxKey, sandboxKey)
-		case sandbox.VirtualWorkspace(issue, ""):
-			return fmt.Errorf("%s entry %d needs a retained disk workspace and is named in %s.issues", codexIssuesKey, entry, virtualKey)
-		}
-	}
-	return nil
-}
-
-// CheckKubernetesCodexIdentity checks the broker settings required by a Codex role pod.
-func (c Config) CheckKubernetesCodexIdentity() error {
-	if !c.DispatchTokenBroker {
-		return errors.New("Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential")
-	}
-	k := c.Runtime.Kubernetes
-	if k == nil || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "" {
-		return errors.New("Kubernetes Codex requires runtime.kubernetes.agent_secrets.exchange_audience for its role pod's projected broker identity")
-	}
-	return nil
-}
-
-func codexGatewayProjection(pod PodConfig) bool {
-	for _, mount := range pod.VolumeMounts {
-		if mount.MountPath != filepath.Dir(runtime.CodexPodTokenFile) || mount.SubPath != "" || mount.SubPathExpr != "" {
-			continue
-		}
-		for _, volume := range pod.Volumes {
-			if volume.Name != mount.Name || volume.Projected == nil {
-				continue
-			}
-			for _, source := range volume.Projected.Sources {
-				if token := source.ServiceAccountToken; token != nil &&
-					token.Path == filepath.Base(runtime.CodexPodTokenFile) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return fmt.Errorf("%s is not used: no runtime of this daemon keeps a selected issue's workspace for a Codex implementer of that issue alone; remove %s", codexIssuesKey, codexIssuesKey)
 }
 
 func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {

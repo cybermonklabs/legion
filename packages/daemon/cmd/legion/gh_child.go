@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 )
 
 func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stdout, stderr, childStderr io.Writer, call *ghCallRecord) int {
@@ -163,7 +163,7 @@ func ghChildGitConfig(environ []string) []string {
 	}
 	var pairs [][2]string
 	if count, err := strconv.Atoi(env["GIT_CONFIG_COUNT"]); err == nil {
-		allowed := sandbox.GitConfigPairs()
+		allowed := rolestart.GitConfigPairs()
 		for i := range min(count, len(environ)) {
 			key, hasKey := env["GIT_CONFIG_KEY_"+strconv.Itoa(i)]
 			value, hasValue := env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)]
