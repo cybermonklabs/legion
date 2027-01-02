@@ -21,7 +21,7 @@ interface Sent {
 }
 
 let sent: Sent[] = [];
-let answer: Answer = () => Response.json({});
+let answer: Answer = () => Response.json({ items: [], total: 0 });
 let network: ReturnType<typeof spyOn>;
 const stops: (() => void)[] = [];
 
@@ -29,7 +29,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   resetReadObservation();
   sent = [];
-  answer = () => Response.json({});
+  answer = () => Response.json({ items: [], total: 0 });
   network = spyOn(globalThis, "fetch").mockImplementation((async (
     input: string,
     init?: RequestInit
@@ -135,7 +135,9 @@ for (const [name, start] of starts) {
     await advance(3_000);
     expect(reads()).toEqual(["initial"]);
     answer = (_url, request) =>
-      request === 2 ? Response.json({ error: "busy" }, { status: 503 }) : Response.json({});
+      request === 2
+        ? Response.json({ error: "busy" }, { status: 503 })
+        : Response.json({ items: [], total: 0 });
     if (name === "the network's return") window.dispatchEvent(new Event("offline"));
     await start(client);
     await advance(3_000);

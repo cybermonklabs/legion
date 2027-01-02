@@ -176,7 +176,6 @@ type shotCorpus struct {
 
 func shotReadPaths(c shotCorpus) map[string]string {
 	rows := map[string]string{
-		"/api/v1/agents":                              "/api/v1/agents",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
