@@ -1,0 +1,12 @@
+PASS for what #21551 changes: the times of a component, the sources of a project and the ended spec-source commands. Tokens' own rows and the journal of check runs, which the check also names, belong to other tasks; this change moves neither.
+
+Real servers on one PostgreSQL database, the head beside v102.0.0 (328134a6d86, the oldest release that may run) and the head beside v105.0.0 (05d81a8b1ce1, the newest release in its history). Run 20270102T072357Z-dc6a75eae9c6-be9d at scratch commit dc6a75eae9c6, which adds only my test to 0c94ccfd6352. Both parts passed (41.88 s and 42.87 s).
+
+- While the migrations ran (1.9 s and 2.1 s), the older build stored 40 and 44 imports that changed components, and served reads, comments and saves of a source. No call was refused. The longest took 132 ms and 159 ms; the limit is 3 s. All 169 and 152 comments answered with 201 are stored.
+- After the migrations, no time of an unchanged component had moved. No row differed between components and component_facts.
+- Each build imported after the other: the same files, a dropped dependency, a changed kind, a dropped component, its return, and a component with no recorded time. After each import both builds read the same components, dependencies and times, and only what changed moved.
+- 20 s of imports, saves and removals by both builds at one time: no refusal and no failed import, longest 265 ms and 274 ms, no deadlock, and both builds read the same after it. Then each build removed a source and the other added it again.
+- The older build alone found every write of the newer one and imported a change. The newer build came back and read it.
+- A push recorded by an older build during a read, and a save in Settings, leave the same marks before and after migration 20270102031000.
+- A read-only token made by either build gets 403 READ_ONLY_TOKEN from both builds on sync, save and delete of a source, and nothing changed.
+- All six spec-sources routes answer 410. `dispatch spec-source` exits 2 and names `dispatch architecture-source`. Each build's CLI works with the other's server. Each build lists the same events, the stored settings.spec_source.updated and `enabled` among them.
