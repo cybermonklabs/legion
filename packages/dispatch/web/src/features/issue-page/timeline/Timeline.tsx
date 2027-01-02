@@ -39,6 +39,7 @@ import { axisOf, dayEnd, wallClock } from "../plan-filter/gantt-time";
 import { planOrder } from "../plan-filter/plan-order";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
+import { OUTSIDE_KEY, OutsideWords, outsideParts } from "./TimelineOutside";
 import {
   type AgentsKnown,
   agentsStrip,
@@ -103,6 +104,14 @@ import {
   longInStatus,
   STATUS_LIMIT,
 } from "./timeline-children";
+import {
+  type OutsideAgent,
+  outsideAgents,
+  outsideLeftOut,
+  outsideLines,
+  outsidePresence,
+  outsideTimes,
+} from "./timeline-outside";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface TimelineProps {
@@ -371,7 +380,7 @@ interface OutputsItem {
   readonly key: string;
 }
 
-type Row = ChildFold | ChildItem | Fold | OutputsItem | TimelineTask;
+type Row = ChildFold | ChildItem | Fold | OutputsItem | OutsideAgent | TimelineTask;
 
 const OUTPUTS_ROW = "+outputs";
 
@@ -485,6 +494,12 @@ function TimelineChart({
     () => (only === undefined ? read.child_issues : []),
     [only, read.child_issues]
   );
+  const outside = useMemo(
+    () => (only === undefined ? outsideAgents(read.outside_writes) : []),
+    [only, read.outside_writes]
+  );
+  const presence = useMemo(() => (only === undefined ? outsidePresence(read) : []), [only, read]);
+  const outsideWords = only === undefined ? outsideLines(read) : [];
   const groups = useMemo(() => childGroups(children, now), [children, now]);
   const closes = useMemo(() => closeDays(groups.finished, clock), [clock, groups.finished]);
   const childTasks = useMemo(() => {
@@ -511,7 +526,12 @@ function TimelineChart({
     [all, due, finish, now, planned]
   );
   const span = timeWindow(
-    [...own.flatMap(taskTimes), ...outputs.flatMap(outputTimes), ...childTimes(groups, now)],
+    [
+      ...own.flatMap(taskTimes),
+      ...outputs.flatMap(outputTimes),
+      ...childTimes(groups, now),
+      ...outsideTimes(outside),
+    ],
     [
       ...own.flatMap((task) => planned.get(task.key)?.to ?? []),
       ...(due === undefined || closed !== undefined ? [] : [due]),
@@ -610,6 +630,7 @@ function TimelineChart({
     ...(children.length > 0 && read.folded_agent_spans === null
       ? [TIMELINE_WORDS.child_runs_failed]
       : []),
+    ...outsideWords,
   ].join(" ");
   const columnsEnd = Math.min(axis.to, now);
   const columns =
@@ -623,8 +644,8 @@ function TimelineChart({
         );
   const stripTasks = only === undefined ? counted.tasks : own;
   const agents = useMemo(
-    () => agentsAtOnce(stripTasks, axis.from, Math.min(now, axis.to), now),
-    [axis.from, axis.to, now, stripTasks]
+    () => agentsAtOnce(stripTasks, axis.from, Math.min(now, axis.to), now, presence),
+    [axis.from, axis.to, now, presence, stripTasks]
   );
   const box = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(kept?.focused);
@@ -683,9 +704,10 @@ function TimelineChart({
       ...childFolds.flatMap((fold): readonly Row[] =>
         shown(fold.key) ? [fold, ...fold.children.map(childItem)] : [fold]
       ),
+      ...outside,
       ...(outputs.length === 0 ? [] : [{ bare: true as const, key: OUTPUTS_ROW }]),
     ];
-  }, [folds, groups, landFold, opened, outputs.length, shut]);
+  }, [folds, groups, landFold, opened, outputs.length, outside, shut]);
   const rowOf = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
@@ -740,7 +762,8 @@ function TimelineChart({
       "child" in row ||
       "children" in row ||
       "tasks" in row ||
-      "bare" in row
+      "bare" in row ||
+      "outside" in row
       ? undefined
       : row;
   };
@@ -778,7 +801,9 @@ function TimelineChart({
     () =>
       rows.map((row): GanttBars => {
         const task =
-          "child" in row || "children" in row || "tasks" in row || "bare" in row ? undefined : row;
+          "child" in row || "children" in row || "tasks" in row || "bare" in row || "outside" in row
+            ? undefined
+            : row;
         const bar = task === undefined ? undefined : planned.get(task.key);
         const shows =
           task !== undefined &&
@@ -840,7 +865,8 @@ function TimelineChart({
     }
     if ("child" in row) return { ...base, "data-timeline-child": row.child.key };
     if ("bare" in row) return { ...base, "data-timeline-outputs": "" };
-    return frame.cut !== undefined && !changedAfter(taskTimes(row), frame.cut)
+    const times = "outside" in row ? outsideTimes([row]) : taskTimes(row);
+    return frame.cut !== undefined && !changedAfter(times, frame.cut)
       ? { ...base, "data-timeline-quiet": "" }
       : base;
   };
@@ -878,6 +904,9 @@ function TimelineChart({
       }
       if ("bare" in row) {
         return outputsParts({ columns, frame, outputs });
+      }
+      if ("outside" in row) {
+        return outsideParts({ agent: row, detailed: detailed === key, frame, outputs });
       }
       if ("child" in row) {
         const task = childRows.get(key) ?? childTask(row.child, all);
@@ -928,14 +957,16 @@ function TimelineChart({
       : read.omitted_child_issues > 0 ||
           read.omitted_tasks > 0 ||
           counted.leftOut ||
+          (only === undefined && outsideLeftOut(read)) ||
           stripTasks.some((task) => task.runs.some(endNotKnown))
         ? "at_least"
         : "all";
   const agentsParts =
     agentsKnown !== "none" &&
-    (agents.slices.length === 0 || stripTasks.every((task) => task.runs.length === 0))
+    (agents.slices.length === 0 ||
+      (stripTasks.every((task) => task.runs.length === 0) && presence.length === 0))
       ? undefined
-      : agentsStrip(agents, frame, agentsKnown);
+      : agentsStrip(agents, frame, agentsKnown, presence.length > 0);
   const strips = agentsParts === undefined ? [] : ["agents"];
   const draw = (part: GanttPart): ReactNode =>
     ("strip" in part ? agentsParts?.[part.kind] : partsOf(part.row.key)?.[part.kind]) ?? null;
@@ -951,7 +982,14 @@ function TimelineChart({
         {verdict}
       </p>
     );
-  if (own.length === 0 && outputs.length === 0 && children.length === 0) return unfinished;
+  if (own.length === 0 && outputs.length === 0 && children.length === 0 && outside.length === 0) {
+    return (
+      <>
+        {unfinished}
+        <OutsideWords words={outsideWords} />
+      </>
+    );
+  }
   return (
     <>
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
@@ -1038,7 +1076,7 @@ function TimelineChart({
         data-timeline-key=""
         id={keyId}
       >
-        {key.map(({ look, words }) => (
+        {(presence.length === 0 ? key : [...key, OUTSIDE_KEY]).map(({ look, words }) => (
           <li className="flex items-center gap-2" key={words} {...pageChrome}>
             <i aria-hidden="true" className={`inline-block h-[7px] w-3.5 ${look}`} />
             {words}

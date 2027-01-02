@@ -832,8 +832,16 @@ export function runLanes(spans: readonly Span[]): readonly Lane[] {
   return lanes;
 }
 
+export type AgentRole = TimelineRole | "outside";
+
+/** A time when a session that Legion did not launch was at work. */
+export interface AgentPresence {
+  readonly session: string;
+  readonly span: Span;
+}
+
 export interface AgentSlice extends Span {
-  readonly roles: ReadonlyMap<TimelineRole, number>;
+  readonly roles: ReadonlyMap<AgentRole, number>;
   readonly total: number;
 }
 
@@ -848,17 +856,21 @@ const SLICE = 30 * MINUTE;
 const MOST_SLICES = 160;
 
 interface AgentMoment extends Span {
-  readonly roles: ReadonlyMap<TimelineRole, number>;
+  readonly roles: ReadonlyMap<AgentRole, number>;
   readonly total: number;
 }
 
 interface AgentSpan {
-  readonly role: TimelineRole;
+  readonly role: AgentRole;
   readonly session: string;
   readonly span: Span;
 }
 
-function agentSpans(tasks: readonly TimelineTask[], now: number): readonly AgentSpan[] {
+function agentSpans(
+  tasks: readonly TimelineTask[],
+  now: number,
+  outside: readonly AgentPresence[]
+): readonly AgentSpan[] {
   const spans: AgentSpan[] = [];
   for (const task of tasks) {
     for (const run of task.runs) {
@@ -869,11 +881,18 @@ function agentSpans(tasks: readonly TimelineTask[], now: number): readonly Agent
       }
     }
   }
+  for (const { session, span } of outside) {
+    if (span.to > span.from) spans.push({ role: "outside", session, span });
+  }
   return spans;
 }
 
-function agentMoments(tasks: readonly TimelineTask[], now: number): readonly AgentMoment[] {
-  const spans = agentSpans(tasks, now);
+function agentMoments(
+  tasks: readonly TimelineTask[],
+  now: number,
+  outside: readonly AgentPresence[]
+): readonly AgentMoment[] {
+  const spans = agentSpans(tasks, now, outside);
   const points = [...new Set(spans.flatMap(({ span }) => [span.from, span.to]))].sort(
     (a, b) => a - b
   );
@@ -889,9 +908,9 @@ function agentMoments(tasks: readonly TimelineTask[], now: number): readonly Age
     else held.push(index);
   }
   const active = new Map<string, number[]>();
-  const chosen = new Map<string, TimelineRole>();
-  const roles = new Map<TimelineRole, number>();
-  const count = (role: TimelineRole, step: number) => {
+  const chosen = new Map<string, AgentRole>();
+  const roles = new Map<AgentRole, number>();
+  const count = (role: AgentRole, step: number) => {
     const next = (roles.get(role) ?? 0) + step;
     if (next === 0) roles.delete(role);
     else roles.set(role, next);
@@ -948,7 +967,8 @@ export function agentsAtOnce(
   tasks: readonly TimelineTask[],
   from: number,
   to: number,
-  now: number
+  now: number,
+  outside: readonly AgentPresence[] = []
 ): AgentsAtOnce {
   const open = new Set(
     tasks.flatMap((task) =>
@@ -957,9 +977,9 @@ export function agentsAtOnce(
       )
     )
   ).size;
-  const moments = agentMoments(tasks, now);
+  const moments = agentMoments(tasks, now, outside);
   const most = moments.reduce((highest, moment) => Math.max(highest, moment.total), open);
-  const hours = agentHours(tasks, now);
+  const hours = agentHours(tasks, now, outside);
   if (to <= from) return { hours, most, open, slices: [] };
   const count = Math.min(MOST_SLICES, Math.ceil((to - from) / SLICE));
   const width = (to - from) / count;
@@ -990,14 +1010,25 @@ export function agentsAtOnce(
   return { hours, most, open, slices };
 }
 
-function agentHours(tasks: readonly TimelineTask[], now: number): number {
+function agentHours(
+  tasks: readonly TimelineTask[],
+  now: number,
+  outside: readonly AgentPresence[]
+): number {
+  const worked: readonly AgentPresence[] = [
+    ...tasks.flatMap((task) =>
+      task.runs.flatMap((run) => {
+        const span = runSpan(run, now);
+        const session = agentOf(run);
+        return span === undefined || session === undefined ? [] : [{ session, span }];
+      })
+    ),
+    ...outside,
+  ];
   const bySession = new Map<string, Span[]>();
-  for (const run of tasks.flatMap((task) => task.runs)) {
-    const span = runSpan(run, now);
-    const agent = agentOf(run);
-    if (span === undefined || agent === undefined) continue;
-    const held = bySession.get(agent);
-    if (held === undefined) bySession.set(agent, [span]);
+  for (const { session, span } of worked) {
+    const held = bySession.get(session);
+    if (held === undefined) bySession.set(session, [span]);
     else held.push(span);
   }
   return [...bySession.values()].reduce((total, spans) => total + unionLength(spans), 0);
