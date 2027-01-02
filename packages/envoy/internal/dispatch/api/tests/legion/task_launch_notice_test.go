@@ -220,6 +220,24 @@ func TestExpiredLaunchNoticeReceiptExplainsTheEarlierSend(t *testing.T) {
 	if err == nil || outcome.Settled || len(unresolved) != 1 || unresolved[0].State != model.IntentPending {
 		t.Fatalf("relay with an old listener = %+v (%v), intents %+v; want the original intent unresolved", outcome, err, unresolved)
 	}
+	if _, err := rig.Database.Pool.Exec(t.Context(), `update delivery_intents
+		set created_at = now() - interval '26 hours', first_tried_at = now() - interval '25 hours'
+		where id = $1`, before[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	firstDay := testserver.IntentsOf(t, rig.Database, first.MessageID)
+	beforeReads := lookups.Load()
+	outcome, err = api.ServerBackgroundForTest(rig.Served).RelayIntent(t.Context(), firstDay[0], nil, model.Fence{})
+	unresolved = testserver.IntentsOf(t, rig.Database, first.MessageID)
+	if err == nil || outcome.Settled || len(unresolved) != 1 || unresolved[0].State != model.IntentPending || lookups.Load() != beforeReads+1 {
+		t.Fatalf("first-day cutoff with an old listener = %+v (%v), intents %+v, reads %d; want one receipt lookup and pending",
+			outcome, err, unresolved, lookups.Load()-beforeReads)
+	}
+	if _, err := rig.Database.Pool.Exec(t.Context(), `update delivery_intents
+		set created_at = now() - interval '73 hours', first_tried_at = now() - interval '73 hours'
+		where id = $1`, before[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	agedOut.Store(true)
 	testserver.RelaySeededIntents(t, rig.Served, rig.Database, first.MessageID)
 	intents := testserver.IntentsOf(t, rig.Database, first.MessageID)
@@ -454,6 +472,10 @@ func TestLaunchNoticeRelayKeepsTheStoppedSession(t *testing.T) {
 						t.Errorf("registry lookup did not include the stopped session: %s", r.URL)
 					}
 					core.WriteJSON(w, http.StatusOK, listenerwire.SessionInfo{SessionID: rig.worker.Token, State: "stopped"})
+					return
+				}
+				if tc.recipient != rig.worker.Token && r.Method == http.MethodPut && r.URL.Path == "/v1/messages/send" {
+					core.WriteJSON(w, http.StatusNotFound, listenerwire.APIError{Code: listenerwire.CodeTaskNoticeReceiptMissing, Error: "no matching stored notice"})
 					return
 				}
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
