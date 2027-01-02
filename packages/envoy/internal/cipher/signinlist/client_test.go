@@ -443,45 +443,62 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.requireCut(t, 13, true)
 		})
 	}
+	const anotherID, conflict = "entry 9 has another ID than before", "cannot go on from this position (conflict)"
 	for name, row := range map[string]struct {
 		applied        int
 		signed         []int
-		gap            bool
-		changes        func(*signedList)
+		hides          func(*signedList)
 		stored, beyond int
+		why            string
 	}{
-		"signed-and-of-that-kind": {2, []int{9, 12}, false, func(l *signedList) {
+		"signed-and-of-that-kind-in-one-reply": {2, []int{9, 12}, func(l *signedList) {
 			l.replace(9, signinendstest.UnknownKind, "room-9")
-		}, 13, 14},
-		"signed-and-behind-that-kind": {4, []int{9, 12}, true, func(l *signedList) {
-			l.replace(5, signinendstest.UnknownKind, "room-5")
-			l.replace(9, "token", "token-9")
-		}, 6, 7},
-		"applied-and-of-that-kind": {9, nil, true, func(l *signedList) {
-			l.replace(9, signinendstest.UnknownKind, "room-9")
-		}, 10, 11},
-		"applied-and-behind-that-kind": {9, nil, true, func(l *signedList) {
-			l.replace(1, signinendstest.UnknownKind, "room-1")
-			l.replace(2, "token", "token-30")
-			l.replace(9, "token", "token-9")
-		}, 30, 10},
+			l.grow(13)
+		}, 13, 14, anotherID},
+		"signed-and-of-that-kind-after-a-restore": {4, []int{9, 12}, func(l *signedList) {
+			l.service.Rewind(8)
+			l.service.End(signinendstest.UnknownKind, "room-9")
+			l.grow(13)
+			l.service.Forget(13)
+		}, 10, 11, anotherID},
+		"signed-and-behind-that-kind-after-a-restore": {4, []int{9, 12}, func(l *signedList) {
+			l.service.Rewind(4)
+			l.service.End(signinendstest.UnknownKind, "room-5")
+			l.grow(13)
+			l.service.Forget(13)
+		}, 6, 7, anotherID},
+		"applied-and-of-that-kind-after-a-restore-behind-the-gap": {9, nil, func(l *signedList) {
+			l.grow(13)
+			l.service.Forget(13)
+			l.answered = func() {
+				l.answered = nil
+				l.service.Rewind(8)
+				l.service.End(signinendstest.UnknownKind, "room-9")
+				l.grow(14)
+			}
+		}, 10, 11, conflict},
+		"applied-and-behind-that-kind-after-a-restore-behind-the-gap": {9, nil, func(l *signedList) {
+			l.grow(13)
+			l.service.Forget(13)
+			l.answered = func() {
+				l.answered = nil
+				l.service.Rewind(4)
+				l.service.End(signinendstest.UnknownKind, "room-5")
+				l.service.End("token", "token-30")
+				l.grow(14)
+			}
+		}, 30, 10, conflict},
 	} {
-		t.Run("a-saved-position-that-an-unknown-kind-hides-is-compared-once-the-kind-is-known/"+name, func(t *testing.T) {
+		t.Run("a-saved-position-that-an-unknown-kind-hides-is-compared-once-it-can-be/"+name, func(t *testing.T) {
 			l := signed(t, row.applied)
 			before := l.applied(t)
 			saved := l.signsBeyond(t, row.signed...)
-			grows := func(to int) {
-				l.grow(to)
-				if row.gap {
-					l.service.Forget(int64(to))
-				}
-			}
-			row.changes(l)
-			grows(13)
+			row.hides(l)
 			saved = append(saved, l.service.Position())
 			if _, err := l.read(t.Context()); !errors.As(err, new(*signinends.UnsupportedKindError)) || errors.Is(err, signinends.ErrBroken) {
 				t.Fatalf("the read of the list ended with %v, want an unknown kind and no doubt", err)
 			}
+			saved = slices.Compact(append(saved, l.service.Position()))
 			if text := l.logged.String(); strings.Count(text, unknownKindMessage) != 1 || strings.Contains(text, doubtedMessage) {
 				t.Errorf("the log does not tell of the unknown kind once, and of no doubt:\n%s", text)
 			}
@@ -494,17 +511,17 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 
 			l.restart(t)
 			l.service.Learn("person")
-			grows(14)
+			l.grow(15)
 			l.requireRound(t, signinends.ErrBroken)
-			l.requireAlert(t, "entry 9 has another ID than before")
+			l.requireAlert(t, row.why)
 			if got := l.start(t); !got.Doubted || l.applied(t) != before {
 				t.Errorf("the list is at %v, confirmed for %q, want it in doubt at %q", got, l.applied(t), before)
 			}
 			l.requireCut(t, row.stored, true)
 			l.requireCut(t, row.beyond, false)
-			l.requireCut(t, 14, false)
+			l.requireCut(t, 15, false)
 			l.requireStopLasts(t)
-			l.requireCut(t, 14, true)
+			l.requireCut(t, 15, true)
 		})
 	}
 	t.Run("a-good-reply-during-the-operators-stop-adds-its-end-and-renews-nothing", func(t *testing.T) {
