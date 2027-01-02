@@ -332,6 +332,7 @@
           "^packages/dispatch/web/src/features/issue/gated-steps\\.ts$",
           "^packages/dispatch/web/src/features/issue/issue-documents\\.ts$",
           "^packages/dispatch/web/src/features/issue/issue-field-writes\\.ts$",
+          "^packages/dispatch/web/src/features/issue/issue-priority\\.ts$",
           "^packages/dispatch/web/src/features/issue/parent-status/IssueStatusNotes\\.tsx$",
           "^packages/dispatch/web/src/features/issue/parent-status/ParentStatusDialog\\.tsx$",
           "^packages/dispatch/web/src/features/issue/parent-status/useIssueStatusMove\\.ts$",

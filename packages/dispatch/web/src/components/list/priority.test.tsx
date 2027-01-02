@@ -23,12 +23,12 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
+import { issuePriority } from "../../features/issue/issue-priority";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { stoppedWriteNote } from "../../features/writes/keyed-write";
 import { badgeLow } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { issuePriority } from "./issue-priority";
 import {
   PriorityBadge,
   PriorityControl,

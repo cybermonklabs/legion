@@ -2,7 +2,6 @@ import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "@legion/contract
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
-import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type AskCardHead, askEndWord, askHeadActs } from "../inbox/AskFrameHead";
@@ -13,6 +12,7 @@ import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useAskSnoozeState } from "../inbox/useAskSnooze";
 import { useControlName } from "../inbox/useControlName";
 import { useWithinIssue } from "../inbox/within-issue";
+import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
