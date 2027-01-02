@@ -39,7 +39,7 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 			next(w, r)
 			return
 		}
-		held(w, r)
+		next(w, r)
 	}
 }
 
