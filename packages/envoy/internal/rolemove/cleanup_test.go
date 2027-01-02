@@ -869,3 +869,194 @@ func TestARepeatOfTheSenderCountsAsThere(t *testing.T) {
 		}
 	}
 }
+
+// foundByTheCleanUp is a move that has found a message in a step of the clean-up and is about to ask the other side about it.
+func foundByTheCleanUp(t *testing.T, from rolelease.Side, step rolemove.Step) (*stage, *runner, string) {
+	t.Helper()
+	var s *stage
+	var r *runner
+	id := "hidden"
+	if step == rolemove.StepClean {
+		s, r = lacksInTheStop(t, from)
+	} else {
+		id = "late"
+		s = served(t, from, 1)
+		r = s.start(other(from))
+		s.until(r, looksOnceMore)
+		s.put(from, builder, id)
+	}
+	d := s.until(r, func(d rolemove.Decision) bool {
+		return d.State.Step == step && len(d.Actions) == 0 && len(d.State.Asked) > 0 &&
+			(step != rolemove.StepLook || d.State.LateAt.Sequence > 0)
+	})
+	if d.End != "" {
+		t.Fatalf("the mover ended before asking about %s: %+v", id, d)
+	}
+	return s, r, id
+}
+
+func TestTheCleanUpRemembersWhatTheNextReadingLacks(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, step := range []rolemove.Step{rolemove.StepClean, rolemove.StepLook} {
+			t.Run(fmt.Sprintf("from %s in step %d", from, step), func(t *testing.T) {
+				t.Parallel()
+				s, r, id := foundByTheCleanUp(t, from, step)
+				s.w.Side(from).Lacks = isID(id)
+				if !s.alarms(r) || r.last.End != rolemove.EndDone {
+					s.fail("the mover ended with %q, alarm %v: %s", r.last.End, r.last.Alarm, r.last.Cause)
+				}
+				s.has(other(from), "m2", id)
+				if got := s.waiting(other(from)); len(got) != 2 {
+					s.fail("at the %s wait %v", other(from), got)
+				}
+				s.stays(other(from))
+			})
+		}
+	}
+}
+
+// TestAMessageThatIsReadBetweenTwoReadingsOfTheCleanUpGoesNowhere has a holder that got the message before the stop and
+// confirms it only now.
+func TestAMessageThatIsReadBetweenTwoReadingsOfTheCleanUpGoesNowhere(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, step := range []rolemove.Step{rolemove.StepClean, rolemove.StepLook} {
+			s, r, id := foundByTheCleanUp(t, from, step)
+			s.endsAt(from, id, rolelease.EndConfirmed, true)
+			s.quietly(r)
+			s.has(other(from), "m2")
+		}
+	}
+}
+
+// TestAMoverThatDiesInTheSecondLookHidesNothing has a mover end once it has found a message in step 10 and written nothing.
+// The next one finds it, or says that the leader counts one that it does not give.
+func TestAMoverThatDiesInTheSecondLookHidesNothing(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s, _, id := foundByTheCleanUp(t, from, rolemove.StepLook)
+		next := s.start(other(from))
+		if !s.alarms(next) || next.last.End != rolemove.EndDone {
+			s.fail("the next mover ended with %q: %s", next.last.End, next.last.Cause)
+		}
+		s.has(other(from), id, "m2")
+
+		s, _, id = foundByTheCleanUp(t, from, rolemove.StepLook)
+		s.w.Side(from).Break(isID(id), true)
+		s.put(from, builder, "later")
+		names := map[rolelease.Side][]string{rolelease.SideListener: {"lists", "gives"}, rolelease.SideService: {id, sender}}[from]
+		s.ends(s.start(other(from)), rolemove.EndDone, names...)
+		s.has(other(from), "later", "m2")
+		if !slices.Contains(s.waiting(from), id) {
+			s.fail("the place covers %s, which no mover has carried over", id)
+		}
+	}
+}
+
+func TestTheSecondLookNamesWhatItCannotReadBeforeALaterMessage(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	r := s.start(rolelease.SideService)
+	s.until(r, looksOnceMore)
+	s.put(rolelease.SideListener, builder, "broken")
+	s.w.Listener.Break(isID("broken"), true)
+	s.put(rolelease.SideListener, builder, "late")
+	s.ends(r, rolemove.EndDone, "lists", "gives")
+	if !r.last.Alarm {
+		s.fail("the final decision does not name the unread part")
+	}
+	s.has(rolelease.SideService, "m2", "late")
+	if !slices.Contains(s.waiting(rolelease.SideListener), "broken") {
+		s.fail("the place covers the message that the leader did not give")
+	}
+}
+
+func TestAnUnansweredCopyIsVoidEvenWhenNoReadingShowsIt(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideService, manyUnread)
+	r := s.start(rolelease.SideListener)
+	s.until(r, writes(rolemove.ActionCopy))
+	copied := first(r.last).Copy.Message
+	if copied.ID != "m2" {
+		t.Fatalf("the first copy is %s", copied.ID)
+	}
+	s.fate(rolemovetest.Late)
+	s.act(r)
+	s.fate(rolemovetest.Refused)
+	s.act(r)
+	s.w.Fate = nil
+	s.letterOf("m2").read = true
+	s.endsAt(rolelease.SideService, "m2", rolelease.EndConfirmed, true)
+	s.ends(r, rolemove.EndDone)
+	if result := s.w.Land(0); result.State != rolemove.WriteDone {
+		s.fail("the late write: %+v", result)
+	}
+	if !slices.Contains(s.group().Place.Void, copied.StoredID) {
+		s.fail("the place does not name the unanswered copy %s", copied.StoredID)
+	}
+	if got := s.waiting(rolelease.SideListener); slices.Contains(got, "m2") || len(got) != manyUnread-1 {
+		s.fail("at the listener wait %v", got)
+	}
+}
+
+func TestALateDeletionTakesNoCopyOfTheCleanUp(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, manyUnread)
+	s.put(rolelease.SideListener, builder, "hidden")
+	r := s.start(rolelease.SideService)
+	s.until(r, record(roles.GroupMoving))
+	s.w.Listener.Lacks = isID("hidden")
+	s.until(r, writes(rolemove.ActionDelete))
+	s.fate(rolemovetest.Late)
+	s.act(r)
+	s.w.Fate = nil
+	s.until(r, atStep(rolemove.StepClean))
+	s.w.Listener.Lacks = nil
+	s.ends(r, rolemove.EndDone)
+	if result := s.w.Land(0); result.State != rolemove.WriteDone {
+		s.fail("the late deletion: %+v", result)
+	}
+	if got := s.waiting(rolelease.SideService); !slices.Contains(got, "hidden") || len(got) != manyUnread+1 {
+		s.fail("at the service wait %v", got)
+	}
+}
+
+// TestARefusedLateCopyDoesNotKeepTheMoveOpen has a message that is too large for the other side. It stays where it lies, and
+// the next move back brings the group to it, unless the place of step 8 covers it already.
+func TestARefusedLateCopyDoesNotKeepTheMoveOpen(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, step := range []rolemove.Step{rolemove.StepClean, rolemove.StepLook} {
+			t.Run(fmt.Sprintf("from %s in step %d", from, step), func(t *testing.T) {
+				t.Parallel()
+				var s *stage
+				var r *runner
+				if step == rolemove.StepClean {
+					s, r = lacksInTheStop(t, from)
+				} else {
+					s = served(t, from, 1)
+					r = s.start(other(from))
+					s.until(r, looksOnceMore)
+					s.put(from, builder, "hidden")
+				}
+				s.w.Side(other(from)).Limit = 4
+				s.ends(r, rolemove.EndDone, builder.Key(), "hidden", sender, "message size")
+				if !r.last.Alarm {
+					s.fail("the final decision names no refused copy")
+				}
+				s.stays(other(from))
+				s.has(other(from), "m2")
+				if h, _ := s.w.Side(from).Holder(builder); h.Lease.Holder != nil {
+					s.fail("the leaving side still names a holder")
+				}
+				if from == rolelease.SideListener && step == rolemove.StepClean {
+					return
+				}
+				s.w.Side(other(from)).Limit = 0
+				s.ends(s.start(from), rolemove.EndDone)
+				s.has(from, "hidden", "m2")
+			})
+		}
+	}
+}
