@@ -75,8 +75,8 @@ const (
 	// member who signs in themselves and names no project. No other answer has it.
 	ExtraProjectsRequired = "projects_required"
 	// ExtraIssuedProjects holds the projects that the trade of a machine login, or of a person's pod,
-	// named, and ExtraProjects, beside it, those that its token names: none. Only the answer to such a
-	// trade that named a project has them.
+	// named, and ExtraProjects, beside it, those that its token names: the public ones among them. Only
+	// the answer to such a trade that named a project has them.
 	ExtraIssuedProjects = "issued_projects"
 	ExtraProjects       = "projects"
 )
@@ -526,9 +526,9 @@ type Introspection struct {
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
 	// acts as the account, always one for a job's token, and the one project a restricted
 	// member's machine login asked for, a public one; for a ProjectScopePerson token, the 0 to
-	// MaxProjects projects its trade asked for, each one its person could see then, and none for a
-	// machine login's token, a person's pod's or one that names a service; for a ProjectScopePublic
-	// token, the 0 to MaxProjects private projects its
+	// MaxProjects projects its trade asked for, each one its person could see then, for a machine
+	// login's token and a person's pod's those of them that were public then, and none for one that
+	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
@@ -540,7 +540,7 @@ type Introspection struct {
 	// explicit empty list where no project is left. A project here that Projects leaves out is one
 	// that the token lost. The listener gets the member by asking for the effective projects. No
 	// answer to another reader has it yet: it is for one whose token's trade left a project out. What
-	// the trade of a machine login or of a person's pod named is not in it, since that token lost nothing.
+	// the trade of a machine login or of a person's pod left out is not in it, since that token lost nothing.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
