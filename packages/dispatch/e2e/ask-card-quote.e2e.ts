@@ -2151,19 +2151,20 @@ for (const saved of [false, true]) {
       content: ["The ledger moves first.", ...fillers].join("\n\n"),
       name: "Long order.md",
     });
-    const [source] = await getArtifactBlocks(artifact.id);
-    if (source === undefined) throw new Error("Expected the source block");
-    const { id } = source;
+    const path = `/projects/${PROJECT}/documents/${artifact.slug}${saved ? "?version=1" : ""}`;
+    const pulses = await watchPulses(page);
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror:visible");
+    const block = editor.getByText("The ledger moves first.", { exact: true });
+    const id = await block.getAttribute("data-block-id");
+    if (id === null) throw new Error("Expected the source block's ID");
     const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${id}${saved ? "@v1" : ""}`;
     const comment = await createArtifactComment(artifact.id, {
       body: `[Source document](${reference})`,
     });
-    const pulses = await watchPulses(page);
-    await page.goto(
-      `/projects/${PROJECT}/documents/${artifact.slug}${saved ? "?version=1" : `#b-${id.slice(0, 8)}`}`
-    );
-    const editor = page.locator(".ProseMirror:visible");
-    const block = editor.getByText("The ledger moves first.", { exact: true });
+    const whole = new RegExp(`#b-${id}$`);
+    await page.goto(saved ? path : `${path}#b-${id.slice(0, 8)}`);
+    if (!saved) await expect(page).toHaveURL(whole);
     const link = await postedSourceLink(page, comment.id);
     await expect(block).toBeVisible();
     const scrollAway = async () => {
@@ -2179,7 +2180,7 @@ for (const saved of [false, true]) {
     }
     await scrollAway();
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`#b-${id}$`));
+    await expect(page).toHaveURL(whole);
     await nextFrames(page);
     await expect(block).not.toBeInViewport();
     expect(await pulses.seen()).toEqual([]);
