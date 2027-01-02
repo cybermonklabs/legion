@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestGitHubSessionSignalsOnlyADialFailureForWrites(t *testing.T) {
@@ -42,7 +43,7 @@ func TestGitHubSessionSignalsOnlyADialFailureForWrites(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sent := 0
-			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			upstream := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if row.dialFailed {
 					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: io.ErrClosedPipe}
 				}
@@ -95,7 +96,7 @@ func TestGitHubSessionMarksOnlyBrokerRoutingRefusals(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const refusal = "fixture refusal"
-			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			upstream := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				wantHeader := "1"
 				if row.pilot {
 					wantHeader = ""

@@ -42,7 +42,7 @@ func withoutLocatorTaskRepository(issue Issue) (Issue, bool) {
 	})
 }
 
-func locatorWithoutTaskRepository(locator *runtime.Locator) *runtime.Locator {
+func locatorWithoutTaskRepository(locator *runtime.LocatorView) *runtime.LocatorView {
 	if locator == nil || locator.Sandbox == nil || locator.Sandbox.TaskRepository == "" {
 		return locator
 	}

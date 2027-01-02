@@ -41,7 +41,7 @@ func withoutLocatorOutsideTask(issue Issue) (Issue, bool) {
 	})
 }
 
-func locatorWithoutOutsideTask(locator *runtime.Locator) *runtime.Locator {
+func locatorWithoutOutsideTask(locator *runtime.LocatorView) *runtime.LocatorView {
 	if locator == nil || !locator.OutsideTask {
 		return locator
 	}

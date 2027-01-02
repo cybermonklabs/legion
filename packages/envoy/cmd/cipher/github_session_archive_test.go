@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestGitHubSessionPassesARoleSessionsRedirectToTheClient(t *testing.T) {
@@ -33,7 +35,7 @@ func TestGitHubSessionPassesARoleSessionsRedirectToTheClient(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var sent []*http.Request
-			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			upstream := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				sent = append(sent, req)
 				return &http.Response{
 					StatusCode: http.StatusFound,

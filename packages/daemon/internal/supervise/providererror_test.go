@@ -129,7 +129,11 @@ func TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError(t *testing.T) {
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	h.conns.Remove(testToken)
 	ask := func() AskedTask {
-		return h.m.AskExactTask(h.claim(), delivery, launch, func() bool { return false })
+		asked, err := h.m.AskExactTask(h.ctx, h.claim(), delivery, launch, func() bool { return false })
+		if err != nil {
+			t.Fatalf("ask for the task %s: %v", delivery, err)
+		}
+		return asked
 	}
 	if asked := ask(); asked != (AskedTask{}) {
 		t.Fatalf("an agent that asks during the wait got %+v, want nothing", asked)

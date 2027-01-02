@@ -110,7 +110,7 @@ func TestAnOlderContractReceivesNoTmuxLocatorGeneration(t *testing.T) {
 			t.Errorf("a line saying the generation was dropped is written at %d = %v, want %v: %+v", contract, said, contract < entry, narrowings)
 		}
 	}
-	for _, held := range []*runtime.Locator{issue.Architect.Locator, issue.Workers[claim.RoleImplementer].Claim.Locator} {
+	for _, held := range []*runtime.LocatorView{issue.Architect.Locator, issue.Workers[claim.RoleImplementer].Claim.Locator} {
 		if held.Tmux.Generation != tmuxLocatorGeneration {
 			t.Fatal("the shaping wrote into the source state")
 		}

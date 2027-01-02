@@ -27,7 +27,7 @@ func init() {
 	registerEntry(contractEntry{id: operatorClaimLocatorKeysContract, slug: "operator-claim-locator-keys"})
 }
 
-func operatorClaimLocator(r *http.Request, locator *runtime.Locator) *runtime.Locator {
+func operatorClaimLocator(r *http.Request, locator *runtime.LocatorView) *runtime.LocatorView {
 	contract, stated := statedContract(r)
 	if !stated || contract < entryNumber(locatorTaskRepositoryContract) {
 		locator = locatorWithoutTaskRepository(locator)
