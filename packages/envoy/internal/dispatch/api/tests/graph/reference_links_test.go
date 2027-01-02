@@ -40,7 +40,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	id := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, upload).Artifact.ID
-	text := apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+id+"/text", true)
+	text := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+id+"?include=text", true)
 	if got := apitest.DecodeBody[markdownAnswer](t, text).Markdown; got != stored {
 		t.Fatalf("the document stores %q, want %q", got, stored)
 	}
@@ -49,7 +49,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	comment := apitest.PostTrees(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": content}, true, http.StatusCreated)
 	requireLinkInTree(t, comment, "body_tree", "text", address)
 
-	roundTrip := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": content}, "alice")
+	roundTrip := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{"markdown": content}, "alice")
 	if roundTrip.Code != http.StatusOK || apitest.DecodeBody[markdownAnswer](t, roundTrip).Markdown != stored {
 		t.Fatalf("the round-trip route answers %d %s, want 200 and %q", roundTrip.Code, roundTrip.Body, stored)
 	}
@@ -60,7 +60,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	if replacement.Code != http.StatusCreated {
 		t.Fatalf("the replacement upload answers %d %s, want 201", replacement.Code, replacement.Body)
 	}
-	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+id+"/text", false)).Markdown; got != stored {
+	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+id+"?include=text", false)).Markdown; got != stored {
 		t.Fatalf("the document stores %q after the replacement upload, want %q", got, stored)
 	}
 
@@ -92,7 +92,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 		kept = apitest.DecodeBody[struct {
 			Artifact model.Artifact `json:"artifact"`
 		}](t, taken).Artifact.ID
-		if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+kept+"/text", false)).Markdown; got != test.stored {
+		if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+kept+"?include=text", false)).Markdown; got != test.stored {
 			t.Errorf("the upload of %q stores %q, want %q", test.content, got, test.stored)
 		}
 	}
@@ -101,14 +101,14 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	if !strings.Contains(refused.Error, "line 2 ") {
 		t.Errorf("the edit that would lose a line answers %q, want it refused naming line 2", refused.Error)
 	}
-	edit := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+kept+"/edits", map[string]any{
+	edit := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+kept+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "This line stays.", "with": "[TODO]: fix"}},
 	}, "alice")
 	if edit.Code != http.StatusOK {
 		t.Fatalf("the edit to a definition that no link uses answers %d %s, want 200", edit.Code, edit.Body)
 	}
 	const want = "See [x](/u).\n\n\\[TODO]: fix\n"
-	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+kept+"/text", false)).Markdown; got != want {
+	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+kept+"?include=text", false)).Markdown; got != want {
 		t.Errorf("the document stores %q after the edit, want %q", got, want)
 	}
 }
