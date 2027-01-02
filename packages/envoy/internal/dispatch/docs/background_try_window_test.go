@@ -17,12 +17,25 @@ func TestAWriteInTheTryWindowGoesBeforeTheStep(t *testing.T) {
 	d := newBatchedDocument(t, database, writer, "gives-way", strings.Repeat("A paragraph.\n\n", 3))
 	passing, loads, statements, _ := passingService(t, database)
 	d.watch(passing)
-	read := make(chan struct{}, 1)
+	read, writeWaits := make(chan struct{}, 1), make(chan struct{})
 	loads.document = d.id
 	loads.after = func() {
 		select {
 		case read <- struct{}{}:
 		default:
+		}
+	}
+	// The write can take longer to come than the step gives way for, so the step's second try waits for it.
+	tries := 0
+	statements.beforeStatement = func(statement string) {
+		if !strings.Contains(statement, "public.owner_lock(") {
+			return
+		}
+		if tries++; tries == 2 {
+			select {
+			case <-writeWaits:
+			case <-ctx.Done():
+			}
 		}
 	}
 
@@ -60,6 +73,7 @@ func TestAWriteInTheTryWindowGoesBeforeTheStep(t *testing.T) {
 		}
 		return waits
 	})
+	close(writeWaits)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("give the owner's lock back: %v", err)
 	}

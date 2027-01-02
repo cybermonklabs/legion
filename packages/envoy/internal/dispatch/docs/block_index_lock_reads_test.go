@@ -23,7 +23,7 @@ type ownerLockTracer struct {
 	mu   sync.Mutex
 	open map[*pgx.Conn]ownerLockHold
 	done []ownerLockHold
-	// beforeStatement runs before each statement outside a batch is noted.
+	// beforeStatement runs before each statement is noted and sent.
 	beforeStatement func(statement string)
 }
 
@@ -68,6 +68,9 @@ func (*ownerLockTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 
 func (u *ownerLockTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, queued := range data.Batch.QueuedQueries {
+		if u.beforeStatement != nil {
+			u.beforeStatement(queued.SQL)
+		}
 		u.sent(conn, queued.SQL)
 	}
 	return ctx

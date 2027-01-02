@@ -5914,6 +5914,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
+  Before the lock, the pass reads the pages of the two indexes that hash a block's node for each of these blocks that is new (`refs.ReadAheadOfLastBatch`): each has a page of its own there, and the last batch would read them from the disk under the lock.
   A last batch that still has writes of an earlier one stays under the time limit, and once a batch of the document was stopped there, earlier batches take all that they may before the last one comes.
   A pass parses each version since the last index, to date the texts of its blocks, and it does so before it reads the document (`ageVersions`): the time of that grows with the edits, and under the lock only the versions of the last moments are left.
   Edits that keep overtaking a pass can make as much work between two batches as one batch writes, so a batch after a read under the lock writes twice as much as the one before while that kept the lock for less than 0.6 s.
