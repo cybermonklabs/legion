@@ -68,14 +68,14 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 			t.Errorf("read %s", r.URL)
 		}
 		_, _ = fmt.Fprintf(w, `{"total_count":4,"workflow_runs":[`+
-			`{"id":701,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
+			`{"id":701,"check_suite_id":1701,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
 			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"workflow_dispatch","status":"completed","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
 			`{"id":703,"head_sha":%[2]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
 			`{"id":704,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head, other)
 	})
 	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent, "automation/merge-bot/x/1")
-	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Branch != "automation/merge-bot/x/1" || runs[0].Conclusion != "success" {
-		t.Fatalf("runs=%+v err=%v; want run 701 alone, the App's push run", runs, err)
+	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Branch != "automation/merge-bot/x/1" || runs[0].Conclusion != "success" || runs[0].Suite != 1701 {
+		t.Fatalf("runs=%+v err=%v; want run 701 alone, the App's push run, in its check suite", runs, err)
 	}
 }
 
@@ -101,15 +101,15 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
 			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"in_progress","run_attempt":2,"actor":{"login":"merge-bot-tests[bot]"}}]}`, head)
 		case "/repos/acme/widgets/actions/runs/701/attempts/1":
-			_, _ = fmt.Fprintf(w, `{"id":701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
+			_, _ = fmt.Fprintf(w, `{"id":701,"check_suite_id":1701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
 		default:
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
 		}
 	})
 	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent, "automation/merge-bot/x/1")
-	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Attempt != 1 || runs[0].Conclusion != "failure" {
-		t.Fatalf("runs=%+v err=%v", runs, err)
+	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Attempt != 1 || runs[0].Conclusion != "failure" || runs[0].Suite != 1701 {
+		t.Fatalf("runs=%+v err=%v; want the first attempt, in the run's check suite", runs, err)
 	}
 }
 

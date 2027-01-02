@@ -27,6 +27,14 @@ func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, 
 	})
 }
 
+// ListActionsRunsAt lists every Actions run at the exact commit, of any workflow and event, each at
+// its newest attempt.
+func ListActionsRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListRunsAtHead(ctx, owner, repo, headSHA, pageRetry(waits), decode)
+	})
+}
+
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding
 // and response checks as FetchWorkflowRun.
 func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {

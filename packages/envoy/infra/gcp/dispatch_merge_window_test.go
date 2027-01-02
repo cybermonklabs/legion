@@ -362,6 +362,64 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
+// mergeBotStagingChecks renders as the JSON object Dispatch reads, each repository lowercased, and
+// mergeBotCheckWait as given; the component refuses a repository the window does not serve, one
+// named twice, an empty list, and a wait that is no duration above zero and under 15 minutes.
+func TestMergeBotStagingChecksRender(t *testing.T) {
+	t.Parallel()
+	lists := func(entries map[string][]string) property.Value {
+		values := map[string]property.Value{}
+		for repo, names := range entries {
+			values[repo] = stringArray(names...)
+		}
+		return property.New(property.NewMap(values))
+	}
+	for _, row := range []struct {
+		name       string
+		checks     map[string][]string
+		wait       string
+		wantChecks string
+		wantError  string
+	}{
+		{name: "unset"},
+		{name: "a list and a wait", checks: map[string][]string{"Owner-A/Repo-A": {"ci-ok", "lint"}}, wait: "5m", wantChecks: `{"owner-a/repo-a":["ci-ok","lint"]}`},
+		{name: "a repository the window does not serve", checks: map[string][]string{"owner-c/repo-c": {"ci-ok"}},
+			wantError: `owner-c/repo-c is not a repository mergeWindowRepos names`},
+		{name: "one repository in two cases", checks: map[string][]string{"owner-a/repo-a": {"ci-ok"}, "Owner-A/Repo-A": {"ci-ok"}},
+			wantError: `mergeBotStagingChecks names owner-a/repo-a twice`},
+		{name: "an empty list", checks: map[string][]string{"owner-a/repo-a": {}}, wantError: `names no check, or a blank one`},
+		{name: "a wait of 15 minutes", wait: "15m", wantError: `mergeBotCheckWait "15m": want a duration above zero and under 15m`},
+		{name: "no duration", wait: "soon", wantError: `mergeBotCheckWait "soon": want a duration above zero and under 15m`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a")
+			if row.checks != nil {
+				inputs["mergeBotStagingChecks"] = lists(row.checks)
+			}
+			if row.wait != "" {
+				inputs["mergeBotCheckWait"] = property.New(row.wait)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				require.Empty(t, m.Types(), "no resource registers with an invalid list or wait")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantChecks == "" {
+				require.NotContains(t, env, "DISPATCH_MERGE_BOT_STAGING_CHECKS")
+				require.NotContains(t, env, "DISPATCH_MERGE_BOT_CHECK_WAIT")
+				return
+			}
+			require.Equal(t, row.wantChecks, env["DISPATCH_MERGE_BOT_STAGING_CHECKS"])
+			require.Equal(t, row.wait, env["DISPATCH_MERGE_BOT_CHECK_WAIT"])
+		})
+	}
+}
+
 func TestMergeBotStacksRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_STACKS"

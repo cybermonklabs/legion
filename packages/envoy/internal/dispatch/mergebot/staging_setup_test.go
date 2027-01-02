@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -26,6 +27,27 @@ type setupEvidenceReads struct {
 	evidence mergebotgithub.Reads
 	active   int64
 	jobReads *atomic.Int64
+	// shown is the run whose checks ChecksAt last answered, and shownAt when they first showed: the
+	// checks at the commit are the active run's, in its check suite, completed once the test makes
+	// that run active, so a later push sent before then does not take them (pushChecks).
+	shown   int64
+	shownAt time.Time
+}
+
+func (g *setupEvidenceReads) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	checks, statuses, err := g.StagingReads.ChecksAt(ctx, repo, sha, names)
+	if g.shown != g.active {
+		g.shown, g.shownAt = g.active, time.Now()
+	}
+	for i := range checks {
+		if checks[i].Status == "completed" {
+			checks[i].CompletedAt = g.shownAt
+		}
+		if checks[i].App == actionsApp {
+			checks[i].Suite = g.active
+		}
+	}
+	return checks, statuses, err
 }
 
 func (g *setupEvidenceReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
@@ -143,6 +165,30 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	}
 	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client).ForStaging(r.b.Log), active: 100, jobReads: &jobReads}
 	r.b.StagingGitHub = g
+	// GitHub holds a check run at the staging commit for each of these jobs, by its name from
+	// GitHub Actions, beside the rig's other required checks, passed; each check is the active run's.
+	checks := []mergebot.StagingCheck{{ID: 7, Name: "pr-title", App: actionsApp, Status: "completed", Conclusion: "success"}}
+	for i, raw := range jobs {
+		job := raw.(map[string]any)
+		id, ok := job["id"].(int)
+		if !ok {
+			id = 9000 + i
+		}
+		name, _ := job["name"].(string)
+		status, _ := job["status"].(string)
+		conclusion, _ := job["conclusion"].(string)
+		checks = append(checks, mergebot.StagingCheck{ID: int64(id), Name: name, App: actionsApp, Status: status, Conclusion: conclusion})
+	}
+	r.g.mu.Lock()
+	r.g.checks = map[string][]mergebot.StagingCheck{"sha": checks}
+	r.g.statuses = map[string][]mergewindow.CommitStatus{"sha": {{Context: "review-status", State: "success"}}}
+	r.g.actionsRuns = func(ids []int64) []mergebot.GroupRun {
+		if len(ids) == 0 {
+			return nil
+		}
+		return []mergebot.GroupRun{{ID: g.active, Attempt: 1}}
+	}
+	r.g.mu.Unlock()
 	if r.d.ended == nil {
 		r.d.ended = map[int64]string{}
 	}

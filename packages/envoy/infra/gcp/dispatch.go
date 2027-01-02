@@ -126,6 +126,8 @@ type DispatchArgs struct {
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
 	MergeBotProfiles                   map[string]string `pulumi:"mergeBotProfiles,optional"`
+	MergeBotStagingChecks              checkLists        `pulumi:"mergeBotStagingChecks,optional"`
+	MergeBotCheckWait                  string            `pulumi:"mergeBotCheckWait,optional"`
 	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
@@ -575,6 +577,14 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		if bus.HoldsSeed(repo) || bus.HoldsSeed(prefix) {
 			return "mergeBotProfiles", true
 		}
+	}
+	for repo, names := range args.MergeBotStagingChecks {
+		if bus.HoldsSeed(repo) || slices.ContainsFunc(names, bus.HoldsSeed) {
+			return "mergeBotStagingChecks", true
+		}
+	}
+	if bus.HoldsSeed(args.MergeBotCheckWait) {
+		return "mergeBotCheckWait", true
 	}
 	for i, repo := range args.MergeWindowCIGateRepos {
 		if bus.HoldsSeed(repo) {
@@ -1290,6 +1300,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"mergeBotProfiles", len(args.MergeBotProfiles) > 0},
+		{"mergeBotStagingChecks", len(args.MergeBotStagingChecks) > 0},
+		{"mergeBotCheckWait", args.MergeBotCheckWait != ""},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
@@ -2122,6 +2134,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotProfiles(args.MergeBotProfiles, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotStagingChecks(args.MergeBotStagingChecks, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotCheckWait(args.MergeBotCheckWait); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {

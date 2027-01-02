@@ -49,9 +49,9 @@ func TestMergeBotStagingBindsNoRunToAPushWhoseLostWorkIsStored(t *testing.T) {
 }
 
 // A stored cause of a push's run does not make that push's later lost run a run of failed tests
-// again: here the bot stored the run's cause and stopped before its verdict, then a listing that
-// omits the run past the grace stored the work "start" and the bot stopped again. The next push
-// is an outside cancel's.
+// again: here the bot stored the run's cause and stopped before its verdict, then checks that it
+// could not read until both waits after the run's completion ended stored that lost work, and the
+// bot stopped again. The next push is an outside cancel's.
 func TestMergeBotStagingResumesAnOutsideCancelAfterAStoredCause(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -64,18 +64,19 @@ func TestMergeBotStagingResumesAnOutsideCancelAfterAStoredCause(t *testing.T) {
 	if s := r.first(t); !verdict.hit || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() || runCauses(t, r) != 1 {
 		t.Fatalf("the bot did not stop after it stored the run's cause: hit=%t causes=%d %+v", verdict.hit, runCauses(t, r), s)
 	}
-	r.g.noRuns = true
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+	r.b.StagingGitHub = checksRefused{StagingReads: r.g}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '21 minutes'`); err != nil {
 		t.Fatal(err)
 	}
+	const unread = "the listed checks could not be read"
 	cancels := &stagingStop{at: "after_observe_cancels"}
 	r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: cancels}
 	r.step(t)
-	if s := r.first(t); !cancels.hit || len(s.Pushes) != 1 || s.Cancels["start"] != 1 || len(s.Cancels) != 1 {
+	if s := r.first(t); !cancels.hit || len(s.Pushes) != 1 || s.Cancels[unread] != 1 || len(s.Cancels) != 1 {
 		t.Fatalf("the bot did not stop after it stored the lost run: hit=%t %+v", cancels.hit, s)
 	}
 	r.step(t)
-	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels["start"] != 1 || len(s.Cancels) != 1 {
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[unread] != 1 || len(s.Cancels) != 1 {
 		t.Fatalf("the stored lost run was resumed as another reason's push: %+v", s)
 	}
 }
@@ -367,7 +368,9 @@ func TestMergeBotStagingEndsThriceCancelledFromAnEarlierBuildsLostWorkBesideATim
 
 // A confirmed timeout stored with a cancelled run's end is a result, whatever a later jobs list
 // shows beside a cancelled sibling: the timed-out job missing, an ordinary job or private-names, a
-// passing job under its name, or no verdict job. The group splits, and is not run again.
+// passing job under its name, or no verdict job. The checks at the staging commit stay those the
+// bot judged when it stored the timeout: a later jobs list does not remove a check run. The group
+// splits, and is not run again.
 func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 	t.Parallel()
 	ciOK := mergebot.RunJob{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}
@@ -387,6 +390,8 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 			d.completed, d.conclusion = true, "cancelled"
 			r.g.jobs[100] = []mergebot.RunJob{ciOK, {Name: tc.timedOut, Status: "completed", Conclusion: "timed_out"}, sibling}
 			storeATimeoutAndDefer(t, r)
+			checks, statuses := r.g.jobsAsChecks(t.Context(), "sha")
+			r.atStagingCommit(checks, statuses...)
 			r.g.jobs[100] = tc.later
 			r.step(t)
 			requirePushRunUnknownSplit(t, r)
@@ -475,12 +480,13 @@ func TestMergeBotStagingKeepsAPushsFirstRecovery(t *testing.T) {
 }
 
 // A third lost run that names no pull request keeps naming none when the bot stops after it
-// stored the run and before the end, and the next step ends the staging from the stored run.
+// stored the run and before the end, and the next step ends the staging from the stored run. Each
+// run was cancelled before any job ran.
 func TestMergeBotStagingResumesAThirdLostRunThatNamesNoPullRequest(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
-	r.g.everyRun(pushJobs("success"))
+	r.g.everyRun([]mergebot.RunJob{})
 	end := &stagingStop{at: "after_verdict"}
 	r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: end}
 	for range 3 {

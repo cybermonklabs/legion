@@ -167,8 +167,11 @@ type PullRequest struct {
 	StackUnreadEnded                  bool       `json:",omitempty"`
 }
 
+// CommitStatus is one commit status: its context, its state, and when GitHub last set it (zero
+// where the read did not say).
 type CommitStatus struct {
 	Context, State string
+	At             time.Time `json:",omitzero"`
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by

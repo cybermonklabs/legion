@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -283,10 +284,32 @@ func TestMergeBotTellsTheIssueRecordedBeforeAStagingStarts(t *testing.T) {
 	}
 }
 
+// jobsReadOnce reads the push run's jobs once; each later read fails, as a read that stays down.
+type jobsReadOnce struct {
+	mergebot.StagingReads
+	read bool
+}
+
+func (g *jobsReadOnce) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	if g.read {
+		return nil, errors.New("the push run's jobs are unavailable")
+	}
+	g.read = true
+	return g.StagingReads.RunJobs(ctx, repo, run)
+}
+
+// stallStagingRun ends the run at a job's time limit, and the bot cannot read the run's jobs again
+// after it stores the timeout: a stored timeout is the run's result, so the store takes no lost
+// work for the push, and its verdict falls to the stall bound (StagingStallAfter).
 func stallStagingRun(t *testing.T, r *stagingRig, s mergebot.Staging) {
 	t.Helper()
-	r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
+	r.d.ended = map[int64]string{100: "cancelled"}
+	r.g.jobs[100] = append(redStagingJobs(), mergebot.RunJob{Name: "slow test", Status: "completed", Conclusion: "timed_out"})
+	r.b.StagingGitHub = &jobsReadOnce{StagingReads: r.g}
 	r.step(t)
+	if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Pushes[0].TimedOut) != 1 {
+		t.Fatalf("staging = %+v; want the timeout stored and the verdict unread", got)
+	}
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes
 		set completed_at=now()-interval '31 minutes' where staging=$1`, s.ID); err != nil {
 		t.Fatal(err)

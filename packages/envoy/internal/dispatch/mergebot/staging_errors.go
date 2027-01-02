@@ -19,6 +19,14 @@ const StagingRunWait = 6 * time.Hour
 // limit.
 const UnendedRunWork = "workflow (no result within its limit)"
 
+// githubRunLimit is the test limit of a GitHub staging push whose run the bot has not observed
+// complete (testLimit): StagingRunWait and StagingStallAfter after the push's send. A pass whose
+// reads fail then loses the run (loseUnendedTest); a pass whose reads answer lets the listed checks
+// decide, and a check that has not ended then has no result (spec, what must pass on a test branch).
+func githubRunLimit(push StagingPush) time.Time {
+	return push.SentAt.Add(StagingStallAfter + StagingRunWait)
+}
+
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
@@ -44,8 +52,12 @@ func stagingStallReason(s Staging, now time.Time) string {
 			return "the staging push did not finish within its 30-minute send budget"
 		}
 	}
-	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingStallAfter {
-		return "the staging push's run was not found within 30 minutes of its send"
+	// A GitHub tester's push whose run is still unbound stalls StagingStallAfter past the start
+	// grace: the grace and both waits for a listed check (CheckWait, each under half of
+	// StagingStallAfter) end first, and then the run has no result and the commit is tested again
+	// (spec R21). The stall ends a staging whose push cannot get even that far.
+	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingRunGrace+StagingStallAfter {
+		return fmt.Sprintf("the staging push's run was not found within %d minutes of its send", (StagingRunGrace+StagingStallAfter)/time.Minute)
 	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
@@ -80,7 +92,7 @@ func (b *Bot) testLimit(s Staging) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	if s.Tester != TesterBuild {
-		return push.SentAt.Add(StagingStallAfter + StagingRunWait), push.CompletedAt.IsZero()
+		return githubRunLimit(push), push.CompletedAt.IsZero()
 	}
 	settings := b.buildSettings()
 	limit := push.SentAt.Add(2*(settings.AdmitLimit+settings.Deadline+2*settings.EndGrace) + StagingStallAfter)

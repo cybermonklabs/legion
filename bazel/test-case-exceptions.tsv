@@ -18929,7 +18929,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestGroupPassAtAndTemporalCutUseDatabaseClock"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestGroupPassAtAndTemporalCutUseDatabaseClock"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestIncompleteQueueCanBeResolvedByTheHeadMerging"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestIncompleteQueueCanBeResolvedByTheHeadMerging"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestIssueResultReadsCarryTheMergeBotCaller"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestJudgeRunReadsTheStagingGates"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestJudgeRunReadsTheStagingGates"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestLostBuildCASPreservesTheOtherPodsProgress"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestLostBuildCASPreservesTheOtherPodsProgress"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotBuildLeavesOutAnExcludedHead"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotBuildReadsExclusionsOnlyForStageAndLand"]	300	-
@@ -19121,7 +19120,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingIgnoresAReRunAttempt"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingInitialBuildAuthenticatesItsFetch"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingInitialBuildAuthenticatesItsFetch"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingNamesTheConflictingMemberAndPushesNothing"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingNeverMovesARef"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingNeverMovesARef"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingPassesOverAPermanentlyEmptyHalf"]	300	-
@@ -19185,7 +19183,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingConclusionRechecksTheClaimedIssue"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingConclusionWithoutAJudgedWindowStillStalls"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingConclusionWithoutAJudgedWindowStillStalls"]]
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingConclusionWithoutAJudgedWindowHasNoResult"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestStagingConclusionWithoutAJudgedWindowStillStalls"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingConsecutiveInfrastructureCooldownsDoubleAndCap"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingConsecutiveInfrastructureCooldownsDoubleAndCap"]]
@@ -19222,7 +19220,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunCancellationRecoversSameMembers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunCancellationRecoversSameMembers"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunRequiresItsOwnCIOK"]	300	-

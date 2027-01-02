@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  The merge bot judges a GitHub-tested staging by the checks of its list at the staging commit, each
+  found by its name and by the App the rules take it from, and no longer by the names of a run's
+  jobs. The list is the checks the default branch's rules require, less the checks Dispatch and
+  Legion post on pull request heads (`legion-verdict` among them), or a deployment's own list
+  (`DISPATCH_MERGE_BOT_STAGING_CHECKS`), which may name none of those. `success`, `neutral` and
+  `skipped` pass, with at least one `success`; `cancelled`, `stale` and `startup_failure` are no
+  result; any other end fails the group. A listed check that is missing or still runs makes the
+  staging, or a landing that reads the checks again, wait: for `DISPATCH_MERGE_BOT_CHECK_WAIT`
+  (10 minutes by default) twice, after which the staging's run has no result and the landing does
+  not merge. A failed group keeps the Actions run and attempt behind each failed check, matched by
+  the job's `check_run_url`, and reads its failed tests there. A list that cannot be read, or an
+  empty one, starts no GitHub-tested group. Where the bot cannot see the push's Actions run, the
+  checks decide on any push once they all ended, and the landing squashes with no Train trailer and
+  confirms its own squash without one. A push whose run stays unbound has no result, and the commit
+  is tested again: once the start grace ends where GitHub lists no run of the push's ref and no
+  listed check runs, else once the start grace and both check waits end. The staging stalls only
+  40 minutes after the send, 30 minutes past the start grace.
+time: 2027-01-01T08:59:26Z
+custom:
+    Issue: INFRA-7964

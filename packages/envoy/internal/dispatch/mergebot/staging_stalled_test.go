@@ -99,6 +99,10 @@ type unreadableStagingCause struct{ *stagingReads }
 func (unreadableStagingCause) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {
 	return mergebot.RunFailures{}, errors.New("failed-target evidence is unavailable")
 }
+
+// A completed run whose failure's cause cannot be read waits both waits for a check (CheckWait)
+// from its completion, counted on the database's clock while the bot's own clock stands still, and
+// then has no result: the bot tests the same commit again.
 func TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -109,19 +113,19 @@ func TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp(t *testing.T) {
 	if s := r.first(t); s.Verdict != "" || s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("completion was not preserved before the evidence error: %+v", s)
 	}
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '29 minutes'`); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '19 minutes'`); err != nil {
 		t.Fatal(err)
 	}
 	r.step(t)
-	if r.first(t).Verdict != "" {
-		t.Fatal("a younger completion stamp ended prematurely")
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 1 {
+		t.Fatalf("a younger completion stamp ended prematurely: %+v", s)
 	}
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '31 minutes'`); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '21 minutes'`); err != nil {
 		t.Fatal(err)
 	}
 	r.step(t)
-	if s := r.first(t); string(s.Verdict) != "stalled" {
-		t.Fatalf("completed run stayed in flight after the database bound: %+v", s)
+	if s := r.first(t); len(s.Pushes) < 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[mergebot.CIOKCheck] != 1 {
+		t.Fatalf("a completed run whose cause stays unread did not end with no result after both waits: %+v", s)
 	}
 }
 

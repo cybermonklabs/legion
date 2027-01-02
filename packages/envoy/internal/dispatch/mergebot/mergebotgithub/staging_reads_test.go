@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -424,14 +425,17 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 	t.Fatalf("complete failed drill target not found: %+v", failures.Jobs)
 }
 
-// ChecksAt keeps, of every attempt GitHub lists at the commit, the newest run of each asked name
-// from each App, whatever order the listing gives them in, and the asked contexts' statuses. It
-// lists each asked name alone, so a name it did not ask is never read.
-func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
+// ChecksAt keeps every run GitHub lists at the commit of each asked name from each App, of every
+// attempt, in order of name, App and id, with when it started and its check suite, and the asked
+// contexts' statuses, with when GitHub set each: the bot keeps a push's own runs before it takes
+// the newest of each name (pushChecks). It lists each asked name alone, so a name it did not ask is
+// never read.
+func TestChecksAtReadsEveryRunOfEachNameFromEachApp(t *testing.T) {
 	listings := map[string]string{
 		"ci-ok": `{"total_count":3,"check_runs":[` +
 			`{"id":10,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"failure","app":{"id":15368}},` +
-			`{"id":12,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":15368}},` +
+			`{"id":12,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":15368},` +
+			`"started_at":"2027-01-01T10:00:00Z","completed_at":"2027-01-01T10:05:00Z","check_suite":{"id":77}},` +
 			`{"id":11,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":99}}]}`,
 		"pr-title": `{"total_count":2,"check_runs":[` +
 			`{"id":13,"name":"pr-title","head_sha":"` + head + `","status":"in_progress","app":{"id":15368}},` +
@@ -451,7 +455,7 @@ func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
 			_, _ = fmt.Fprint(w, body)
 		case "/repos/acme/widgets/commits/" + head + "/status":
 			_, _ = fmt.Fprint(w, `{"state":"failure","statuses":[`+
-				`{"id":21,"context":"legion-verdict","state":"success"},`+
+				`{"id":21,"context":"legion-verdict","state":"success","created_at":"2027-01-01T09:00:00Z","updated_at":"2027-01-01T09:30:00Z"},`+
 				`{"id":22,"context":"coverage","state":"failure"}]}`)
 		default:
 			t.Errorf("unexpected %s", r.URL)
@@ -465,15 +469,172 @@ func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
 	if want := []string{"ci-ok", "pr-title", "legion-verdict"}; !slices.Equal(listed, want) {
 		t.Fatalf("listed the check runs of %v, want one listing of each asked name %v", listed, want)
 	}
-	wantRuns := []mergewindow.CheckRun{
-		{Name: "ci-ok", Conclusion: "success", App: 99},
-		{Name: "ci-ok", Conclusion: "success", App: 15368},
-		{Name: "pr-title", App: 15368, Running: true},
+	wantRuns := []mergebot.StagingCheck{
+		{ID: 11, Name: "ci-ok", App: 99, Status: "completed", Conclusion: "success"},
+		{ID: 10, Name: "ci-ok", App: 15368, Status: "completed", Conclusion: "failure"},
+		{ID: 12, Name: "ci-ok", App: 15368, Status: "completed", Conclusion: "success",
+			StartedAt: time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC), CompletedAt: time.Date(2027, 1, 1, 10, 5, 0, 0, time.UTC), Suite: 77},
+		{ID: 9, Name: "pr-title", App: 15368, Status: "completed", Conclusion: "success"},
+		{ID: 13, Name: "pr-title", App: 15368, Status: "in_progress"},
 	}
 	if !slices.Equal(runs, wantRuns) {
-		t.Fatalf("runs = %+v, want %+v: the newest run of each asked name from each App", runs, wantRuns)
+		t.Fatalf("runs = %+v, want %+v: every run of each asked name from each App", runs, wantRuns)
 	}
-	if want := []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}; !slices.Equal(statuses, want) {
+	if want := []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success", At: time.Date(2027, 1, 1, 9, 30, 0, 0, time.UTC)}}; len(statuses) != 1 ||
+		statuses[0].Context != want[0].Context || statuses[0].State != want[0].State || !statuses[0].At.Equal(want[0].At) {
 		t.Fatalf("statuses = %+v, want %+v", statuses, want)
+	}
+}
+
+// ActionsRunsOfChecks lists every Actions run at the commit and the jobs of each of their attempts,
+// and keeps the run and attempt of each job whose check_run_url names an asked check run: a run
+// with two asked attempts keeps both, a run no asked check names is kept by none, a run listed at
+// another commit is not read, and a job whose own id is an asked check run's but whose
+// check_run_url is another's matches nothing.
+func TestActionsRunsOfChecksKeepsTheRunAndAttemptOfEachCheck(t *testing.T) {
+	job := func(id, checkRun int64, conclusion string) string {
+		return fmt.Sprintf(`{"id":%d,"name":"leg","head_sha":%q,"status":"completed","conclusion":%q,"check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/%d"}`, id, head, conclusion, checkRun)
+	}
+	jobs := map[string][]string{
+		"100/attempts/1": {job(1001, 5001, "failure")},
+		"100/attempts/2": {job(1002, 5002, "failure")},
+		"200/attempts/1": {job(2001, 6001, "failure"), job(5003, 7003, "failure")},
+		"400/attempts/1": {job(4001, 8001, "success")},
+	}
+	var read []string
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs")
+		switch {
+		case path == "" && r.URL.Query().Get("head_sha") == head:
+			_, _ = fmt.Fprintf(w, `{"total_count":4,"workflow_runs":[`+
+				`{"id":100,"run_attempt":2,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"},`+
+				`{"id":200,"run_attempt":1,"head_sha":%q,"event":"pull_request","status":"completed","conclusion":"failure"},`+
+				`{"id":300,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"},`+
+				`{"id":400,"run_attempt":1,"head_sha":%q,"event":"schedule","status":"completed","conclusion":"success"}]}`, head, head, group, head)
+		case strings.HasSuffix(path, "/jobs"):
+			key := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/jobs")
+			listed, ok := jobs[key]
+			if !ok {
+				t.Errorf("listed the jobs of %s, a run not at the commit", key)
+			}
+			read = append(read, key)
+			_, _ = fmt.Fprintf(w, `{"total_count":%d,"jobs":[%s]}`, len(listed), strings.Join(listed, ","))
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, askedChecks(5002, 6001, 5003))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []mergebot.GroupRun{{ID: 100, Attempt: 2, HeadSHA: head, Completed: true, Conclusion: "failure"}, {ID: 200, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "failure"}}
+	if !slices.Equal(runs, want) {
+		t.Fatalf("runs = %+v, want %+v: the run and attempt of each asked check run, by its check_run_url", runs, want)
+	}
+	slices.Sort(read)
+	if wantRead := []string{"100/attempts/1", "100/attempts/2", "200/attempts/1", "400/attempts/1"}; !slices.Equal(read, wantRead) {
+		t.Fatalf("listed the jobs of %v, want each attempt of each run at the commit %v", read, wantRead)
+	}
+	if runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, nil); err != nil || len(runs) != 0 {
+		t.Fatalf("runs of no check = %+v, %v; want none and no read", runs, err)
+	}
+}
+
+// An asked check run of an earlier attempt of a run carries that attempt's own end, which GitHub
+// gives at the attempt, not the newest attempt's: an earlier attempt that ended cancelled is kept as
+// cancelled, though the run's newest attempt ended failure.
+func TestActionsRunsOfChecksReadsTheEndOfAnEarlierAttempt(t *testing.T) {
+	job := func(id, checkRun int64) string {
+		return fmt.Sprintf(`{"id":%d,"name":"leg","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/%d"}`, id, head, checkRun)
+	}
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs"); {
+		case path == "" && r.URL.Query().Get("head_sha") == head:
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":100,"run_attempt":2,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"}]}`, head)
+		case path == "/100/attempts/1/jobs":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[%s]}`, job(1001, 5001))
+		case path == "/100/attempts/2/jobs":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[%s]}`, job(1002, 5002))
+		case path == "/100/attempts/1":
+			_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"cancelled"}`, head)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, askedChecks(5001))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []mergebot.GroupRun{{ID: 100, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "cancelled"}}; !slices.Equal(runs, want) {
+		t.Fatalf("runs = %+v, want %+v: the earlier attempt with its own end", runs, want)
+	}
+}
+
+// askedChecks is the failed check runs ids of GitHub Actions, each with no check suite.
+func askedChecks(ids ...int64) []mergebot.StagingCheck {
+	checks := make([]mergebot.StagingCheck, len(ids))
+	for i, id := range ids {
+		checks[i] = mergebot.StagingCheck{ID: id, Name: "leg", App: 15368, Status: "completed", Conclusion: "failure"}
+	}
+	return checks
+}
+
+// ActionsRunsOfChecks reads the jobs only of the runs whose check suite holds an asked check run:
+// the run of an earlier push of the same commit, in another suite, is not read, so GitHub's refusal
+// of its jobs does not stop the read of the failure's run. A check run that GitHub gives no suite
+// keeps the read of every run at the commit (TestActionsRunsOfChecksKeepsTheRunAndAttemptOfEachCheck).
+func TestActionsRunsOfChecksReadsOnlyTheSuitesOfTheAskedChecks(t *testing.T) {
+	var read []string
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs"); {
+		case path == "" && r.URL.Query().Get("head_sha") == head:
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"workflow_runs":[`+
+				`{"id":100,"check_suite_id":1100,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"},`+
+				`{"id":200,"check_suite_id":1200,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"}]}`, head, head)
+		case path == "/100/attempts/1/jobs":
+			read = append(read, "100")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		case path == "/200/attempts/1/jobs":
+			read = append(read, "200")
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":2001,"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/6001"}]}`, head)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	asked := []mergebot.StagingCheck{{ID: 6001, Name: "ci", App: 15368, Status: "completed", Conclusion: "failure", Suite: 1200}}
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, asked)
+	if err != nil {
+		t.Fatalf("read the runs of the failed check: %v; want run 200 read past the earlier push's refused jobs", err)
+	}
+	if want := []mergebot.GroupRun{{ID: 200, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "failure"}}; !slices.Equal(runs, want) || !slices.Equal(read, []string{"200"}) {
+		t.Fatalf("runs = %+v, jobs read of %v; want %+v, read from run 200's suite alone", runs, read, want)
+	}
+}
+
+// ActionsSuiteBranches lists every Actions run at the commit and keeps the head branch of each by
+// its check suite: a run at another commit, or one GitHub gives no suite, is left out.
+func TestActionsSuiteBranchesKeepsTheBranchOfEachRunsSuite(t *testing.T) {
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/"+repo+"/actions/runs" || r.URL.Query().Get("head_sha") != head {
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"total_count":4,"workflow_runs":[`+
+			`{"id":100,"check_suite_id":1100,"head_branch":"automation/merge-bot/x/1","head_sha":%q,"event":"push","status":"completed","conclusion":"failure"},`+
+			`{"id":200,"check_suite_id":1200,"head_branch":"automation/merge-bot/x/2","head_sha":%q,"event":"push","status":"in_progress"},`+
+			`{"id":300,"check_suite_id":1300,"head_branch":"automation/merge-bot/y/1","head_sha":%q,"event":"push","status":"completed","conclusion":"success"},`+
+			`{"id":400,"head_branch":"automation/merge-bot/x/3","head_sha":%q,"event":"push","status":"queued"}]}`, head, head, group, head)
+	})
+	branches, err := reads.ActionsSuiteBranches(t.Context(), repo, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[int64]string{1100: "automation/merge-bot/x/1", 1200: "automation/merge-bot/x/2"}; !maps.Equal(branches, want) {
+		t.Fatalf("branches = %v, want %v", branches, want)
 	}
 }

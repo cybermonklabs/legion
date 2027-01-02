@@ -328,20 +328,29 @@ func runtimePushCI(t *testing.T) {
 			h.mu.Unlock()
 			h.assert("bound-run-is-its-branchs-push-run", "c-staging-runtime", nil,
 				bound && run.Event == "push" && run.Branch == s.Pushes[0].Ref && run.SHA == s.SHA, map[string]any{"run": run, "pushes": s.Pushes})
+			// The bot read the started run's aggregate: in the run's jobs, or, where the listed checks
+			// passed first (spec R21) and the bot read no job, in the check runs at the staging commit.
 			foundJob := false
+			jobPath := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", s.Pushes[0].Run)
+			checksPath := fmt.Sprintf("%s/commits/%s/check-runs", runtimeRepoPath, s.SHA)
 			for _, request := range h.recorder.all() {
-				jobPath := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", s.Pushes[0].Run)
-				if request.Method != "GET" || !strings.Contains(request.URL, jobPath) {
+				path, _, _ := strings.Cut(request.URL, "?")
+				if request.Method != "GET" {
 					continue
 				}
 				var answer struct {
-					Jobs []struct {
-						Name, Status, Conclusion string
-					} `json:"jobs"`
+					Jobs   []runtimeCheck `json:"jobs"`
+					Checks []runtimeCheck `json:"check_runs"`
+				}
+				switch {
+				case strings.Contains(request.URL, jobPath):
+				case path == checksPath && request.Status == http.StatusOK:
+				default:
+					continue
 				}
 				if json.Unmarshal([]byte(request.Answer), &answer) == nil {
-					for _, job := range answer.Jobs {
-						foundJob = foundJob || job.Name == mergebot.CIOKCheck && job.Status == "completed" && job.Conclusion == tc.conclusion
+					for _, end := range append(answer.Jobs, answer.Checks...) {
+						foundJob = foundJob || end.Name == mergebot.CIOKCheck && end.Status == "completed" && end.Conclusion == tc.conclusion
 					}
 				}
 			}
@@ -671,7 +680,12 @@ func runtimeRed(t *testing.T) {
 		{runtimeScenario{Name: "missing", Failure: "missing"}, mergebot.StagingSplits},
 		{runtimeScenario{Name: "incomplete", Failure: "incomplete"}, mergebot.StagingSplits},
 		{runtimeScenario{Name: "stale", Failure: "stale"}, mergebot.StagingSplits},
-		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingLeaves},
+		// Someone ran the failed run again at the staging commit and it passed: the first
+		// attempt's check of the list failed there, the later attempt's passed, and the newest
+		// decides, so the group passes (spec R21).
+		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingPassed},
+		// The control: the later attempt failed as the first did, and the group fails.
+		{runtimeScenario{Name: "attempt-two-red", Failure: "one", ReRun: true, RedAgain: true}, mergebot.StagingLeaves},
 	}
 	for _, c := range cases {
 		if !runtimeSelect(t, "red", c.scenario.Name) {
@@ -699,8 +713,16 @@ func runtimeRed(t *testing.T) {
 			if c.verdict == mergebot.StagingSplits {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
 			}
-			if c.scenario.ReRun {
-				h.assert("immutable-attempt-one", "c-red", nil, h.sawStagedJob(s, mergebot.CIOKCheck, "failure"), s.Pushes)
+			if c.scenario.ReRun && !c.scenario.RedAgain {
+				mine := slices.DeleteFunc(slices.Clone(left), func(l mergebot.StagingLeftTold) bool { return l.Staging != s.ID })
+				h.assert("later-attempt-read", "c-branch-checks", nil, len(mine) == 0, mine)
+				h.assert("first-attempt-red", "c-branch-checks", nil, h.sawChecksTurnGreen(s, mergebot.CIOKCheck), s.SHA)
+			}
+			if c.scenario.RedAgain {
+				read := slices.ContainsFunc(h.recorder.all(), func(call runtimeHTTP) bool {
+					return strings.HasPrefix(call.URL, fmt.Sprintf("%s/actions/runs/%d/attempts/2/jobs", runtimeRepoPath, s.Pushes[0].Run)) && call.Status == http.StatusOK
+				})
+				h.assert("later-attempt-failures-read", "c-red", nil, read, s.Pushes)
 			}
 		})
 	}
@@ -784,10 +806,13 @@ func runtimeRecovery(t *testing.T) {
 func runtimeRecoveryCase(t *testing.T, name string) {
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: name, Cancel: name == "cancel", FailFast: name == "fail-fast", Scratch: name == "scratch", ReRun: name == "fail-fast"})
 	if name == "scratch" {
-		s := h.awaitStaging("scratch run to be rejected through the start grace", func(s mergebot.Staging) bool {
+		// The scratch run's ci-ok still runs at the staging commit, so the push waits the start grace
+		// and both waits for a check (DISPATCH_MERGE_BOT_CHECK_WAIT), and then has no result, naming
+		// ci-ok. A bot that took the scratch run as its push's run would wait for that run instead.
+		s := h.awaitStaging("the push whose run never came to end with no result after the grace and both waits", func(s mergebot.Staging) bool {
 			return len(s.Pushes) >= 2 || !s.EndedAt.IsZero()
 		})
-		h.assert("outside-ref-is-not-admitted", "c-recovery", []string{"admit-scratch"}, len(s.Pushes) >= 2 && s.Pushes[1].Reason == mergebot.PushOutsideCancel && s.Cancels["start"] >= 1 && s.Verdict == "", s)
+		h.assert("outside-ref-is-not-admitted", "c-recovery", []string{"admit-scratch"}, len(s.Pushes) >= 2 && s.Pushes[0].Run == 0 && s.Pushes[1].Reason == mergebot.PushOutsideCancel && s.Cancels[mergebot.CIOKCheck] >= 1 && s.Verdict == "", s)
 		return
 	}
 	s := h.awaitStaging("third cancellation or a fourth push", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() || len(s.Pushes) > 3 })

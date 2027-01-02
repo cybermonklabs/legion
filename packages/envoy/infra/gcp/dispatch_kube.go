@@ -744,6 +744,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotProfiles) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_PROFILES", dispatchMergeBotProfiles(args.MergeBotProfiles)))
 	}
+	if len(args.MergeBotStagingChecks) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STAGING_CHECKS", dispatchMergeBotStagingChecks(args.MergeBotStagingChecks)))
+	}
+	if args.MergeBotCheckWait != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CHECK_WAIT", args.MergeBotCheckWait))
+	}
 	if len(args.MergeWindowCIGateRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}

@@ -355,7 +355,9 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 // cause is unknown and the group splits, and the go job's entry is its artifact's file. Neither
 // the artifact of a job of the run's first attempt nor one of another name is any job's entry. A
 // read that matches the artifacts to the failed jobs by count answers the go job's file first and
-// fails, and so does one that counts ci-ok, or takes the first attempt's artifact.
+// fails, and so does one that counts ci-ok, or takes the first attempt's artifact. The failures
+// also hold the check run of each job of the attempt, so that a staging can tell the jobs behind
+// the failed checks of its list from the others.
 func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	t.Parallel()
 	reads, _ := newReads(t)
@@ -369,6 +371,9 @@ func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	}
 	if verdict, _ := mergebot.FindCause(entries, nil).Verdict(); verdict != mergebot.CauseSplits {
 		t.Fatalf("the cause of files with a failed job's entry nil is %q; want %q, an unknown cause", verdict, mergebot.CauseSplits)
+	}
+	if want := []int64{5001, 5002, 5003, 5004}; !slices.Equal(failures.CheckRuns, want) {
+		t.Fatalf("run 21's attempt holds the check runs %v; want each job's, ci-ok's and the passed leg's with them, %v", failures.CheckRuns, want)
 	}
 }
 

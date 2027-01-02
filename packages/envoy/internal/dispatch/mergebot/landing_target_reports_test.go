@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -390,16 +391,29 @@ The owner review is present.
 	})
 
 	t.Run("github_passed_run_no_success_without_its_required_checks", func(t *testing.T) {
+		// The staging passed; then the staging commit holds none of its listed checks. The landing
+		// waits for them for both check waits from the pass, then fails with no merge and no post.
 		r, g := testerGitHubStaging(t, "success")
 		r.b.Modes[stagingRepo] = mergebot.ModeLand
+		r.checksAfterThePass(t, g, func() ([]mergebot.StagingCheck, []mergewindow.CommitStatus) { return nil, nil })
 		for range 3 {
 			r.step(t)
 		}
-		if s := r.first(t); s.Tester != mergebot.TesterGitHub || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-			t.Fatalf("staging = %+v; want the staging GitHub run 100 tested; logs=%s", s, r.logs.String())
+		s := r.first(t)
+		if s.Tester != mergebot.TesterGitHub || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || s.Verdict != mergebot.StagingPassed {
+			t.Fatalf("staging = %+v; want the pass of the staging GitHub run 100; logs=%s", s, r.logs.String())
 		}
-		if failure := landingFailure(t, r); !strings.Contains(failure, "did not pass at the staging commit") {
-			t.Fatalf("landing failure = %q; want the required check that did not pass at the staging commit; logs=%s", failure, r.logs.String())
+		if failure := landingFailure(t, r); failure != "" || len(g.merges()) != 0 {
+			t.Fatalf("landing failure = %q, merges %v; want a landing that waits for its checks", failure, g.merges())
+		}
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tested_at=tested_at-interval '21 minutes' where id=$1`, s.ID); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			r.step(t)
+		}
+		if failure := landingFailure(t, r); !strings.Contains(failure, "did not end at the staging commit") {
+			t.Fatalf("landing failure = %q; want the required check that did not end at the staging commit; logs=%s", failure, r.logs.String())
 		}
 		if len(g.merges()) != 0 || hasPostRuleSuccess(g) || g.main != "base" {
 			t.Fatalf("a GitHub pass with no required check at its staging commit wrote %v", g.calls)

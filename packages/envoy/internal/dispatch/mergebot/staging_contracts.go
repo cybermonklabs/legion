@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // CauseReads is the exact run evidence used by both outcome and staging attribution.
@@ -19,6 +20,20 @@ type StagingReads interface {
 	EventRuns(context.Context, string, string, string, string) ([]StagingRun, error)
 	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
+	// ChecksAt reads, at the commit sha of repo, every check run of each of names from each App,
+	// of each attempt, and the newest status of each of names: the checks that judge a
+	// GitHub-tested staging (spec R21), once the bot keeps a push's own (readPushChecks).
+	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
+	// ActionsSuiteBranches is the head branch of each GitHub Actions run at the commit sha of repo,
+	// by the run's check suite: a later push of a staging judges only the check runs of its own ref
+	// (pushChecks).
+	ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[int64]string, error)
+	// ActionsRunsOfChecks is the GitHub Actions run and attempt behind each check run of checks at
+	// the commit sha of repo, each run and attempt once: it lists the jobs of each attempt of each
+	// Actions run of the commit whose check suite holds one of checks (of each run where a check has
+	// no suite), and keeps the run and attempt of a job whose check_run_url names one of checks. A
+	// check run no job names, such as one another App posted, gives none.
+	ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []StagingCheck) ([]GroupRun, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.

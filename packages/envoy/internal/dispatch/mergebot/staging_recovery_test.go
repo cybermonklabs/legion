@@ -131,11 +131,13 @@ func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
 
 func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	t.Parallel()
+	// ci-ok, the listed check, fails on a job that it needs and that was cancelled: the cancel
+	// explains the failure, so the staging tests the same commit again (spec R3).
 	t.Run("cancelled", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
 		holdRecoveryPushes(r)
-		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 			{Name: "private-names", Status: "completed", Conclusion: "success"},
 			{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 		r.step(t)
@@ -144,20 +146,20 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 			t.Fatalf("incomplete required work did not remain pending on a new push: %+v", s)
 		}
 	})
-	// A required job that still runs is no pass, even when GitHub lists its run as a success and
-	// each other job passed; the run passes once that job passes.
+	// A listed check that still runs is no pass, even when GitHub lists its run as a success and
+	// each other job passed; the run passes once that check passes (spec R21).
 	t.Run("in_progress", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
 		r.d.ended = map[int64]string{100: "success"}
-		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"},
 			{Name: "private-names", Status: "completed", Conclusion: "success"},
-			{Name: "test-arm64 (1)", Status: "in_progress"}}
+			{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
 		r.step(t)
 		if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
-			t.Fatalf("a run with a required job that still runs was judged: %+v", s)
+			t.Fatalf("a run with a listed check that still runs was judged: %+v", s)
 		}
-		r.g.jobs[100][2].Status, r.g.jobs[100][2].Conclusion = "completed", "success"
+		r.g.jobs[100][0].Status, r.g.jobs[100][0].Conclusion = "completed", "success"
 		r.step(t)
 		if s := r.first(t); s.Verdict != mergebot.StagingPassed {
 			t.Fatalf("the run did not pass once its last job passed: %+v", s)
@@ -165,14 +167,14 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	})
 }
 
-// A cancelled required job is no pass even when its run reports success: the job's own
-// conclusion, not the run's, restarts the staging.
+// A cancelled job that ci-ok needs is no pass even when its run reports success: ci-ok fails on it,
+// and the job's own conclusion, not the run's, restarts the staging.
 func TestMergeBotRecoveryACancelledRequiredJobIsNoPassInASuccessfulRun(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	holdRecoveryPushes(r)
 	r.d.ended = map[int64]string{100: "success"}
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 	r.step(t)
 	s := r.first(t)
@@ -224,12 +226,13 @@ func runCauses(t *testing.T, r *stagingRig) int {
 // the third such end, whatever names it, ends the group with that end's cause and blames no member.
 func TestMergeBotRecoveryNotAResult(t *testing.T) {
 	t.Parallel()
-	// end makes GitHub end run with conclusion. In a cancelled run each job passed, or, when
-	// second, one of them was cancelled. A stale run holds a test that failed in its groups step
-	// and a job that timed out, which makes only a cancelled run a result; unless second, it also
-	// holds a job that failed in setup, and GitHub refuses the run's failure evidence. A run that
-	// never started has no job, GitHub refuses to list its jobs, and its run listing fails once it
-	// has shown the end. The caller sets the bot up before end, which gives it the refusals.
+	// end makes GitHub end run with conclusion. A cancelled run ended before its ci-ok, the listed
+	// check, ran, so the checks decide nothing (spec R21); each job that ran passed, or, when second,
+	// one of them was cancelled. A stale run holds a test that failed in its groups step and a job
+	// that timed out, which makes only a cancelled run a result; unless second, it also holds a job
+	// that failed in setup, and GitHub refuses the run's failure evidence. A run that never started
+	// has no job, GitHub refuses to list its jobs, and its run listing fails once it has shown the
+	// end. The caller sets the bot up before end, which gives it the refusals.
 	end := func(r *stagingRig, run int64, conclusion string, second bool) {
 		if r.d.ended == nil {
 			r.d.ended = map[int64]string{}
@@ -237,11 +240,10 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 		r.d.ended[run] = conclusion
 		switch conclusion {
 		case "cancelled":
-			jobs := []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
-				{Name: "private-names", Status: "completed", Conclusion: "success"},
+			jobs := []mergebot.RunJob{{Name: "private-names", Status: "completed", Conclusion: "success"},
 				{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
 			if second {
-				jobs[2].Conclusion = "cancelled"
+				jobs[1].Conclusion = "cancelled"
 			}
 			r.g.jobs[run] = jobs
 		case "stale":
@@ -436,6 +438,15 @@ func TestMergeBotRecoveryAJobNamedLikeAFixedCauseKeepsItsNamesUnknown(t *testing
 	}
 }
 
+// stillRunningChecks is the default list at the staging commit with ci-ok still running. Listed
+// checks that all passed at the staging commit pass it with no run bound (spec R21), so the cases
+// that read whether a run outside the push's ref is bound keep a listed check running.
+func stillRunningChecks() []mergebot.StagingCheck {
+	checks := passingChecks()
+	checks[0] = check(checks[0].ID, checks[0].Name, checks[0].App, "")
+	return checks
+}
+
 func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, branch string }{
@@ -447,12 +458,14 @@ func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
 			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: row.branch}}
+			r.atStagingCommit(stillRunningChecks(), verdictStatus)
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
 				t.Fatalf("a run listed outside its ref was bound or completed the push: %+v", s)
 			}
 			r.g.runs[0].Branch = s.Pushes[0].Ref
+			r.atStagingCommit(passingChecks(), verdictStatus)
 			for range 3 {
 				if r.first(t).Verdict != "" {
 					break
@@ -479,11 +492,13 @@ func TestMergeBotRecoveryAdmitsNoRunOnItsOwnNumberUnderTheBuildServicePrefix(t *
 	r.g.noRuns = false
 	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"},
 		Branch: "automation/merge-bot-build/" + build}}
+	r.atStagingCommit(stillRunningChecks(), verdictStatus)
 	r.step(t)
 	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
 		t.Fatalf("a run on %s was bound or completed the push to %s: %+v", r.g.runs[0].Branch, own, s)
 	}
 	r.g.runs[0].Branch = own
+	r.atStagingCommit(passingChecks(), verdictStatus)
 	for range 3 {
 		if r.first(t).Verdict != "" {
 			break

@@ -74,6 +74,28 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   profile, at startup and for each write. So a test repository can hold grants that Legion's
   profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
   `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
+- `DISPATCH_MERGE_BOT_STAGING_CHECKS` is a JSON object from `owner/name` to a list of check names,
+  such as `{"acme/widgets": ["ci"]}`: a deployment's own list of the checks that must pass at a
+  GitHub-tested staging commit. A repository it names no list for takes the checks that its default
+  branch's rules require, less `merge-window`, `Legion merge order`, `Dispatch verification`,
+  `Legion verification` and `legion-verdict`, which Dispatch and Legion post on pull request heads
+  alone, and less `merge-bot` unless the rules take it from another App. Name a list where a required check
+  does not run on a test branch, such as a check of pull requests alone (`pr-title`): a listed
+  check that never comes leaves each group with no result. The bot finds each listed check by its
+  name and by the App the rules take it from, never by a job's name. `success`, `neutral` and
+  `skipped` pass, at least one check must end with `success`, `cancelled`, `stale` and
+  `startup_failure` are no result, and any other end fails the group. Where the rules were not
+  read, or the list is empty, no GitHub-tested group starts. A repository outside
+  `DISPATCH_MERGE_WINDOW_REPOS`, one named twice, an empty list, a name twice or with spaces at an
+  end, or a check Dispatch posts refuses startup.
+- `DISPATCH_MERGE_BOT_CHECK_WAIT` is a Go duration, 10 minutes by default, above zero and under
+  15 minutes: how long the bot waits for a listed check that is missing or still runs at a
+  GitHub-tested staging commit, from the staging run's completion. After the wait the bot reads the
+  checks again and waits once more; a check that has not ended then gives the run no result, so the
+  bot tests the same commit again, at most twice, and then the group ends. A landing that finds a
+  listed check running again waits as long from the staging's pass, and then does not merge. While
+  that wait lasts, a landing step with less than 30 seconds of its lease left reads the checks in a
+  later step; after the wait, it reads them with the time left, or, under 10 seconds, does not merge.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -466,12 +488,57 @@ selects the affected targets, and one `main-cache` job builds and tests each par
 `.github/workflows/repository-cache.yaml` saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
-`push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for the older split workflow and `ci` for Legion's workflow.
-A completed failed run is red even when it published no verdict job. With no matching run after
-**10 database-time minutes** from the send, the reader takes the `start` restart below. Before
-accepting a verdict, it records the run's completion using database time and rereads readiness
-for the exact built heads.
+`push` run of `ci.yaml` on the intended branch and staged commit, the lowest matching run ID, for
+the run's completion and its recovery. The verdict is the checks of the staging's list at the
+staged commit: by default the checks that the rules of `main` require, less the checks Dispatch
+and Legion post on pull request heads (`merge-bot`, `merge-window`, the merge order, the
+verification checks and `legion-verdict`), or the
+deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
+and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
+pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
+`startup_failure` are no result; any other conclusion fails the group. A commit status of a name
+that the rules take from an App can fail that check or hold it, but its success is not the App's
+success. The checks decide first: a list that passed is the pass while the run still runs and
+however a job no list names ended. A listed check that failed fails the group while the run still
+runs, unless each failed check is a job of the run and the run's jobs show a cancelled job, a lost
+runner or a setup failure that explains it, or the run itself ended with no result: then the bot
+tests the same commit again. A failed check is a job of the run where its check suite is the run's,
+which holds the run's jobs at every attempt, so a failed check of a re-run attempt counts too; where
+GitHub gives no suite, the check run of a job of the first attempt, else the job's name, decides.
+A run that ended short of success while no listed check runs, with a listed check missing, is
+recovered the same way. A cancelled job no list names does not cut the wait for a listed
+check that still runs. A failed status, a failed check run of another App, or a failed check of
+another workflow's run is no job of the push's run, so no such job, and no end of that run,
+explains it; a failed check in another check suite than the push's run fails the group even where
+the bot cannot read that run's jobs. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
+is no result, unless another listed check failed with a result: a failed status or a failed check
+run of another App also keeps the group from landing or running again on evidence from Actions
+alone. A later push of the staging tests the same commit again, whose checks still hold the earlier
+push's: it counts a GitHub Actions check run only in a check suite of a run on its own branch, and
+a check run of another App or a status only where it did not start, end or get set before the push
+was intended. Of those, it takes the newest run of each name from each App, so a newer rerun of the
+earlier push's run does not hide the push's own. The landing's read of the checks keeps the same
+checks. Where the bot cannot see the push's run, the checks decide on any push once they all
+ended, as those of a push's own run do. A verdict that waits for the window's judgment, or for a
+peer's read, keeps the completed run past the check waits: only failure evidence that the bot
+cannot read ends the wait with no result. A listed check that is
+missing or still runs, a pending status included, waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT`
+from the run's completion as GitHub gives it, or from 10 minutes after the send where the bot
+cannot see the push's run, and while the run still runs, up to its test limit, **6 hours 30
+minutes** after the send (below). A job that timed out does not fail a listed check
+that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
+read, and a list it cannot derive, also give no result, except that a failed status or a failed
+check run of another App still fails the group when the failed-test files cannot be read. Before
+the run completes, such a read fails the pass, and the test limit loses the run (below). A run
+that the bot bound and whose listing then fails is such a run: it waits for its test limit, not
+for the start grace and both waits. Then the bot tests the same commit again,
+at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end
+as its result: where its verdict still cannot be read, the group stalls after 30 minutes from the
+completion. For each failed check, the bot reads the failed-test file of the Actions run and
+attempt that made it. With no matching run after **10 database-time minutes** from the send, and
+no listed check running, the reader takes the `start` restart below; a completed run that leaves
+the listing is judged by its checks. Before accepting a verdict, it records the run's completion
+using database time and rereads readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -762,7 +829,9 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
-A staging tested on GitHub also has 30 minutes from its send until its run is found.
+A GitHub-tested push whose run is still unbound stalls **40 minutes** after its send: 30 minutes
+past the 10-minute start grace, so the grace and both waits for a listed check end first, and the
+run has no result and the commit is tested again before that deadline.
 A staging tested on the build service also ends while every pass of its tester fails, such as
 where the bot has no build tester or the manager gives no answer: a build that has not started ends
 stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that
@@ -798,11 +867,15 @@ that a bot sees on the build service while the end holds the row is written afte
 lock of the store holds the build service back. A Job that is only intended or created has not
 started. This rule does not end a started build whose reads fail.
 
-A test that started has a test limit, which the bot checks only after a pass that failed: a pass
-whose reads answer ends no test. A GitHub run bound to its push that the bot has not observed
-complete has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
-6 hours after which GitHub stops a job on its own runners. A push whose run is still unbound
-30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
+A test that started has a test limit. A pass that failed ends the test there as a lost run. A pass
+whose reads answer does not; for a GitHub run, the listed checks decide at that limit (above): a
+listed check that has not ended has no result, and the lost work names it, and a failed status or
+a failed check run of another App fails the group without the Actions evidence.
+A GitHub run bound to its push that the bot has not observed complete has **6 hours 30 minutes**
+from its push's stored send time: the 6 hours after which GitHub stops a job on its own runners,
+and 30 minutes more. A push binds its run up to 40 minutes after its send: a push whose run is
+still unbound 40 minutes after its send ends its staging as stalled before the limit, so a run
+that binds after minute 30 has less than 6 hours from its bind. A build's limit is the latest of three
 times. The first is counted from the send: for the plan Job and then for the part Jobs, the
 admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
 2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours 30 minutes** at the
@@ -1001,7 +1074,10 @@ each unit not merged yet it:
    bot parses each layer's squash footer with `git interpret-trailers --parse --no-divider`.
    If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
    returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
-   `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by` or
+   `Train-Member` trailers for the unit. Where the staging's last push has no run, such as a
+   GitHub-tested push that passed on its checks while the bot never saw its Actions run, the bot
+   sent no trailers, so a squash with none is the bot's own, also after a lost reply and for a
+   stack; a squash that carries Train trailers is not. Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
    tunnel or an answer the airlock proxy wrote before it forwarded the call, marked
@@ -1061,8 +1137,9 @@ request that is merged already, and the bot then applies the same rule. The jour
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
 A squash can count without Train trailers when the journal names the tested heads, records the
 parent before the success post, and holds no unresolved direct attempt or recorded direct reply
-for that head in this staging. A refusal of a squash returned by the direct merge call stays in
-the journal through recovery.
+for that head in this staging. It also counts without them where the staging's push passed with no
+Actions run: that push lands with no Train trailers, so its squash has none to carry. A refusal of
+a squash returned by the direct merge call stays in the journal through recovery.
 If a squash found done carries any `Train-*` trailer, it must carry exactly the expected Train
 run and ordered members. The same rule applies when the bot settles the journal after a restart.
 If only the lowest layers merged at their tested heads on that commit chain, they count as the
@@ -1090,9 +1167,10 @@ merge or a stack merge GitHub failed. Where an error caused the failure, the ser
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
-success (spec R21). The list leaves out the window's checks and `Dispatch verification`, and leaves
-out `merge-bot` unless the rules also take it from an App other than the bot's own: Dispatch posts
-these on pull request heads alone. Every other check keeps each App the rules name. Where a check is
+success (spec R21). The list leaves out the checks Dispatch and Legion post on pull request heads
+alone (`merge-window`, `Legion merge order`, `Dispatch verification`, `Legion verification` and
+`legion-verdict`), and leaves out `merge-bot` unless the rules also take it from an App other than
+the bot's own. Every other check keeps each App the rules name. Where a check is
 missing, still running or pending, failed or cancelled, or none ended with success, the landing
 stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes

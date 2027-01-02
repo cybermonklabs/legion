@@ -23,7 +23,6 @@
 ["TestGroupPassAtAndTemporalCutUseDatabaseClock"]	300
 ["TestIncompleteQueueCanBeResolvedByTheHeadMerging"]	300
 ["TestIssueResultReadsCarryTheMergeBotCaller"]	300
-["TestJudgeRunReadsTheStagingGates"]	300
 ["TestLostBuildCASPreservesTheOtherPodsProgress"]	300
 ["TestMergeBotBuildLeavesOutAnExcludedHead"]	300
 ["TestMergeBotBuildReadsExclusionsOnlyForStageAndLand"]	300
@@ -215,7 +214,6 @@
 ["TestMergeBotStagingIgnoresAReRunAttempt"]	300
 ["TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict"]	300
 ["TestMergeBotStagingInitialBuildAuthenticatesItsFetch"]	300
-["TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding"]	300
 ["TestMergeBotStagingNamesTheConflictingMemberAndPushesNothing"]	300
 ["TestMergeBotStagingNeverMovesARef"]	300
 ["TestMergeBotStagingPassesOverAPermanentlyEmptyHalf"]	300
@@ -279,7 +277,7 @@
 ["TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs"]	300
 ["TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp"]	300
 ["TestStagingConclusionRechecksTheClaimedIssue"]	300
-["TestStagingConclusionWithoutAJudgedWindowStillStalls"]	300
+["TestStagingConclusionWithoutAJudgedWindowHasNoResult"]	300
 ["TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes"]	300
 ["TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads"]	300
 ["TestStagingConsecutiveInfrastructureCooldownsDoubleAndCap"]	300
@@ -316,7 +314,6 @@
 ["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300
 ["TestStagingPushRunCancellationRecoversSameMembers"]	300
 ["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300
-["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300
 ["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300
 ["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300
 ["TestStagingPushRunRequiresItsOwnCIOK"]	300

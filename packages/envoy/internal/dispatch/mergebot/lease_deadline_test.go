@@ -2,13 +2,17 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 type leaseBoundWrites struct{ *landingGitHub }
@@ -156,4 +160,100 @@ func TestMergeBotJustInTimeCheckMintsTheMergeCredentialBeforeItsPost(t *testing.
 			t.Fatalf("with no merge credential the bot journalled %d units, posted %v and merged %v", rows, g.posts(), g.merges())
 		}
 	})
+}
+
+// leaseOutlastingChecks answers each read of the checks at the staging commit after the staging's
+// verdict, the landing's, with an error, and once hang is set runs each such read until the
+// context the bot gives it ends.
+type leaseOutlastingChecks struct {
+	*landingGitHub
+	landing func() bool
+	hang    atomic.Bool
+}
+
+func (g *leaseOutlastingChecks) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	if !g.landing() {
+		return g.landingGitHub.ChecksAt(ctx, repo, sha, names)
+	}
+	if g.hang.Load() {
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	return nil, nil, errors.New("check runs unreadable")
+}
+
+// A landing's read of the checks at the staging commit cannot use up the window's lease: after both
+// waits from the staging's pass (CheckWait), a read that GitHub does not answer before the lease
+// would end leaves the lease the time to end the landing, with a reason and no merge.
+func TestMergeBotLandingCheckReadLeavesTheLeaseTimeToEndIt(t *testing.T) {
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.b.NewStagingTester = mergebot.TesterGitHub
+	r.checksAfterThePass(t, g, nil)
+	reads := &leaseOutlastingChecks{landingGitHub: g, landing: func() bool {
+		all := r.all(t)
+		return len(all) > 0 && all[len(all)-1].Verdict != ""
+	}}
+	r.b.StagingGitHub = reads
+	lease := r.b.WindowLease
+	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+		return lease(ctx, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, 33*time.Second)
+			defer cancel()
+			return fn(ctx)
+		})
+	}
+	r.landSteps(t, g, 4)
+	if s := r.first(t); s.Verdict != mergebot.StagingPassed || len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("staging = %+v, merges %v, failure %q; want a passed staging whose landing waits", s, g.merges(), landingFailure(t, r))
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tested_at=tested_at-interval '21 minutes' where id=$1`, r.first(t).ID); err != nil {
+		t.Fatal(err)
+	}
+	reads.hang.Store(true)
+	r.landSteps(t, g, 1)
+	failure := landingFailure(t, r)
+	if len(g.merges()) != 0 || !strings.Contains(failure, "could not be read within 20m0s") {
+		t.Fatalf("merges %v, landing failure %q; want the landing ended in the lease of the read that outlasted it, with no merge", g.merges(), failure)
+	}
+	r.landSteps(t, g, 3)
+	if s := r.first(t); s.EndedAt.IsZero() || landed(t, r) || len(g.merges()) != 0 {
+		t.Fatalf("staging = %+v, merges %v; want the landing ended with no merge", s, g.merges())
+	}
+}
+
+// A lease that leaves the landing's read less than its budget at every step does not defer the proof
+// past the wait: after both waits from the staging's pass (CheckWait), the landing reads the checks
+// with the time the lease has left. Here ci-ok failed after the pass, so the read ends the landing
+// with that failure and no merge.
+func TestMergeBotLandingReadsTheChecksInAShortLeaseAfterTheWait(t *testing.T) {
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.b.NewStagingTester = mergebot.TesterGitHub
+	r.checksAfterThePass(t, g, func() ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+		runs, statuses := passedStagingCommit()
+		runs[0].Conclusion = "failure"
+		return runs, statuses
+	})
+	lease := r.b.WindowLease
+	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+		return lease(ctx, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			return fn(ctx)
+		})
+	}
+	r.landSteps(t, g, 4)
+	if s := r.first(t); s.Verdict != mergebot.StagingPassed || len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("staging = %+v, merges %v, failure %q; want a passed staging whose landing waits for a lease with time to read", s, g.merges(), landingFailure(t, r))
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tested_at=tested_at-interval '21 minutes' where id=$1`, r.first(t).ID); err != nil {
+		t.Fatal(err)
+	}
+	r.landSteps(t, g, 2)
+	if failure := landingFailure(t, r); len(g.merges()) != 0 || !strings.Contains(failure, "did not pass") {
+		t.Fatalf("merges %v, landing failure %q; want the landing to read the checks in the short lease and end on the failed check", g.merges(), failure)
+	}
 }

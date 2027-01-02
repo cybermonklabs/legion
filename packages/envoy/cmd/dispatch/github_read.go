@@ -192,6 +192,14 @@ func collectMergeWindowMembership(env settingValues, repos []string, problems *s
 		_, err := mergeBotProfiles(env, repos)
 		problems.invalid(mergeBotProfilesSetting, err)
 	}
+	if !problems.has("DISPATCH_MERGE_BOT_STAGING_CHECKS") {
+		_, err := mergeBotStagingChecks(env, repos)
+		problems.invalid("DISPATCH_MERGE_BOT_STAGING_CHECKS", err)
+	}
+	if !problems.has("DISPATCH_MERGE_BOT_CHECK_WAIT") {
+		_, err := mergeBotCheckWait(env)
+		problems.invalid("DISPATCH_MERGE_BOT_CHECK_WAIT", err)
+	}
 	if !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") {
 		_, err := mergeWindowCIGate(env, repos)
 		problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
