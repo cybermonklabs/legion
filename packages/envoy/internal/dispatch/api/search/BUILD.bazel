@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "search",
     srcs = [
-        "bridge_rest_testhooks.go",
         "bridge_search_testhooks.go",
         "bridge_shared_testhooks.go",
         "broker_token.go",
@@ -15,7 +14,6 @@ go_library(
         "meaning_vectors_indexes.go",
         "read_classes.go",
         "related_routes.go",
-        "related_terms.go",
         "route_api_v1_projects_{key}_related+post.go",
         "route_api_v1_search+get.go",
         "route_api_v1_search_results+get.go",
@@ -60,7 +58,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
-        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",

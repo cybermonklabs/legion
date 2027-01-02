@@ -101,19 +101,6 @@ func requireUntouched(t *testing.T, write string, before, after map[string]menti
 	}
 }
 
-func requireEachWritten(t *testing.T, write string, before, after map[string]mentionRow, want func(id string, was mentionRow) stampedExcerpt) {
-	t.Helper()
-	for _, key := range slices.Sorted(maps.Keys(before)) {
-		now := after[key]
-		if now.xmin == before[key].xmin {
-			t.Errorf("%s did not write the row of %s: it holds %s", write, key, now)
-		}
-		if wanted := want(key, before[key]); now.excerpt != wanted {
-			t.Errorf("after %s the row of %s holds %+v, want %+v", write, key, now.excerpt, wanted)
-		}
-	}
-}
-
 const refsUpdatesTally = `
 	select coalesce(sum(n_tup_upd), 0)::bigint from pg_stat_xact_user_tables
 	where schemaname = 'public' and relname = 'refs'`
@@ -437,26 +424,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		}
 		requireFreshness(t, database.Pool, test.name, current, 3)
 	}
-
-	var owed string
-	large := cutOf(largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		owed, _ = createReferenceArtifact(t, tx, "", "CORE", "owed")
-		writeVersion(t, tx, owed, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, owed, 1, first.excerpts) })
-	})
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		writeVersion(t, tx, owed, 2, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
-	})
-	leaves("a second ClearExcerpts", func() {
-		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-			writeVersion(t, tx, owed, 3, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
-		})
-	})
-	for target, row := range documentRows(t, database.Pool, owed) {
-		if row.excerpt.version != 0 {
-			t.Errorf("after a second version too large to cut, the mention of %s holds %+v; want it owed", target, row.excerpt)
-		}
-	}
 }
 
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
@@ -515,32 +482,37 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	requireUntouched(t, "version 3", before, after, "CORE-7")
 	requireFreshness(t, database.Pool, "version 3", measured, 3)
 
+	rewritten[9] = "Paragraph 9, rewritten, cites dispatch://CORE-9."
 	large := cutOf(largeParts(citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), 2001), "")
 	if large.blocks != 2001 || len(large.excerpts) != mentions {
 		t.Fatalf("the large version holds %d blocks and cuts %d excerpts, want 2001 and %d", large.blocks, len(large.excerpts), mentions)
 	}
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		updates = writeVersion(t, tx, measured, 4, large, func(b *store.WriteBatch) { ClearExcerpts(b, measured) })
+		updates = oweVersion(t, tx, measured, 4, large, false)
 	})
-	if updates != mentions {
-		t.Fatalf("version 4, too large to cut, updated %d rows of refs; want each of its %d mentions once", updates, mentions)
+	if updates != 0 {
+		t.Fatalf("version 4, too large to cut, updated %d rows of refs; want none: it owes the document in one row", updates)
 	}
-	after = documentRows(t, database.Pool, measured)
-	requireEachWritten(t, "version 4", before, after, func(_ string, was mentionRow) stampedExcerpt {
-		return stampedExcerpt{block: was.excerpt.block, text: was.excerpt.text}
-	})
-	before = after
+	requireUntouched(t, "version 4", before, documentRows(t, database.Pool, measured))
+	if owed := owedVersionOf(t, database.Pool, measured); owed != 4 {
+		t.Fatalf("after version 4, too large to cut, the document's owed row holds %d, want 4", owed)
+	}
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writePhase(t, tx, "record version 4", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, large.excerpts) })
 	})
-	if updates != mentions {
-		t.Fatalf("the block-index pass at version 4 updated %d rows of refs; want each of its %d owed mentions once", updates, mentions)
+	if updates != 1 {
+		t.Fatalf("the block-index pass at version 4, which rewrites the block of CORE-9 alone, updated %d rows of refs; want 1", updates)
 	}
 	after = documentRows(t, database.Pool, measured)
-	requireEachWritten(t, "the block-index pass at version 4", before, after, func(id string, _ mentionRow) stampedExcerpt {
-		return stamped(4, large.excerpts[Target{Kind: "issue", ID: id}])
-	})
+	if got, want := after["CORE-9"], stamped(4, large.excerpts[Target{Kind: "issue", ID: "CORE-9"}]); got.xmin == before["CORE-9"].xmin || got.excerpt != want {
+		t.Fatalf("after the block-index pass at version 4 the mention of CORE-9 is %s holding %+v; want it written, holding %+v", got, got.excerpt, want)
+	}
+	requireUntouched(t, "the block-index pass at version 4", before, after, "CORE-9")
+	requireFreshness(t, database.Pool, "the block-index pass at version 4", measured, 4)
+	if owed := owedVersionOf(t, database.Pool, measured); owed != 0 {
+		t.Fatalf("after the block-index pass at version 4 the document's owed row holds %d, want none", owed)
+	}
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writePhase(t, tx, "record version 4 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, large.excerpts) })
@@ -560,7 +532,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 	const (
 		queued         = "QueueRecordExcerpts"
 		reconciliation = "RecordExcerpts"
-		owe            = "ClearExcerpts"
 	)
 	var (
 		payload  = stampedExcerpt{block: "b1", text: "the cut an owe kept"}
@@ -705,20 +676,10 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 			moved:     []string{},
 			freshness: fresh(0),
 		},
-		{
-			name:   "a second version too large to cut before any drain",
-			state:  excerptState{latest: 3, rows: []excerptRow{{"CORE-1", payload}, {"CORE-2", stampedExcerpt{block: "b2", text: "cut two"}}}},
-			writer: owe,
-			want:   map[string]rowWant{"CORE-1": left, "CORE-2": left},
-		},
 	}
 	for index, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			document := writeState(t, database, fmt.Sprintf("row-%d", index), c.state)
-			var woken func() bool
-			if c.writer == owe {
-				woken = owedWakes(t, database)
-			}
 			excerpts := make(map[Target]model.GraphExcerpt, len(c.excerpts))
 			for id, cut := range c.excerpts {
 				excerpts[Target{Kind: "issue", ID: id}] = cut
@@ -737,8 +698,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 							t.Fatalf("record version %d: %v", c.version, err)
 						}
 					})
-				case owe:
-					updates = writePhase(t, tx, c.writer, func(b *store.WriteBatch) { ClearExcerpts(b, document) })
 				}
 			})
 			after := documentRows(t, database.Pool, document)
@@ -772,9 +731,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 				if !slices.Equal(ids, c.moved) {
 					t.Errorf("RecordExcerpts answered %v as moved; want %v", ids, c.moved)
 				}
-			}
-			if woken != nil && !woken() {
-				t.Errorf("%s committed and dispatch_excerpts_owed was not notified: the reconciliation sleeps while the document's mentions are owed", c.writer)
 			}
 			if c.freshness != nil {
 				requireFreshness(t, database.Pool, c.writer, document, *c.freshness)
@@ -990,7 +946,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 		}, 2},
 		{"the reconciliation's record of version 2", record(2), 2},
 		{"a version 3 too large to cut", func(tx pgx.Tx) {
-			writeVersion(t, tx, checked, 3, second, func(b *store.WriteBatch) { ClearExcerpts(b, checked) })
+			oweVersion(t, tx, checked, 3, second, false)
 		}, 2},
 		{"the block-index pass at version 3", func(tx pgx.Tx) {
 			writePhase(t, tx, "record version 3", func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 3, second.excerpts) })

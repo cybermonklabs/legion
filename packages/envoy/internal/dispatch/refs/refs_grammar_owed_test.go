@@ -104,7 +104,7 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		ClearExcerpts(b, document)
+		OweExcerpts(b, document, 1)
 		return nil
 	}); err != nil {
 		t.Fatalf("index the version: %v", err)

@@ -52,7 +52,7 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // index's table is in progress, the drop of its leftover was refused or timed out, an index of its
 // name arrived after the job's earlier read, or the job's read of an index it leaves alone, or the
 // drop of that index's leftover, fails in a way no retry fixes.
-// Their other callers (cmd/dispatch-seed, cmd/dispatch-freeze-test, processestest, storetest) take
+// Their other callers (cmd/dispatch-seed, cmd/dispatch-freeze-test, storetest) take
 // it as any other failure: in their own databases no other session builds a partial index or holds
 // OwedIndexLockKey.
 var ErrIndexBuildDeferred = errors.New("an index build is deferred to a later round")
