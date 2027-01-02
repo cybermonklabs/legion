@@ -143,6 +143,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 	}
 	ownership, pod := walkOwnsPod(group)
+	if finder, ok := s.runtime.(runtime.TaskProcessFinder); ok {
+		for _, c := range group {
+			_, _, _ = finder.FindTaskProcess(ctx, c.Token, c.Generation)
+		}
+	}
 	switch ownership {
 	case walkOwnsNoPod:
 		return nil
