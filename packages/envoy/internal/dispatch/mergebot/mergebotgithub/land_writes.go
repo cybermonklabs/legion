@@ -73,7 +73,10 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	if refused := refusal(err); refused != nil {
 		return 0, unsent(refused)
 	}
-	if notSent(err) || heldBeforeSend(err) {
+	if heldBeforeSend(err) {
+		return 0, unsent(&mergebot.CheckPostNotSent{Cause: call.failure(err)})
+	}
+	if notSent(err) {
 		return 0, &mergebot.CheckPostNotSent{Cause: call.failure(err)}
 	}
 	return id, call.failure(err)

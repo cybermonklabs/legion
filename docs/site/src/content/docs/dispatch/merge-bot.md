@@ -292,7 +292,15 @@ To halt merging in an incident:
    where its `posted_at` is null (the bot sent no merge call for it). For each other entry, check
    that its pull request on GitHub is merged or closed, or that its head is no longer the `head` of
    its layer. A `failure_posted_at` is not such a result: the call before that post can still reach
-   GitHub.
+   GitHub. This check is conservative. A stop set between the bot's success post and its merge call
+   leaves an entry with `posted_at` and `failure_posted_at` set and its pull request open at its
+   `head`, though the stop's gate refused that merge call. Such an entry, with the pull request of
+   each layer still open at the layer's `head` a minute or more after its `failure_posted_at`, has
+   its result where the stop of step 1 answered `200` and step 2 found no count under
+   `SENDS REMOVED`: each merge call of this release saves a send record before it goes out, a call
+   with no answer keeps its record until a stop reports it as a removed send, and GitHub ends its
+   work on a call that it answered within seconds. An entry that an earlier release wrote has no
+   send record: check it as above.
 4. Check that no open pull request's head carries a passing `merge-bot` check.
 
 To give merging back to people, do these steps in this order. One stop must stand, with no resume,

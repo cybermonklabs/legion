@@ -66,6 +66,10 @@ func TestLandWritesShareTheWriterInstallationsRateScope(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the request was not sent") || !strings.Contains(err.Error(), scope) || !errors.As(err, &unsent) {
 		t.Fatalf("the check post after the merge's limit answered %v; want the limit under %s holding it, in an error that a caller reads as not sent", err, scope)
 	}
+	var reserved int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation=$1`, "broker:"+brokertokens.GITHUB_DISPATCH_CHECKS).Scan(&reserved); err != nil || reserved != 0 {
+		t.Fatalf("the check post that the limit held keeps %d check-write reservations (%v), want none", reserved, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(sent, merged) {

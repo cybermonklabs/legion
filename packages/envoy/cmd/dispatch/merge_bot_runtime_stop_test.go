@@ -219,8 +219,8 @@ func runtimeLandStop(t *testing.T) {
 	if refusedAt.IsZero() {
 		t.Fatalf("the serving process logged no refusal for the stop after the PATCH:\n%s", h.process.Output.String())
 	}
-	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s; the serving process refused the merge of #2 for the stop and logged it in %s; the %d send record(s) open at the rules read of #2, the merge of #2's among them, were settled in %s; the process posted the failure on head-2 in %s",
-		act.committed.Sub(act.at), refusedAt.Sub(act.at), len(act.sends), act.settledAt.Sub(act.at), refusal.At.Sub(act.at))
+	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s; the %d send record(s) open at the rules read of #2, the merge of #2's among them, were settled in %s; the serving process logged the stop, which it does after it refused the merge of #2 for the stop and that send settled, in %s; the process posted the failure on head-2 in %s",
+		act.committed.Sub(act.at), len(act.sends), act.settledAt.Sub(act.at), refusedAt.Sub(act.at), refusal.At.Sub(act.at))
 	h.assert("success-on-head-2-taken-back-for-the-stop", "c-stop", nil, strings.Contains(refusal.Body, "an operator stopped"), refusal.Body)
 	answer := act.answer(t, h)
 	h.assert("stop-answers-200", "c-stop", nil, answer.status == http.StatusOK, map[string]any{"status": answer.status, "body": string(answer.body)})
