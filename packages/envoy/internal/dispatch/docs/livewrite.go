@@ -392,8 +392,7 @@ func (s *Service) storedFork(ctx context.Context, write *liveWrite) (*crdt.Doc, 
 }
 
 func (w *liveWrite) joinTypedText() *crdt.Doc {
-	joined := joinedCopy(w.fork, forkOptions(w.clientID)...)
-	crdt.WithClientID(w.clientID)(joined)
+	joined := joinedFork(w.fork, w.clientID)
 	w.fork, w.copied, w.forkRendering = joined, preloadedEdit{}, nil
 	return joined
 }
@@ -637,6 +636,12 @@ func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, err
 
 func forkOptions(client crdt.ClientID) []crdt.DocOption {
 	return documentCopyOptions(maxUpdateItems, crdt.WithClientID(client))
+}
+
+func joinedFork(doc *crdt.Doc, client crdt.ClientID) *crdt.Doc {
+	joined := joinedCopy(doc, forkOptions(client)...)
+	crdt.WithClientID(client)(joined)
+	return joined
 }
 
 func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {

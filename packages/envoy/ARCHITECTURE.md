@@ -1315,7 +1315,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
   A load error ends the turn and is the edit's answer.
   An open document that holds an update which waits for a missing one is copied under the lock, because only the document itself can take the missing one.
-  Where the stored history of a closed document holds such an update, or too many items for an edit to own, the edit folds that history before its lock (`foldedDocument`).
+  Where the stored rows of a closed document give more items than an edit can own, the edit's load answers a clone that joins them (`editDocument`).
+  Where the history holds such an update, or the clone still has too many items, the edit folds that history before its lock (`foldedDocument`).
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
@@ -1359,7 +1360,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Under its lock an edit loads its document, copies the open one or renders the whole of it in the six cases of `accesslog.EditCase` alone.
   Its request line names the case, so a way to that work that names none hides a slow edit from whoever reads the log.
   An edit whose transaction PostgreSQL ended for another write runs again, and its line names the case of its last run, since an earlier one stored nothing (`accesslog.StartEdit`).
-  Each case costs at most one load or one copy and one render, and a second load only where a replaced or compacted history itself holds a waiting update or too many items, or where a second case follows the first.
+  Each case costs at most one load or one copy and one render, and a second load only where the history that it loads there holds a waiting update, or too many items also once they are joined, or where a second case follows the first.
 
 - Before an edit copies an open document, that document takes the rows stored after its own (`internal/dispatch/docs/room_door.go`), which cost the edit only their bytes.
   An open document whose history was replaced is passed over, and its close is asked for after the edit, since a close under way refuses writes.

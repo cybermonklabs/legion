@@ -41,17 +41,6 @@ func appendStructsUpTo(t *testing.T, persist *PgVersioned, artifactID string, wa
 	appendUpdates(t, persist, artifactID, capFiller(), unmergeableStructs("top-up", want-capFillerStructs-base.Doc.StructCount()))
 }
 
-func appendKeystrokes(t *testing.T, persist *PgVersioned, artifactID string, strokes int) {
-	t.Helper()
-	typist := crdt.New()
-	run := typist.GetText("keystrokes")
-	for range strokes {
-		before := typist.StateVector()
-		typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
-		appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
-	}
-}
-
 //nolint:paralleltest // it holds a million-struct document open; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestALoadJoinsTextThatWasStoredLetterByLetter(t *testing.T) {
 	const strokes = 32

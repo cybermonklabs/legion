@@ -800,6 +800,47 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 	}
 }
 
+func appendKeystrokes(t *testing.T, persist *PgVersioned, artifactID string, strokes int) {
+	t.Helper()
+	typist := crdt.New()
+	run := typist.GetText("keystrokes")
+	for range strokes {
+		before := typist.StateVector()
+		typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+		appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
+	}
+}
+
+func TestAnEditLoadsOnceWhereItsStoredLettersJoinWithinTheItemLimit(t *testing.T) {
+	t.Parallel()
+	const strokes = 32
+	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	persist := loads.VersionedStore.(*PgVersioned)
+	base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
+	if err != nil || base.Doc == nil {
+		t.Fatalf("load the limit fixture: %v", err)
+	}
+	limit := base.Doc.StructCount() + strokes/2
+	persist.maxPendingItems, service.maxPendingItems = limit, limit
+	appendKeystrokes(t, persist, artifactID, strokes)
+	loaded := loadBeforeTheLock(t, service, loads, artifactID)
+	if folded := loads.folds.Load(); folded != 0 {
+		t.Errorf("the step before the lock loaded the history a second time, %d times, want none: its letters join within the limit of %d items", folded, limit)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update doc_room_state set generation = generation + 1 where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("replace the history after the load: %v", err)
+	}
+	folded := loads.folds.Load()
+	outcome, tried := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
+	if again := loads.folds.Load() - folded; tried != 1 || again != 0 {
+		t.Errorf("under the lock the edit loaded the replaced history %d times and then folded it %d times, want once and none", tried, again)
+	}
+	requireEditStored(t, database, artifactID, outcome, strings.Replace(preloadedText, "Bravo", "Baker", 1))
+	if got, want := openByRead(t, service, artifactID).GetText("keystrokes").ToString(), strings.Repeat("x", strokes); got != want {
+		t.Errorf("the document holds the typed letters %q after the edit, want %q", got, want)
+	}
+}
+
 func TestAHistoryNoEditCanOwnIsFoldedBeforeTheLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
