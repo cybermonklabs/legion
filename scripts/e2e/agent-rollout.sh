@@ -630,7 +630,7 @@ IFS=, read -ra forward <<<"$roles"
 [ "$control" != every-role ] || forward=(all)
 immovable=$(site immovable "${forward[@]}" | jq -r 'join(", ")') || unknown "nobody can read which program each role of the project runs"
 [ -z "$immovable" ] ||
-  unknown "${control:+control $control: }the project cannot give these roles to the launcher, because they run neither Oh My Pi nor Claude Code: $immovable"
+  unknown "${control:+control $control: }nobody can read how the agents of these roles start, because they run neither Oh My Pi nor Claude Code: $immovable"
 
 trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP

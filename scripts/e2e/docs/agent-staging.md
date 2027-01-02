@@ -63,6 +63,13 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
   Nothing lets the processes go on.
 
+- `do ISSUE controller ORDER` acts on the controller of the project, so a run that uses it must be the only one in the project.
+  `delete-pod` and `retry` run `legion controller delete-pod` and `legion controller retry` for the issue, and `exec WORD...` runs the words in the issue's pod with `legion controller exec`.
+  They run in the controller's pod with the login of the controller's agent, and print what `legion` prints.
+  `hold` stops the agent program of the controller with SIGSTOP, so that it does nothing by itself, and `go-on` lets it go on.
+  A held program goes on by itself after an hour.
+  `pause-pod` stops each process of the controller's pod, and `end-pod` deletes that pod.
+
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
 
@@ -71,6 +78,10 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
   It has no valid login, so it cannot count.
   The order prints the status of the answer, or null without one.
+
+- `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for an hour or until `do ISSUE unbar ROLE`.
+  It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role and which has the number of its start in `LEGION_GENERATION`, and looks again every 100 milliseconds.
+  The launcher goes on answering.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
@@ -104,7 +115,6 @@ It gives the same bytes only where the line had the form `acp_roles: [implemente
 A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
-The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
 
 `project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
 It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
@@ -112,6 +122,7 @@ A daemon that runs would see the ended launch at once, and give the task again o
 The order fails when the issue has no open launch, and the daemon starts again in that case too.
 
 `project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
+The daemon takes a role on Codex in `acp_roles` too, but `agent-rollout.sh` cannot read how such an agent starts, so it does not move one.
 
 ## The readings
 
@@ -127,6 +138,8 @@ Times are in Unix seconds.
   `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
+
+- `barred`: each program that `bar` ended for the role, as the time `at`, the number `start` of its start and its name `program` (`claude`, `omp` or `codex`).
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
@@ -171,7 +184,7 @@ Times are in Unix seconds.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
-  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter or `omp acp` itself, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.

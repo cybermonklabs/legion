@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
@@ -18,9 +18,11 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
-  agent-staging.ts do ISSUE pause-pod
+  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved|pause-pod
   agent-staging.ts do ISSUE copy-saved agent|daemon
+  agent-staging.ts do ISSUE controller delete-pod|retry|hold|go-on|pause-pod|end-pod
+  agent-staging.ts do ISSUE controller exec WORD...
+  agent-staging.ts do ISSUE bar|unbar ROLE
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -966,7 +968,8 @@ function startedIn(processes: Process[]): Program[] {
       .filter(({ parent }) => parent === top.pid)
       .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
-    const relayed = top.word.endsWith(adapter);
+    const claude = top.word.endsWith(adapter);
+    const relayed = claude || (top.name === "omp" && top.word === "acp");
     if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
     const found = below(top);
     if (!relayed && found.length === 0) return [];
@@ -976,7 +979,7 @@ function startedIn(processes: Process[]): Program[] {
       role,
       generation,
       way: relayed ? "v2" : "v1",
-      claude: relayed || found.some(({ name }) => name === "claude"),
+      claude: claude || found.some(({ name }) => name === "claude"),
       pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
@@ -1187,6 +1190,96 @@ function pausedOf({ stopped, left }: Paused): number {
       `not each process of the pod is paused: ${left.map(({ pid, name }) => `${pid} (${name})`).join(", ") || "none was found"}`
     );
   return stopped;
+}
+
+function endPrograms(role: string, seconds: number, file: string) {
+  const fs = require("node:fs") as typeof import("node:fs");
+  fs.writeFileSync(file, "", { flag: "a" });
+  const until = Date.now() + seconds * 1000;
+  while (Date.now() < until && fs.existsSync(file)) {
+    for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+      try {
+        const name = fs.readFileSync(`/proc/${pid}/comm`, "utf8").match(/^(claude|omp|codex)/)?.[0];
+        if (!name) continue;
+        const settings = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        const start = settings.find((each) => each.startsWith("LEGION_GENERATION="))?.split("=")[1];
+        if (!start || !settings.includes(`LEGION_ROLE=${role}`)) continue;
+        process.kill(Number(pid), "SIGKILL");
+        const ended = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+        fs.writeSync(ended, `${Date.now() / 1000} ${start} ${name}\n`);
+        fs.closeSync(ended);
+      } catch {}
+    Bun.sleepSync(100);
+  }
+}
+
+const barFile = (role: string) => `/tmp/agent-staging-bar-${role}`;
+
+function barring(role: string, seconds: number, file: string): string[] {
+  const code = `(${endPrograms})(${[role, seconds, file].map((each) => JSON.stringify(each)).join()})`;
+  const script =
+    'f=$1; shift; setsid "$@" >/dev/null 2>&1 & n=300; until [ -e "$f" ] || [ "$n" = 0 ]; do n=$((n - 1)); sleep 0.1; done; [ -e "$f" ]';
+  return ["sh", "-c", script, "sh", file, "bun", "-e", code];
+}
+
+function runAsController(words: string[]) {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    let settings: string[] = [];
+    try {
+      settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").filter(Boolean);
+    } catch {}
+    const env = Object.fromEntries(
+      settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
+    );
+    if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
+    env.LEGION_BOOT_TOKEN_FILE = `/proc/${pid}/root${env.LEGION_BOOT_TOKEN_FILE}`;
+    const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
+    const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+    process.exit(exitCode);
+  }
+  console.error("no controller runs in its pod");
+  process.exit(1);
+}
+
+function asController(...words: string[]): string[] {
+  return ["bun", "-e", `(${runAsController})(${JSON.stringify(words)})`];
+}
+
+const holdSeconds = 3600;
+
+async function controllerDoes(issue: string, order: string, words: string[]): Promise<unknown> {
+  const pod = (await agentsOf(issue)).pods.find((each) => each.issue === "");
+  if (!pod) throw new Error("the project has no controller");
+  const reason = `a run of agent-staging.ts for ${issue}`;
+  switch (order) {
+    case "delete-pod":
+      return inPod(pod, ...asController(order, "--issue", issue, "--reason", reason));
+    case "retry":
+      return inPod(pod, ...asController(order, "--issue", issue));
+    case "exec": {
+      const at = ["--namespace", required("AGENT_STAGING_NAMESPACE"), "--container", "roles"];
+      const { name } = await needPod(issue);
+      return inPod(pod, ...asController(order, ...at, "--pod", name, "--", ...words));
+    }
+    case "hold":
+    case "go-on": {
+      const pids = (await programsOf(pod)).flatMap((each) => each.pids).join(" ");
+      if (pids === "") throw new Error("no program of the controller runs");
+      const signal = order === "hold" ? freeze(pids, holdSeconds) : `kill -CONT ${pids}`;
+      await inPod(pod, "sh", "-c", signal);
+      return;
+    }
+    case "pause-pod":
+      return pausedOf(JSON.parse(await inPod(pod, "bun", "-e", pausing(1))));
+    case "end-pod":
+      await kubectl("delete", "pod", pod.name, "--wait=false");
+      return;
+    default:
+      throw new Error(`the controller has no order ${order}`);
+  }
 }
 
 async function restart(issue: string, token: string, generation: number) {
@@ -1633,11 +1726,6 @@ function immovable(text: string, roles: string[]): string[] {
 
 const ownLine = " # agent-staging";
 function withRoles(text: string, roles: string[]): string {
-  const other = immovable(text, roles);
-  if (other.length > 0)
-    throw new Error(
-      `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
-    );
   const line = `acp_roles: [${roles.join(", ")}]`;
   const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
@@ -1701,6 +1789,13 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
     case "claims":
       return (await claimsOf("--issue", issue)).map(claimSaid);
+    case "barred": {
+      const said = await inPod(await needPod(issue), "cat", barFile(role));
+      return said.split("\n").flatMap((line) => {
+        const [at, start, program] = line.split(" ");
+        return line === "" ? [] : [{ at: Number(at), start: Number(start), program }];
+      });
+    }
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];
@@ -1911,6 +2006,14 @@ async function call(argv: string[]): Promise<unknown> {
       const [what, who = "", role = "implementer"] = words;
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
+      if (what === "controller") return controllerDoes(issue, who, words.slice(2));
+      if (what === "bar" || what === "unbar") {
+        if (!/^[a-z]+$/.test(who)) throw new Error(`${what} wants a role`);
+        const order =
+          what === "bar" ? barring(who, holdSeconds, barFile(who)) : ["rm", "-f", barFile(who)];
+        await inPod(await needPod(issue), ...order);
+        return;
+      }
       if (what === "daemon" && (who === "pause" || who === "resume")) {
         const reason =
           who === "pause" ? ["--reason", `a run of agent-staging.ts for ${issue}`] : [];
@@ -2394,7 +2497,6 @@ async function selfTest() {
     (await run(says, { PATH: `${daemonFiles}:${process.env.PATH}` })).split("\n"),
     [...words, "--config", config, "--operator-token-file", "/run/token", ""]
   );
-  rmSync(daemonFiles, { recursive: true });
 
   const home = (agent: string) => ({ XDG_STATE_HOME: `${stateDir}/${agent}` });
   const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3" };
@@ -2403,12 +2505,12 @@ async function selfTest() {
     ...settings,
     CLAUDE_CONFIG_DIR: `${stateDir}/task-1f/claude`,
   };
-  const asleep = async (env: Record<string, string>) => {
-    const process = Bun.spawn(["sleep", "900"], { env, detached: true });
+  const asleep = async (env: Record<string, string>, ...within: string[]) => {
+    const process = Bun.spawn([...within, "sleep", "900"], { env, detached: true });
     while (readFileSync(`/proc/${process.pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
     return process;
   };
-  const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
+  const sleeping = await Promise.all([claude, home("architect"), {}].map((env) => asleep(env)));
   const listed = await run(["bun", "-e", listing])
     .then(processesIn)
     .finally(() => {
@@ -2441,6 +2543,74 @@ async function selfTest() {
   same("and stops the other", await stopped(true), true);
   same("which goes on by itself", await stopped(false), false);
   stays.kill("SIGKILL");
+
+  const ordered = asController("delete-pod", "--reason", "two words");
+  const secretless = await asleep({ LEGION_CONTROLLER: "1" });
+  let noController = "";
+  await run(ordered).catch((error) => {
+    noController = String(error);
+  });
+  same("an order without a controller", /no controller runs in its pod/.test(noController), true);
+  const asRole = join(daemonFiles, "role");
+  mkdirSync(asRole);
+  writeFileSync(
+    join(daemonFiles, "legion"),
+    '#!/bin/sh\nprintf "%s\\n" "$@"; cat "$LEGION_BOOT_TOKEN_FILE"\n'
+  );
+  const secret = join(asRole, "start");
+  const view = ["sh", "-c", 'mount -t tmpfs none "${1%/*}"; echo start >"$1"; shift; exec "$@"'];
+  const apart = ["unshare", "-Urm"];
+  const within = Bun.spawnSync([...apart, "true"]).exitCode === 0 ? [...apart, ...view] : view;
+  const settingsOfController = {
+    LEGION_CONTROLLER: "1",
+    LEGION_BOOT_TOKEN_FILE: secret,
+    PATH: `${daemonFiles}:${process.env.PATH}`,
+  };
+  const started = await asleep(settingsOfController, ...within, "sh", secret);
+  same("an order of the controller", (await run(ordered)).split("\n"), [
+    "controller",
+    "delete-pod",
+    "--reason",
+    "two words",
+    "start",
+    "",
+  ]);
+  started.kill();
+  secretless.kill();
+
+  const program = join(daemonFiles, "omp");
+  copyFileSync("/bin/sleep", program);
+  const barred = `selftest${process.pid}`;
+  const agentOf = (role: string, start: string) =>
+    Bun.spawn([program, "900"], { env: { LEGION_ROLE: role, LEGION_GENERATION: start } });
+  const spared = agentOf(`${barred}x`, "1");
+  const unnumbered = agentOf(barred, "");
+  const killed = agentOf(barred, "1");
+  const bars = join(daemonFiles, "bar");
+  await run(barring(barred, 60, bars));
+  await killed.exited;
+  const killedToo = agentOf(barred, "2");
+  await killedToo.exited;
+  same(
+    "who is barred",
+    [killed, killedToo, spared, unnumbered].map((each) => each.signalCode),
+    ["SIGKILL", "SIGKILL", null, null]
+  );
+  while (readFileSync(bars, "utf8").split("\n").length < 3) await Bun.sleep(10);
+  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+ \w+$/gm), [
+    " 1 omp",
+    " 2 omp",
+  ]);
+  rmSync(bars);
+  await Bun.sleep(500);
+  const afterBar = agentOf(barred, "3");
+  await Bun.sleep(500);
+  same("who starts after the bar", afterBar.signalCode, null);
+  for (const each of [spared, unnumbered, afterBar]) {
+    each.kill();
+    await each.exited;
+  }
+  rmSync(daemonFiles, { recursive: true });
 
   const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
   const beside = await asleep({});
@@ -2920,11 +3090,13 @@ async function selfTest() {
       tree(12, 1, "legion", { ...shim, ...other }),
       tree(13, 12, "omp", other),
       tree(14, 1, "legion", { ...shim, agent: "tester" }),
+      tree(15, 1, "omp", { word: "acp", agent: "controller", role: "controller", claude: false }),
     ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
     [
       ["task-1f", "v1", true, [7]],
       ["task-1f", "v2", true, [9, 10]],
       ["architect", "v1", false, [13]],
+      ["controller", "v2", false, [15]],
     ]
   );
 
@@ -3032,9 +3204,9 @@ async function selfTest() {
   same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
   same("and taken out", withRoles(own, []), programs);
   same("no line and no roles", withRoles(programs, []), programs);
-  refused("a role on Codex", () => withRoles(given, ["architect"]));
+  same("a role on Codex", rolesIn(withRoles(given, ["architect"])), ["architect"]);
   const asked = ["architect", "implementer", "planner", "tester"];
-  same("the roles that cannot move", immovable(given, asked), ["architect"]);
+  same("the roles on another program", immovable(given, asked), ["architect"]);
   same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);

@@ -1,0 +1,32 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": "mkfifo /tmp/agent-restart-call; (setsid sh -c 'exec 3<>/tmp/agent-restart-call; sleep 930; echo done >&3; sleep 2' >/dev/null 2>&1 &)"
+    },
+    {
+      "tool": "Read",
+      "input": {
+        "file_path": "/tmp/agent-restart-call"
+      }
+    },
+    {
+      "bash": "for i in $(seq 240); do date +%s; sleep 1; done",
+      "timeout": 300,
+      "times": 6
+    }
+  ]
+}
