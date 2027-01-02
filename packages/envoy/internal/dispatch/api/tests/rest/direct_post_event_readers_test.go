@@ -132,6 +132,8 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 			}
 			apitest.RequireTaken(t, "S's take", rig.AsSession(t, sToken, http.MethodPut, "/api/v2/comments/"+post+"/deliveries/1/state",
 				map[string]any{"state": "accepted", "actor": apitest.SessionActorOf(apitest.DirectSession)}), http.StatusOK)
+			apitest.RequireTaken(t, "S's write receipt", rig.AsSession(t, sToken, http.MethodPut, "/api/v2/comments/"+post+"/deliveries/1/state",
+				map[string]any{"state": "written", "actor": apitest.SessionActorOf(apitest.DirectSession)}), http.StatusOK)
 			answered := rig.AsSession(t, sToken, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies",
 				map[string]any{"attempt": 1, "body": answerText, "reply_to_block": "b1", "quote": quoted})
 			apitest.RequireTaken(t, "S's answer", answered, http.StatusCreated)
@@ -157,7 +159,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 				t.Fatalf("read the events of both posts: %v", err)
 			}
 			holds := map[string][]string{
-				"comment.created": {text}, "comment.delivery": nil, "comment.accepted": nil, "comment.answered": {answerText, quoted},
+				"comment.created": {text}, "comment.delivery": nil, "comment.accepted": nil, "comment.written": nil, "comment.answered": {answerText, quoted},
 				"message.created": {messageText}, "message.delivery": nil, "message.accepted": nil, "message.answered": {messageAnswerText, messageText},
 			}
 			for kind := range holds {
