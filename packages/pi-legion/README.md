@@ -16,9 +16,9 @@ omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion
 ```
 
 The two plugins have separate version lines, and the gate refuses a pair whose interface versions
-differ, so upgrade them together. A daemon on the Kubernetes runtime needs no install on the daemon
-host for its pods: the worker image carries both, packed from the same checkout as the `legion`
-binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
+differ, so upgrade them together. A daemon on the actors runtime needs no install on the daemon
+host for its actors: the worker image carries both, packed from the same checkout as the `legion`
+binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and an actor loads each by path as an
 explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`). The
 operator's own machine, where `legion controller start` runs the
 controller, installs both the same way as the daemon's profile.

@@ -60,7 +60,7 @@ The bundle holds a token for each owner the App is installed on, plus any config
 aliases, except an owner whose mint GitHub definitively refuses.
 Each token is minted with the role's own permissions, cut to what the installation grants:
 the implement App's write set for implementers, mergers and roles of the issue's plan of type
-`implementation`, and the review App's set for the other roles. Each issue-pod role sees its own
+`implementation`, and the review App's set for the other roles. Each role sees its own
 bundle.
 The issue's repository chooses the default directory, including rename routing.
 The controller's bundle holds read-only tokens for the review App's installations.
@@ -886,10 +886,9 @@ It marks any open daemon checks `not_run` on boot, on issue resume or close as `
 
 ## The finished tree
 
-A child's close deletes its pod and disk once any retro or previously taken Dispatch production task the close keeps running has finished.
 A root's close releases the admission slots still held once no other issue in its tree is in the workflow.
 The finished tree **lingers** for `linger_hours` (72 by default) in case work resumes, with each member's conversation kept in the session database.
-The root's close deletes the tree's Sandboxes when their sessions have finished any work the close keeps running.
+The tree's cleanup deletes the actor of each issue of the tree, and its volume, unless the actor holds work: a role that runs, a report its launchers have not sent, or work its workspace has not pushed. A held actor stays with its volume, the daemon alerts naming the issue, and the cleanup is tried again.
 
 Closing a root from the Dispatch dashboard starts the linger for the whole tree.
 The conversation and work pushed to the issue's branch survive a stop.

@@ -13,7 +13,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - `agents/`: the one set of task agents Legion's prompts dispatch, for every install and launch; claude-envoy's build converts them for Claude Code.
 
-- `preload/`: the Bun preload a microVM pod's worker shim names by path, so the agent's process is not dumpable before its own code runs and no command it runs can act as it through ptrace.
+- `preload/`: the Bun preload a launcher's worker shim names by path (`agentPreloadEnv`, `packages/daemon/internal/launcher/launcher.go`), so the agent's process is not dumpable before its own code runs and no command it runs can act as it through ptrace.
   The shim cannot set this itself, since an exec makes a process dumpable again.
 
 ## Invariants

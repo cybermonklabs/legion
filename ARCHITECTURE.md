@@ -51,7 +51,7 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
   Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
-  They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
+  They run in tmux panes or in Agent Substrate actors: one actor per issue, and the project's controller has its own.
   Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
   Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
@@ -150,8 +150,8 @@ The agent host entries describe calls from the TypeScript plugins.
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
   No release job receives a deploy key.
 
-- Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue.
-  A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.
+- Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Substrate actor per issue.
+  A host runs one Envoy listener for its sessions; an actor reaches the listener at the deployment's `envoy_url`.
   The Dispatch server's processes share one Postgres database, and NATS JetStream hubs carry Envoy's streams.
 
 ## Component notes

@@ -4,7 +4,6 @@
 It imports the standard library alone, so a module that requires it requires nothing else with it.
 
 Legion's `workspace-init provision --virtual` (`packages/daemon/internal/workspace`, `cmd/legion`) reads the git cache through it.
-lattice's `vwsd` reads the same cache with stock git and the same credential: the pod's GitHub lease as HTTP Basic auth of `x-access-token`.
 
 ## What it holds
 

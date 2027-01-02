@@ -35,10 +35,10 @@
 
   - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
     Use the configuration from `CONTRIBUTING.md`.
-    Specify execution in the issue pod.
-    If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.
+    Specify execution in the issue's workspace.
+    If the workspace cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.
 
-- **Live proof:** Use a `scripts/e2e/` script that exercises the launch, pod or daemon behavior.
+- **Live proof:** Use a `scripts/e2e/` script that exercises the launch or daemon behavior.
   See its requirements in `scripts/e2e/docs/`.
 
 - **Public repository:** Use placeholders for private deployment infrastructure in specs and plans.

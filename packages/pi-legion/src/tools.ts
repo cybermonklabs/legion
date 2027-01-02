@@ -842,18 +842,14 @@ export function createLegionTool(deps: {
         "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
         "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
         "\n#### Pods\n\n" +
-        "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
-        "Use this instead of deleting the Sandbox, which gives no role time to push. " +
+        "- `replace_pod (issue)`: Request replacement of an issue's pod in your project. " +
+        "Under the actors runtime Legion replaces no pod: a round this opens replaces nothing and stays open, so do not use it there. " +
         "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
         "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
         "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
-        "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
+        "What is not on origin when Legion replaces the pod is lost with its disk. Nobody looks for it first. " +
         "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
-        "  - An unready repository cache that the replacement needs can also hold the round. " +
-        "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
-        "Legion still checks the cache resources needed for provisioning. " +
-        "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
         "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +

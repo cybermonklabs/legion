@@ -1191,11 +1191,10 @@ and submit prompts as the person. The server also refuses a directory that is an
 open to anyone else, rather than binding in it, and a session whose environment names no base of
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
-a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. In a Legion issue pod the base is
+a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion actor's `CLAUDE_CONFIG_DIR` to 78,
+where the id spelled out passed 100 on a macOS temp directory. In a Legion actor the base is
 the first of the three: the runtime tells a role on Claude Code
-`XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, a directory of the role's own off the issue
-volume, whose 9p reports two links for every socket where Claude Code binds one and holds to one.
+`XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, a directory of the role's own.
 A base whose path passes that bound
 is passed over for the next, and the server says on stderr which path it passed over and where
 the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
@@ -1657,9 +1656,8 @@ and go.sum (`scripts/e2e/lib/nats-server.sh`'s `build_nats_server`), runs both N
 that build, and stops where the listener would refuse that server (any but v2.12.5 or later in 2.12,
 or v2.14.0 and later). It needs no Claude authentication: the two hook payloads are written by the script, and
 that the field arrives at all rests on Claude Code's documentation. A host without `/proc/net/tcp`
-also needs `lsof`, which reads the port the base listener bound. Claude Code is not installed in an
-issue pod's image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version>
-claude`, as `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI
+also needs `lsof`, which reads the port the base listener bound. Claude Code is not installed in the
+worker image. Like the other two, it is never a CI
 step:
 
 ```bash

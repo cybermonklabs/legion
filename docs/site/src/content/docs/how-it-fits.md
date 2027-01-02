@@ -92,7 +92,7 @@ Two decisions stay with people:
 
 The coordinator runs its agents as Oh My Pi sessions, or a task worker on Claude Code where the
 deployment puts it there, either in tmux panes on one host or, in a Kubernetes cluster, in one
-Agent Sandbox pod for each issue.
+Agent Substrate actor for each issue.
 
 ## Secrets Broker: credentials a person approved
 

@@ -65,21 +65,17 @@ On a pull request, `ci` runs the vets of the changed Go modules, the small tests
 On a push to main, the `Main cache` workflow runs the small tests it selects for the merged changes, and every size for the runner-bound shards; the deployment runs [the full suite](docs/deployment.md#the-full-run-of-main) separately.
 Follow the project's deployment instructions if they specify a different place for heavy runs.
 
-In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
-of `$LEGION_TEST_PG_DSN`, the pod's own server.
 `stage1-skeleton.sh` creates and drops its own database on the server `LEGION_E2E_PG_DSN`
 names. It does not migrate or write tables in the supplied database.
-Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
-in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
-run at the head for them. The pod has no Docker; outside Bazel `tests3.Start` fails by name, since
-`go test` sets neither `TESTS3_ENDPOINT` nor `TESTS3_WEED`.
+Outside Bazel `tests3.Start` fails by name, since `go test` sets neither `TESTS3_ENDPOINT` nor
+`TESTS3_WEED`.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's).
 Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded.
 A `go test` outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint)
-are both set. Test binaries in one network namespace (every role of an issue pod shares the pod's)
+are both set. Test binaries in one network namespace
 that name it by the same URL take it one test at a time, under any `-p`; on darwin, those that share
 `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
