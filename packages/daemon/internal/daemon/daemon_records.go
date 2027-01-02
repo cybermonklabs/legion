@@ -219,16 +219,6 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 	return nil
 }
 
-func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
-	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
-	if err == nil && ok && given.NoticeID != 0 {
-		if issue, owned := record.GiveUpIssue(s.project, given.Subject); owned {
-			s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindNotice, Issue: issue})
-		}
-	}
-	return given, ok, err
-}
-
 func (s projectRecords) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
 	if !s.ownsKey(row.Kind, row.Issue) {
 		return nil

@@ -22,14 +22,12 @@ type MessagePost struct {
 }
 
 // AssigneeMessageDelivery sends a message's body to the issue's assignee, or the project's default assignee, as an
-// issue message with notify_assignee. DefectID names a closed root's check defect the message asks about,
-// ProjectQuestion a project's upgrade question, and RootRanOut the claim of a tree root architect that ended with a
-// failure budget spent and that the daemon does not start again.
+// issue message with notify_assignee. DefectID names a closed root's check defect the message asks about, and
+// ProjectQuestion a project's upgrade question.
 type AssigneeMessageDelivery struct {
-	DefectID        int64       `json:"defect_id,omitempty"`
-	ProjectQuestion bool        `json:"project_question,omitempty"`
-	RootRanOut      claim.Token `json:"root_ran_out,omitempty"`
-	FirstAttemptAt  *time.Time  `json:"first_attempt_at,omitempty"`
+	DefectID        int64      `json:"defect_id,omitempty"`
+	ProjectQuestion bool       `json:"project_question,omitempty"`
+	FirstAttemptAt  *time.Time `json:"first_attempt_at,omitempty"`
 }
 
 type UndeliveredHookPrompts struct {

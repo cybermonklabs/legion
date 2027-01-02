@@ -946,10 +946,11 @@ launching, spaced by the backoff and by the hour hold below, until it starts or 
 Each time its failed launches in a row reach a multiple of `launch_failure_limit`, its issue gets
 one `worker-died` notice that names the failure. A child architect's notice goes to its current
 parent and is dropped if the child starts first. A root architect's notice waits on its own issue
-for the architect that starts next, and the root's assignee gets one Dispatch message that says
-the root's architect cannot start and what they can do: retry it with
-`legion claims retry --claim <token>` once the cause is fixed, or park the root in `backlog` or
-`icebox`. No second message comes until that architect was ready again. The daemon-launched
+for the architect that starts next, and no person gets a Dispatch message: the daemon logs one
+warning, `workflow: the architect of a tree root cannot start; the daemon goes on trying and no
+agent is told`, and no second one until that architect was ready again. Where the root's own pod
+cannot start, the daemon logs one warning, `workflow: the pod of a tree root cannot start; no
+agent is told`, queues no outbox row for it and sends no Dispatch message. The daemon-launched
 controller (`controller: daemon`) never ends on a failure budget either: where its launch
 failures, its deaths with work outstanding or its prompt retirements run out, the daemon lets its
 process go and holds its next launch, until the oldest of its failed launches within the hour is
@@ -969,19 +970,14 @@ ends a run that stayed up for an hour after its ready starts the count over. So 
 every start, before ready or soon after it, waits out the hour once those starts fill
 `launch_failure_limit`, and is started again after it.
 A root architect's claim that a release before this one stored as failed with a budget spent is
-not started again automatically, in `accepting` too, and is sent no failure notice. It starts
-again only for a person's `legion claims retry`, the controller's retry, or a person's
-re-admission of the root after a park; every other start launches nothing, and one that carries a
-person's ended wait waits for a person's or the controller's retry, and ends if the root is parked
-or closed. For such a claim the daemon asks a person one Dispatch question on the root, which
-Dispatch notifies to the first of the root's assignee and the project's default assignee who is a
-person that can see the project. The question names the claim, its failure, those ways back and
-two choices: retry the claim with `legion claims retry --claim <token>` once the cause is fixed,
-or park the root in `backlog` or `icebox`. Until then the claim stays failed. The question is
-asked once for each such claim, and a daemon restart does not ask it again. Where Dispatch
-notifies no person, the daemon posts the same text on the root as a comment.
-No start comes, and no question is asked, while the root is done, parked or held because its task
-was stopped, or while the tree lingers; the failure notice then goes to that architect.
+not started again by its failure, in `accepting` too: the daemon queues no start of it, addresses
+its failure notice to that architect on the root, where the notice waits while a start of the
+architect is queued, and sends no person a Dispatch message. The next start of the architect
+launches the claim again with fresh budgets, as a start launches any failed claim: a start the
+workflow queues, a person's `legion claims retry`, the controller's retry, or a person's
+re-admission of the root after a park. Until then the claim stays failed.
+No start comes while the root is done, parked or held because its task was stopped, or while the
+tree lingers; the failure notice then goes to that architect.
 A child's architect that fails holds nothing, and the architect above it takes the child's
 notices. The architect above is told of the failure while the child is in the workflow and its
 tree does not linger, unless the child's task was stopped at its acceptance. Where the child

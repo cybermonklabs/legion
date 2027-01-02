@@ -35,17 +35,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if delivery.ProjectQuestion && (delivery.DefectID != 0 || strings.Contains(issue, "-")) {
 				return fmt.Errorf("a project upgrade question requires a project key and carries no issue defect")
 			}
-			if delivery.RootRanOut != "" {
-				if delivery.DefectID != 0 || delivery.ProjectQuestion {
-					return fmt.Errorf("a root architect's ran-out question carries no defect and is no project question")
-				}
-				if err := namedClaim(delivery.RootRanOut, issue); err != nil {
-					return err
-				}
-				if _, agent, _ := delivery.RootRanOut.Cut(); agent != claim.RoleAgentName(claim.RoleArchitect) {
-					return fmt.Errorf("a root architect's ran-out question names the claim of the root's architect; %q is another agent's", delivery.RootRanOut)
-				}
-			}
 		}
 		if artifact := value.Artifact; artifact != nil {
 			if !artifactSlug.MatchString(artifact.Name) {

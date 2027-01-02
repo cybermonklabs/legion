@@ -17,12 +17,11 @@ import (
 
 // A root architect's admission start whose every launch the runtime refuses is held at its launch failure limit,
 // not ended: no failure budget ends an architect, and INFRA-3570's hourly hold holds its launch, so the bound of the
-// admission start is the hold. After its three refused launches the claim stays launching with no failure, and
-// Dispatch takes no question: the daemon notes that the root's architect cannot start in its log alone and tells no
-// one. Inside the hour the admission start launches nothing more, with each supervise row of the root kept due, which
-// passes every outbox backoff; a start that ran again on a new launch budget would launch at once. Once the rig
-// passes the hour of the failed launches on the daemon's clock, the hold launches the architect again, and still
-// nobody is asked.
+// admission start is the hold. After its three refused launches the claim stays launching with no failure: the
+// daemon notes that the root's architect cannot start in its log alone and tells no one, and the board refuses any
+// message to Dispatch. Inside the hour the admission start launches nothing more, with each supervise row of the root
+// kept due, which passes every outbox backoff; a start that ran again on a new launch budget would launch at once.
+// Once the rig passes the hour of the failed launches on the daemon's clock, the hold launches the architect again.
 func TestARootArchitectsAdmissionStartWhoseLaunchesTheRuntimeRefusesIsHeldAndLaunchedAgainAfterTheHour(t *testing.T) {
 	t.Parallel()
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
@@ -55,7 +54,6 @@ func TestARootArchitectsAdmissionStartWhoseLaunchesTheRuntimeRefusesIsHeldAndLau
 	if err != nil {
 		t.Fatal(err)
 	}
-	questions := "/api/v2/issues/" + key + "/messages"
 	testwait.Eventually(t, key+"'s architect to wait in the launch hold", func() bool {
 		held, found, err := r.st.ReadClaim(context.Background(), architect)
 		return err == nil && found && held.Budgets.LaunchFailures == 3 && launches.Load() == 3
@@ -83,15 +81,9 @@ func TestARootArchitectsAdmissionStartWhoseLaunchesTheRuntimeRefusesIsHeldAndLau
 			"root kept due; want 3 launches and the claim held with no failure: the admission start ran again past the hold", key, got,
 			inside.State, inside.Failure)
 	}
-	if asked := ranOutQuestionsTo(questions); len(asked) != 0 {
-		t.Errorf("Dispatch took the questions %v about %s's held architect inside the hour, want none: its claim did not end", asked, key)
-	}
 	refusals.Lock()
 	hourAfter := firstRefusal.Add(launchFailureHour)
 	refusals.Unlock()
 	clock.passTheHold(hourAfter)
 	testwait.Eventually(t, key+"'s held architect to be launched again once the hour passed", func() bool { return launches.Load() >= 4 })
-	if asked := ranOutQuestionsTo(questions); len(asked) != 0 {
-		t.Errorf("Dispatch took the questions %v about %s's architect, want none: its claim never ended", asked, key)
-	}
 }

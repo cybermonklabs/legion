@@ -810,20 +810,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			}
 			break
 		}
-		if value.AssigneeDelivery != nil && value.AssigneeDelivery.RootRanOut != "" {
-			// Dispatch found neither the root's assignee nor the project's default assignee to notify, or the 24-hour
-			// receipt expired: the question is still posted on the root as an ordinary comment, which names no person.
-			comment, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: value.Body, NoticeFallback: true}, r.now().UTC())
-			if err != nil {
-				return err
-			}
-			follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, comment) }
-			told = func() {
-				r.logger().Error("outbox root architect ran-out question reached no person; it is posted on the root as a comment",
-					"row", row.ID, "issue", row.Issue, "claim", value.AssigneeDelivery.RootRanOut, "error", kept)
-			}
-			break
-		}
 		if value.AssigneeDelivery != nil {
 			follow = func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)
@@ -4113,46 +4099,6 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
-// rootRanOutWaitPoll is how often a start that carries a person's ended wait looks again whether a person brought
-// back the failed tree root architect it is for.
-const rootRanOutWaitPoll = time.Minute
-
-// rootArchitectRanOut reports whether c is a tree root architect's claim that failed with a failure budget spent:
-// the claim whose end the workflow asks a person about, and which only a person or the controller starts again. It
-// reads the claim, not the row, because a row can name the claim under another role: the owner's retro names the
-// root architect's claim under the implementer's role (record.PlaceRole). No failure budget ends an architect
-// (supervise's exhausts: its launch is held at the limit), so the claim this finds is one a release before the
-// hourly hold ended and stored as failed with no exhausted_at, which the store reads back as failed (claimStateOf).
-func rootArchitectRanOut(c supervise.Claim) bool {
-	return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed && supervise.BudgetRanOut(c.Failure)
-}
-
-// ranOutRootStart reports whether a start with payload must finish without launching the claim c: c ran out
-// (rootArchitectRanOut), and the start carries no re-admission that c has not taken yet. A re-admission c took
-// brought the claim back once already, so a start that carries it again is no new act of a person.
-func ranOutRootStart(c supervise.Claim, payload record.SuperviseRequest) bool {
-	return rootArchitectRanOut(c) && (payload.Readmission == nil || c.Readmissions.Took(readmissionOf(payload)))
-}
-
-// finishRanOutRootStart finishes a start of the ran-out claim c that ranOutRootStart refuses, and launches nothing.
-func (r *outbox) finishRanOutRootStart(ctx context.Context, row record.OutboxRow, issue string, payload record.SuperviseRequest,
-	token claim.Token, c supervise.Claim) error {
-	if payload.WaitID != "" {
-		// A person's wait ended, and its task exists only in this row: a failed claim takes no task (supervise's
-		// deliver ignores it), and an architect entry would replace the architect's own task. The row waits, and
-		// the architect a person or the controller brings back takes it.
-		return wait.Routine(wait.Until(r.now().Add(rootRanOutWaitPoll), fmt.Sprintf(
-			"the ended wait %s waits for a person or the controller to bring back %s, whose claim spent a failure budget", payload.WaitID, token)))
-	}
-	// Every other start finishes. An answer a person gave is the architect's entry already (ResumeAwaitedRoot enters
-	// it before it queues its start), and the entry is owed to the architect once no queued start carries it
-	// (workflow's OwedEntry): the architect a person or the controller brings back takes it when it asks for its task.
-	r.log.Info("outbox start finished without launching: its claim is a tree root architect's that spent a failure budget, "+
-		"and only a person's retry or re-admission, or the controller's retry, starts it again",
-		"row", row.ID, "issue", issue, "role", payload.Role, "claim", token, "failure", c.Failure, "entry", payload.Entry)
-	return r.owedRowDropped(ctx, issue, payload)
-}
-
 func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token claim.Token, reason string) error {
 	r.log.Info("outbox checker wake finished without acting", "row", row.ID, "issue", issue,
 		"claim", token, "reason", reason)
@@ -4524,15 +4470,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
-		if found && ranOutRootStart(machine.Claim(), payload) {
-			// A tree root architect whose claim ended with a failure budget spent starts again only when a person or
-			// the controller brings it back: a person's re-admission of its root, which this start carries, or an
-			// asked retry (`legion claims retry`, the controller's agent retry), which reaches the claim's machine
-			// without a row. Any other start would retry the claim on a new budget, and its next end would ask the
-			// person a second question (workflow's askRootRanOut). The start launches nothing, and it does nothing a
-			// launch needs first: it waits for no pod and reopens no tree for a retro.
-			return r.finishRanOutRootStart(ctx, row, issue.Key, payload, token, machine.Claim())
-		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
@@ -4699,13 +4636,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
-			if ranOutRootStart(current, payload) {
-				// The claim ran out after the check above: the steps between it and this read run without the
-				// machine's lock, and a launch they let through can end the claim.
-				// No launch ends an architect on a failure budget (supervise's exhausts), so no claim runs out between the
-				// two reads, and this check finds nothing; it stays for a claim an older release stored.
-				return r.finishRanOutRootStart(ctx, row, issue.Key, payload, token, current)
-			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			restartCounted = supervise.RestartCounts(current, again)
@@ -4745,16 +4675,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			return endsStopped(payload, token)
 		}
-		if ended := machine.Claim(); brought != nil && ended.Generation != current.Generation &&
-			(rootArchitectRanOut(ended) || restartCounted && ended.State == supervise.StateFailed && supervise.BudgetRanOut(ended.Failure)) {
+		if ended := machine.Claim(); brought != nil && ended.Generation != current.Generation && restartCounted &&
+			ended.State == supervise.StateFailed && supervise.BudgetRanOut(ended.Failure) {
 			// The start's launch failed the claim with a failure budget spent, and the start was the workflow's start of
-			// a root architect after a failure no failure budget counts (supervise.RestartCounts), or any other start of
-			// a root architect (the claims whose end the workflow asks a person about, workflow's claimFailed). Running
-			// the row again would retry the claim on a new budget and start the count over: the failure that stays would
-			// start the architect again once the oldest of its failed launches is an hour old, and a root architect's
-			// next end would ask the person a second question about a claim that the first said the daemon does not start
-			// again automatically. The failure goes to the workflow as every other failure of the claim does. Every other
-			// start whose launch failed returns the error, and the outbox runs it again.
+			// an architect after a failure no failure budget counts (supervise.RestartCounts). Running the row again would
+			// retry the claim on a new budget and start the count over: the failure that stays would start the architect
+			// again once the oldest of its failed launches is an hour old. The failure goes to the workflow as every other
+			// failure of the claim does. Every other start whose launch failed returns the error, and the outbox runs it
+			// again.
 			// An architect never ends on a failure budget (supervise's exhausts): its launch is held at the limit instead,
 			// so a launch here leaves the claim held, not failed, and this finish is not reached for a new end.
 			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",

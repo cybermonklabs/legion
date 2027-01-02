@@ -580,7 +580,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.showCloseState(key, req, w)
 	case req.Method == http.MethodPost && path == "/legion/v1/claims/activity":
 		w.WriteHeader(http.StatusNoContent)
-	case servedRanOutQuestion(b.t, w, req):
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

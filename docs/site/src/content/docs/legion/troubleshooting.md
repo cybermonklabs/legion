@@ -958,11 +958,12 @@ such budget: it keeps launching, spaced by the backoff and the hour hold below, 
 a stop ends it. Each time its failed launches in a row reach a multiple of
 `launch_failure_limit`, its issue gets one `worker-died` notice that names the failure. A child
 architect's notice goes to its current parent and is dropped if the child starts first. A root
-architect's notice waits on its own issue for the architect that starts next, and the root's
-assignee gets one Dispatch issue message on the root, which says that the architect cannot start
-and what they can do: retry it with `legion claims retry --claim <token>` once the cause is fixed,
-or park the root in `backlog` or `icebox`. No second message comes until that architect was ready
-again. The daemon-launched controller (`controller: daemon`) never ends on a failure budget:
+architect's notice waits on its own issue for the architect that starts next, and no person gets a
+Dispatch message: the daemon logs one warning, `workflow: the architect of a tree root cannot
+start; the daemon goes on trying and no agent is told`, and no second one until that architect was
+ready again. Where the root's own pod cannot start, the daemon logs one warning, `workflow: the pod
+of a tree root cannot start; no agent is told`, queues no outbox row for it and sends no Dispatch
+message. The daemon-launched controller (`controller: daemon`) never ends on a failure budget:
 where one runs out, its process goes and its next launch is held, until the oldest of its failed
 launches within the hour is an hour old where they fill the limit and otherwise for an hour, and
 then it is launched again (the line `supervise: the controller's failure budget ran out`, below).
@@ -1102,10 +1103,9 @@ until the workflow starts it again. A reader older than the `claims-exhausted` c
 `failed to start` for both. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can ask a person in Dispatch for a retry after the cause is fixed.
 When a root's architect fails (`architect.state` is `failed to start` on the root), no controller
-is woken: the daemon logs the failure and addresses the `worker-died` notice to that architect,
-except for a claim that a release before this one stored as failed with a budget spent, where a
-person is asked instead (below). A root's architect whose launches keep failing does not end: the
-hour hold holds it and then starts it again, as the start of this section says.
+is woken and no person gets a Dispatch message: the daemon logs the failure and addresses the
+`worker-died` notice to that architect. A root's architect whose launches keep failing does not
+end: the hour hold holds it and then starts it again, as the start of this section says.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it takes the child's
 notices. The failed architect answered for
@@ -1135,33 +1135,23 @@ What brings a root's architect back depends on why its claim failed and where it
   ready starts the count over.
   So a cause that fails every start, before ready or soon after it, waits out the hour once the
   starts fill `launch_failure_limit` within it (`launch-held`), and the daemon starts it again
-  after the hour; its `worker-died` notice and the message to the root's assignee come as the
-  start of this section says.
+  after the hour; its `worker-died` notice and the daemon's warning come as the start of this
+  section says.
   If the starts keep failing, read the claim's `failure` and the daemon log.
 - **A release before this one stored its claim as failed with a budget spent:** its `failure`
   starts with `launch failures ran out`, `deaths with work outstanding ran out` or `prompt
-  retirements ran out`; this release ends no architect's claim that way. Nothing starts it again
-  automatically, wherever the root stands, `accepting` too. Its claim stays `failed to start`.
-  Three things start it again: a person's `legion claims retry --claim <token>`, the controller's
-  retry, and a person's re-admission of the root after a park (a move back to `todo`). Every
-  other start launches nothing: it ends with `outbox start finished without launching: its claim
-  is a tree root architect's that spent a failure budget, …`, and a start that carries a person's
-  ended wait waits for a person's or the controller's retry, and ends if the root is parked or
-  closed. The daemon sends no `worker-died`. It asks a person one Dispatch question on the root,
-  an issue message that Dispatch notifies to the first of the root's assignee and the project's
-  default assignee who is a person that can see the project, and logs `workflow: a root architect
-  whose claim ended with a failure budget spent is not started again automatically; the root's
-  assignee is asked what to do`. The question names the claim's token, its `failure`, the three
-  ways back and two choices. Once the cause is fixed, retry it
-  (`legion claims retry --claim <token>`), as
+  retirements ran out`; this release ends no architect's claim that way. The failure queues no
+  start of the architect, wherever the root stands, `accepting` too, and the claim stays
+  `failed to start` until a start comes. The `worker-died` notice goes to that architect on the
+  root and waits there while a start of it is queued, and no person gets a Dispatch message. The
+  next start of the architect launches the claim again with fresh budgets, as a start launches any
+  failed claim: a start the workflow queues, a person's `legion claims retry --claim <token>`, the
+  controller's retry, or a person's re-admission of the root after a park (a move back to `todo`).
+  Once the cause is fixed, retry it (`legion claims retry --claim <token>`), as
   [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart) shows.
   The daemon relaunches it with fresh budgets on the session it kept, or on a new one if that
   session is gone, and the tree carries on at the generation and phase it stands at.
   Or park the root: move it to `backlog` or `icebox`.
-  The question is asked once for each such claim: a daemon restart or a send run again asks no
-  second question. Where Dispatch notifies no person, the daemon posts the same text on the root
-  as a comment and logs `outbox root architect ran-out question reached no person; it is posted on
-  the root as a comment` (below).
 - **Its root is held because its task was stopped** (`holdReason` is `task-stopped`): nothing
   starts it again, whatever ended its claim. Retry it once the cause is fixed, as the case above
   says.
@@ -1611,7 +1601,7 @@ The child stays open and its tasks stay in the plan.
 When the work meets the close requirements, request verified close with `close_root`.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
 A child's architect claim that a release before this one stored as failed with a budget spent is not started there again, and the architect above is told to ask a person whether to retry it or to park the child.
-When a root's architect fails at its acceptance, the daemon starts it again after a failure that no budget counts, as anywhere else, and addresses the failure notice to that architect; where its starts keep failing, the hour hold spaces them and the root's assignee gets one Dispatch message, as [An agent keeps failing](#an-agent-keeps-failing) says. For a claim that a release before this one stored as failed with a budget spent, nothing starts it automatically, and the daemon asks the root's assignee, or the project's default assignee, one Dispatch question on the root: retry the claim or park the root ([An agent keeps failing](#an-agent-keeps-failing) names the ways back).
+When a root's architect fails at its acceptance, the daemon starts it again after a failure that no budget counts, as anywhere else, and addresses the failure notice to that architect; where its starts keep failing, the hour hold spaces them and the daemon logs one warning and messages no person, as [An agent keeps failing](#an-agent-keeps-failing) says. For a claim that a release before this one stored as failed with a budget spent, the failure queues no start and no person gets a Dispatch message; the next start of the architect launches it again ([An agent keeps failing](#an-agent-keeps-failing) names the starts).
 If the starts keep failing, read the claim's `failure` and the daemon log.
 
 To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
@@ -1917,25 +1907,6 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   reread of the claim after the store refused a write of it, ends it. Where the failed launches
   fill the hour, either holds the controller again until the same time; otherwise a restart
   launches it at boot, and a reread at the probe interval.
-- **`workflow: a root architect whose claim ended with a failure budget spent is not started
-  again automatically; the root's assignee is asked what to do`** (INFO) means the daemon read a
-  root architect's claim that a release before this one stored as failed with a failure budget
-  spent, while its tree runs and does not linger and its task was not stopped; this release ends
-  no architect's claim that way. The line
-  carries `issue`, `claim` and `failure`. The daemon queued one Dispatch question on the root for
-  the root's assignee, or the project's default assignee (the first of them who is a person that
-  can see the project), naming the claim, its failure, the ways back (a person's retry, the
-  controller's retry, a re-admission after a park), `legion claims retry --claim <token>` and a
-  park of the root in `backlog` or `icebox`, and sent no `worker-died`. Answer it:
-  fix the cause and retry the claim, or park the root.
-- **`outbox root architect ran-out question reached no person; it is posted on the root as a
-  comment`** (ERROR) means Dispatch notified no person of that question: neither the root's
-  assignee nor the project's default assignee is a person that can see the project, Dispatch
-  refused the send for good (as with `MESSAGE_INPUT`, `only the issue project's daemon can notify
-  its assignee`), or the daemon could not confirm the send within 24 hours of its first try. The
-  line carries `row`, `issue`, `claim` and `error`. The daemon posts the same text on the root as
-  a comment, which names no person. Read the `error`,
-  then retry the claim or park the root yourself.
 - **`supervise: the lifecycle check of the retired process's relaunch failed; trying it again at
   the probe interval`** means the daemon's Postgres did not answer the relaunch's lifecycle check
   after a retirement stopped the process. The claim waits `launching` with no process and keeps

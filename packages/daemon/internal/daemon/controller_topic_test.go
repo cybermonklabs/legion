@@ -260,8 +260,8 @@ func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsNoOne(t *tes
 		failing, string(record.OutboxKindDispatchMessage)).Scan(&messages); err != nil {
 		t.Fatalf("count the Dispatch messages of %s: %v", failing, err)
 	}
-	if asked := ranOutQuestionsTo("/api/v2/issues/" + failing + "/messages"); len(asked) != 0 || messages != 0 {
-		t.Fatalf("Dispatch took the messages %v and %d more wait about the architect of %s, want none: an architect that cannot start goes to the daemon's log", asked, messages, failing)
+	if messages != 0 {
+		t.Fatalf("%d Dispatch messages wait about the architect of %s, want none: an architect that cannot start goes to the daemon's log", messages, failing)
 	}
 	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
 		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing: an architect that cannot start goes to the daemon's log", told, tried)
@@ -312,7 +312,6 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(map[string]any{"id": stepID}); err != nil {
 				t.Errorf("write the step record reply for %s: %v", failed, err)
 			}
-		case servedRanOutQuestion(t, w, r):
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 		}
