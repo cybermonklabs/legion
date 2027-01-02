@@ -1,0 +1,799 @@
+00000000-0000-0000-0000-000000000003
+00000000-0000-4000-8000-0000000c1ea5
+Admission
+AfterBeatBegin
+AfterFenceRow
+AgeHeartbeat
+Astrolabe
+AwaitArmed
+AwaitArmedWhere
+AwaitLine
+AwaitOwedSettlement
+AwaitRowsUntil
+AwaitStoredUpdates
+Barrier
+Beacon
+BeginBounded
+BeginSearchTermRefreshForTest
+Between
+Binary
+BlockArtifactID
+BlockID
+BrowserPeers
+COMMITTED
+Canceled
+Changes
+CheckViolation
+ClearExcerpts
+CollectExactlyOneRow
+CommandTag
+Comment
+Config
+ConnForTest
+ConnString
+ConnectBrowserPeer
+ContainsFunc
+CreateIssueMessage
+CreateProjectDocument
+CreateSearchIssue
+CreateSuggestionProject
+CrossRankPlace
+CrossRankRig
+DISPATCH_SPEC_VECTORS_HELD
+DocumentTexts
+DrainSearchItemsQueueForTest
+EarlierBuild
+EarlierFenceBuild
+EmptyDocument
+ErrKeySetMismatch
+ErrNotYet
+ErrOlderRelease
+ErrSpecVectorsHeld
+ExcerptRegistrationExists
+ExcerptVersion
+ExcerptsOwedByDocument
+ExecItems
+ExitCode
+Exited
+FENCE_NOT_CHECKED_CODE
+FenceActivationBesideAFence
+FenceActivationIsolation
+FenceActivationKey
+FenceActivationNamespace
+FenceNotChecked
+FenceNotCheckedCode
+FenceNotCheckedError
+FenceProtocol
+FenceUncheckedBuildServes
+FillToHorizon
+Format
+Getenv
+HoldSpecVectors
+InHelper
+Instruments
+IsoLevel
+IssueKey
+KeepsOthers
+KeywordRegistration
+KeywordSpecVectors
+LockNotAvailable
+Logged
+MainProcessSigningKey
+MakeVersionWords
+MaxConns
+Message
+MethodPut
+Migration
+MinConns
+MissingInputs
+NewCrossRankRig
+NewHorizon
+NewPool
+NewTestHandler
+NewTicker
+NewWithConfig
+OwnerLockLegacyWindow
+OwnerWritesTextReferences
+PastTheRun
+PoolConfig
+PostgreSQL
+Precondition
+PrimaryArtifactID
+ProbeEqualMove
+ProbeOlderRelease
+ProcessRegistryKey
+ProcessState
+Processes
+ProjectKeys
+PruneForTest
+Querier
+QueueAsOwner
+QueueExec
+QueuedBehind
+REPEATABLE
+RFC3339
+RaiseOutcomeNotCheckedForTest
+RankLockOrder
+ReadDecisionDocument
+ReadSQLState
+RefreshEverySearchTermStats
+RefreshSearchTermStats
+RefreshTermStats
+RefreshTermStatsPass
+RefusalOf
+Related
+RelatedExclusion
+RemovedDocument
+RepeatableRead
+ReplaceAll
+ReplaceFirstParagraph
+Rolling
+RowToStructByPos
+RunCloseSpec
+RunLeased
+RunSearchTermStatsRefresh
+SQLSTATEs
+Search
+SearchItemsDrainedForTest
+SearchTermModeFull
+SearchTermModeStepForTest
+SearchTermQueueProjectSQL
+SearchTermRefreshForTest
+SearchTermRefreshStatementTimeoutForTest
+SearchTermStatsInterval
+SearchTermStatsRefreshOutcome
+SearchTermStatsSkip
+SendBatch
+Service
+SessionActor
+SessionRequest
+SettleIssue
+Sextant
+Sighting
+Snapshot
+StoredUpdateCount
+Stringer
+Survey
+TestACheckingBuildReadmissionSurvivesConcurrentPrune
+TestACheckingBuildRegistersAndReadmitsBesideAFence
+TestADirectWriteOfTheSearchVectorQueuesTheChange
+TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep
+TestAPassDropsTheQueuedChangesThatNameNoProject
+TestAProcessOfEachRoleRegistersThatItChecksTheFence
+TestAProcessRecordsThatItReadsDeltaRows
+TestAProcessRegistersTheFenceProtocol
+TestARaiseActivationTimeoutIsNotASetupFailure
+TestARaiseBesideAnEarlierBuildIsNoSetupFailure
+TestARaiseWaitsForEveryProcessToCheckTheFence
+TestARefreshWithNoChangeLeavesTheRowAsItWas
+TestARefreshWithNoChangeReadsNoItem
+TestARefusedProcessWritesNoFenceRowAgain
+TestASecondOweWritesNoOwedRowAndStillWakes
+TestAStepPassLeavesOnlyChangesItsSnapshotCannotSee
+TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta
+TestAnEarlierBuildNeverServesBesideAFence
+TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose
+TestAnEventAppendQueuesNoChange
+TestClearExcerptsWaitsForARecordInFlight
+TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone
+TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned
+TestExcerptRegistrationLiveAndFleetRead
+TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive
+TestKeywordRegistrationLiveAndFleetRead
+TestLackingVersionFormsNamesEachLiveProcessOfAnEarlierBuild
+TestNoEarlierBuildRegistersOnceAFenceStands
+TestOnePassDrainsAQueueDeeperThanOneBatch
+TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows
+TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt
+TestRefreshCountsAProjectCreatedSinceTheLastPass
+TestRefreshCountsAWriterThatCommitsAfterAPass
+TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow
+TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll
+TestRelatedTermsReadNoTermStatistics
+TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion
+TestTheBackgroundTransactionsRunUnderTheirOwnBounds
+TestTheExcerptsOweLockWaitsPastTheRolesDefault
+TestTheFenceRowIsWrittenAndDeletedWithItsProcess
+TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms
+TestTheProcessRegistryPreservesBarrierStorageWithoutWritingACutoff
+TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild
+TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes
+TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone
+TextVersions
+Theodolite
+TickAtStart
+TxOptions
+Unavailable
+Unchecked
+UploadIssueDocument
+VECTOR
+VersionForms
+Waiting
+WebDist
+WithCancel
+Written
+__pkg__
+_agent_read_tokens
+_legion_fences
+_server_processes_version_forms
+a build that does not check the fence may serve
+a call of the version pass
+a comment on a document
+a comment on an issue
+a direct update
+a fence of 0
+a fill to take the hold
+a fleet of this build alone
+a lapsed process re-admitted
+a live process
+a live row of an earlier build
+a live row of the release before as well
+a message
+a move between equal neighbours waits for the roll of an earlier release to end
+a new document version
+a new registration with no fence protocol beside a fence
+a page of the suggestion outcome sweep
+a process lapsed past the live window
+a process of a build that does not check the fence
+a process of a build that reads no narrowed keyword version is in the fleet
+a process of this build alone
+a process of this build and a lapsed row of the release before
+a process whose row was pruned
+a pruned process re-admitted
+a raise is refused until each has stopped and its row has left the registry
+a registration whose dashboard build is not published
+a registration whose precondition answers false
+a row of an earlier build silent past the live window
+a row of an earlier build silent past the window
+a row of an earlier build that stopped heartbeating inside the window
+a row of the earlier build
+a second version too large to cut before any drain
+absent
+acquire
+activation
+addTermComment
+admission first
+admit inside uncommitted tx
+advance
+after a committed registration
+after a rolled-back prune
+after the refused heartbeat
+afterBeatBegun
+afterFenceRowWritten
+afterQueued
+against
+alidade
+although
+altitud
+altitude
+always
+an ask attached to a document block
+an earlier build is live
+an issue title edit
+answersAlike
+apisearch
+appends
+application
+argument
+artifact_versions
+ask-1
+askrows
+asks_search_term_queue
+assertCountsEqualAFullRebuild
+astrolab
+astrolabe
+atOrBelow
+attisdropped
+attname
+attrelid
+authors
+awaitAWholeVersionPass
+awaitBeatEnded
+awaitLinesQueuedSoFar
+awaitLiveHolder
+awaitRegistryAdmission
+azimuth
+backendPID
+beacon
+bearer
+beatEnded
+beatPID
+beatPIDs
+beginSearchTermRefresh
+beside a process of the release before
+beside a process that registered no fence protocol
+beside this build alone
+blockState
+block_artifact_id
+blocked
+blocker
+booked
+bound its lock waits
+bridge_rest_testhooks
+build-c0
+build-c1
+build-c1
+buildEverySearchTermStats
+buildTermStatistics
+calibrated
+cancel
+cancellation
+cancelled
+cascade
+catalogue
+catalogue failure
+check_violation
+checking
+checkingRegistration
+checksTheFence
+cleaning
+clearExcerptsOnPool
+clearOwed
+clearPID
+closed_at
+com_github_google_uuid
+comments_search_term_queue
+commit before instance 1
+commit c0
+committed prune
+compiles
+concurrent
+config
+contract
+counting
+coverageHold
+createReferenceArtifact
+createReferenceProject
+currentName
+cut two
+cybermonklabs
+daemonWrite
+dashboard_builds
+databaseURLOf
+database_url
+deadline
+deadlock
+deltaVersions
+deploy
+deposed
+derefOrNil
+deregister inside uncommitted tx
+deregister rollback
+describeAnswer
+describeFence
+detail
+differ
+difference
+dispatch_excerpts_owed
+dispatch_excerpts_owed
+distinctTexts
+documentBlockState
+document_search
+document_search_term_queue
+drives
+duration
+earlier process removed
+earlierBuildAdmit
+earlierFenceBuilds
+earlierID
+eighteen
+embedding_window_states
+encodedBody
+encoding
+endHold
+endWholeVersionIndex
+environment
+envoy-dispatch
+every input there
+everyBuildReads
+excerptRow
+excerptState
+excerpt_block_id
+excerpt_registration_test
+excerpt_text
+exclusive
+existing
+exited
+expected
+exports_files
+failures
+fakeStart
+feature
+fenceBackend
+fenceNotCheckedRetryAfter
+fenceRegistration
+fenceRows
+fenceTestDaemon
+fenceTick
+fence_not_checked
+fillProcess
+filter
+fleetOwesExcerptsByRow
+fleet_check
+foreign
+format
+from server_processes
+functionName
+gnomon
+go_library
+goroutinesIn
+greatest
+head process alone
+head processes alone
+head-1
+head-2
+head-a
+head-b
+head-c
+head-d
+heartbeatEarlierProcess
+heartbeated
+heartbeating
+heartbeats
+held by the fixture
+heldCut
+held_before
+held_now
+highest
+holdSigningKey
+however
+httpAnswer
+idx_tup_fetch
+idx_tup_read
+ignores
+insertEarlierBuild
+insertProcess
+inside an uncommitted prune
+instanceHolding
+instanceHooks
+instances
+instrument
+intake
+interface
+issueKey
+issueRowsUnderTheRule
+issuesWritten
+issues_search_term_queue
+issuestate_test
+itemBlockState
+itemRowsRead
+itemRowsReadSQL
+item_id
+itemsQueued
+its comment
+its issue
+jobTermStatisticsRefresh
+jsonb_agg
+jsonb_build_object
+keyword_registration_test
+lapses
+largeVersionSide
+last_seq
+lateral
+leaveOwed
+legion_fence
+legion_fence_activation
+legion_fence_test
+lexeme
+lexemes
+lifetime
+lighthous
+lighthouse beacon
+linesMatching
+listening
+live earlier process beside head processes
+liveEarlier
+livePeer
+lock-wait-build
+lock-wait-commit
+lockInstanceRow
+loggedLine
+mainUploads
+matched
+matching
+meanwhile
+measures
+mentionRow
+messages_search_term_queue
+multiprocess
+namespaces
+narrowable
+needed
+negative
+newTermFixture
+noGate
+noLiveProcessWaited
+noProcessLacks
+nohooks
+notChecked
+not_checked
+not_checked
+notified
+now_search
+old_search
+omitting
+once the process of the earlier build is gone
+oneConnectionServer
+orders
+orphan
+output
+owedRows
+owedWakes
+passing
+pg_advisory_xact_lock_shared
+pg_attribute
+pg_blocking_pids
+pg_current_snapshot
+pg_notify
+pg_stat_force_next_flush
+pg_stat_statements
+pg_stat_user_indexes
+pg_stat_user_tables
+pg_visible_in_snapshot
+pgxpool
+phrases
+pickTerms
+plainto_tsquery
+plantHoldExpiry
+plateau
+postgresql
+problems
+processestest
+project failure
+protocols
+prune first
+prune inside uncommitted tx
+prune rollback
+prunedCount
+prunes
+pruning
+psql is required
+psql_batch
+publish
+published
+quadrant
+queries
+questions
+queuedChanges
+racing
+raiseActivation
+raiseBackend
+raiseOutcomeNotChecked
+raiseServer
+ranges
+ranking
+rawLines
+readStoredRefs
+readStoredTermCounts
+readers
+readiness-sweep
+readings
+rebuilds
+recompose
+reconciled
+refresh_test_refuse_sweep
+refresh_test_refuses_gone
+refreshed
+refreshedAt
+refreshed_at
+refreshesSearchTerms
+refsUpdate
+registerProcess
+registerProcessOwingExcerptsByRow
+registrationPID
+registration_table
+registration_url
+registryRows
+reject
+relatedSearchRefresh
+related_terms
+related_terms_refresh
+remembers
+removing
+renewals
+renewed
+repeatable
+repeatable read
+repeats
+replaceVersionRefsAndClear
+requireBarrier
+requireByRow
+requireCheckingProcess
+requireEachWritten
+requireEarlier
+requireFenceRefusal
+requireFenceRow
+requireHeld
+requireLive
+requireNoEarlierRankLockOrder
+requireNotLost
+requireRefusal
+requireRegistered
+requireRows
+requireSQLState
+requireSweptRows
+requiring
+retirement
+reworded
+rewrote
+roleRegistryInstance
+rolled-back
+rolled-back admit
+rolledBackID
+rollout
+rowWant
+runMainSearchTermStatsRebuild
+safety
+search term statistics
+search-term-stats
+searchTermItemsBeforeSnapshotsSQL
+searchTermItemsBeforeSnapshotsTSStat
+searchTermItemsSQL
+searchTermItemsTSStat
+searchTermModeStep
+searchTermQueueItemKeySQL
+searchTermQueueSweep
+searchTermQueuedItemSQL
+searchTermRefresh
+searchTermRefreshStatementTimeout
+searchTermStatsBeforeSnapshotsPrelude
+searchTermStatsClear
+searchTermStatsInputsGone
+searchTermStatsLease
+searchTermStatsRebuild
+searchTermStatsRebuildBeforeSnapshots
+searchTermStatsStep
+searchTermTotalsClaim
+searchTermTotalsMode
+search_term_queue
+search_term_queue
+search_term_stats
+search_term_stats
+search_term_totals
+search_term_totals
+search_test
+seedDocument
+seedRun
+seedTermStats
+seedVersionPassDocument
+seeded
+selectEarlierFenceBuilds
+selectEarlierKeywordSpecVectors
+selectEarlierRankLockOrder
+selectExcerptsOwedByRow
+sentThrough
+seq_tup_read
+sequence
+served by this build alone
+server_process_excerpts_owed_by_document
+server_process_fence_protocols
+server_process_keyword_spec_vectors
+server_process_version_forms
+setupErr
+several
+sextant
+shadow
+shared-test-key
+shipped
+sighting
+simple
+single
+sixteen
+snapshotAt
+snapshot_at
+snapshots
+something
+spec-vector-hold
+specVectorsHeldSwitch
+spells
+staleEarlier
+stamping
+startDispatchProcessWith
+startFillFor
+statement_timestamp
+stillRefreshedAt
+stillSnapshot
+stillSnapshotAt
+storedRows
+storedTermCounts
+storedWhole
+string_agg
+succeed
+survey
+survived
+sweep failure
+sweepHeldMessage
+sweepSearchTermQueue
+sweeps
+term statistics
+term statistics refresh
+termCountDifference
+termFixture
+termLexemes
+term_statistics
+testBlockState
+testCrossRankEarlierProcess
+the ask
+the ask deleted
+the call after it
+the closed issue outside the run
+the comment
+the comment deleted
+the cut of version 1
+the first version too large to cut committed and dispatch_excerpts_owed was not notified
+the heartbeat to arm its next tick
+the lapsed row
+the lapsed row pruned
+the lapsed row re-admitted
+the message
+the message deleted
+the pass marked no row once the process of the earlier build was gone
+the payload an owe kept
+the process admitted again after a prune
+the process admitted again after its heartbeat lapsed
+the project
+the prune loop deleted the registration row of a process whose heartbeat is nine minutes old
+the prune loop deleted the row in server_process_version_forms of a process whose heartbeat is nine minutes old
+the prune-first beat
+the pruned row
+the pruned row re-admitted
+the raise
+the raise ahead of the registration
+the raise behind the registration
+the raise to 1
+the raise to 1 once the row is gone
+the raise to 1 to hold the gate
+the re-admission of a lapsed row with no fence protocol beside a fence
+the re-admission of a pruned instance with no fence protocol beside a fence
+the refused move changed issues or events
+the registered process
+the registered row deregistered
+the registration
+the registration behind the raise
+the registration beside the fence at 1
+the row written again after a prune
+the second version too large to cut
+the version pass to log that it waits for the process of the earlier build
+the worker to log that it waits for the api process
+the worker to write the delta it held back
+theodolite
+this row holds four leased passes inside their leases at once while the other process tries for each lease
+thisBuild
+ticker
+timeout
+to_jsonb
+to_regclass
+totals
+tryRegister
+ts_stat
+two head processes after earlier process removed
+two head processes and a stale earlier process
+two head processes beside a live earlier process
+two live head processes alone
+two versions too large to cut
+unchecked
+uncommitted
+unless
+unmarked
+unnest
+unpublished
+unregistered
+untouched
+unused
+uploader
+uploading
+upserts
+v1MemberProject
+v1MemberStabilizeFixture
+variable
+vernier
+versionFormsRow
+versionPassGate
+versionPassWaiting
+version_forms_test
+while an epoch-2 transaction holds the gate
+window state
+wrapped
+writeVersions
+writequeue
+x46454E41

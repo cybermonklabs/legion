@@ -72,3 +72,12 @@ Closed: #22171 had landed the same file on main.
 - Second update round of the pod: ends 09:00:34Z.
 - 08:47Z: merge-window holds #20148 until #15987 merges. Both change cmd/dispatch/startup_store_loops.go: #15987 gives RunSchemaAdmission a second argument, we delete the job jobTermStatisticsRefresh below it. Both change multiprocess_test.go too. So a next head comes: a merge of main after #15987. Told implementer, tester, architect.
 - At that head: compare our lines with l-d25.txt, read the solved place, the 24 shards of cmd/dispatch run again (implementer), and judge the carry of c-values-kept and store_test from d25a01fdebef.
+
+## 2 January, 10:52Z: #20148 at d25a01fdebef gets no approval
+- Architect's order (message 2fcdb5e9, comment 81e82a0d): one verdict, at the joined commit after train group g0102-5. Both audits at d25a01fdebef (DeepReviewAtD25, StructureAuditAtD25) still run; keep what they find.
+- Confirmed in the code, missed by this role: store/advisorystore still holds the lock legion-fence-activation. rows.go:159,174, families.go:249-257, statements.go:33-34, take.go:523-527, order.go:82-85 (text) and :186, README.md:160, keys_test.go:347, testdata/keys_at_base.sql:808,815, keys_at_base.txt:181,183.
+- TestSQLFunctionsNamesEveryFunctionThatTakesAnAdvisoryLock (store_migrations_hooks_test.go:17) must fail there by reading: its second loop refuses a listed function whose live definition takes no lock. Not run.
+- Cause of the miss: removed-names.txt (113 names) had no FenceActivation name. The full list is cand-854.txt (854 names that leave our hunks). Searched in the whole head at 10:47Z: no other leftover of this kind outside store/advisorystore.
+- Confirmed: no code from v102.0.0 to v102.7.1 writes server_process_mergeable_barriers, only tests do; processes.go:796,842 delete from it. The header of 20270101033000 and packages/dispatch/e2e/reset.ts:466-470 say that an older build writes it.
+- Lock lines that our change removes in program code: the fence's activation lock is the only advisory lock among them, so the lock register has no second leftover. "No caller in Go" proves nothing there: 18 take functions have none, the live fence gate among them.
+- ci at d25a01fdebef (artifact bazel-bep, 1,318 targets, all PASSED): every package we change ran. No target of these unchanged packages ran, and each reads the migrations, an old table or a register: store/advisorystore, architecture, delivery, sidebyside, sidebyside/comparison, api/tests/closes, mergebot/mergebotstore, duty, texttreefill, startup.

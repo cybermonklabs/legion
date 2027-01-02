@@ -6,17 +6,17 @@ Applied from the base at a81f3478b34d4d3633df8fcad93d7294aec41c52: AGENTS.md, CO
 
 ## The requirements due here
 
-- **Each stored value stays, and each build that may run still works:** TESTER
-- **A read-only token stays read-only:** TESTER
-- **No write is refused or waits over 3 s:** TESTER
+- **Each stored value stays, and each build that may run still works:** met, by the code and by `c-values-kept`. Beside v102.0.0, v102.3.0, v102.6.0 and v102.7.1 no comment, paragraph or new issue of the load is missing, and each older build starts again alone. No release from v103.0.0 to v106.1.0 ran beside this head. I compared their code instead: up to v105.0.0 they use the ten tables as v102.7.1 does. v106.1.0 adds one reader of `embedding_window_states`, the job that marks old posts. Beside this head it can mark a post that already holds its windows, and the same windows are then written again. The tester runs v106.1.0 beside the next head.
+- **A read-only token stays read-only:** met. Each lookup, the page's change of a token and the grant of a going run take a row with the scope `read` as read-only, in both tables. Ten kinds of write through the new build answer 403. No run tried such a token on the older build alone.
+- **No write is refused or waits over 3 s:** met in the tester's runs. Each write answered 200 or 201, the slowest in 802 ms, and in 412 ms during the migration.
 - **The four parts of the task:** the word counts, the server process facts with the fence, the windows and the personal tokens are all done as the plan says, but for the departure below.
 - **Documents:** the operator pages, the store's notes, the connection numbers (50 lease callers, 140 connections) and the changelog entries agree with the code. I found no page that still names `FENCE_NOT_CHECKED` or the old numbers.
 
 ## Results of the checks
 
-- **`c-values-kept`:** TESTER
+- **`c-values-kept`:** pass by the tester at this head, result 636db741-8dc5-4abb-b826-e8d3b932822a, each control red for its own reason. The runs beside v102.0.0 and v102.3.0 are carried from `c5aef536659d`, and I accept that: since then our part changed in one test alone. I read the logs of the four runs at this head, and they show what the record says. The record also says what no run drove: the word counts themselves, and the second run of a check, whose code this change does not touch.
 - **`ci` at this head** (run 53267753465, with `main` at `a81f3478b34d`): green, 1,318 tests, `go_vet_linux` and `go_vet_darwin` among them.
-- **Tests of the changed packages:** TESTER store_test. `api/tests/search`, where the merge solved a test file by hand: all 83 targets pass at `d25a01fdebef`, the six shards of `search_test` among them (run `20270102T082600Z-d25a01fdebef-2814`, which I started). The eight targets that were red or moved at `c5aef536659d` pass here (run `20270102T081039Z-d25a01fdebef-cc5c`). The other 221 passed at `c5aef536659d`. After it come only one repaired test of this change and `main`, which touches no Go or SQL file of `store`, `docs`, `search` or `upkeep`.
+- **Tests of the changed packages:** `store_test` passes here, 52 of 52 (run `20270102T081005Z-d25a01fdebef-8b45`). `api/tests/search`, where the merge solved a test file by hand: all 83 targets pass at `d25a01fdebef`, the six shards of `search_test` among them (run `20270102T082600Z-d25a01fdebef-2814`, which I started). The eight targets that were red or moved at `c5aef536659d` pass here (run `20270102T081039Z-d25a01fdebef-cc5c`). The other 221 passed at `c5aef536659d`. After it come only one repaired test of this change and `main`, which touches no Go or SQL file of `store`, `docs`, `search` or `upkeep`.
 - **Departure:** there is no column `mergeable_read_since`, because `main` ended that cutoff itself. Both architects agreed: dispatch://INFRA-10507/comment/efc72aba-deb8-4fdc-8c31-3b7471e2e0b9 and dispatch://INFRA-10507/comment/13662d13-162e-4ca9-99b5-ae72ecd97018.
 - **Threads:** none.
 
