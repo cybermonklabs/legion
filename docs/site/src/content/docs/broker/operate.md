@@ -6256,6 +6256,7 @@ It also brings back each token, machine login, sign-in and grant that was revoke
 So do this each time that you restore the broker's database:
 
 1. Delete each pod that has been ended since the backup, if it still runs.
+   If the login gets a new, empty database too, also delete each ended pod from before the backup that still runs.
 2. Stop every broker process, and start none before step 7.
 3. Restore the database.
 4. Run `envoy-broker after-restore` in a one-off pod, job or container of the image that serves after the restore, with the `BROKER_DATABASE_URL` of the restored database.
@@ -6266,7 +6267,8 @@ So do this each time that you restore the broker's database:
 8. Send each end of a pod since the backup again, with `POST /v1/nats/ends`, and each end of an account that is at most two hours old, until each one has its 200.
    If the login got a new, empty database too, also send the end of each pod from before the backup that is not yet deleted.
    The tokens from before an older end of an account have run out, and sent again it would end the sessions that its machines have enrolled since.
-   The log has them: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
+   The log has the ends since the backup: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
+   The restored table `service_ends` has those from before it.
    An end that was answered with 503 or 409 has no such line, so whoever sent it sends it again.
 
 The command of step 4 does this in one transaction:

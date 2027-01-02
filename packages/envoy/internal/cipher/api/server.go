@@ -1345,8 +1345,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the non-introspection bearer routes share (accountAddressAllows,
-// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
+// routes share with the bearer routes other than introspection and a session's path
+// (accountAddressAllows, DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

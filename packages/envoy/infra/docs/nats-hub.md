@@ -1219,9 +1219,10 @@ and for secrets.
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
-3. The address of the login's own database is set, where the stack has one. Before the offer to every
-   session, each actor that can have unread mail has signed in once: one without a path goes to `native`
-   with that offer, away from the mail on its old path.
+3. The address of the login's own database is set, where the stack has one. An offer that names a session
+   comes only once that session's path is stored. An offer to every session and credentials of actors stand
+   together only after the 72 hours of point 7, whichever of the two comes first. Together they give
+   `native` to each actor without a path, away from the mail on its old one, and nothing lists those actors.
 4. The release on every auth pod has the rights for `native`, and today's servers have no layout step that
    places sessions in `CLIENTS`. On the new servers, whose step is `native`, sessions on `native` have a
    place of their own.
@@ -1235,8 +1236,12 @@ and for secrets.
 7. Before the first agent that is not a test session, and before new sessions get `native`, the release
    that takes a listener's word runs on every auth pod and every copy that gives out tokens, and every
    replica of each listener says which session it serves. `BROKER_NATS_NEW_SESSION_PATH=native` comes at the
-   earliest 72 hours after the last auth pod and the last listener that stored no path have ended. Until
-   then a session without a path can have unread mail on its old path, and it would leave that behind.
+   earliest 72 hours after the last auth pod and the last listener have ended that stored no path, or
+   stored it in another database than the one in use now. So setting or changing
+   `BROKER_NATS_LOGIN_DATABASE_URL` starts the 72 hours anew. Until then a session without a path can have
+   unread mail on its old path, and it would leave that behind.
+   Before that step, the hub also lets in no machine without a login of its own, and the listener can serve
+   a session that began on `native` and whose machine connects without a token.
    From then on the broker is never rolled back below that release, and no listener below the one that
    says it. Else a session that only a listener serves has no path, and an update of its program takes
    it to `native` without a move, away from its unread mail.
@@ -1277,10 +1282,15 @@ itself, also not once the service is forward again: each session has to follow t
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
-**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
-paths would be those of the backup. A session that was moved since would read as `legacy`, and nothing
-would refuse it, so its unread mail would stay behind. So the login gets a new, empty database in both
-cases, and the paths of the sessions that were moved are set again:
+**These steps are only for the loss of the database that holds the paths:** the login's own, or the
+broker's where the login has none of its own. If only the broker's database came back and the login has one
+of its own, the login keeps it, since it is alive, and nothing here applies. Follow "After a restore of the
+broker's database" in `docs/site/src/content/docs/broker/operate.md` alone.
+
+**After a restore of the database that holds the paths**, the stored paths would be those of the backup. A
+session that was moved since would read as `legacy`, and nothing would refuse it, so its unread mail would
+stay behind. So the login gets a new, empty database, and the paths of the sessions that were moved are set
+again:
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
@@ -1288,27 +1298,33 @@ cases, and the paths of the sessions that were moved are set again:
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Only the broker's own database is restored. The login gets a new, empty one, and nobody loads a backup
-   into it. Before any broker or auth process starts on a restored database of the broker, end each right
-   that the backup brought back: "After a restore of the broker's database" in
+2. If the broker's own database was lost too, restore that one alone. The login gets a new, empty one, and
+   nobody loads a backup into it. Before any broker or auth process starts on a restored database of the
+   broker, end each right that the backup brought back: "After a restore of the broker's database" in
    `docs/site/src/content/docs/broker/operate.md`.
-   Close the login's old database first. Each pod that reaches the hub or gives out tokens gets the new
-   address together with `restore`, never before it.
+   Close the login's old database first. Each pod that gives out tokens gets the new address together with
+   `restore`, never before it. Each pod that reaches the hub gets three things together: the new address,
+   `restore`, and an address at which nothing listens in `BROKER_NATS_URLS` and, where it is set, in
+   `BROKER_NATIVE_NATS_URLS`. It takes the operator's requests all the same, and lets nobody in at the hub.
 
    **Once no pod with the old address runs, send the ends of pods and accounts again** with
    `POST /v1/nats/ends`, until each one has its 200. The empty database knows none of them, so an ended pod
    that still runs would be let in again. Send the end of each pod that is ended and not yet deleted, also
    one from before the backup. Send the end of an account only where it is at most two hours old: an older
    one would end the sessions that its machines have enrolled since. The broker's own table `service_ends`
-   has them, and for the time since its backup only the log does: `login: an operator's act was stored`,
-   with `pod_ended` or `account_ended` as its `act`.
+   has them. Where that database came back too, only the log has those since its backup:
+   `login: an operator's act was stored`, with `pod_ended` or `account_ended` as its `act`.
 
    Wait until 12 minutes after the last auth pod without `restore` has ended. Then set the row of
    the writer hold by its own log, before any path
    ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). An empty database takes `released`
    alone as its first row. Where a stop stood when the last older pod ended, set no row: without one, a hub
-   with `BROKER_NATS_HOLD_READ=true` lets in no program, as during the stop. A pod whose `BROKER_NATS_URLS`
-   names an address at which nothing listens takes these requests also while no pod reaches the hub.
+   with `BROKER_NATS_HOLD_READ=true` lets in no program, as during the stop.
+
+   **Give the pods the hub's addresses back** only once each end has its 200 and the hold row is set, or is
+   left out because a stop stood. Before that, a pod that has ended would be let in again. That is at the
+   earliest 15 minutes after the last older pod has ended, since the cut does not recognise a connection
+   from before the loss.
 3. Set the path of each session that has a change in the move tool's record or a list in the log. Read
    every record and every list before the first request, and go on only when each could be read: a wrong
    path can lose mail. Every other session gets no request. Take the first line that fits:
@@ -1328,17 +1344,19 @@ cases, and the paths of the sessions that were moved are set again:
    session may have no path now, and then `GET` names no `link`.
 5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` to `legacy` on each of these
    copies, and take out `BROKER_NATS_NATIVE_SESSIONS` and `BROKER_NATS_NEW_SESSION_PATH`, since neither goes
-   without the offer. A session that is on `native` stays there. The programs ask every 30 seconds in that
-   time and come back by themselves. Each session without a path gets `legacy` when it signs in, or when a
-   listener says that it serves it.
-6. Once each actor has signed in again, offer `native` again. An actor without a path goes to `native` with
-   the offer, away from unread mail on its old path. Right after the offer, move each actor that is on
-   `legacy`, since the hub refuses it from then on. `BROKER_NATS_NEW_SESSION_PATH=native` comes at the
-   earliest 72 hours after step 5, since until then any other session without a path can have unread mail on
-   its old one.
+   without the offer. If Dispatch's database came back older too, first follow "After a restore of Dispatch's
+   database" in the same guide: until then Dispatch gives a session the projects of its backup. A session
+   that is on `native` stays there. The programs ask every 30 seconds in that time and come back by
+   themselves. Each session without a path gets `legacy` when it signs in, or when a listener says that it
+   serves it. Only one that replaces a session on `native` gets `native`.
+6. An offer that names a session may come as soon as that session's path is stored. An offer to every session
+   together with credentials of actors comes at the earliest 72 hours after step 5, and so does
+   `BROKER_NATS_NEW_SESSION_PATH=native`: until then a session without a path, an actor too, can have unread
+   mail on its old one, and nothing lists those. Right after the offer to every session, move each actor that
+   is on `legacy`, since the hub refuses it from then on.
 
 One loss stays, and nothing reports it: a session that began on `native` without a move has no record. If it
-was away for more than 72 hours when the database was lost, and comes back while new sessions begin on
+was away for more than 72 hours when the log was read for step 3, and comes back while new sessions begin on
 `legacy`, it gets `legacy` too. Its topics count only from its return there, and it does not get what was
 sent to it on `native` meanwhile. After more than 30 days nothing knows a session any more, and it gets the
 path of a new one.
