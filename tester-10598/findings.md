@@ -110,3 +110,15 @@ Nine other kinds are carried, such as a column of a partition and a not-null con
 On a server with a `statement_timeout` of 20 s, the cut stops in the minute that it waits between its replays.
 
 Commands: `TestZZCommentGaps` and `TestZZTimeout` in `zz_gaps_test.go`, in the pod at `2d2b74b946` on PostgreSQL 18.7.
+
+## 13. A comment on a function whose argument name needs quotes stops a cut that loses nothing (new in `6efdefba4ec7`, no set of `main` holds it)
+
+To find the comments that the baseline would lose, the cut takes each of its own comments back. It writes that statement with `pgquery.Deparse`, which drops the quotes of an argument's name. PostgreSQL then refuses the statement, and the cut stops with exit 2 and no printed step:
+
+`read the comments that no dump holds: COMMENT ON FUNCTION public.named(from int) IS NULL: ERROR: syntax error at or near "from" (SQLSTATE 42601)`
+
+It happened for 7 of 9 argument names that need quotes: `"from"`, `"order"`, `"user"`, `"timestamp"`, `"end"` (of a procedure), `"a b"` and `"a""b"`. `"Upper"` and `"in"` passed. Odd names of schemas, tables, columns, types, constraints and indexes pass too, and so do odd texts of a comment and comments on 14 rare kinds of object.
+
+`main` has one comment, on the column `comments.note`, so this stops no cut today. The argument names are not needed to name the function, so the statement can leave them out (not tried).
+
+Command: `TestZZOddArguments` in `zz_odd_test.go`, in the pod at `c919774930c7`.
