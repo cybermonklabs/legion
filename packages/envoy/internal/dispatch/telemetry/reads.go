@@ -17,7 +17,15 @@ import (
 // the role legion_dispatch_reader: Dispatch computes no flow number of its own, so each number its
 // Legion board shows is a column of one of these reads. Each read is
 // one project's, for one viewer (Scope), and reads its view by the sort key of the table under it.
-type Reader struct{ client *eventstoreaccess.Client }
+// A read with no answer after 10 seconds ends with an error. ClickHouse ends a read of this login
+// after 5 seconds and says why, and that answer still arrives.
+type Reader struct {
+	client interface {
+		Query(ctx context.Context, statement string) (string, error)
+	}
+}
+
+const readTimeout = 10 * time.Second
 
 // NewReader is a reader of the deployment's store as its read login, or nil where the deployment
 // configures no ClickHouse or no read login (Config.Reads): Dispatch then shows no flow number.
@@ -276,6 +284,8 @@ func (s *storedTime) UnmarshalJSON(data []byte) error {
 
 // query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
 	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)

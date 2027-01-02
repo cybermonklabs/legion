@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A project's Legion board no longer waits up to six minutes for a ClickHouse that takes the
+  connection and never answers. Each of its reads of the event store now gives up after 10 seconds,
+  and the board then says that its telemetry read failed.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-979
