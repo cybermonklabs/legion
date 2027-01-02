@@ -108,18 +108,19 @@ func (h eventStoreHost) signInScript() string {
 
 const eventStoreSignInPreflight = `while read -r path pending; do
   [ "$path" = ` + eventStoreSignIn + ` ] || continue
-  if cmp -s -- "$pending/new" "$path"; then break; fi
   attempt=0
   until "$pending/new" </dev/null; do
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 40 ]; then
-      echo "Event-store apply refused: the reader could not sign in to NATS with this host's role in 40 tries, so the apply changed nothing and the running reader keeps its sign-in. Read the envoy-infra lines above, fix the role, the broker's clickhouse/-/*=<role ARN> entry or natsAudience, and apply again" >&2
+      echo "Event-store apply refused: the reader could not sign in to NATS with this host's role in 40 tries, so the apply stopped nothing and changed no file. Read the envoy-infra lines above, fix the role, the broker's clickhouse/-/*=<role ARN> entry or natsAudience, and apply again. A reader that still signs in with a seed keeps its connection, but it cannot start again under this role: apply again before it must restart" >&2
       exit 1
     fi
     sleep 15
   done
 done < "$stage/files"
 `
+
+const eventStoreTokenReset = "rm -f -- " + eventStoreTokenFile + "\n"
 
 const eventStoreNATSEnvScript = `#!/bin/sh
 # write-reader-nats-env TOKEN ENV_FILE

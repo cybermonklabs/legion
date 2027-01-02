@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -466,32 +467,51 @@ func TestEventStoreApplySignsInToNATSBeforeItStopsTheReader(t *testing.T) {
 		require.NoError(t, err)
 		return strings.Count(string(trace), "\n")
 	}
+	stops := func() int {
+		trace, err := os.ReadFile(filepath.Join(root, "stopped-units"))
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		require.NoError(t, err)
+		return strings.Count(string(trace), "\n")
+	}
+	token := filepath.Join(root, "run/event-store/nats-token/token")
+	require.NoError(t, os.MkdirAll(filepath.Dir(token), 0700))
+	require.NoError(t, os.WriteFile(token, []byte("fixture-earlier-audience-token"), 0600))
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(token, later, later))
 
 	err = run("FAIL_SIGN_IN=1")
 	var failed *exec.ExitError
 	require.ErrorAs(t, err, &failed)
 	require.Equal(t, 1, failed.ExitCode())
-	require.ErrorContains(t, err, "the reader could not sign in to NATS with this host's role in 40 tries, so the apply changed nothing")
+	require.ErrorContains(t, err, "the reader could not sign in to NATS with this host's role in 40 tries, so the apply stopped nothing and changed no file")
+	require.ErrorContains(t, err, "A reader that still signs in with a seed keeps its connection, but it cannot start again under this role")
 	require.Equal(t, 40, signIns())
-	require.NoFileExists(t, filepath.Join(root, "stopped-units"), "a refused sign-in stops nothing")
+	require.Zero(t, stops(), "a refused sign-in stops nothing")
 	require.FileExists(t, filepath.Join(root, "event-store-reader.service.active"), "the seed reader keeps running")
 	contents, err := os.ReadFile(filepath.Join(systemDir, "event-store-reader.service"))
 	require.NoError(t, err)
 	require.Equal(t, old, string(contents))
 	require.NoFileExists(t, filepath.Join(root, "etc/event-store/nats-sign-in"))
 	require.NoFileExists(t, filepath.Join(root, "etc/event-store/applied-config"))
+	require.FileExists(t, token, "a refused apply leaves the token file as it was")
 	staged, err := filepath.Glob(filepath.Join(root, "etc/event-store/.apply.*"))
 	require.NoError(t, err)
 	require.Empty(t, staged, "a refused apply leaves no transaction behind")
 
 	require.NoError(t, run(), "control: the same apply goes on once NATS admits the token")
 	require.Equal(t, 41, signIns())
-	require.FileExists(t, filepath.Join(root, "stopped-units"))
+	require.NotZero(t, stops())
 	require.FileExists(t, filepath.Join(root, "etc/event-store/nats-sign-in"))
+	require.NoFileExists(t, token, "the reader starts with a token minted after the check, not one the token service wrote before the apply")
 
 	require.NoError(t, os.Remove(filepath.Join(root, "etc/event-store/applied-config")))
-	require.NoError(t, run("FAIL_SIGN_IN=1"), "an apply that keeps the sign-in as installed does not depend on NATS")
-	require.Equal(t, 41, signIns())
+	stopped := stops()
+	err = run("FAIL_SIGN_IN=1")
+	require.ErrorContains(t, err, "the reader could not sign in to NATS", "every apply restarts the reader, so every apply checks its sign-in, also one that keeps nats-sign-in as installed")
+	require.Equal(t, 81, signIns())
+	require.Equal(t, stopped, stops(), "the refused apply stops nothing")
 }
 
 func TestEventStoreMovesAHostToANewRoleThroughANewInstanceProfile(t *testing.T) {
@@ -635,7 +655,8 @@ func eventStoreShell(t *testing.T, script string) (string, func(...string) error
 	for _, dir := range []string{bin, systemDir, hostDir, lockDir} {
 		require.NoError(t, os.MkdirAll(dir, 0700))
 	}
-	script = strings.NewReplacer("/etc/systemd/system", systemDir, "/etc/event-store", hostDir, "/run/lock", lockDir).Replace(script)
+	script = strings.NewReplacer("/etc/systemd/system", systemDir, "/etc/event-store", hostDir, "/run/lock", lockDir,
+		"/run/event-store", filepath.Join(root, "run/event-store")).Replace(script)
 	script = `#!/bin/sh
 command() {
   if [ "$*" = "-v docker" ] && [ -n "${PACKAGE_INSTALL_FAILURES:-}" ] && [ ! -e "$FIXTURE/packages-installed" ]; then

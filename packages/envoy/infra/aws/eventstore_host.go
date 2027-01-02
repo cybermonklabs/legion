@@ -151,11 +151,11 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		stopped = append([]string{name + ".timer", name + ".service"}, stopped...)
 	}
 	return renderEventStoreCommand(files, units, eventStoreServerService, enabled, stopped,
-		[]string{h.image, h.readerImage, h.envoyImage}, eventStoreSignInPreflight, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
+		[]string{h.image, h.readerImage, h.envoyImage}, eventStoreSignInPreflight, eventStoreTokenReset, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
 }
 
 func renderEventStoreCommand(files []hostFile, units []unitFile, service string, enabled, stopped, images []string,
-	preflight, probe string,
+	preflight, afterStop, probe string,
 ) (string, error) {
 	for _, u := range units {
 		files = append(files, hostFile{Path: unitDirectory + u.name, Permissions: "0644", Content: u.text})
@@ -198,12 +198,12 @@ for unit in $units; do
 done
 updating=yes
 for unit in $loaded; do systemctl stop "$unit"; done
-while read -r path pending; do mv -fT "$pending/new" "$path"; done < "$stage/files"
+%swhile read -r path pending; do mv -fT "$pending/new" "$path"; done < "$stage/files"
 systemctl daemon-reload
 starting=yes
 systemctl start %s
 systemctl start %s
-`, eventStoreDataService, service)
+`, afterStop, eventStoreDataService, service)
 	fmt.Fprintf(&apply, `attempt=0
 until %s; do
   attempt=$((attempt + 1))

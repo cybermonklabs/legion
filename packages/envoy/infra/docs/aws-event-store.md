@@ -46,6 +46,8 @@ The reader signs in to NATS through the auth service's callout as the user `clic
 The component reads no NATS seed, and it refuses `natsSeedSecretArn`.
 Make `instanceRoleArn` before the component, as you make a listener's `taskRoleArn`: an IAM role that `ec2.amazonaws.com` can assume, with a path such as `/envoy/`.
 With a copy, `replicaCount: 2`, also make `replicaInstanceRoleArn`, a second role of the same form: the primary's role writes the backups, and the copy's role only reads them.
+Both must be roles of the account that the stack deploys to, and they must have different names: IAM names a role by its account and its name, whatever its path or letter case.
+The component refuses a role ARN of another account or partition before it makes a profile or a grant, because an instance profile and an inline policy take the role of that name in the stack's account.
 The component attaches its own inline policies to each role: `sts:GetWebIdentityToken` for `natsAudience`, the read of the reader's ClickHouse password, and the writes to its log group.
 It also makes each host's instance profile.
 `iamPath` and `permissionsBoundaryArn` apply to the roles that the component still makes, such as the keepers' and the seed role, and not to the roles you give.
@@ -67,13 +69,17 @@ The alarm `<name>-nats-token-stale`, and `<name>-replica-nats-token-stale` for a
 
 ### The sign-in check before an apply
 
-An apply that changes a host's NATS sign-in, that is its role, `natsAudience`, `natsUrls` or `envoyImage`, first runs the host's new `/etc/event-store/nats-sign-in` before it stops anything.
+Each apply that changes a host's configuration stops and restarts its reader, so it first runs the host's new `/etc/event-store/nats-sign-in`, before it stops anything.
 The script runs `envoy-infra aws-role-token --sign-in` from `envoyImage` on the host network.
 It checks that the host's AWS credentials are a session of the host's role, asks STS for a token for `natsAudience`, and signs in to NATS with the token as `clickhouse`.
 It tries 40 times, 15 seconds apart.
-If NATS does not admit the token, the apply fails and changes nothing, and the running reader keeps its sign-in.
+If NATS does not admit the token, the apply fails: it stops nothing and changes no file, and the running reader keeps its connection.
+So an apply that changes a host waits for NATS to admit its reader, also when it changes only ClickHouse.
 The Systems Manager output names the cause, such as credentials of another role, a missing `clickhouse/-/*=<role ARN>` entry, a broker without the `clickhouse` kind, or another audience.
 Run `sudo /etc/event-store/nats-sign-in` on a host to repeat the check.
+
+Once the check passes and the apply has stopped the units, it deletes `/run/event-store/nats-token/token`.
+The reader then starts with a token that the token service mints after the check, and not with one that it minted before the apply for an earlier role or audience.
 
 A new role takes a new instance profile.
 EC2 then replaces the instance's profile association in place, so the host gets the new role's credentials without a wait for the next credential rotation, and the update deletes the old profile at its end.
@@ -83,8 +89,11 @@ EC2 then replaces the instance's profile association in place, so the host gets 
 
 Make `instanceRoleArn`, and `replicaInstanceRoleArn` for a copy, roll out the broker entries and audience above, and enable outbound web identity federation.
 Then unset `natsSeedSecretArn`, set `natsAudience`, `instanceRoleArn` and `envoyImage`, and apply.
-The first apply moves each host to its new role and signs in as the reader before it replaces the seed reader.
-If the apply fails after that check, for example because ClickHouse does not become ready, it restores the earlier files, but the earlier reader cannot start again: the new role cannot read the seed.
+Pulumi moves each host to its new role first, and then the host's apply signs in as the reader before it replaces the seed reader.
+If that check fails, the seed reader keeps its NATS connection, but it cannot start again: its start reads the seed, and the new role cannot read it.
+A reboot or a crash of that reader then stops the reads until an apply passes the check.
+So roll out the broker entries before this apply, and if the check fails, fix the cause and apply again at once.
+If the apply fails after the check, for example because ClickHouse does not become ready, it restores the earlier files, and the earlier reader cannot start again for the same reason.
 Fix the cause and apply again; the seed sign-in is not a rollback target.
 After the reader reads on, delete the seed secret that `natsSeedSecretArn` named.
 
