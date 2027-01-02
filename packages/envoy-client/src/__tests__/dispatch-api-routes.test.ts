@@ -258,6 +258,7 @@ test("config writes are rows in the shared route table", () => {
     ],
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
+    ["PATCH", "/api/v2/settings", "/api/v2/settings"],
   ] as const;
   for (const [method, path, pattern] of rows) {
     const row = { method, pattern, commands: ["config"] };

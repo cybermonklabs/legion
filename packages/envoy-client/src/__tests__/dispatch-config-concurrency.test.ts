@@ -19,6 +19,8 @@ test("config list reads each real path once concurrently and preserves order and
       }
       if (path.startsWith("/api/v2/projects/CORE/spec-sources?"))
         return { status: 200, payload: { items: [], total: 0, limit: 200, offset: 0 } };
+      if (path === "/api/v2/settings")
+        return { status: 200, payload: { new_issue: { label: "intake", session: "" } } };
       return { status: 200, payload: path };
     },
   };
@@ -37,7 +39,7 @@ test("config list reads each real path once concurrently and preserves order and
     "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
     "/api/v2/projects?include=default_assignee&limit=200&offset=0",
     "/api/v2/projects?limit=200&offset=0",
-    "/api/v2/settings/new-issue",
+    "/api/v2/settings",
   ]);
   expect(rows.map((row) => row.setting)).toEqual([
     "legion-daemon",
@@ -51,7 +53,10 @@ test("config list reads each real path once concurrently and preserves order and
   ]);
   expect(rows.find((row) => row.setting === "architecture-sources")?.error).toBe("probe refused");
   expect(rows.find((row) => row.setting === "spec-sources")?.value).toEqual([]);
-  expect(rows.find((row) => row.setting === "new-issue")?.value).toBe("/api/v2/settings/new-issue");
+  expect(rows.find((row) => row.setting === "new-issue")?.value).toEqual({
+    label: "intake",
+    session: "",
+  });
 });
 
 function shrinkingProjects() {
