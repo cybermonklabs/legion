@@ -705,6 +705,17 @@ The six share one module, which pins their dependency versions, and one image; t
   A refusal always comes from a reading of the whole text, so its words do not depend on the parts.
   `internal/dispatch/textparts` finds the parts without a parser, and the package holds no document and stores nothing: `docs` does.
 
+- With `DISPATCH_EDITOR_CODE=on` the server holds the document editor's own Markdown code in V8 (`internal/dispatch/editorengine`), so that it can read, edit and write a text with the code that the browser runs.
+  The package is the one place that knows V8: no name that it exports carries a V8 type, and it imports neither `pmdoc` nor the store.
+  An engine has a fixed number of instances, each with a heap of its own, and each runs one call at a time.
+  V8 keeps the heaps of a process in one reservation of 4 GiB and ends the process when that is full, and it doubles an instance's limit each time the heap reaches it, so that the call can end.
+  So each instance counts four times with its limit, the engines of a process take at most 3 GiB together, and the server starts as many instances as fit between Go's memory limit and the container's.
+  V8 does not stop work of its own, such as `JSON.parse`, at a limit: a request has a greatest size, and each call ends with a step at which V8 takes a stop that is still open, because the next call would drop it and the passed limit would count as an answer.
+  V8 runs without TurboFan, its top compiler, because TurboFan can leave a hot loop with no check for a stop, and a call in such a loop fills its heap until V8 ends the process.
+  Without TurboFan the highest heap measured for a call past its limit is 519 MB, and six of those fit in the 4 GiB, so an engine with the default limit has at most six instances.
+  A call past a limit ends with an error that names the limit, its instance is thrown away, and another starts in the background.
+  Each instance first answers a fixed text whose answers Bun gave when the code was built, so a server with the switch on starts only where V8 answers as Bun does.
+
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
@@ -6251,11 +6262,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The twin's build constraint excludes each tag that builds the hook: `//go:build !testhooks`, or `!testhooks && !envoy_observation_test` where the listener's observation binaries take the hook too (`internal/session/move_heard_nohooks.go`).
   No twin holds a decision of production, such as a default or a refusal: that code stands in a file which both builds compile, so the tests, which all build with the tag, run it.
 
-- The image's `envoy-dispatch` holds V8 (`internal/dispatch/editorengine`), and no other program of the image does.
+- The image's `envoy-dispatch` holds V8 and the editor's Markdown code (`internal/dispatch/editorengine`), and no other program of the image does.
   It is the only one built with cgo: Zig compiles and links it in the same build stage, against the glibc of the image's Debian.
   The Go tag `editorengine` chooses that build.
   Every build without the tag, without cgo or for another system holds a stub that answers `ErrUnavailable`, so the other programs, the tests and a build on a developer's machine compile no V8 and need no C++ compiler.
-  In Bazel only `//packages/envoy/cmd/dispatch:dispatch_editor` and the engine's own test carry the tag.
+  In Bazel only `//packages/envoy/cmd/dispatch:dispatch_editor` and the engine's own tests carry the tag.
+  Bun builds the code and its fixed text beside the web app, and the Go build embeds both (`internal/dispatch/editorengine/bundle`).
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

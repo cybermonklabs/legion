@@ -27,7 +27,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It builds a prosemirror-model schema from plain specs and parses and writes through `@milkdown/transformer`, and loads neither `@milkdown/core`, `@milkdown/utils` nor a Milkdown preset, so a page that draws Markdown takes no prosemirror-view.
 
 - The engine's file (`src/engine-bundle.ts`): the headless engine as one script for a bare JavaScript engine inside another process, such as V8 in a Go server.
-  It needs no global of a browser or of Node, and no program in this repository runs it.
+  It needs no global of a browser or of Node, and Dispatch's server runs it (`packages/envoy/internal/dispatch/editorengine`).
   It sets the global `dispatchEngine`, whose `install` takes the block schema, whose `ready` says when the engine is built, and whose `call` takes one request and gives its answer, both as JSON.
   The operations come from the modules that it lists in `MODULES`; `src/engine-host.ts` reads, writes and changes blocks.
 
@@ -224,6 +224,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 The entries have no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
 `bun run build-engine-bundle --out <path>` builds the engine's file, which `exports` does not serve.
+`scripts/engine-answers.ts` writes what the engine's file answers under Bun, which the server compares with its own answers.
 The package is private.
 
 ## Where to start

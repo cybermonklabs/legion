@@ -1,0 +1,47 @@
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags editorengine
+
+# keep
+bun_build(
+    name = "engine",
+    srcs = [
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/proof-editor:scripts/build-engine-bundle.ts",
+        "//packages/proof-editor:scripts/engine-answers.ts",
+        "//packages/proof-editor:srcs",
+    ],
+    command = [
+        "sh",
+        "-euc",
+        "bun scripts/build-engine-bundle.ts --out engine/engine.js; bun scripts/engine-answers.ts --engine engine/engine.js --out engine/start.json",
+    ],
+    directory = "packages/proof-editor",
+    out_dir = "engine",
+)
+
+# keep
+genrule(
+    name = "engine_files",
+    srcs = [":engine"],
+    outs = [
+        "engine.js",
+        "start.json",
+    ],
+    cmd = "cp $(execpath :engine)/engine.js $(execpath :engine)/start.json $(RULEDIR)/",
+)
+
+go_library(
+    name = "bundle",
+    srcs = [
+        "bundle.go",
+        "doc.go",
+    ],
+    embedsrcs = [
+        "engine.js",
+        "start.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/editorengine/bundle",
+    visibility = ["//packages/envoy/internal/dispatch/editorengine:__subpackages__"],
+)

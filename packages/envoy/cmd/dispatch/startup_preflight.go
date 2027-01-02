@@ -42,8 +42,9 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
-	if err := startEditorCode(boot.EditorCode); err != nil {
-		slog.Error("dispatch: the editor's code", "error", err)
+	editorCode, err := startEditorCode(context.Background(), boot.EditorCode, memory, goLimit)
+	if err != nil {
+		slog.Error("dispatch: DISPATCH_EDITOR_CODE is on, and the editor's code does not start", "error", err)
 		os.Exit(1)
 	}
 	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
@@ -129,6 +130,7 @@ func prepareStartup(build buildOptions) *startupState {
 		leases:          leases,
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
+		editorCode:      editorCode,
 		log:             log,
 		natsLog:         slog.Default(),
 		stopping:        stopProgress{clock: clock.Real()},

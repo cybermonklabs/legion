@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Dispatch's server can hold V8, the JavaScript engine that will run the document editor's own Markdown code.
-  The server setting `DISPATCH_EDITOR_CODE=on` starts it, and a server whose engine does not start refuses to start and says why.
+  Dispatch's server can hold the document editor's own Markdown code and run it in V8.
+  The server setting `DISPATCH_EDITOR_CODE=on` starts it, and the server then reads, edits and writes a fixed text and refuses to start if an answer is not the editor's.
   The setting is off when unset and takes `on` and `off` alone. The release image's `envoy-dispatch` holds V8; no other program of the image does.
 time: 2027-01-02T04:45:00Z
 custom:
