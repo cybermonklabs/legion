@@ -11,15 +11,17 @@
 // builder skip that commit (a sensitive tree); a generation mark alone lets the trigger build the commit again as a
 // new generation (R4). In each bucket the mark the builder reads goes first: the commit's object for --commit, the
 // generation's record (engines/<hash>/withdrawals/<generation>.json) for --generation, then the index. The builder
-// reads those marks again at each attempt of its index compare-and-swap, so a builder that was already running
-// publishes nothing over them, in a bucket with no index too. A bucket whose index update failed keeps its mark: run the
-// command again (it changes nothing that holds). Each bucket stands alone: a failure in one never holds the other, and
-// it reports only the operation and a stable code, never storage text. Exit 0 every bucket holds the mark, 1 a bucket
-// failed, 3 refused (identity or bucket role), 2 usage error.
+// reads those marks again at each attempt of its index compare-and-swap. The index then gets a tombstone, also where
+// no index or no entry of the target exists yet: the generation in `withdrawn`, or the commit in `withdrawnCommits`.
+// So the index object changes under a builder whose mark check ran before the mark, its conditional write fails, and
+// its retry reads the mark: a builder that was already running publishes nothing over it. A bucket whose index update
+// failed keeps its mark: run the command again (it changes nothing that holds). Each bucket stands alone: a failure in
+// one never holds the other, and it reports only the operation and a stable code, never storage text. Exit 0 every
+// bucket holds the mark, 1 a bucket failed, 3 refused (identity or bucket role), 2 usage error.
 import http from "node:http";
 import { BUILDER_IDENTITY, TEST_BUILDER_IDENTITY } from "./identity.mjs";
 import { indexWithdrawals } from "./marks.mjs";
-import { indexName, ROLE_NAME, validEngineHash, validGeneration } from "./model.mjs";
+import { emptyIndex, indexName, ROLE_NAME, validEngineHash, validGeneration } from "./model.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 
 export const BUILDER_ACCOUNT = BUILDER_IDENTITY;
@@ -227,27 +229,32 @@ export async function withdraw(opts, env = process.env) {
         const name = indexName(opts.repo, opts.repositoryId, engineHash);
         let marked = [];
         operation = "index";
-        const put = await updateJson(backend, bucket, name, (index) => {
-          if (!index) return undefined;
+        const put = await updateJson(backend, bucket, name, (current) => {
+          const index = current ?? emptyIndex(null);
+          const entries = index.entries ?? [];
           const targets = opts.generation
             ? [opts.generation]
-            : (index.entries ?? [])
-                .filter((e) => e.commit === opts.commit)
-                .map((e) => e.generation);
+            : entries.filter((e) => e.commit === opts.commit).map((e) => e.generation);
           const withdrawn = new Set(index.withdrawn ?? []);
+          const commits = new Set(index.withdrawnCommits ?? []);
           const changed =
+            !current ||
             targets.some((g) => !withdrawn.has(g)) ||
-            (index.entries ?? []).some((e) => targets.includes(e.generation) && !e.withdrawn);
+            entries.some((e) => targets.includes(e.generation) && !e.withdrawn) ||
+            (opts.commit && !commits.has(opts.commit));
           marked = targets;
           if (!changed) return undefined;
           for (const g of targets) withdrawn.add(g);
-          return {
+          if (opts.commit) commits.add(opts.commit);
+          const next = {
             ...index,
-            entries: (index.entries ?? []).map((e) =>
+            entries: entries.map((e) =>
               targets.includes(e.generation) ? { ...e, withdrawn: true } : e
             ),
             withdrawn: [...withdrawn],
           };
+          if (commits.size) next.withdrawnCommits = [...commits];
+          return next;
         });
         operation = "record";
         for (const generation of marked)
@@ -260,7 +267,7 @@ export async function withdraw(opts, env = process.env) {
         buckets.push({
           bucket,
           engineHash,
-          state: put.value === null ? "no-index" : put.written ? "marked" : "already",
+          state: put.written ? "marked" : "already",
           generations: marked,
           indexGeneration: put.generation,
           markedAt: put.written ? new Date().toISOString() : undefined,

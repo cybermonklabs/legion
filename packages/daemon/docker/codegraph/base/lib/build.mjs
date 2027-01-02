@@ -918,6 +918,8 @@ export async function publish({
     let runSequence;
     ({ decided, runSequence } = await place(index, tip, gone, retip));
     if (decided) return undefined;
+    // A test holds the builder here, after its mark checks and before its index write (c-r20's race rows).
+    await pausePoint("before-index-write", env);
     const at = now();
     // The entries of this commit whose objects are gone leave for retired, so the index lists one usable entry of it.
     const dead = index.entries.filter((e) => e.commit === entry.commit && gone.has(e.generation));
