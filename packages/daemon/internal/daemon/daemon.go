@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/callerrecord"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -303,6 +305,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
 	)
+	wakeClock := o.wakePaceClock
+	if wakeClock == nil {
+		wakeClock = plan.clock
+	}
 	if cfg.WorkerWakesPerMinute > 0 {
 		jitter := rand.N[time.Duration]
 		if o.noWakeJitter {
@@ -310,10 +316,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
-		wakeClock := o.wakePaceClock
-		if wakeClock == nil {
-			wakeClock = plan.clock
-		}
 		wakePacer = supervise.NewPacer(limiter, wakeClock)
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
@@ -326,6 +328,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return nil
 		}
 		return err
+	}
+	if wakePacer != nil {
+		refresh := func() {
+			if workflow != nil && workflow.life.Err() == nil {
+				workflow.admission.RefreshCapacityAdmissions()
+			}
+		}
+		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
+			log.Info(capacityHoldBeganLine, "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
+			refresh()
+		}, func() {
+			log.Info(capacityHoldEndedLine, "project", cfg.Project, "cause", "deadline")
+			refresh()
+		})
+		log.Info(capacityHoldNoneAtStartLine, "project", cfg.Project)
 	}
 	if workflow != nil {
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
@@ -474,6 +491,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if err := prepareAgentRuns(boot, cfg, plan, st, claims, log); err != nil {
 		abandonStart()
 		return err
+	}
+	if wakePacer != nil && plan.agentRuns != nil {
+		plan.agentRuns.useCapacityTurnEnds(func(receiveCtx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, received time.Time) (bool, error) {
+			refusal := wakepace.CapacityRefusal{
+				Claim: string(token), Status: capacityStatus(ended.End.Error.Code), At: received,
+			}
+			return st.SaveCapacityTurnEnd(receiveCtx, token, ended, received, func() {
+				if ctx.Err() == nil {
+					wakePacer.ReportReceivedCapacityRefusal(refusal)
+				}
+			})
+		})
 	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
@@ -683,6 +712,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		lived <- err
 	}()
 	liveErr := s.awaitStop(lived, failed, bootID)
+	if wakePacer != nil {
+		if hold, held := wakePacer.StopCapacityHold(); held {
+			log.Info(capacityHoldEndedLine, "project", cfg.Project, "cause", "daemon stopped", "until", hold.Until)
+		}
+	}
 	closeWorkflowConnections(workflow, log)
 
 	stopErr := stampBoot(ctx, st, bootID)
@@ -691,6 +725,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 
 	return errors.Join(liveErr, stopErr)
 }
+
+const (
+	capacityHoldBeganLine       = "provider capacity hold began"
+	capacityHoldEndedLine       = "provider capacity hold ended"
+	capacityHoldNoneAtStartLine = "provider capacity: a daemon start holds nothing; a hold of the earlier process ended with it, and only refusals reported from now on can start one"
+)
 
 var cloneCredentialFixUpBound = 2 * time.Minute
 

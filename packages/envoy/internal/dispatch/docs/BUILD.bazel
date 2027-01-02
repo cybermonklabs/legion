@@ -171,9 +171,11 @@ go_library(
         "settlement_limit.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_stops.go",
         "settlement_timer.go",
         "settlement_version.go",
         "settlement_version_credit.go",
+        "settlement_wait.go",
         "settlement_write.go",
         "shadow.go",
         "shutdown.go",
@@ -215,7 +217,10 @@ go_library(
         "yjs_state_testhook.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -998,6 +1003,8 @@ go_test(
         "settlement_item_limit_test.go",
         "settlement_limit_test.go",
         "settlement_lock_steps_test.go",
+        "settlement_pause_test.go",
+        "settlement_places_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_hooks_test.go",
         "settlement_render_once_test.go",
@@ -1014,6 +1021,7 @@ go_test(
         "short_reads_test.go",
         "short_row_suggestion_test.go",
         "shutdown_hooks_test.go",
+        "shutdown_settlement_test.go",
         "shutdown_test.go",
         "signal_test.go",
         "socket_admission_hooks_test.go",
@@ -1148,7 +1156,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 55,  # keep
+    shards = 41,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep

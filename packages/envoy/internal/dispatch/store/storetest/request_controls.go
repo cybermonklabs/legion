@@ -21,8 +21,6 @@ var indexControlTables = map[string]string{
 	"14": "", "15": closedControlTable, "16": closedControlTable,
 }
 
-// closedControlTable is the table of the server alone that controls 15 and 16 read, one directly and one through a function
-// of its owner.
 const closedControlTable = "meaning_vectors_owner_repairs"
 
 type indexControl struct{ sql, at, table, answer string }

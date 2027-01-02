@@ -748,7 +748,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_filings":               {"project_key": "'SEEDA'", "issue_key": issue, "filer_issue": issue, "root_key": issue, "filed_at": "'2026-01-02'", "filer_role": "'implementer'", "class": "'in_tree_at_design'"},
 		"issue_role_holders":          {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
 		"issue_role_session_holders":  {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
-		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
+		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v2'"},
 		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null", "agent_answer": "null", "agent_answered_at": "null"},
 		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`, "card_person": "'carol'"},
@@ -796,6 +796,8 @@ func contentSeedOverrides(table string) map[string]string {
 		"check_states":                        {"check_artifact_id": artifact},
 		"check_state_sets":                    {"check_artifact_id": artifact},
 		"push_waits":                          {"ask_id": ask},
+
+		"github_repository_observations": {"source": "'repository_authority_rest'", "repository": "''", "previous_repository": "''", "queried_repository": "'acme/widgets'", "action": "''"},
 	}
 	row := overrides[table]
 	if row == nil {

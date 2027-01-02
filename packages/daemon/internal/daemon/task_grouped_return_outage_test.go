@@ -41,9 +41,14 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 	t.Parallel()
 	for _, first := range []int{0, 1} {
 		t.Run([]string{"tester_first", "reviewer_first"}[first], func(t *testing.T) {
+			t.Parallel()
 			mux := http.NewServeMux()
-			front := httptest.NewServer(mux)
-			t.Cleanup(front.Close)
+			front := prepareDaemonTemplateAlongside(t, func() *httptest.Server {
+				prepareScratchDispatchTemplate(t, scratchDispatchRoot(t, ""))
+				front := httptest.NewServer(mux)
+				t.Cleanup(front.Close)
+				return front
+			})
 			setup := prepareGroupedReturn(t, "DISPATCH_PROOF_ORIGINS="+front.URL)
 			r, client := setup.rig, setup.client
 			a, b, j := setup.a, setup.b, setup.join
@@ -83,6 +88,7 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 				}
 				receipts[i] = receipt
 				if i == first {
+					requirePrematureGroupedReturnRefused(r, client, a, receipt, checks[1-i].task.start.Run)
 					requireNoGroupedReturn(t, readTypedPlan(t, client, r.key), a.Run, "while the other checker was still running")
 					candidate.task.worker.endTurn()
 				}
@@ -156,6 +162,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			name = "take_before_upgrade"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			setup := prepareGroupedReturn(t)
 			r, client := setup.rig, setup.client
 			head, pull := setup.join.Commit, setup.pull
@@ -627,6 +634,41 @@ func reportGroupedReturnJoin(r *tasksRig, client *dispatch.HTTPClient, head stri
 	return receipt
 }
 
+func requirePrematureGroupedReturnRefused(r *tasksRig, client *dispatch.HTTPClient, original, first report.Receipt, pending string) {
+	t := r.t
+	t.Helper()
+	view := readTypedPlan(t, client, r.key)
+	requireNoGroupedReturn(t, view, original.Run, "while the other checker was still running")
+	roundIndex := slices.IndexFunc(view.FailureRounds, func(round dispatch.WorkflowFailureRound) bool {
+		return !round.Superseded && slices.Contains(round.Failed, original.Run) &&
+			len(round.Members) == 2 && slices.Contains(round.Members, first.Run) && slices.Contains(round.Members, pending) &&
+			slices.Equal(round.Reports, []string{first.ID})
+	})
+	waiting := attestationAttempt(t, view, pending)
+	if roundIndex < 0 || !waiting.Current || waiting.Report != nil {
+		t.Fatalf("Dispatch did not hold the grouped failure for %s with checker %s still running: rounds %+v, checker %+v",
+			first.ID, pending, view.FailureRounds, waiting)
+	}
+	slot := typedPlanSlot(t, view, "a")
+	source := attestationAttempt(t, view, original.Run)
+	round := &view.FailureRounds[roundIndex]
+	grant, err := client.TakeTask(t.Context(), r.key, slot.Key, dispatch.TaskTake{
+		TeamRun: source.TeamRun, TeamIssue: source.TeamIssue, ArchitectSession: r.worker(claim.RoleArchitect).session,
+		RequestID: "cdab92f9-b9a0-4d4c-b510-829ba17e6bbe", ReadinessRevision: slot.ReadinessRevision,
+		DependencyInputs: slot.DependencyInputs,
+		Retry: &report.TaskRetry{
+			Attempt: original.Run, Receipt: original.ID, Inputs: append([]report.AttemptInput{}, source.Inputs...),
+			Round: round, Findings: []string{first.ID},
+		},
+	})
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" ||
+		!strings.Contains(refusal.Message, "the confirmed checks have not settled a failure for this attempt") {
+		t.Fatalf("Dispatch did not refuse the premature return on the pending checker: grant %+v, error %v", grant, err)
+	}
+	t.Log("Dispatch refused a premature return while the other checker still owed its report")
+}
+
 func requireNoGroupedReturn(t *testing.T, view dispatch.WorkflowSnapshot, original, when string) {
 	t.Helper()
 	if current, count := typedPlanSlot(t, view, "a").Attempt, groupedReturnAttempts(view); current != original || count != 1 {
@@ -801,34 +843,45 @@ func TestThePreviousDaemonCanDecodeAnUnansweredTaskReturn(t *testing.T) {
 
 func TestAnEarlierDispatchRefusalLeavesIndependentTaskWorkRunnable(t *testing.T) {
 	t.Parallel()
-	g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
-		if take.Retry != nil {
-			return http.StatusBadRequest, map[string]string{"code": "QUERY_KEY_UNKNOWN", "error": "unknown return query"}
-		}
-		return http.StatusOK, dispatch.TaskGrant{Task: "independent", Attempt: heldReturnTeamPlan, TeamRun: take.TeamRun}
-	})
-	_ = g.reconcile(g.daemon(nil), g.source)
-	sent := g.dispatch.requests()
-	if len(sent) != 1 || sent[0].take.Retry == nil {
-		t.Fatalf("Dispatch received %+v, want one unanswered grouped return", sent)
-	}
-	request := sent[0].take.RequestID
-	snapshot := g.source
-	snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "independent", Role: "reviewer"})
-	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{
-		ID: "independent", Key: "independent", Role: "reviewer", Ready: true, ReadinessRevision: 1,
-	})
-	snapshot.FailureRounds = nil
-	err := g.reconcile(g.daemon(nil), snapshot)
-	sent = g.dispatch.requests()
-	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) || refusal.Code != "QUERY_KEY_UNKNOWN" ||
-		len(sent) != 3 || sent[1].take.RequestID != request || sent[1].take.Retry == nil ||
-		sent[2].take.Retry != nil || !strings.HasSuffix(sent[2].path, "/tasks/independent/take") {
-		t.Fatalf("reconcile after refusal: %v; Dispatch received %+v, want the same return and a take for the independent task", err, sent)
-	}
-	if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request}}) {
-		t.Fatalf("saved grouped returns = %+v, want %s still unanswered", takes, request)
+	for _, refused := range []struct {
+		status     int
+		code, text string
+	}{
+		{http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "unknown return query"},
+		{http.StatusNotFound, "NO_ROUTE", "no route for POST /api/v2/issues/{key}/tasks/{task}/take"},
+	} {
+		t.Run(refused.code, func(t *testing.T) {
+			t.Parallel()
+			g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
+				if take.Retry != nil {
+					return refused.status, map[string]string{"code": refused.code, "error": refused.text}
+				}
+				return http.StatusOK, dispatch.TaskGrant{Task: "independent", Attempt: heldReturnTeamPlan, TeamRun: take.TeamRun}
+			})
+			_ = g.reconcile(g.daemon(nil), g.source)
+			sent := g.dispatch.requests()
+			if len(sent) != 1 || sent[0].take.Retry == nil {
+				t.Fatalf("Dispatch received %+v, want one unanswered grouped return", sent)
+			}
+			request := sent[0].take.RequestID
+			snapshot := g.source
+			snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "independent", Role: "reviewer"})
+			snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{
+				ID: "independent", Key: "independent", Role: "reviewer", Ready: true, ReadinessRevision: 1,
+			})
+			snapshot.FailureRounds = nil
+			err := g.reconcile(g.daemon(nil), snapshot)
+			sent = g.dispatch.requests()
+			var refusal *dispatch.Error
+			if !errors.As(err, &refusal) || refusal.Code != refused.code ||
+				len(sent) != 3 || sent[1].take.RequestID != request || sent[1].take.Retry == nil ||
+				sent[2].take.Retry != nil || !strings.HasSuffix(sent[2].path, "/tasks/independent/take") {
+				t.Fatalf("reconcile after refusal: %v; Dispatch received %+v, want the same return and a take for the independent task", err, sent)
+			}
+			if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request}}) {
+				t.Fatalf("saved grouped returns = %+v, want %s still unanswered", takes, request)
+			}
+		})
 	}
 }
 

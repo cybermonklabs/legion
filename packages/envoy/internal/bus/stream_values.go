@@ -56,7 +56,7 @@ func (i StreamInfo) Ends() NotificationStreamState {
 // ReadStreamInfo reads the stream's present state and settings from its leader. For a stream without an
 // identity it returns them beside ErrNoStreamID.
 func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (StreamInfo, error) {
-	info, err := leaderInfo(ctx, api, stream, nil)
+	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, nil) })
 	if err != nil {
 		return StreamInfo{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
 	}
@@ -136,12 +136,12 @@ type StreamValue struct {
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
 // the leader goes on listing a message that it does not return. A server can give one request the answer
-// of another, so each read here refuses an answer that names another stream, or a subject outside the one
-// it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
+// of another, so each read here asks once more after an answer that names another stream, or a subject outside
+// the one it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
 // Under the header of a deleted key it gives Marker and no Data. Any client can set that header, also on a
 // message of a stream that holds no keys.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
-	stored, err := lastStored(ctx, api, stream, subject)
+	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) { return lastStored(ctx, api, stream, subject) })
 	if LeaderReturnedNoMessage(err) {
 		return listedValue(ctx, api, stream, subject, writer)
 	}
@@ -171,16 +171,19 @@ func onSubject(asked string, stored StreamValue, err error) (StreamValue, error)
 // server cannot read hides all behind it. A caller settles that by ListSubjects. Like LastValue it gives no
 // Data under the header of a deleted key.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
-	stored, err := storedKey(ctx, api, stream, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{seq, filter})
-	stored, err = onSubject(filter, stored, err)
-	if stored.Seq != 0 {
-		if before := refuseBefore(seq, stored.Seq); before != nil {
-			stored, err = StreamValue{}, before
+	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) {
+		next, err := storedKey(ctx, api, stream, struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{seq, filter})
+		next, err = onSubject(filter, next, err)
+		if next.Seq != 0 {
+			if before := refuseBefore(seq, next.Seq); before != nil {
+				return StreamValue{}, before
+			}
 		}
-	}
+		return next, err
+	})
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
@@ -208,7 +211,7 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 	var snapshot StreamInfo
 	var total int
 	for offset := 0; ; {
-		info, err := subjectsInfo(ctx, api, stream, filter, offset)
+		info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return subjectsInfo(ctx, api, stream, filter, offset) })
 		if err != nil {
 			return nil, StreamInfo{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}
@@ -235,7 +238,7 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 
 // CountOnSubject returns how many messages the leader of stream holds on subject, which names no wildcard.
 func CountOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (uint64, error) {
-	info, err := subjectsInfo(ctx, api, stream, subject, 0)
+	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return subjectsInfo(ctx, api, stream, subject, 0) })
 	if err != nil {
 		return 0, fmt.Errorf("bus: count stream %s's messages on %s: %w", stream, subject, err)
 	}
@@ -256,6 +259,12 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 		}
 	}
 	return info, nil
+}
+
+func askTwiceWithin[A any](ctx context.Context, ask func(context.Context) (A, error)) (A, error) {
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	return AskTwice(func() (A, error) { return ask(ctx) })
 }
 
 // RefuseOutside ends with ErrOtherAnswer where the answer to a question about the subjects asked names a subject

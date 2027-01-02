@@ -7,11 +7,14 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  SEARCH_TOTAL_CAP,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
   type SearchResultsPage,
   type SearchResultsPageAbsentAs,
+  searchedFileHitNotice,
+  searchedFilesNotice,
   searchWordsLeftOutNotice,
   snippetText,
 } from "@legion/contracts";
@@ -107,8 +110,12 @@ function searchResultLine(
   linkBase: string | undefined,
   asOf: string | undefined
 ): string {
-  const line = searchHitLine(result, linkBase, asOf);
-  return result.kind === "ask" ? [line, ...askStateLines(result.ask)].join("\n") : line;
+  const fileBytes = result.file_bytes_searched;
+  return [
+    searchHitLine(result, linkBase, asOf),
+    ...(fileBytes === undefined ? [] : [`  ${searchedFileHitNotice(fileBytes)}`]),
+    ...(result.kind === "ask" ? askStateLines(result.ask) : []),
+  ].join("\n");
 }
 
 export type SearchAnswerRead =
@@ -176,17 +183,21 @@ export function searchAnswer(
   const end = pageOffset + count;
   const cut =
     search.total_capped === true && total === reachable
-      ? `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
+      ? total === SEARCH_TOTAL_CAP
+        ? `The pages reach the first ${reachable} of the ${counted}; narrow the search to reach the rest.`
+        : `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
       : reachable < total || search.total_capped === true
         ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
         : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const wordsLeftOut = search.query?.words_left_out ?? 0;
+  const fileBytes = search.file_bytes_searched;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),
     ...(rerankNotice === undefined ? [] : [rerankNotice]),
     ...(broadened === undefined ? [] : [broadened]),
     ...(wordsLeftOut === 0 ? [] : [searchWordsLeftOutNotice(wordsLeftOut)]),
+    ...(fileBytes === undefined ? [] : [searchedFilesNotice(fileBytes)]),
   ];
   const details = {
     query,
@@ -200,6 +211,7 @@ export function searchAnswer(
     ...(rerankNotice === undefined ? {} : { rerank_fallback: rerankFallback }),
     ...(broadened === undefined ? {} : { broadened: true }),
     ...(wordsLeftOut === 0 ? {} : { words_left_out: wordsLeftOut }),
+    ...(fileBytes === undefined ? {} : { file_bytes_searched: fileBytes }),
   };
   if (count === 0) {
     return {

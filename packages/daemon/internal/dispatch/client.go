@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
@@ -46,6 +47,8 @@ type HTTPClient struct {
 	contract     string
 	encode       func(any) ([]byte, error)
 	decode       func([]byte, any) error
+
+	durableCatalogue atomic.Pointer[string]
 }
 
 type Option func(*HTTPClient)
@@ -1183,6 +1186,9 @@ func (c *HTTPClient) open(ctx context.Context, client *http.Client, method, path
 	if key != "" {
 		request.Header.Set(IdempotencyKeyHeader, key)
 	}
+	// arch: sends id=daemon-dispatch-read in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS" crosses="Issues, project priorities, repository installations, thread and artifact reads, and caller identity" direction="two-way" when="dispatch_url"
+	// arch: sends id=daemon-dispatch-write in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS" crosses="Issue status and close, role holders, task launches, and run reports" direction="two-way" when="dispatch_url"
+	// arch: sends id=daemon-dispatch-replies in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS" crosses="Issue notices and issue comments" direction="two-way" when="dispatch_url"
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))

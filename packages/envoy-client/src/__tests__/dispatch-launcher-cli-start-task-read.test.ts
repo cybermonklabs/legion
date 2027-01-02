@@ -154,7 +154,7 @@ describe("task start reads task from Dispatch", () => {
     );
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("timed out");
-    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 64000]);
+    expect(delays).toEqual([1000, 2000, 4000, 8000, ...Array(8).fill(10_000)]);
   });
   test("429 retries and eventually succeeds", async () => {
     const dir = tempDir();
@@ -241,7 +241,7 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(callCount).toBe(7);
+    expect(callCount).toBe(12);
     expect(stderr.join("")).toContain("timed out");
     expect(stdout.join("")).toBe("");
   });

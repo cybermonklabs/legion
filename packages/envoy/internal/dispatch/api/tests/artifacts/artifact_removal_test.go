@@ -92,7 +92,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 			byID + "?include=text": apitest.DecodeBody[map[string]json.RawMessage](t, read(byID+"?include=text")),
 		}
 		for _, route := range []string{
-			"/api/v1/artifacts/" + document.ID + "/text",
+			"/api/v2/artifacts/" + document.ID + "?include=text",
 			owner + "/artifacts/" + document.Slug + "/text",
 		} {
 			answers[route] = apitest.DecodeBody[map[string]json.RawMessage](t, read(route))

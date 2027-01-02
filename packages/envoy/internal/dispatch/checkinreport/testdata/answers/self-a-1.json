@@ -1,0 +1,45 @@
+{
+  "report": {
+    "overall": "No, probably not by your morning. One staging issue went from review to close without help, but the check that runs after a merge still waits on the old code, and its repair is a draft that conflicts with main.",
+    "finished": "Agent failures now reach Dispatch and the parent architect. Pull requests are now identified from GitHub's recorded events. Nothing starts a tester by itself after a merge any more, as you decided.",
+    "doing": "The repair of the check after a merge comes first. Then a plan in which nobody checks the code is refused, and a check task goes to a reviewer unless the plan names a role.",
+    "blocked": [
+      {
+        "what": "",
+        "cause": "nothing"
+      }
+    ],
+    "from_you": "nothing.",
+    "tasks": [
+      {
+        "task": "provider-delivery",
+        "line": "The change that deletes the old CI loops is still a draft."
+      },
+      {
+        "task": "event-progress",
+        "line": "Model statistics off the event path: open, not merged."
+      },
+      {
+        "task": "issue-through-close",
+        "line": "This holds the repair above."
+      },
+      {
+        "task": "parallel-delivery",
+        "line": "Two changes for checks on combined work are open."
+      },
+      {
+        "task": "shared-task",
+        "line": "The test across two projects needs both on a version with shared tasks."
+      },
+      {
+        "task": "live-upgrade",
+        "line": "A task waiting to start after a restart: the fix is open, not merged."
+      },
+      {
+        "task": "deployed-proof",
+        "line": "The last full run of all checks waits for the repairs above."
+      }
+    ]
+  },
+  "stray": []
+}
