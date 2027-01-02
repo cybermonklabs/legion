@@ -23,6 +23,7 @@ func TestControllerFeedsLive(t *testing.T) {
 	// Not parallel: fixtureenv.Live changes the process environment.
 	a := startControllerInboundRig(t, controllerFeedProof, "FEEDA", nil, "notifications.dispatch.issue.FEEDA.*.controller.feed")
 	b := startControllerInboundRig(t, controllerFeedProof, "FEEDB", a, "notifications.dispatch.issue.FEEDB.*.controller.feed")
+	t.Cleanup(func() { captureControllerFeedLeg(t, a, b) }) // INFRA-9487 Task E scratch: leg evidence only
 	for _, r := range []*controllerInboundRig{a, b} {
 		session := r.controllerSession()
 		var refusal struct {
