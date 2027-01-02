@@ -1,4 +1,5 @@
 import type { CommentWithTrees, DisplayTree } from "@legion/contracts";
+import type { AgentStreamSettings } from "@legion/contracts/agent-stream";
 import type {
   AgentSettingChangeResponse,
   DirectPostInput,
@@ -31,6 +32,33 @@ export function switchMessageInput(request: SwitchRequest): DirectPostInput {
   };
 }
 
+const SWITCH_COMMAND = /^\/(model|effort)\s+(\S+)$/;
+const OFFERED_VALUES_NAMED = 20;
+
+export function typedSwitch(
+  body: string,
+  settings: AgentStreamSettings | undefined
+): SwitchRequest | { readonly notOffered: string } | undefined {
+  if (!settings?.reported || !settings.settable) return undefined;
+  const [, command, typed] = SWITCH_COMMAND.exec(body.trim()) ?? [];
+  if (typed === undefined) return undefined;
+  const kind = command === "model" ? "model" : "thinking";
+  const offered = kind === "model" ? settings.models : (settings.thinking?.levels ?? []);
+  const value =
+    offered.find((each) => each === typed) ??
+    offered.find((each) => each.toLowerCase() === typed.toLowerCase());
+  if (value !== undefined) return { kind, settable: true, value };
+  const name = kind === "model" ? "model" : "thinking level";
+  if (offered.length === 0) {
+    return { notOffered: `Nothing was sent. The agent offers no ${name} to choose.` };
+  }
+  const named = offered.slice(0, OFFERED_VALUES_NAMED).join(", ");
+  const more = offered.length - OFFERED_VALUES_NAMED;
+  return {
+    notOffered: `Nothing was sent. The agent has no ${name} ${typed}. It offers ${named}${more > 0 ? ` and ${more} more` : ""}.`,
+  };
+}
+
 type SwitchPhase = "posting" | "waiting" | "unanswered" | "ended";
 
 export interface SwitchStatus {
@@ -55,6 +83,7 @@ interface SwitchState {
 export interface SessionSwitch {
   readonly pending: boolean;
   readonly status: SwitchStatus | undefined;
+  readonly say: (words: string) => void;
   readonly run: (request: SwitchRequest, post: () => Promise<SwitchAnswer | null>) => Promise<void>;
 }
 
@@ -149,6 +178,15 @@ export function useSessionSwitch(
     );
   }, [active, sessionId, stored]);
 
+  const say = useCallback(
+    (words: string) => {
+      latest.current += 1;
+      window.clearTimeout(deadline.current);
+      setCurrent({ id: latest.current, phase: "ended", sessionId, status: { words } });
+    },
+    [sessionId]
+  );
+
   const run = useCallback(
     async (request: SwitchRequest, post: () => Promise<SwitchAnswer | null>): Promise<void> => {
       latest.current += 1;
@@ -240,6 +278,7 @@ export function useSessionSwitch(
   return {
     pending: active?.phase === "posting" || active?.phase === "waiting",
     run,
+    say,
     status: active?.status,
   };
 }
