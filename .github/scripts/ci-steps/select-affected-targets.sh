@@ -24,6 +24,7 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
   selected="$RUNNER_TEMP/affected-targets.txt"
   python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
   if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
+    python3 -I .github/scripts/ci-larger-parts.py listed "$selected"
     python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
   fi
   printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"

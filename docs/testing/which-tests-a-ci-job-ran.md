@@ -54,6 +54,7 @@ It runs when a pull request is opened or marked ready for review, or when the `f
 On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
 On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
 Without the label, that job skips and `Larger package tests` starts at once.
+`Larger package tests` also runs the tests that the pull request's body lists, as [Tests that a pull request lists](#tests-that-a-pull-request-lists) says.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
@@ -68,6 +69,53 @@ Cached reports describe the earlier execution, not a test run on this pull reque
 The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
+
+## Tests that a pull request lists
+
+A repair often needs tests outside its packages: those that an earlier full run of the same pull requests did not pass.
+To run them with the larger tests of the changed packages, list them in the pull request's body, one label a line:
+
+````markdown
+```also-test
+//packages/envoy/internal/bus:bus_test
+//packages/daemon/internal/store:store_test
+```
+````
+
+Save the body, then add the `full-ci` label: the run reads the body as it was when the run started.
+`Larger package tests` adds each listed test of any size, and each shard of a listed test that has shards.
+Its log names under `Not judged` each listed label that is manual or that the tree does not have, also when a shard of that test is listed beside it.
+A line that is no `//package:test` label fails the job, and so does a pattern such as `//package:all` or `//package/...:all`.
+With a list, `Find an earlier Full CI run` skips no run, since an earlier one could have read another list.
+
+[The full suite's](../deployment.md#the-full-run-of-main) record gives the list, with each test that failed, timed out, was flaky or aborted, or has a missing, unknown or partial result:
+
+```sh
+jq -r '[.tests | to_entries[] | select(.value.status != "PASSED" or .value.attempts_complete == false or .value.abort_reason) | .key]
+  + .missing | unique[]' run-record.json
+```
+
+That list leaves out the tests that passed without a report of their test cases, because a full run has hundreds of them and a body holds at most 65,536 characters.
+This command names them:
+
+```sh
+jq -r '.tests as $tests | .unjudged_labels[] | select($tests[.].status == "PASSED")' run-record.json
+```
+
+This run gives the author an early answer and no verdict.
+An earlier pass of another test proves nothing about the new tree, unless Bazel itself returns that result from its cache for this tree.
+So only a full run of the exact tree, in which each test has a result, says that the tree passes.
+The early answer misses:
+
+- a test that passed without a report of its test cases, which the full run does not count as judged
+
+- a test that passed before, in a package that the change does not touch, although the change reaches it through a library, a `BUILD` or `.bzl` file, a glob, a tool or a lock file
+
+- a manual test, which the full run starts by its name
+
+- a new or generated test outside the changed packages
+
+- a test that reads a file it does not declare, the clock or the network, whose result can change while its inputs stay the same
 
 ## Slow test cases
 

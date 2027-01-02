@@ -187,9 +187,13 @@ tool_harness_test(
         ".github/scripts/ci_larger_parts_test.py",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
+        "docs/testing/which-tests-a-ci-job-ran.md",
     ],
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep

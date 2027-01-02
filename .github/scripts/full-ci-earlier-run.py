@@ -102,12 +102,20 @@ def remove_label(call, repository, number):
             print(f"::warning::Could not remove the {LABEL} label, so remove it before you add it again: {error}")
 
 
+def lists_tests(env):
+    """Whether the pull request's body lists tests for this run (ci-larger-parts.py listed), which no earlier run read."""
+    with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+        return "```also-test" in (json.load(event)["pull_request"]["body"] or "")
+
+
 def main(env=os.environ, call=None):
     call = call or client(env)
     repository = env["GITHUB_REPOSITORY"]
     remove_label(call, repository, env["PR_NUMBER"])
     try:
-        found = earlier_run(call, repository, env["HEAD_SHA"], env["GITHUB_SHA"], int(env["GITHUB_RUN_ID"]))
+        found = None
+        if not lists_tests(env):
+            found = earlier_run(call, repository, env["HEAD_SHA"], env["GITHUB_SHA"], int(env["GITHUB_RUN_ID"]))
     except Exception as error:
         print(f"::warning::Could not read the earlier Full CI runs of this head, so this run tests it: {error}")
         found = None
