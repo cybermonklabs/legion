@@ -1,0 +1,3 @@
+kind: Fixed
+body: The end of a task's text shows no example commit ID of 40 digits any more. It names the task's own commit where it has one, and else asks for the full ID as Git prints it, so an agent in a repository of SHA-256 objects is not led to a shortened ID.
+time: 2027-01-02T14:45:00Z

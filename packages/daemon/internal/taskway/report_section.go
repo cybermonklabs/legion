@@ -49,8 +49,8 @@ type reportForm struct {
 }
 
 const (
-	shownCommit     = "4f0c2b7a9d1e6835c7f2a0b94d8e13562c7b9fa0"
-	shownMerge      = "c81e3d5f70a2b4967e1d0c3b5a8f92647d0e1b3c"
+	shownCommit     = "<full commit ID>"
+	shownMerge      = "<full commit ID of the merge>"
 	shownRepository = "acme/widgets"
 	shownPull       = 17
 )
@@ -130,8 +130,8 @@ func workForm() reportForm {
 		before: "Push first. Then report the commit that `origin` holds. `git ls-remote origin <branch>` shows it.\n\n",
 		fields: []reportField{
 			{"summary", "The worker's retry loop now stops after five tries. A sixth try is an error.", "what the next worker needs to know."},
-			{"commit", shownCommit, "the full ID of the commit that `origin` holds. If the task needed no change, give the commit that you checked and say in `summary` why it needs none."},
-			{"body", `{"inputs": [{"repository": "acme/widgets", "commit": "9b1d3e5f7a2c4b6d8e0f1a3c5b7d9e2f4a6c8b0d"}], "checks": ["go test ./retry"]}`,
+			{"commit", shownCommit, "the full ID of the commit that `origin` holds, as Git prints it. If the task needed no change, give the commit that you checked and say in `summary` why it needs none."},
+			{"body", `{"inputs": [{"repository": "acme/widgets", "commit": "` + shownCommit + `"}], "checks": ["go test ./retry"]}`,
 				"one JSON object, written as text. Name the inputs that you used and their commits, also inputs from other repositories."},
 			workPullField("only if you opened or reused a pull request."),
 		},
@@ -226,7 +226,7 @@ func (t Task) productionForm() reportForm {
 		fields: []reportField{
 			{"summary", "Production runs the merge. A worker that fails five times now stops with an error.", "what you saw in production, and where."},
 			{"verdict", "pass", "`pass`, or `fail` for a requirement that production does not meet."},
-			{"commit", cmp.Or(t.Revision, shownMerge), "the merge commit that you checked. " + onlyThisCommit(t.Revision)},
+			{"commit", cmp.Or(t.Revision, shownMerge), "the full ID of the merge commit that you checked, as Git prints it. " + onlyThisCommit(t.Revision)},
 		},
 	}
 	if report.HandoffPhase(t.Role) != "" {
@@ -243,7 +243,7 @@ func (t Task) mergerForm() reportForm {
 		before: "Report when GitHub shows that the pull request is merged. A place in a merge queue is no merge.\n\n",
 		fields: []reportField{
 			{"summary", fmt.Sprintf("Merged %s#%d through the merge queue.", t.Repository, t.PullRequest), "what you merged, and what you changed to merge it."},
-			{"commit", shownCommit, "the full ID of the pull request's head that was merged. If you pushed a merge of the base, it is that newer head."},
+			{"commit", shownCommit, "the full ID of the pull request's head that was merged, as Git prints it. If you pushed a merge of the base, it is that newer head."},
 			{"pull_request", shownPullRequest{Repository: t.Repository, Number: t.PullRequest, MergeCommit: shownMerge},
 				"the pull request of your task. `merge_commit` is the full ID of the commit on the base branch: `merge_commit_sha` in GitHub's answer."},
 		},
@@ -256,7 +256,7 @@ func (t Task) mergerForm() reportForm {
 // otherMergerForm is the report of a merger that the plan itself names, or whose work has no pull request.
 func (t Task) otherMergerForm() reportForm {
 	commit := reportField{"commit", cmp.Or(t.Revision, shownCommit),
-		"the full ID of the head that was merged. If there was nothing to merge, give the commit that you worked on."}
+		"the full ID of the head that was merged, as Git prints it. If there was nothing to merge, give the commit that you worked on."}
 	if len(t.Judges) != 0 {
 		commit = t.checkedCommit("checked")
 	}
@@ -272,7 +272,7 @@ func (t Task) otherMergerForm() reportForm {
 
 // checkedCommit is the commit of a check. Dispatch takes no other than the one that the launch is bound to.
 func (t Task) checkedCommit(checked string) reportField {
-	return reportField{"commit", cmp.Or(t.Revision, shownCommit), "the full ID of the commit that you " + checked + ". " + onlyThisCommit(t.Revision)}
+	return reportField{"commit", cmp.Or(t.Revision, shownCommit), "the full ID of the commit that you " + checked + ", as Git prints it. " + onlyThisCommit(t.Revision)}
 }
 
 func onlyThisCommit(revision string) string {

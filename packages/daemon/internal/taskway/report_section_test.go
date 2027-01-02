@@ -6,11 +6,11 @@ import (
 	"io"
 	"maps"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
@@ -50,9 +50,13 @@ func shownReport(t *testing.T, section string) (report.Facts, []string, string) 
 	return submission.Facts, names, parts[2]
 }
 
+// shownID finds the commit IDs of a section, whatever object format their repository has.
+var shownID = regexp.MustCompile(`\b[0-9a-f]{40,}\b`)
+
 func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testing.T) {
 	t.Parallel()
 	const head, merge = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	const longHead = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	for name, tc := range map[string]struct {
 		task Task
 		// commit is the one commit that Dispatch takes. Empty: any that the agent gives.
@@ -83,7 +87,9 @@ func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testin
 		"a planner whose task checks another":      {task: Task{Role: "planner", Judges: []string{"retry"}}, noCommit: true, verdict: true},
 		"a tester of a pull request": {commit: head, verdict: true,
 			task: Task{Role: "tester", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}},
-		"a tester with no commit of its launch": {task: Task{Role: "tester", Judges: []string{"retry"}}, verdict: true},
+		"a tester in a repository of SHA-256 objects": {task: Task{Role: "tester", Revision: longHead}, commit: longHead, verdict: true},
+		"a merger in a repository of SHA-256 objects": {task: Task{Role: "merger", Revision: longHead, Repository: "acme/gears", PullRequest: 31, Delivers: true}},
+		"a tester with no commit of its launch":       {task: Task{Role: "tester", Judges: []string{"retry"}}, verdict: true},
 		"a reviewer": {commit: head, verdict: true,
 			task: Task{Role: "reviewer", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}},
 		"a merger of delivered work":   {task: Task{Role: "merger", Revision: head, Repository: "acme/gears", PullRequest: 31, Delivers: true}},
@@ -122,11 +128,16 @@ func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testin
 			if (facts.Verdict == "pass" || facts.Verdict == "fail") != tc.verdict || facts.Verdict != "" && !tc.verdict {
 				t.Errorf("the shown verdict is %q, want one: %t", facts.Verdict, tc.verdict)
 			}
-			switch valid := commitid.Valid(facts.Commit) && !commitid.Zero(facts.Commit); {
+			switch {
 			case tc.noCommit && facts.Commit != "":
 				t.Errorf("the shown report names the commit %q, and the role makes none", facts.Commit)
-			case !tc.noCommit && !valid, tc.commit != "" && facts.Commit != tc.commit:
-				t.Errorf("the shown commit is %q, want a full commit ID, and %q where the launch is bound to one", facts.Commit, tc.commit)
+			case !tc.noCommit && facts.Commit == "", tc.commit != "" && facts.Commit != tc.commit:
+				t.Errorf("the shown commit is %q, want one, and %q where the launch is bound to one", facts.Commit, tc.commit)
+			}
+			for _, id := range shownID.FindAllString(section, -1) {
+				if id != tc.task.Revision {
+					t.Errorf("the section shows the commit ID %s, which the task does not have: an agent can send it, and another repository's IDs can be longer", id)
+				}
 			}
 			if refusal := report.ValidateRating(tc.rates, facts); refusal != nil || tc.rates != (facts.Rating != nil) {
 				t.Errorf("the shown report rates the plan with %v, want a rating that Dispatch takes: %t (%+v)", facts.Rating, tc.rates, refusal)
@@ -145,7 +156,7 @@ func TestTheShownPullRequestIsTheOneThatTheRoleReports(t *testing.T) {
 		t.Errorf("an implementer's shown pull request is %+v, want an opened one with its repository, number and both IDs", pull)
 	}
 	merged, _, prose := shownReport(t, Task{Role: "merger", Repository: "acme/gears", PullRequest: 31, Delivers: true}.ReportSection())
-	if pull := merged.PullRequest; pull == nil || pull.Repository != "acme/gears" || pull.Number != 31 || !commitid.Valid(pull.MergeCommit) {
+	if pull := merged.PullRequest; pull == nil || pull.Repository != "acme/gears" || pull.Number != 31 || pull.MergeCommit == "" {
 		t.Errorf("a merger's shown pull request is %+v, want the one of its task with the commit of its merge", pull)
 	}
 	if !strings.Contains(prose, `"verdict": "fail"`) {
@@ -219,8 +230,8 @@ func TestEachRoleIsAskedForWhatDispatchNeedsFromATaskOfItsType(t *testing.T) {
 					t.Errorf("a %s whose task has the type %q and checks %v is not asked for its verdict", role, typ, judges)
 				}
 				works := role == "implementer" || role == "joiner" || role == "merger" || typ == "implementation" || typ == "joining"
-				if (reviews || works) && !commitid.Valid(facts.Commit) {
-					t.Errorf("a %s whose task has the type %q and checks %v is shown the commit %q, want a full ID", role, typ, judges, facts.Commit)
+				if (reviews || works) && facts.Commit == "" {
+					t.Errorf("a %s whose task has the type %q and checks %v is shown no commit", role, typ, judges)
 				}
 				if checks := reviews || len(judges) != 0; checks && !works && facts.Commit != "" && facts.Commit != head {
 					t.Errorf("a %s whose task has the type %q and checks %v is shown the commit %s, and its launch is bound to %s", role, typ, judges, facts.Commit, head)
