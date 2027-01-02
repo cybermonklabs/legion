@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -18,7 +19,7 @@ func readMergeBotDepartureSight(ctx context.Context, q store.Queryer, viewer mod
 	var texts []string
 	for _, left := range departures {
 		numbers = append(append(numbers, left.Number), left.Named...)
-		texts = append(texts, left.Test, left.Detail)
+		texts = append(texts, mergeBotKeysText(left.Test), mergeBotKeysText(left.Detail))
 	}
 	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, ranked, numbers)
 	if err != nil {
@@ -36,7 +37,27 @@ func (s mergeBotSight) tellsCause(left mergebot.StagingLeft, members []mergebot.
 	return named != nil && !slices.ContainsFunc(append([]int{left.Number}, named...), func(number int) bool {
 		hidden, known := s.hidden[number]
 		return hidden || !known
-	}) && !s.namesHiddenIssue(left.Test) && !s.namesHiddenIssue(left.Detail)
+	}) && !s.namesHiddenIssue(mergeBotKeysText(left.Test)) && !s.namesHiddenIssue(mergeBotKeysText(left.Detail))
+}
+
+func mergeBotKeysText(text string) string {
+	return strings.ReplaceAll(mergeBotReadings(text), "_", " ")
+}
+
+func mergeBotReadings(text string) string {
+	without := func(instead rune) string {
+		return strings.Map(func(r rune) rune {
+			if mergeBotInvisible(r) {
+				return instead
+			}
+			return r
+		}, text)
+	}
+	return without(-1) + "\n" + without(' ')
+}
+
+func mergeBotInvisible(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func mergeBotNamedIn(left mergebot.StagingLeft, members []mergebot.Member) []int {
@@ -51,7 +72,7 @@ func mergeBotNamedIn(left mergebot.StagingLeft, members []mergebot.Member) []int
 		for _, member := range members {
 			staged = append(staged, member.Number)
 		}
-		if mergeBotNamesOutside(left.Test, left.Repo, staged) {
+		if mergeBotNamesOutside(mergeBotReadings(left.Test), left.Repo, staged) {
 			return nil
 		}
 		return staged

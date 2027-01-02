@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -290,7 +289,7 @@ func mergeBotTellEvidence(items []string, limit int) string {
 			content.WriteByte('\n')
 		}
 		for _, r := range item {
-			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			if mergeBotInvisible(r) {
 				continue
 			}
 			itemUnits += text.RuneUnits16(r)

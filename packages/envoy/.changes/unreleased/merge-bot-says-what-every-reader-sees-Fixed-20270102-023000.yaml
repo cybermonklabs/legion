@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Where a reader of an issue does not see every project, the comment of the merge bot on it names only pull requests and issues that every reader of that issue sees, and its pages show each text to a reader by what the text can name. The pull requests of an issue, the one that its read names, and the evidence of a blocker leave out each pull request that the reader does not see.
+  Where a reader of an issue does not see every project, the comment of the merge bot on it names only pull requests and issues that every reader of that issue sees, and its staging page shows each text to a reader by what the text can name. The pull requests of an issue, the one that its read names, and the evidence of a blocker leave out each pull request that the reader does not see.
 time: 2027-01-02T02:30:00Z
 custom:
   Issue: INFRA-10020
