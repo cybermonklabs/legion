@@ -4,12 +4,12 @@ import { render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
@@ -120,30 +120,44 @@ test.each(BESIDE)(
   }
 );
 
-test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
+test("with no drawer, a focus past 30 s reads Referenced by's list again, and its count after it", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  const sent: ("page" | "count")[] = [];
+  const page = referencedByPageAt(
+    graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+    []
+  );
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockImplementation(async () => {
+    sent.push("page");
+    return page;
   });
-  restore = () => getReferences.mockRestore();
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockImplementation(async () => {
+    sent.push("count");
+    return { count: 0 };
+  });
+  restore = () => {
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  };
   const client = appClient();
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <MarginSlotProvider drawer={undefined}>
-          <ReferencedBy reference={reference} />
+          <IssueReferencedBy reference={reference} />
         </MarginSlotProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     await waitFor(() => {
-      expect(getReferences).toHaveBeenCalledTimes(1);
+      expect(getReferencedByPage).toHaveBeenCalledTimes(1);
       expect(client.isFetching()).toBe(0);
     });
     await focusPastStaleness(client);
-    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getReferencedByPage).toHaveBeenCalledTimes(2));
+    const refreshed = sent.lastIndexOf("page");
+    await waitFor(() => expect(sent.slice(refreshed + 1)).toContain("count"));
   } finally {
     view.unmount();
   }

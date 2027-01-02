@@ -142,10 +142,7 @@ func (r *idleWakeRig) awaitReleaseFinished() (api.ProjectReleaseResponse, []byte
 
 func (r *idleWakeRig) stateRelease() any {
 	r.t.Helper()
-	status, body := r.api.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("GET /legion/v1/state = %d; body %s", status, body)
-	}
+	body := r.api.stateBody()
 	var state map[string]any
 	if err := json.Unmarshal(body, &state); err != nil {
 		r.t.Fatalf("decode the state %s: %v", body, err)
@@ -471,6 +468,9 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 		},
 	}, nil, "refused")
 	refused := rig.issue("refused")
+	idleRigEventually(t, "the end of the start task's turn of "+refused.key+"'s role", func() bool {
+		return rig.api.claim(rig.token(refused)).LastTurnEnd != nil
+	})
 	rig.refuseReleaseStops(rig.token(refused))
 
 	started := rig.startRelease("10s")

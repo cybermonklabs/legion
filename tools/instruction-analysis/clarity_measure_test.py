@@ -45,6 +45,12 @@ class MessageTextTest(unittest.TestCase):
             ({'name': 'write', 'arguments': {'path': 'xd://mcp__slack_send_message', 'content': json.dumps(
                 {'channel_id': 'X', 'text': 'The new tray is installed.'})}},
              'The new tray is installed.'),
+            ({'name': 'bash', 'arguments': {
+                'command': 'slack_post -j \'{"channel":"X","text":"Check the warning banner."}\''}},
+             'Check the warning banner.'),
+            ({'name': 'bash', 'arguments': {
+                'command': 'mcp__slack_send_message --channel-id X --text "The new tray is installed."'}},
+             'The new tray is installed.'),
         ]
         for call, expected in cases:
             with self.subTest(call=call['type'] if 'type' in call else call['name']):

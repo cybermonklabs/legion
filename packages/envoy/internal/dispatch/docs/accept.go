@@ -25,7 +25,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -56,7 +56,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with)
+	next = settleAccepted(valid, next, found, with, nil)
 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
@@ -94,8 +94,8 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	)}
 }
 
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
+	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "", kept)
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {

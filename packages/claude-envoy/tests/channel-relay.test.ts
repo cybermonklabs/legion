@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { type EnvoyEnvironment, envoySettings } from "@legion/envoy-client/envoy-settings"
 import {
@@ -102,6 +103,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   ])
 
   const claude = startAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: dialled.connection,
     followsSessionId: false,
     link: quietLink(),
@@ -111,6 +113,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   })
   started.push(() => claude.stop())
   const codex = startCodexAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: dialled.connection,
     liveView: dialled.liveView,
     sessionId: SESSION,

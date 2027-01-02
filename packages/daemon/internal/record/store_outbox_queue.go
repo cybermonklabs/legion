@@ -68,6 +68,9 @@ const (
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
 	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
+	enqueueUnderOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals, id)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)
+		on conflict (id) do nothing`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
@@ -78,7 +81,6 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return err
 }
 
-// row to noticelog.Queued, which logs a notice once tx's transaction commits.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -101,6 +103,32 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
+}
+
+// EnqueueUnder queues what stays of a status row under that row's id: its reason, or the look of a dropped close
+// request. It drops that row even while another run holds it: that run can end without posting the reason, and a post
+// or a close it did make is found under the same id.
+func (s *Postgres) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error) {
+	if !json.Valid(row.Payload) {
+		return false, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	var createdAt *time.Time
+	if !row.CreatedAt.IsZero() {
+		createdAt = &row.CreatedAt
+	}
+	if _, err := s.DropOutboxRow(ctx, tx, OutboxRow{ID: id, Kind: OutboxKindDispatchStatus, Issue: row.Issue}); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, enqueueUnderOutboxSQL, string(row.Kind), row.Issue, string(row.Payload),
+		row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.Refusals, id)
+	if err != nil {
+		return false, fmt.Errorf("enqueue %s for %s under row %d: %w", row.Kind, row.Issue, id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
+	return true, nil
 }
 
 func (s *Postgres) DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error {
@@ -208,15 +236,14 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 }
 
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2", string(OutboxKindDispatchStatus), issue); err != nil {
+	if err := s.dropStatusRows(ctx, tx, dropStatusRowsSQL, issue); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil
 }
 
 func (s *Postgres) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' is distinct from $3",
-		string(OutboxKindDispatchStatus), issue, string(CloseStatusRow)); err != nil {
+	if err := s.dropStatusRows(ctx, tx, dropStatusRowsSQL+" and payload->>'kind' is distinct from $3", issue, string(CloseStatusRow)); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s beside its close request: %w", issue, err)
 	}
 	return nil
@@ -227,9 +254,53 @@ func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue
 	for _, kind := range kinds {
 		named = append(named, string(kind))
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = any($3)",
-		string(OutboxKindDispatchStatus), issue, named); err != nil {
+	if err := s.dropStatusRows(ctx, tx, dropStatusRowsSQL+" and payload->>'kind' = any($3)", issue, named); err != nil {
 		return fmt.Errorf("drop the queued %v status writes of %s: %w", named, issue, err)
+	}
+	return nil
+}
+
+const dropStatusRowsSQL = "delete from outbox where kind = $1 and issue = $2 and (" + onlyLooksSQL + ") is not true"
+
+func (s *Postgres) dropStatusRows(ctx context.Context, tx pgx.Tx, statement, issue string, which ...any) error {
+	rows, err := tx.Query(ctx, statement+` returning id, coalesce(payload->>'kind', ''), coalesce(payload->>'reason', ''),
+		coalesce((payload->>'closeGeneration')::bigint, 0), next_at, created_at`,
+		append([]any{string(OutboxKindDispatchStatus), issue}, which...)...)
+	if err != nil {
+		return err
+	}
+	dropped, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		ID                int64
+		Kind              StatusRowKind
+		Reason            string
+		CloseGeneration   uint64
+		NextAt, CreatedAt time.Time
+	}])
+	if err != nil {
+		return err
+	}
+	for _, row := range dropped {
+		if row.Reason == "" {
+			continue
+		}
+		var stays OutboxPayload
+		due := row.NextAt
+		switch row.Kind {
+		case OrdinaryStatusRow:
+			stays = MessagePost{Body: row.Reason}
+		case CloseStatusRow:
+			stays, due = CloseLook(row.Reason, row.CloseGeneration), row.CreatedAt
+		default:
+			continue
+		}
+		kept, err := NewOutboxRow(issue, stays, due)
+		if err != nil {
+			return fmt.Errorf("keep the reason of status row %d: %w", row.ID, err)
+		}
+		kept.CreatedAt = row.CreatedAt
+		if _, err := s.EnqueueUnder(ctx, tx, row.ID, kept); err != nil {
+			return err
+		}
 	}
 	return nil
 }

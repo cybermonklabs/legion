@@ -67,6 +67,9 @@ cp -- "$archive" "$out/repo.tar"
 export HOME="$work/home" GOROOT="$goroot" GOCACHE="$work/cache" GOMODCACHE="$work/mod" \\
   GOPATH="$work/path" GOENV=off GOFLAGS=-modcacherw GOWORK=off GOTOOLCHAIN=local \\
   GOSUMDB=off
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 driver=internal/dispatch/store/cmd/baselinedriver
 build() (
   local kind=$1 commit=$2 main=$3 tree="$work/$1-$2"

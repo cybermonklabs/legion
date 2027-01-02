@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { inboxQuery, inboxThreadsQuery } from "../../api/queries";
+import { inboxKey, inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useHistoryEntry } from "../../lib/page-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -24,6 +24,7 @@ import {
   RouteProbe,
   renderInbox,
   rowIds,
+  seedAsksReadBefore,
   selectedIds,
   shortRow,
 } from "./inbox-page-fixture";
@@ -79,6 +80,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  seedAsksReadBefore(queryClient, [askA, askB]);
   const view = render(
     <MemoryRouter initialEntries={[...paths]} initialIndex={paths.length - 1}>
       <QueryClientProvider client={queryClient}>
@@ -93,7 +95,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   return {
     addAskC: async () => {
       getInbox.mockResolvedValue([askA, askB, askC]);
-      await act(() => queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey }));
+      await act(() => queryClient.invalidateQueries({ queryKey: inboxKey }));
     },
     end: () => {
       view.unmount();
@@ -357,7 +359,7 @@ test("an own Answer held before the first thread read keeps its hand-off until a
   const response = Promise.withResolvers<typeof first>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone", { asksReadBefore: [first, next] });
   try {
     await asksDrawnThreadsOut();
     await user.click(ageOf("ask-a"));

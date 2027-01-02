@@ -1,0 +1,38 @@
+kind: Fixed
+body: |-
+  A session is told that messages may be missing when mail it had not finished expires, each such
+  loss once, and a session that was owed nothing is told nothing, however long it was away, but for
+  three cases that can tell it with nothing lost: an answer that came after its message had expired,
+  an answer, or the withholding of a message, that was lost before it was recorded, and a session
+  that catches up on mail older than 48 hours, where the listener cannot prove that it was handed
+  everything that left the stream meanwhile. That last one comes at most once an hour while the
+  session catches up, and once more when it has caught up. With one copy of the stream, a session
+  whose last message expired before the listener could hand it over is told once more than it lost.
+  After a notice, a session that
+  takes no mail hears no second one until it takes a message or comes back after a stop. Where
+  mail left the stream before the listener read it, as before the upgrade or after a time with no
+  listener, a session is told by its resume point or its consumer's place, as before. The listener
+  reads each stored message at two thirds of the stream's `max_age` and records whom it is still
+  owed to on the known-session record, so a second loss at the same resume point is told too,
+  where the resume point had already been told of the first. A registration can send
+  `delivery.confirms_gap`: the listener then names each notice in `delivery.gap_key` and in the
+  frame headers `Envoy-Gap-Stream-Id` and `Envoy-Gap-Stream-Seq`, and repeats it until the
+  registration's `delivery.confirmed_gap` names it back. The name says nothing of the lost message,
+  and no two notices of a session share one. A session whose known-session record
+  could not be read is told twice at most. A client that sends neither field is told once, as before.
+  A registration that comes while the server still makes the session's consumer is answered
+  without a notice of these losses, and the notice follows once the consumer is made.
+  In the first 72 hours after the upgrade, a session can be told once of a message stored before
+  it followed the message's topic.
+  One listener at a time reads the stream for this, by message number alone, and another takes over
+  when it stops passing messages. A listener has at most 4 such reads open at once and starts at
+  most 1,000 a second. `envoy_expiry_walk_place_age_seconds` is the age of the oldest message not
+  yet read this way, and each listener logs one WARN when it reaches five sixths of `max_age`.
+  `envoy_expiry_walk_known_from_age_seconds` is the time since mail last left the stream unread
+  this way, which also logs one WARN, or since this reading of the stream began.
+  `envoy_expiry_front_overdue_seconds` is how long a message has stood first on the stream with no
+  time or over its age, as one does that the server cannot load. While the stream's leader holds
+  such a message, expired mail can go untold for every session, and one ERROR names the message.
+time: 2026-12-27T08:00:00Z
+custom:
+    Issue: INFRA-8612

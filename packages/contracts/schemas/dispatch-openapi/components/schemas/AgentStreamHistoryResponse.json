@@ -7,6 +7,10 @@
       "items": {},
       "type": "array"
     },
+    "image": {
+      "$ref": "#/components/schemas/AgentStreamHistoryImage",
+      "description": "A piece of a picture, on the answer to a picture's cursor; its frames array is then empty."
+    },
     "kind": {
       "enum": [
         "history"

@@ -39,6 +39,10 @@ func (r listedProofRig) starts() int {
 	return n
 }
 
+func listedProofComment(seq int64) json.RawMessage {
+	return issueEvent(writeChild, seq, "message.created", listedProofPerson, map[string]any{"body": "a note"})
+}
+
 type listedProofGate struct {
 	dispatch.Client
 	event   int64
@@ -243,14 +247,12 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
 				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofComment(6),
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),
 			}
-			at := 2
-			if tc.notice < 5 {
-				at = 1
-			}
-			log = slices.Insert(log, at, listedProofNotice(tc.notice, 9))
+			log[tc.notice-3] = listedProofNotice(tc.notice, 9)
 			var roots []record.Issue
 			if tc.failRead {
 				roots = append(roots, liveProofRoot())

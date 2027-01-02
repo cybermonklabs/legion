@@ -13,6 +13,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,18 +44,19 @@ func (w Warning) heldIn(database string) bool {
 
 func FromLine(line string) Warning {
 	warning := Warning{Text: line}
-	if pendingFor, found := Field(line, "pending_for"); found {
+	read := readLine(line)
+	if pendingFor, found := read.Field("pending_for"); found {
 		warning.PendingFor, _ = time.ParseDuration(pendingFor)
 	}
-	if at, found := Field(line, "time"); found {
+	if at, found := read.Field("time"); found {
 		warning.At, _ = time.Parse(time.RFC3339Nano, at)
 	}
-	if since, found := Field(line, "xact_start"); found {
+	if since, found := read.Field("xact_start"); found {
 		warning.HolderSince, _ = time.Parse(time.RFC3339Nano, since)
 	}
-	warning.Database, warning.Named = Field(line, "database")
-	application, _ := Field(line, "application_name")
-	pid, _ := Field(line, "pid")
+	warning.Database, warning.Named = read.Field("database")
+	application, _ := read.Field("application_name")
+	pid, _ := read.Field("pid")
 	warning.Client = clientOf(application, pid)
 	return warning
 }
@@ -69,25 +72,15 @@ func clientOf(application, pid string) string {
 }
 
 func Field(line, key string) (string, bool) {
-	for rest := line; rest != ""; {
-		name, after, found := strings.Cut(rest, "=")
-		if !found {
-			return "", false
-		}
-		var value string
-		value, rest, _ = strings.Cut(after, " ")
-		if strings.HasPrefix(after, `"`) {
-			if literal, err := strconv.QuotedPrefix(after); err == nil {
-				if unquoted, err := strconv.Unquote(literal); err == nil {
-					value, rest = unquoted, strings.TrimPrefix(after[len(literal):], " ")
-				}
-			}
-		}
-		if name == key {
-			return value, true
-		}
+	return readLine(line).Field(key)
+}
+
+func readLine(line string) dispatchlog.Line {
+	read := dispatchlog.ServerLinesEitherForm(line + "\n")
+	if len(read) != 1 {
+		return dispatchlog.Line{}
 	}
-	return "", false
+	return read[0]
 }
 
 func Lines(lines func() []string) func() []Warning {
@@ -307,11 +300,9 @@ func persistedThrough(ctx context.Context, horizon *events.Horizon, newest int64
 				done <- nil
 				return
 			}
-			select {
-			case <-ctx.Done():
-				done <- ctx.Err()
+			if err := clock.Real().Sleep(ctx, 10*time.Millisecond); err != nil {
+				done <- err
 				return
-			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}()

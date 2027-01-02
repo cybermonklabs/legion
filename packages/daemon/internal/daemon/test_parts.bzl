@@ -4,25 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
-
-def _merged_directories_impl(ctx):
-    output = ctx.actions.declare_directory(ctx.label.name)
-    ctx.actions.run_shell(
-        command = 'set -eu; out=$1; shift; mkdir -p "$out"; for dir in "$@"; do cp -RL -- "$dir/." "$out/"; done',
-        arguments = [output.path] + [directory.path for directory in ctx.files.directories],
-        inputs = ctx.files.directories,
-        outputs = [output],
-        mnemonic = "MergedDirectories",
-        progress_message = "Merging the directories of %{label}",
-    )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
-
-_merged_directories = rule(
-    implementation = _merged_directories_impl,
-    attrs = {"directories": attr.label_list(mandatory = True)},
-    doc = "One directory holding the files of each of directories, so a test that reads one directory " +
-          "takes outputs that separate actions write, and no action does another's work again.",
-)
+load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
@@ -61,7 +43,11 @@ _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS
+_STATE_EVENT_WIRE = [
+    "TestAnAdmissionStateEventNamesNoIssue",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -82,8 +68,8 @@ def daemon_test_parts(daemon_test_env):
         ],
         shared = True,
         tags = [
-            "cpu:16",
-            "exclusive-if-local",
+            "cpu:4",
+            "resources:memory:768",
             "x86_64",
         ],
         tools = ["jj"],
@@ -121,6 +107,23 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_state_event_wire_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_STATE_EVENT_WIRE),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(
@@ -189,6 +192,7 @@ def daemon_test_parts(daemon_test_env):
         srcs = PLUGIN_SOURCES + [
             "//:bazel_pins",
             "//packages/claude-envoy:tree",
+            "//scripts:codex-skill-transform.ts",
         ],
         command = [
             "bash",

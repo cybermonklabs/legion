@@ -8,10 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,7 +31,7 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 			from %s
 			where %s and %s
 			order by created_at, id
-		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
+		`, commentMarkType(target.table), target.from, target.anchoredOn(), target.open)
 }
 
 func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
@@ -112,13 +111,7 @@ type changedAnchor struct {
 	refreshed model.Anchor
 	comment   bool
 	event     func() (model.Event, error)
-}
-
-type refreshedAnchors struct {
-	table    string
-	ids      []string
-	quotes   []string
-	orphaned []bool
+	ask       *asks.Event
 }
 
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
@@ -159,24 +152,30 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	if len(changed) == 0 {
 		return nil
 	}
-	changedAsks, changedComments := refreshedAnchors{table: "asks"}, refreshedAnchors{table: "comments"}
-	var storedAskIDs, storedCommentIDs []string
+	var quotes []asks.RefreshedAnchor
+	var commentIDs, commentQuotes, storedCommentIDs []string
+	var commentOrphaned []bool
 	for _, anchor := range changed {
-		into := &changedAsks
-		stored := &storedAskIDs
-		if anchor.comment {
-			into, stored = &changedComments, &storedCommentIDs
+		if !anchor.comment {
+			quotes = append(quotes, asks.RefreshedAnchor{ID: anchor.mark.id, Quote: anchor.refreshed.Quote, Orphaned: anchor.refreshed.Orphaned})
+			continue
 		}
-		into.ids = append(into.ids, anchor.mark.id)
-		into.quotes = append(into.quotes, anchor.refreshed.Quote)
-		into.orphaned = append(into.orphaned, anchor.refreshed.Orphaned)
+		commentIDs = append(commentIDs, anchor.mark.id)
+		commentQuotes = append(commentQuotes, anchor.refreshed.Quote)
+		commentOrphaned = append(commentOrphaned, anchor.refreshed.Orphaned)
 		if anchor.mark.pending == nil || anchor.mark.pending.Event == nil {
-			*stored = append(*stored, anchor.mark.id)
+			storedCommentIDs = append(storedCommentIDs, anchor.mark.id)
 		}
 	}
-	asks, scopes, err := loadAnchorRefreshedAsks(ctx, tx, storedAskIDs)
-	if err != nil {
-		return err
+	var askEvents []*asks.Event
+	if len(quotes) > 0 {
+		unsent, lock, err := lockedAsks(ctx, tx, artifactID)
+		if err != nil {
+			return err
+		}
+		if askEvents, err = asks.RefreshAnchors(ctx, unsent, lock, quotes, actor); err != nil {
+			return err
+		}
 	}
 	comments, err := loadAnchorRefreshedCommentPayloads(ctx, tx, storedCommentIDs)
 	if err != nil {
@@ -185,7 +184,11 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	ledger := queueFor(ctx, tx)
 	for index := range changed {
 		anchor := &changed[index]
-		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, scopes, comments, actor); err != nil {
+		if !anchor.comment {
+			anchor.ask, askEvents = askEvents[0], askEvents[1:]
+			continue
+		}
+		if anchor.event, err = commentRefreshEvent(ctx, tx, *anchor, comments, actor); err != nil {
 			return err
 		}
 		if ledger != nil {
@@ -200,20 +203,23 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	sink := eventSink(ctx)
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		for _, update := range []refreshedAnchors{changedAsks, changedComments} {
-			if len(update.ids) == 0 {
-				continue
-			}
-			b.Queue("update "+update.table+" anchor", fmt.Sprintf(`
-				update %s as target
+		if len(commentIDs) > 0 {
+			b.Queue("update comments anchor", `
+				update comments as target
 				set anchor = jsonb_set(
 					jsonb_set(target.anchor, '{quote}', to_jsonb(refreshed.quote)),
 					'{orphaned}', to_jsonb(refreshed.orphaned))
 				from unnest($1::uuid[], $2::text[], $3::boolean[]) as refreshed(id, quote, orphaned)
 				where target.id = refreshed.id
-			`, update.table), update.ids, update.quotes, update.orphaned)
+			`, commentIDs, commentQuotes, commentOrphaned)
 		}
 		for _, anchor := range changed {
+			if anchor.ask != nil {
+				if err := anchor.ask.Append(b, s.events, sink); err != nil {
+					return fmt.Errorf("append anchor refresh event: %w", err)
+				}
+				continue
+			}
 			event, err := anchor.event()
 			if err != nil {
 				return err
@@ -226,12 +232,10 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	})
 }
 
-func (s *Service) anchorRefreshEvent(
+func commentRefreshEvent(
 	ctx context.Context,
 	tx pgx.Tx,
 	anchor changedAnchor,
-	asks map[string]model.Ask,
-	scopes map[string]string,
 	comments map[string]model.CommentEventPayload,
 	actor model.Actor,
 ) (func() (model.Event, error), error) {
@@ -240,101 +244,15 @@ func (s *Service) anchorRefreshEvent(
 		if err != nil {
 			return nil, err
 		}
-		refreshed := anchor.refreshed
-		return func() (model.Event, error) { return build(refreshed) }, nil
+		return func() (model.Event, error) { return build(anchor.refreshed) }, nil
 	}
-	var event model.Event
-	if !anchor.comment {
-		ask := asks[anchor.mark.id]
-		if ask.Anchor != nil {
-			ask.Anchor.Quote, ask.Anchor.Orphaned = anchor.refreshed.Quote, anchor.refreshed.Orphaned
-		}
-		event = model.Event{
-			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-			Type:    "ask.anchor_refreshed",
-			Actor:   actor,
-			Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopes[ask.ID]),
-		}
-	} else {
-		payload := comments[anchor.mark.id]
-		if payload.Comment.Anchor != nil {
-			payload.Comment.Anchor.Quote, payload.Comment.Anchor.Orphaned = anchor.refreshed.Quote, anchor.refreshed.Orphaned
-		}
-		event = model.Event{
-			IssueKey: payload.IssueKey, ArtifactID: payload.ArtifactID,
-			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,
-		}
+	payload := comments[anchor.mark.id]
+	if payload.Comment.Anchor != nil {
+		payload.Comment.Anchor.Quote, payload.Comment.Anchor.Orphaned = anchor.refreshed.Quote, anchor.refreshed.Orphaned
 	}
+	event := model.CommentAnchorRefreshed.New(
+		model.Event{IssueKey: payload.IssueKey, ArtifactID: payload.ArtifactID}, actor, payload)
 	return func() (model.Event, error) { return event, nil }, nil
-}
-
-func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, map[string]string, error) {
-	asks := make(map[string]model.Ask, len(ids))
-	scopes := make(map[string]string, len(ids))
-	if len(ids) == 0 {
-		return asks, scopes, nil
-	}
-	rows, err := tx.Query(ctx, `
-		select `+AskColumns+`, ba.id::text, ba.slug, ba.is_primary,
-			aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
-		from asks a
-		left join artifacts ba on ba.id = a.block_artifact_id
-		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
-		`+refs.AskScopeJoin("a", "sp")+`
-		where a.id = any($1::uuid[])
-	`, ids)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var blockArtifactID, blockArtifactSlug *string
-		var blockArtifactPrimary *bool
-		var anchorProject, anchorSlug, anchorName *string
-		var anchorPrimary *bool
-		var scope *string
-		ask, err := ScanAsk(rows, &blockArtifactID, &blockArtifactSlug, &blockArtifactPrimary, &anchorProject, &anchorSlug, &anchorName, &anchorPrimary, &scope)
-		if err != nil {
-			return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
-		}
-		if blockArtifactID != nil {
-			ask.BlockArtifact = &model.AskBlockArtifact{
-				ID: *blockArtifactID, Slug: *blockArtifactSlug, Primary: *blockArtifactPrimary,
-			}
-		}
-		if anchorProject != nil {
-			ask.AnchorArtifact = &model.AskAnchorArtifact{
-				Project: *anchorProject, Slug: *anchorSlug, Name: *anchorName, Primary: *anchorPrimary,
-			}
-		}
-		asks[ask.ID] = ask
-		if scope != nil {
-			scopes[ask.ID] = *scope
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
-	}
-	rows.Close()
-	for _, id := range ids {
-		if _, found := asks[id]; !found {
-			return nil, nil, fmt.Errorf("load refreshed ask %q: %w", id, pgx.ErrNoRows)
-		}
-	}
-	openedEventIDs, err := events.OpenedEventIDs(ctx, tx, ids)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load refreshed asks' opened events: %w", err)
-	}
-	for _, id := range ids {
-		openedEventID, ok := openedEventIDs[id]
-		if !ok {
-			return nil, nil, fmt.Errorf("load refreshed ask %q opened event: ask has no event", id)
-		}
-		ask := asks[id]
-		ask.OpenedEventID = &openedEventID
-		asks[id] = ask
-	}
-	return asks, scopes, nil
 }
 
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {
@@ -416,8 +334,8 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 			}
 			comment.ResolvedBy = &value
 		}
-		comment.ResolvedAt = askTimestamp(resolvedAt)
-		comment.EditedAt = askTimestamp(editedAt)
+		comment.ResolvedAt = storedTime(resolvedAt)
+		comment.EditedAt = storedTime(editedAt)
 		if len(suggestion) > 0 {
 			value := model.Suggestion{}
 			if err := json.Unmarshal(suggestion, &value); err != nil {
@@ -505,4 +423,11 @@ func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []
 		return fmt.Errorf("iterate refreshed comments' deliveries: %w", err)
 	}
 	return nil
+}
+
+func storedTime(value *time.Time) *string {
+	if value == nil {
+		return nil
+	}
+	return new(value.UTC().Format(time.RFC3339Nano))
 }

@@ -7,50 +7,24 @@ import (
 	"strings"
 )
 
-type EditRule int
-
-const (
-	ReplacesRule EditRule = iota
-	// StatementRule compares directive lines byte for byte, carriage returns included, because the
-	// runner drops only one carriage return from the marker's line: any further byte there makes it
-	// read the file as unmarked or refuse it.
-	StatementRule
-)
-
-func (r EditRule) String() string {
-	switch r {
-	case ReplacesRule:
-		return "replaces rule"
-	case StatementRule:
-		return "statement rule"
-	}
-	return fmt.Sprintf("EditRule(%d)", int(r))
-}
-
 type EditCheck struct {
 	Store     string
-	Rule      EditRule
 	Compared  int
 	Unchanged int
 	Declared  int
 	Refusals  []error
 }
 
-func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck {
+func CheckEdits(store string, base, head []Migration) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {
 		byVersion[migration.Version] = migration
 	}
-	check := &EditCheck{Store: store, Rule: rule, Compared: len(base)}
+	check := &EditCheck{Store: store, Compared: len(base)}
 	for _, file := range base {
 		first := file.RecordedIdentity()
 		migration, ok := byVersion[file.Version]
 		chain := brokenChain(file, migration)
-		var landed string
-		changed := false
-		if rule == StatementRule && ok && migration.Checksum != file.Checksum {
-			landed, changed = landedDifference(file, migration)
-		}
 		switch {
 		case !ok:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
@@ -58,10 +32,6 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 				file.Identity(), file.Version))
 		case migration.Identity() == file.Identity():
 			check.Unchanged++
-		case changed:
-			check.Refusals = append(check.Refusals, fmt.Errorf(
-				"%s; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and write the change as a new migration",
-				landed))
 		case migration.RecordedIdentity() != first:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
 				"%s is %s, and a database the base migrated records version %d as %s, the first identity of the base's %s, which this head's file does not record: that database refuses this head at its next boot; leave the file as the base has it, or make this line its first replaces line, before any other: -- replaces: %s",
@@ -126,12 +96,12 @@ func keptLines(base Migration) string {
 
 func (c *EditCheck) Write(w io.Writer) {
 	if c.Compared == 0 {
-		_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store, c.Rule)
+		_, _ = fmt.Fprintf(w, "edited-migrations: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store)
 		return
 	}
-	_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
-		c.Store, c.Rule, c.Compared, c.Unchanged, c.Declared, len(c.Refusals))
+	_, _ = fmt.Fprintf(w, "edited-migrations: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
+		c.Store, c.Compared, c.Unchanged, c.Declared, len(c.Refusals))
 	for _, refusal := range c.Refusals {
-		_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: REFUSED %v\n", c.Store, c.Rule, refusal)
+		_, _ = fmt.Fprintf(w, "edited-migrations: %s: REFUSED %v\n", c.Store, refusal)
 	}
 }

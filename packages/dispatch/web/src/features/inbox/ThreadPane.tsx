@@ -2,6 +2,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
+import { usePaintMark } from "../../components/list/paint-mark";
 import { inlineWarningText } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
@@ -16,9 +17,11 @@ import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody, type TurnActions } from "./ThreadBody";
 import { threadSubjectSource } from "./ThreadTitle";
+import { WithinIssueContext } from "./within-issue";
 
 function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
   const deleted = postDeletion(thread);
+  const mark = usePaintMark();
   return (
     <h2
       className={`flex min-w-0 items-baseline gap-1 text-sm font-semibold ${textPrimaryOnCanvas}`}
@@ -28,6 +31,7 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         taskComments={EMPTY_CUT}
         className="min-w-0"
         deleted={deleted}
+        elementTiming={mark}
         lines={1}
         markdown={thread.subject}
         source={threadSubjectSource(thread)}
@@ -184,6 +188,22 @@ export function AskThreadPane({
 }
 
 export function ThreadPane({
+  thread,
+  turnActions,
+  withinIssue,
+}: {
+  thread: MyReplyRow;
+  turnActions?: TurnActions;
+  withinIssue?: string;
+}): ReactNode {
+  return (
+    <WithinIssueContext.Provider value={withinIssue}>
+      <ThreadPaneContent thread={thread} turnActions={turnActions} />
+    </WithinIssueContext.Provider>
+  );
+}
+
+function ThreadPaneContent({
   thread,
   turnActions,
 }: {

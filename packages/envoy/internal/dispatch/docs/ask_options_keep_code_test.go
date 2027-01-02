@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -205,7 +206,7 @@ func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decided := model.Ask{Question: current.question, Options: current.options, Multiple: current.multiple, Urgency: current.urgency}
+	decided := asks.Ask{Question: current.question, Options: current.options, Multiple: current.multiple, Urgency: current.urgency}
 	if decided.Options[0].Description != "`coqc` takes a switch" {
 		t.Fatalf("the decided first option reads %q, want its backticks as text", decided.Options[0].Description)
 	}
@@ -227,7 +228,7 @@ func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
 	if wrote, err := writeDecidedWording(ask, decided); err != nil || !wrote {
 		t.Fatalf("writeDecidedWording = %t, %v, want the decided wording written back", wrote, err)
 	}
-	if restored, err := parseAskBlock(ask); err != nil || !restored.asks(model.NewAskEditPrevious(decided)) {
+	if restored, err := parseAskBlock(ask); err != nil || !restored.asks(decided.Previous()) {
 		t.Fatalf("the block reads %#v (%v), want the decided wording", restored.options, err)
 	}
 }

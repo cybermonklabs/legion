@@ -5,6 +5,7 @@ import {
   actorAttribution,
   actorLabel,
   actorName,
+  isLegionDaemonSession,
   sessionLabel,
   shortSessionId,
 } from "./actor-label";
@@ -39,6 +40,18 @@ test("a bare session id is labelled by the title given, else its short id", () =
 test("the Legion daemon's write identity reads whole, not as a short session id", () => {
   expect(actorLabel({ id: "legion-daemon:INFRA", kind: "session" })).toBe("legion-daemon:INFRA");
   expect(actorLabel({ id: "legion-daemonic-session", kind: "session" })).toBe("session:legion-d…");
+});
+
+test("only an id that opens with the daemon's prefix is a Legion daemon's", () => {
+  expect(isLegionDaemonSession("legion-daemon:INFRA")).toBe(true);
+  for (const id of [
+    "legion-daemonic-session",
+    "legion-daemon",
+    "ses_legion-daemon:INFRA",
+    "01a0cccc-dddd-7eee-ffff-0123456789ab",
+  ]) {
+    expect(isLegionDaemonSession(id)).toBe(false);
+  }
 });
 
 test("an actor's name never carries the owner or service attribution", () => {

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -118,10 +117,7 @@ func projectOf(key string) string {
 
 func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := d.stateBody()
 	var state map[string]json.RawMessage
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
@@ -137,7 +133,7 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *sourc
 	}
 	return &source{
 		store: st, records: record.NewStore(), project: cfg.Project, projectToken: project,
-		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(),
+		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(), standalone: true,
 		deployment:      func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:         func() map[claim.Token]capabilities.Report { return nil },
 		noPluginInstall: func(c supervise.Claim) bool { return c.Role == claim.RoleReviewer },

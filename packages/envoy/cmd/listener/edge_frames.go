@@ -2,19 +2,19 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const withheldProjectNotHeld = "project_not_held"
@@ -32,6 +32,9 @@ const withheldSessionList = "session_list"
 const withheldShownFormSubject = "shown_form_subject"
 
 func frameUnread(err error) frameVerdict {
+	if failure, failed := errors.AsType[*frameprojects.Failure](err); failed {
+		return frameVerdict{action: frameDrop, reason: withheldFrameUnread, failure: failure}
+	}
 	switch {
 	case errors.Is(err, roleframe.ErrPrototypeKey):
 		return frameDrops(withheldPrototypeKey)
@@ -62,6 +65,8 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	judgedBy      string
+	failure       *frameprojects.Failure
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -69,6 +74,25 @@ func (verdict frameVerdict) data(data []byte) []byte {
 		return *verdict.projected
 	}
 	return data
+}
+
+func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
+	if verdict.action == framePass && toSession {
+		passed := verdict.data(data)
+		shown, err := frameprojects.WithoutListenerFields(passed)
+		if err != nil {
+			verdict = frameUnread(err)
+		} else if !bytes.Equal(shown, passed) {
+			projected := json.RawMessage(shown)
+			verdict.projected = &projected
+		}
+	}
+	if failure := verdict.failure; failure != nil {
+		logger.Error("listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event",
+			slog.String("session_id", sessionID), slog.String("event_id", failure.EventID), slog.String("event_type", failure.Kind),
+			slog.Any("error", failure), slog.String("stack", string(failure.Stack)))
+	}
+	return verdict
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -81,164 +105,78 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	text := scope.text
-	if text.TopicErr != nil {
-		return frameUnread(text.TopicErr)
-	}
-	if bus.IsTaskSubagentAgentTopic(scope.subject) || bus.IsTaskSubagentAgentTopic(text.Topic) {
-		if text.Topic != scope.subject || !ownTaskSubagentTopic(scope.reader, projects, scope.subject) || !frameIsJSON(text.Data) {
-			return frameDrops(withheldProjectNotHeld)
+	if verdict, record := privateRecordVerdict(scope, projects); record {
+		switch {
+		case verdict.action == framePass:
+			return cutForProjects(scope, projects)
+		case verdict.reason == withheldPrivateProject:
+			verdict.reason = withheldProjectNotHeld
 		}
-		if text.SourceErr != nil {
-			return frameUnread(text.SourceErr)
-		}
-		if text.RoleErr != nil {
-			return frameUnread(text.RoleErr)
-		}
-		if text.Source != "agent" || text.RoleMark != "" {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return framePasses()
-	}
-	dispatch, withheld := dispatchFrameWithheld(scope, projects)
-	if withheld {
-		return dispatch
-	}
-	verdict := edgeSubjectVerdict(repositories, projects, scope)
-	if verdict.action != framePass {
 		return verdict
 	}
-	origin := scope.originVerdict(repositories, projects)
-	if origin.action != framePass {
-		return origin
+	canonical := func(subject string) string { return subject }
+	if repositories != nil {
+		canonical = repositories.renames.CanonicalTopic
 	}
-	verdict.answered = verdict.answered || origin.answered
-	verdict.projected = dispatch.projected
+	event, place := edgeFrameRules(scope, canonical)
+	if verdict := edgeRulesVerdict(repositories, projects, event); verdict.action != framePass {
+		return verdict
+	}
+	cut := cutForProjects(scope, projects)
+	if cut.action != framePass {
+		return cut
+	}
+	verdict := edgeRulesVerdict(repositories, projects, place)
+	verdict.projected = cut.projected
 	return verdict
 }
 
-func edgeSubjectVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	subject, topic := scope.subject, scope.text.Topic
-	if contracts.UnderPerSessionFormPrefix(subject) {
-		verdict := edgeFormVerdict(repositories, projects, scope)
-		if verdict.action != framePass {
-			return verdict
-		}
-		if judged := ownSubjectFrameVerdict(projects, scope); judged.action != framePass {
-			return judged
-		}
-		return verdict
-	}
-	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if topic != "" && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, scope.text.Data)
-	}
-	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		if !scope.agentSubjectIsOwn(projects) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return ownSubjectFrameVerdict(projects, scope)
-	}
-	return projectFrameVerdict(projects, subject, topic)
-}
-
-func ownSubjectFrameVerdict(projects []string, scope copyScope) frameVerdict {
-	text := scope.text
-	if text.RoleErr != nil {
-		return frameUnread(text.RoleErr)
-	}
-	if text.Frame.Role != "" {
-		if verdict, judged := roleFrameVerdict(text.Frame, projects); judged {
-			return verdict
-		}
-	}
-	if text.Topic == "" || !frameIsJSON(text.Data) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if scope.topicIsOwn(projects) {
+func cutForProjects(scope copyScope, projects []string) frameVerdict {
+	text := scope.readableText()
+	if text.Event == nil {
 		return framePasses()
 	}
-	if strings.HasPrefix(text.Topic, contracts.GithubTopicPrefix) || strings.HasPrefix(text.Topic, contracts.AgentTopicPrefix) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	return projectFrameVerdict(projects, text.Topic, text.Topic)
+	return cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: func(project string) bool {
+		return project != "" && slices.Contains(projects, project)
+	}})
 }
 
-func projectFrameVerdict(projects []string, subject, topic string) frameVerdict {
-	project, _, ok := contracts.SubjectProject(subject)
-	if !ok || !slices.Contains(projects, project) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if topic != "" {
-		if topicProject, _, ok := contracts.SubjectProject(topic); !ok || topicProject != project {
-			return frameDrops(withheldProjectNotHeld)
+func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
+	passed := framePasses()
+	for _, rule := range rules {
+		switch {
+		case rule.ReadRepository:
+			verdict := repositories.ruleVerdict(projects, rule)
+			if verdict.action != framePass {
+				return verdict
+			}
+			passed = verdict
+		case rule.Project == "":
+			return frameDrops(rule.Reason)
+		case !slices.Contains(projects, rule.Project):
+			return frameDrops(cmp.Or(rule.Reason, withheldProjectNotHeld))
 		}
 	}
-	return framePasses()
-}
-
-func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
-	topic, _ := roleframe.FieldText("topic", frame.Topic)
-	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
-		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
-			return frameDrops(withheldProjectNotHeld), true
-		}
-	}
-	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	if roleOfProjects(frame.Role, projects) {
-		return framePasses(), true
-	}
-	return frameDrops(withheldProjectNotHeld), true
-}
-
-func roleMarkOnAgentSubject(projects []string, topic string) bool {
-	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
-	if !ok {
-		return false
-	}
-	project, session, scoped := strings.Cut(rest, ".")
-	if !scoped {
-		return natsgrant.SessionToken(project)
-	}
-	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
+	return passed
 }
 
 func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bool) {
-	text := scope.text
-	if text.SourceErr != nil {
-		return frameUnread(text.SourceErr), true
+func (s copyScope) readableText() frameprojects.Text {
+	text := s.text
+	if s.direct && s.ownSubject() {
+		text.EventErr = nil
 	}
-	if text.Source != "dispatch" {
-		return frameDrops(withheldProjectNotHeld), false
+	if project, verdict, record := privateRecordFrame(s); record && verdict.action == framePass {
+		text.Owner, text.EventErr = project, nil
 	}
-	switch {
-	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
-		return frameDrops(withheldProjectNotHeld), false
-	case text.EventErr != nil:
-		return frameUnread(text.EventErr), true
-	case !slices.Contains(projects, text.Owner) || (text.Child != "" && !slices.Contains(projects, text.Child)):
-		return frameDrops(withheldProjectNotHeld), true
-	}
-	cut := cutFrame(text, func(project string) bool { return slices.Contains(projects, project) }, nil)
-	return cut, cut.action != framePass
+	return text
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	shown, err := text.Cut(sees, seesUnknownReplySource)
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	shown, err := text.Cut(reader)
 	if err != nil {
 		return frameUnread(err)
 	}
@@ -252,7 +190,8 @@ func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplyS
 var (
 	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
 	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
-		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
+		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target",
+		"payload_omitted"}
 )
 
 func directMessageSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
@@ -279,7 +218,7 @@ func directMessageSession(event map[string]json.RawMessage, delivery json.RawMes
 
 var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
 	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
-	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block"}
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with", "payload_omitted"}
 
 func directPostSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
 	if !jsonKeysAmong(event, directMessageEventKeys...) || roleframe.JSONText(event["type"]) != "comment.created" ||
@@ -364,30 +303,77 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 
 type edgeAdmissions struct {
 	mu       sync.Mutex
-	admitted map[string]edgeAdmission
+	admitted map[string]*edgeAdmission
 }
 
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
+	unstored bool
 }
 
 const edgeAdmissionGrace = relayPruneInterval
 
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+	a.put(sessionID, &edgeAdmission{projects: slices.Clone(projects), at: time.Now()})
+}
+
+func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (stored func()) {
+	admission := &edgeAdmission{projects: slices.Clone(projects), at: time.Now(), unstored: true}
+	a.put(sessionID, admission)
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		admission.unstored = false
+	}
+}
+
+func (a *edgeAdmissions) put(sessionID string, admission *edgeAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
+		a.admitted = map[string]*edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	a.admitted[sessionID] = admission
+}
+
+func (a *edgeAdmissions) held(sessionID string) *edgeAdmission {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.admitted[sessionID]
+}
+
+func (a *edgeAdmissions) stands(sessionID string, held *edgeAdmission) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.standsLocked(sessionID, held)
+}
+
+func (a *edgeAdmissions) standsLocked(sessionID string, held *edgeAdmission) bool {
+	admission, admitted := a.admitted[sessionID]
+	return !admitted || admission == held && !admission.unstored
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, named []string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.standsLocked(sessionID, held) {
+		return false
+	}
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		admission.projects = session.KeptProjects(admission.projects, named)
+	}
+	return true
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
+	if !admitted {
+		return nil, false
+	}
+	return admission.projects, true
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

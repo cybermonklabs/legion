@@ -1,3 +1,11 @@
+import {
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
@@ -17,19 +25,52 @@ import {
 } from "../../components/TableShell";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsMonoInput } from "./classes";
 
 const pageSize = 100;
+
+const MEMBER_KINDS: Readonly<Record<Member["member_kind"], string>> = {
+  full: "Full member",
+  restricted: "Limited member",
+};
+
+function MemberKind({
+  held,
+  member,
+  onPick,
+}: {
+  readonly held: boolean;
+  readonly member: Member;
+  readonly onPick: (kind: Member["member_kind"]) => void;
+}): ReactNode {
+  const label = `Member kind for ${member.email}`;
+  return (
+    <Select<Member["member_kind"]>
+      items={MEMBER_KINDS}
+      onValueChange={(kind) => {
+        if (kind === null || kind === member.member_kind) return;
+        onPick(kind);
+      }}
+      readOnly={held}
+      value={member.member_kind}
+    >
+      <SelectTrigger aria-disabled={held || undefined} aria-label={label} sizing="content">
+        <SelectValue />
+        <Icon name="chevron-down" />
+      </SelectTrigger>
+      <SelectPopup align="start" aria-label={label}>
+        <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>
+        <SelectItem value="restricted">{MEMBER_KINDS.restricted}</SelectItem>
+      </SelectPopup>
+    </Select>
+  );
+}
 
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
   const [offset, setOffset] = useState(0);
-  const me = useQuery(meQuery());
-  const canManageMembers = me.data?.admin === true;
   const query = membersQuery(pageSize, offset);
   const members = useQuery({
     ...query,
-    enabled: canManageMembers,
     placeholderData: keepPreviousData,
   });
   const save = useKeyedWrite({
@@ -55,22 +96,26 @@ export function MembersSection(): ReactNode {
       void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
-  if (!canManageMembers || members.isPending || isNotOfferedYet(members.error)) return null;
+  if (members.isPending || isNotOfferedYet(members.error)) return null;
   const page = members.data;
   const items = page?.items ?? [];
-  const held = save.isPending || members.isError || members.isPlaceholderData;
+  const busy = save.isPending || members.isPlaceholderData;
+  const unread = members.isError
+    ? apiErrorMessage(members.error, "Could not load members.")
+    : undefined;
+  const held = busy || members.isError;
   return (
     <section aria-labelledby="members-heading">
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
         Members
       </h2>
-      {members.isError ? (
+      {unread === undefined ? null : (
         <QueryError
-          message={apiErrorMessage(members.error, "Could not load members.")}
+          message={unread}
           onRetry={() => void members.refetch()}
           retrying={members.isFetching}
         />
-      ) : null}
+      )}
       {page === undefined ? null : (
         <>
           <TableShell label="Members" className="mt-4" holdsControls={items.length > 0}>
@@ -88,20 +133,11 @@ export function MembersSection(): ReactNode {
                     <span className="[overflow-wrap:anywhere]">{member.email}</span>
                   </TableHeadCell>
                   <TableCell>
-                    <select
-                      aria-label={`Member kind for ${member.email}`}
-                      className={`min-h-11 ${settingsMonoInput}`}
-                      aria-disabled={held || undefined}
-                      onChange={(event) => {
-                        if (held) return;
-                        const kind = event.target.value === "restricted" ? "restricted" : "full";
-                        if (kind !== member.member_kind) save.mutate({ email: member.email, kind });
-                      }}
-                      value={member.member_kind}
-                    >
-                      <option value="full">Full member</option>
-                      <option value="restricted">Limited member</option>
-                    </select>
+                    <MemberKind
+                      held={held}
+                      member={member}
+                      onPick={(kind) => save.mutate({ email: member.email, kind })}
+                    />
                   </TableCell>
                 </TableRow>
               ))}
@@ -112,15 +148,20 @@ export function MembersSection(): ReactNode {
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
               <StepButton
-                ariaDisabled={offset === 0 || held}
                 onClick={() => setOffset(offset - pageSize)}
+                pending={busy}
+                refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
               >
                 Previous members
               </StepButton>
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
               <StepButton
-                ariaDisabled={offset + page.limit >= page.total || held}
                 onClick={() => setOffset(offset + pageSize)}
+                pending={busy}
+                refused={
+                  unread ??
+                  (offset + page.limit >= page.total ? "This is the last page." : undefined)
+                }
               >
                 Next members
               </StepButton>

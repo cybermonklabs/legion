@@ -5,8 +5,8 @@ _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
-    "//packages/envoy/internal/contracts/topicprefix:reads_contracts",
-    "//packages/envoy/internal/dispatch/api:reads_contracts",
+    "//packages/envoy/internal/dispatch/api/apitest:reads_contracts",
+    "//packages/envoy/internal/dispatch/legion:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
@@ -23,8 +23,10 @@ _GO_READS = [
 _GENERATED = [
     "dist/**",
     "schemas/dispatch-openapi.json",
+    "schemas/dispatch-openapi-test-hooks.json",
     "schemas/dispatch-openapi-v2.json",
     "src/dispatch-api.generated.ts",
+    "src/dispatch-api-test-hooks.generated.ts",
     "src/dispatch-api-v2.generated.ts",
 ]
 
@@ -37,13 +39,17 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/dispatch-events/step-recorded.json",
     "fixtures/envelope-blank-fields.json",
     "fixtures/envoy-native/dead-letter.json",
+    "fixtures/envoy-native/delivery-mode.json",
     "fixtures/envoy-native/envelope.json",
+    "fixtures/envoy-native/fanout.json",
+    "fixtures/envoy-native/fanout-numbers.json",
     "fixtures/envoy-native/lane-message-id.json",
     "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-push.json",
     "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
     "fixtures/go-unicode-isspace.json",
+    "fixtures/legion-wake-report/delivery-ready.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
@@ -61,14 +67,19 @@ bun_test(
         "fixtures/historical-tree/*.json",
         "fixtures/launcher/*.json",
         "testdata/entry-fixture-examples/**",
+        "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
         "schemas/launcher.schema.json",
+        "scripts/gen-go-daemon-state.ts",
+        "scripts/gen-go-value-lists.ts",
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/internal/dispatch/model:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
@@ -96,6 +107,7 @@ bun_script_test(
         "--noEmit",
     ],
     data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
+        "scripts/gen-go-value-lists.ts",
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -126,8 +138,12 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob(["scripts/gen-go*.ts"]) + [
+    data = glob([
+        "scripts/gen-go*.ts",
+        "schemas/daemon-state/*.schema.json",
+    ]) + [
         "fixtures/dispatch-frame-verdicts.json",
+        "fixtures/envoy-native/fanout-numbers.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
@@ -138,13 +154,17 @@ bun_script_test(
     ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
-    tools = ["gofmt"],
+    tools = [
+        "go_jsonschema",
+        "gofmt",
+    ],
 )
 
 filegroup(
     name = "api_documents",
     srcs = glob([
         "schemas/dispatch-openapi/**",
+        "schemas/dispatch-openapi-test-hooks/**",
         "schemas/dispatch-openapi-v2/**",
     ]) + [
         "scripts/gen-api.ts",
@@ -189,6 +209,8 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/claude-pane/argv.json",
+        "fixtures/claude-pane/moved-sources.ndjson",
         "fixtures/codex-phase/hook-context.json",
         "fixtures/codex-phase/observed-wait-7",
         "fixtures/codex-phase/relay-consumption.json",
@@ -216,9 +238,6 @@ filegroup(
         "fixtures/live/**",
     ]) + [
         "fixtures/agent-stream-stop.json",
-        "fixtures/approval-readers/v1-artifact-trees.json",
-        "fixtures/approval-readers/v1-reviews-trees.json",
-        "fixtures/approval-readers/write-answers.json",
         "fixtures/rendered-answers.json",
         "fixtures/short-thumbprint.json",
         ":files_fixtures_dispatch_api_all",
@@ -238,16 +257,25 @@ filegroup(
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
+        "fixtures/dispatch-events/task-dependency-wake.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/envoy-native/envelope.json",
+        "fixtures/envoy-native/heartbeat.json",
+        "fixtures/envoy-native/role-calls.json",
+        "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-mail-runs.json",
+        "fixtures/envoy-native/role-push.json",
+        "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/launcher/lines.json",
+        "fixtures/native-session-grant.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
@@ -326,7 +354,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -342,7 +370,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -351,8 +379,10 @@ exports_files(
     [
         "fixtures/dispatch-events/plan-recorded.json",
         "fixtures/dispatch-events/step-recorded.json",
+        "fixtures/dispatch-events/task-dependency-wake.json",
     ],
     visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
@@ -367,7 +397,7 @@ exports_files(
         "fixtures/approval-readers/v2-reviews.json",
         "fixtures/approval-readers/write-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 # keep
@@ -377,7 +407,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/cmd/legion:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
     ],
 )
@@ -421,6 +451,18 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/claude-pane/argv.json"],
+    visibility = ["//packages/daemon/internal/claudelaunch:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/claude-pane/moved-sources.ndjson"],
+    visibility = ["//packages/daemon/internal/launcher:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "fixtures/project-tokens.json",
     ],
@@ -431,8 +473,15 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/legion-wake-report/delivery-ready.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
@@ -497,6 +546,8 @@ exports_files(
         "fixtures/envoy-native/envelope.json",
         "fixtures/envoy-native/digest.json",
         "fixtures/envoy-native/frames.json",
+        "fixtures/envoy-native/fanout.json",
+        "fixtures/envoy-native/fanout-numbers.json",
         "fixtures/envoy-native/heartbeat.json",
         "fixtures/envoy-native/inherited-read.json",
         "fixtures/envoy-native/lane-message-id.json",
@@ -508,6 +559,8 @@ exports_files(
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/session-list.json",
+        "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",
@@ -527,6 +580,11 @@ exports_files(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+exports_files(
+    ["fixtures/envoy-native/delivery-mode.json"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # keep
 exports_files(
     ["fixtures/envoy-native/role-question.json"],
@@ -539,7 +597,10 @@ exports_files(
         "fixtures/launcher/lines.json",
         "schemas/launcher.schema.json",
     ],
-    visibility = ["//packages/envoy/launcherwire:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/agentrun:__pkg__",
+        "//packages/envoy/launcherwire:__pkg__",
+    ],
 )
 
 # keep
@@ -614,6 +675,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )
 
@@ -660,7 +722,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/agentstream:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -674,7 +736,7 @@ exports_files(
         "fixtures/references-sections.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -693,11 +755,42 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/daemon-api/state-projection.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "schemas/daemon-state/observed-state.schema.json",
+        "schemas/daemon-state/state-message.schema.json",
+        "schemas/daemon-state/state.schema.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "fixtures/go-unicode-isspace.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/text:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/native-session-grant.json",
+    ],
+    visibility = [
+        "//packages/envoy/nativeclient:__pkg__",
     ],
 )
 
@@ -795,6 +888,7 @@ filegroup(
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/config:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/statecontract:__pkg__",
     ],
 )
 
@@ -813,7 +907,7 @@ filegroup(
     srcs = glob(["fixtures/dispatch-api/**"]),
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -824,7 +918,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -835,7 +929,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -877,7 +971,7 @@ filegroup(
     name = "files_fixtures_historical_tree_any",
     srcs = glob(["fixtures/historical-tree/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -886,7 +980,7 @@ filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -896,7 +990,7 @@ filegroup(
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
@@ -908,7 +1002,7 @@ filegroup(
         exclude = _GENERATED,
     ),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
@@ -925,7 +1019,7 @@ filegroup(
 # keep
 exports_files(
     ["fixtures/checks-settlement/listener-rules.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 # keep

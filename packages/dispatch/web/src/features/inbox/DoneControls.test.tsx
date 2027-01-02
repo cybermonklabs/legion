@@ -53,10 +53,9 @@ function view(
   byEvent: ReadonlyMap<number, MyAgreementRow> = new Map(),
   { error, known = true }: { error?: Error; known?: boolean } = {}
 ) {
-  const changed: AnsweredAsk[] = [];
   const marks: DoneMarks = { byEvent, error, known };
   const done: DoneView = {
-    changeAnswer: (answered) => changed.push(answered),
+    changeAnswer: () => undefined,
     changeEnded: () => undefined,
     changeOpened: () => undefined,
     changeOwed: () => false,
@@ -64,7 +63,7 @@ function view(
     keepPlace: () => undefined,
     marks,
   };
-  return { changed, done };
+  return { done };
 }
 
 function renderLine(answered: AnsweredAsk, done: DoneView = view().done) {
@@ -149,7 +148,8 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   ]);
   await waitFor(() => expect(agree()).toHaveAttribute("aria-pressed", "true"));
   await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
-  expect(agree().textContent).toBe("✓Agreed");
+  expect(agree().textContent).toBe("Agreed");
+  expect(agree().querySelector('svg[data-icon="check"]')).not.toBeNull();
 
   await user.click(agree());
   await waitFor(() => expect(agreements).toHaveBeenCalledTimes(2));
@@ -230,13 +230,19 @@ test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   expect(line.querySelector("[data-done-agree]") !== null).toBe(agrees);
 });
 
-test("Change answer hands Done the row's answered ask in one press", async () => {
+test("Change answer hands Done the row's answered ask and the button in one press", async () => {
   const user = userEvent.setup();
   const answered = answeredAsk([answerEntry()]);
-  const { changed, done } = view();
-  renderLine(answered, done);
-  await user.click(screen.getByRole("button", { name: "Change answer" }));
-  expect(changed).toEqual([answered]);
+  const changed: [AnsweredAsk, HTMLElement][] = [];
+  renderLine(answered, {
+    ...view().done,
+    changeAnswer: (ask, pressed) => changed.push([ask, pressed]),
+  });
+  const change = screen.getByRole("button", { name: "Change answer" });
+  await user.click(change);
+  expect(changed).toHaveLength(1);
+  expect(changed[0]?.[0]).toBe(answered);
+  expect(changed[0]?.[1]).toBe(change);
 });
 
 test("an ask the reader only replied on draws no act line, and reads Replied", () => {

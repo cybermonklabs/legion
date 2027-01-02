@@ -136,13 +136,14 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		url     string
 		servers []*testnatsinprocess.Server
 		restart func()
+		cluster *testnatsinprocess.Cluster
 	)
 	if where.servers == 0 {
 		server, serverURL := testnats.StartInProcess(t)
 		url, servers = serverURL, []*testnatsinprocess.Server{server}
 		restart = func() { server.Stop(t); server.Start(t) }
 	} else {
-		cluster := testnatsinprocess.StartCluster(t, where.servers)
+		cluster = testnatsinprocess.StartCluster(t, where.servers)
 		url, servers = cluster.URL(), cluster.Servers
 		restart = func() {
 			for _, server := range cluster.Servers {
@@ -162,7 +163,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		cutover(t, pool, consumernames.CutoverDone)
 	}
 	spec := specFor(js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	current := func(pool *pgxpool.Pool) string {
 		if fresh {
 			return currentName(t, pool, wake)
@@ -250,6 +251,9 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	}
 	if where.replicas > 1 {
 		leadOn(t, restarted.Conn(), after, selected, target.Name())
+		cluster.AwaitPullsReach(t, notificationStream, selected, target.Name(), func() (string, error) { return consumerLeader(after, selected) })
+	} else if clustered {
+		cluster.AwaitPullsReach(t, notificationStream, selected, copyOf(t, servers, after, selected, where.replicas).Name(), nil)
 	}
 	result.delivered = fetchSeqs(t, after, selected)
 	return result
@@ -358,17 +362,27 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 	subject := "$JS.API.CONSUMER.LEADER.STEPDOWN." + notificationStream + "." + name
 	body := []byte(`{"placement":{"preferred":"` + server + `"}}`)
 	testwait.Eventually(t, name+" led by "+server, func() bool {
-		consumer, err := stream.Consumer(context.Background(), name)
+		leader, err := consumerLeader(stream, name)
 		if err != nil {
 			return false
 		}
-		info := consumer.CachedInfo()
-		if info.Cluster != nil && info.Cluster.Leader == server {
+		if leader == server {
 			return true
 		}
 		_, _ = conn.Request(subject, body, 2*time.Second)
 		return false
 	})
+}
+
+func consumerLeader(stream jetstream.Stream, name string) (string, error) {
+	consumer, err := stream.Consumer(context.Background(), name)
+	if err != nil {
+		return "", err
+	}
+	if info := consumer.CachedInfo(); info.Cluster != nil {
+		return info.Cluster.Leader, nil
+	}
+	return "", nil
 }
 
 // If this test fails because it is brittle, delete it.
@@ -463,7 +477,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	cutover(t, pool, consumernames.CutoverDone)
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	calls := watchConsumerCalls(t, js.Conn())
 	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + wake + "~"
 

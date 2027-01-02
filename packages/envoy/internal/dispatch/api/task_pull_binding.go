@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -46,7 +47,7 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 		}
 		owner, repo, err := refs.ParseGitHubRepo(task.Repository)
 		if err != nil || task.PullRequest < 1 || task.PullRequest > math.MaxInt32 {
-			return inherited, i, errorf(apicode.PlanInput, "task %s needs a positive pull request number and its source repository", task.ID)
+			return inherited, i, core.Errorf(apicode.PlanInput, "task %s needs a positive pull request number and its source repository", task.ID)
 		}
 		task.Repository = refs.ExternalRepo(owner, repo)
 	}
@@ -56,7 +57,7 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
 	prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)
 	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
 	preview := slices.Clone(tasks)
@@ -67,7 +68,7 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		}
 		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
 		if _, duplicate := reads.observed[ref]; duplicate {
-			return reads, errorf(apicode.PlanInput, "task %s duplicates the binding of pull request %s#%d", task.ID, ref.Repository, ref.Number)
+			return reads, core.Errorf(apicode.PlanInput, "task %s duplicates the binding of pull request %s#%d", task.ID, ref.Repository, ref.Number)
 		}
 		if reads.observed == nil {
 			reads.observed = make(map[report.ResultPullRequest]*delivery.PullRequestHead)
@@ -96,7 +97,7 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		if headKnown && current.Identified() {
 			continue
 		}
-		pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.deps.GitHub, ref.Repository, ref.Number, s.clock().Now())
+		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
 		if err != nil || pull.VerifiedHeadRepository == "" {
 			if headKnown {
 				return reads, unidentifiedTaskPull(task, ref.Repository)
@@ -127,11 +128,10 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 		repositories = append(repositories, ref.Repository)
 		numbers = append(numbers, ref.Number)
 	}
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
-		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
-		repositories, numbers)
+	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
+		return err
+	}
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repositories, numbers)
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
@@ -141,7 +141,7 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 			return err
 		}
 		if repository == nil || refs.RepoKey(*repository) != reads.inherited {
-			return errReportStale
+			return core.ErrReportStale
 		}
 	}
 	for _, task := range plan.Tasks {
@@ -151,7 +151,7 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
 		observed, prepared := reads.observed[ref]
 		if !prepared {
-			return errReportStale
+			return core.ErrReportStale
 		}
 		if err := reads.bindTaskPull(ctx, tx, broker, plan.Issue, task, observed); err != nil {
 			return err
@@ -203,7 +203,7 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		// PostgreSQL stores EventAt with microsecond precision.
 		if current.Head != observed.HeadSHA || current.Branch != observed.HeadRef ||
 			current.EventAt == nil || observed.EventAt == nil || !current.EventAt.Equal(observed.EventAt.Truncate(time.Microsecond)) {
-			return errReportStale
+			return core.ErrReportStale
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -220,27 +220,29 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
 		return err
 	}
-	return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+	return store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
+		return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+	})
 }
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {
-	return errorf(apicode.PlanInput, "task %s needs the head repository of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
+	return core.Errorf(apicode.PlanInput, "task %s needs the head repository of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
 }
 
 func unidentifiedTaskPull(task workflowstore.PlanTask, repository string) error {
-	return errorf(apicode.PlanInput, "task %s needs GitHub's ids of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
+	return core.Errorf(apicode.PlanInput, "task %s needs GitHub's ids of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
 }
 
 func unverifiedTaskPull(task workflowstore.PlanTask, repository, reason string) error {
-	return errorf(apicode.PlanInput, "task %s cannot bind pull request %s#%d: %s", task.ID, repository, task.PullRequest, reason)
+	return core.Errorf(apicode.PlanInput, "task %s cannot bind pull request %s#%d: %s", task.ID, repository, task.PullRequest, reason)
 }
 
 func outsideTaskPull(task workflowstore.PlanTask, repository string) error {
-	return errorf(apicode.PlanInput, "task %s cannot bind pull request %s#%d because its head branch is outside the source repository", task.ID, repository, task.PullRequest)
+	return core.Errorf(apicode.PlanInput, "task %s cannot bind pull request %s#%d because its head branch is outside the source repository", task.ID, repository, task.PullRequest)
 }
 
 func anotherIssuesTaskPull(repository string, number int) error {
-	return errorf(apicode.PlanInput, "pull request %s#%d already belongs to other work", repository, number)
+	return core.Errorf(apicode.PlanInput, "pull request %s#%d already belongs to other work", repository, number)
 }
 
 func (reads taskPullReads) checkTaskPullBinding(ctx context.Context, q store.Queryer, issue string, task workflowstore.PlanTask, boundIssue, boundTask string) error {
@@ -254,8 +256,8 @@ func (reads taskPullReads) checkTaskPullBinding(ctx context.Context, q store.Que
 		from issues i join projects p on p.key = i.project_key
 		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $2
 		where i.key = $1`, boundIssue, boundTask).Scan(&project, &private, &taskID)
-	if err == nil && referenceSeen(ctx)(project) && (!private || reads.callerProject == "" || reads.callerProject == project) {
-		return errorf(apicode.PlanInput, "pull request %s#%d is already bound to task %s in %s", task.Repository, task.PullRequest, taskID, boundIssue)
+	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject == "" || reads.callerProject == project) {
+		return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to task %s in %s", task.Repository, task.PullRequest, taskID, boundIssue)
 	}
-	return errorf(apicode.PlanInput, "pull request %s#%d is already bound to another task", task.Repository, task.PullRequest)
+	return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to another task", task.Repository, task.PullRequest)
 }

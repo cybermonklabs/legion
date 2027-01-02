@@ -430,13 +430,14 @@ def effective(calls, command_default, target, *, previous):
         yield call, timeout if bound is None else bound
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
+def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, moved=None):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
         (
             target,
-            {site(item): value for item, value in effective(prior, before, target, previous=True)},
+            moved_values(moved or {}, target, after)
+            | {site(item): value for item, value in effective(prior, before, target, previous=True)},
             {site(item): value for item, value in effective(current, after, target, previous=False)},
             after,
         )
@@ -455,7 +456,10 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
-            if not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved"):
+            if (
+                not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved")
+                or old.get("rawText") != call.get("rawText")
+            ):
                 problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
             continue
         if mapping := call.get("map"):
@@ -667,6 +671,87 @@ def site(call):
     return call["kind"], call["key"]
 
 
+def declaration(call):
+    return call["kind"], tuple(json.loads(call["key"])[:-1]), call["text"]
+
+
+def allocate_moves(added, deleted, kept, unusable=frozenset(), runners=None):
+    base_runners, head_runners = runners if runners else ({}, {})
+    holders = defaultdict(list)
+    for path, answer in sorted(deleted.items()):
+        for index, call in enumerate(answer["calls"]):
+            holders[declaration(call)].append((path, index, call.get("plain")))
+    blocked = {declaration(call) for calls in kept.values() for call in calls}
+
+    def holder(call, taken, destination):
+        found = holders.get(declaration(call), [])
+        paths = {path for path, _, _ in found}
+        if not call.get("plain") or declaration(call) in blocked or len(paths) != 1 or paths & unusable:
+            return None
+        # A donor's limit may reach no more target registrations than it already had: a file two
+        # targets run would give each of them the one target's limit, which the comparison refuses.
+        if len(head_runners.get(destination, ())) > len(base_runners.get(next(iter(paths)), ())):
+            return None
+        return next(((path, index) for path, index, plain in found if plain and (path, index) not in taken), None)
+
+    used, moves, sources = set(), {}, {}
+    for path, calls in sorted(added.items()):
+        rows = [call for call in calls if call["kind"] not in ("default", "hook")]
+        sources[path] = set()
+        for call in rows:
+            found = holder(call, used, path)
+            if found is None:
+                sources[path].add(None)
+                continue
+            used.add(found)
+            sources[path].add(found[0])
+            moves.setdefault(path, {})[site(call)] = (deleted[found[0]], found[1])
+    for path, calls in sorted(added.items()):
+        if None in sources[path] or len(sources[path]) > 1:
+            continue
+        used_here = set()
+        for call in calls:
+            if call["kind"] not in ("default", "hook"):
+                continue
+            found = holder(call, used_here, path)
+            if found is None or (sources[path] and found[0] not in sources[path]):
+                continue
+            used_here.add(found)
+            moves.setdefault(path, {})[site(call)] = (deleted[found[0]], found[1])
+    return moves
+
+
+def moved_values(moved, target, after):
+    values, cache = {}, {}
+    for key, (answer, index) in moved.items():
+        if id(answer) not in cache:
+            cache[id(answer)] = prior_values(answer["calls"], target, answer.get("setterValue"))
+        values[key] = max(cache[id(answer)][index], after)
+    return values
+
+
+def prior_values(calls, target, setter_value=False):
+    def bound_of(call):
+        bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
+        return call.get("resolved") if bound is None else bound
+
+    floor = min(
+        (bound_of(call) or 0 for call in calls if call["kind"] == "default" and not call.get("plain")),
+        default=None,
+    )
+    if setter_value:
+        floor = 0
+    timeout, values = DEFAULT_MS, []
+    for call in calls:
+        bound = bound_of(call)
+        if call["kind"] == "default" and call.get("plain"):
+            timeout = bound or 0
+        if bound is None:
+            values.append(timeout if floor is None else min(timeout, floor))
+        else:
+            values.append(bound)
+    return values
+
 
 def literal_rows(answer):
     """The rows a scanned file registers under a literal name, or None where the file registers a
@@ -808,9 +893,31 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
+        deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files}
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
         }
+        added = {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}
+        moves = {}
+        if deleted and added:
+            kept = {
+                path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
+            }
+            base_runners, head_runners = defaultdict(set), defaultdict(set)
+            for target, (directory, words) in old_commands.items():
+                for label in previous_graph.sources(previous_graph.deps([target])):
+                    path = label[2:].replace(":", "/", 1).lstrip("/")
+                    if path in deleted and applies(path, directory, words):
+                        base_runners[path].add(target)
+            for target, directory, words, old_dir, old_words, old_limit, new_limit, members in effective:
+                for path in members & added.keys():
+                    if applies(path, directory, words):
+                        head_runners[path].add(target)
+            moves = allocate_moves(
+                added, deleted, kept,
+                {path for path in deleted if old_tables.get(path) or path not in base_runners},
+                runners=(base_runners, head_runners),
+            )
         for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
@@ -829,10 +936,11 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 comparisons = direct
             elif comparisons:
                 comparisons = {max(comparisons, key=lambda command: command[1])}
-            problems.extend(set(current["problems"]) - set(prior["problems"]))
+            problems.extend(current["problems"] if path in changed else set(current["problems"]) - set(prior["problems"]))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),
+                moved=moves.get(path),
             )
         for path in changed & by_file.keys():
             prior = literal_rows(scanned.get(before_ids.get(path)))

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,16 +21,16 @@ type projectAccessInput struct {
 }
 
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.actingViewer(w, r)
+	_, viewer, ok := s.ActingViewer(w, r)
 	if !ok {
 		return
 	}
-	if s.adminReaches(r, viewer, r.PathValue("key")) {
+	if s.AdminReaches(r, viewer, r.PathValue("key")) {
 		viewer = *model.ServerViewer
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer, err := access.ReadProject(r.Context(), pool, r.PathValue("key"), access.VisibilityArgument(viewer))
@@ -40,7 +41,7 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if viewer.Restricted {
 		answer = limitedAccessRecord(answer, viewer.Person)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -68,27 +69,27 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input := v2Body[projectAccessInput](r)
+	input := core.V2Body[projectAccessInput](r)
 	if input.Owner == nil && input.Visibility == nil {
-		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
+		core.WriteError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
 	}
 	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate {
-		writeError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
+		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
 		return
 	}
 	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
-			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, by)
+			written, event, err := access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
 			answer, appended = written, append(appended, event)
 		}
 		if input.Owner != nil {
-			written, event, err := access.SetOwner(ctx, tx, s.deps.Events, key, *input.Owner, by)
+			written, event, err := access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
@@ -125,14 +126,14 @@ func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	}
 	s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
-			answer, event, err := access.AddPrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
+			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 			return answer, []model.Event{event}, err
 		}
 		owes, err := access.RemovalOwes(ctx, tx, key, person)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
 		}
-		answer, event, err := access.RemovePrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
+		answer, event, err := access.RemovePrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
 		}
@@ -146,13 +147,13 @@ func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	by, ok := s.actingPerson(w, r)
+	by, ok := s.ActingPerson(w, r)
 	if !ok {
 		return model.Actor{}, false
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
 	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
@@ -164,13 +165,13 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 		s.writeAccessError(w, r, err)
 		return false
 	}
-	viewer, err := s.callerViewer(r)
+	viewer, err := s.CallerViewer(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	if viewer.Restricted || !s.adminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
-		writeError(w, r, apicode.ProjectOwnerRequired,
+	if viewer.Restricted || !s.AdminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
+		core.WriteError(w, r, apicode.ProjectOwnerRequired,
 			"only the project's owner or an administrator of this Dispatch changes who may see it")
 		return false
 	}
@@ -180,9 +181,9 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -196,11 +197,11 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, appended...)
-	WriteJSON(w, http.StatusOK, answer)
+	s.Publish(ctx, appended...)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
@@ -216,20 +217,9 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
 	} {
 		if errors.Is(err, refusal.match) {
-			writeError(w, r, refusal.code, err.Error())
+			core.WriteError(w, r, refusal.code, err.Error())
 			return
 		}
 	}
-	s.writeHandlerError(w, r, err)
-}
-
-func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
-	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
-		return false
-	}
-	caller, ownSignIn, ok := admittedCallerOf(r)
-	if !ok {
-		return false
-	}
-	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
+	s.WriteHandlerError(w, r, err)
 }

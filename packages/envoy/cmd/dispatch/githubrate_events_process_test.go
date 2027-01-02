@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
@@ -95,7 +95,7 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}
 	var installationReading storedGitHubRate
 	held := testwait.Until(t, "the first github_rate message of each scope and messages counting the App and installation reads", func() (map[string]storedGitHubRate, bool) {
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil || info.State.Msgs == 0 {
 			return nil, false
 		}
@@ -154,7 +154,7 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}()
 	testwait.Receive(t, "the App's installation lookup on acme/held to reach GitHub", heldArrived)
 	process.Terminate(t)
-	process.awaitLog(t, "dispatch: shutting down")
+	process.awaitLoggedLine(t, logLine("dispatch: shutting down"))
 	testwait.Span(t, 2*time.Second, "a publisher that stops at the signal leaves the server no state this test can wait on before it publishes: a leaving message stored within this span, with a request still draining, is that early stop")
 	for _, item := range storedGitHubRates(t, js) {
 		if string(item.payload.ScopeKind)+"/"+item.payload.ScopeID == "app/4242" && item.payload.Leaving {
@@ -210,7 +210,7 @@ func TestAServerThatExitsOneStillLeavesItsRateScopes(t *testing.T) {
 		SigningKey: "a-key-the-peer-does-not-share",
 		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
 	})
-	process.waitForLog(t, 30*time.Second, registryRefusalLine)
+	process.waitForLoggedLine(t, 30*time.Second, registryRefusalLine)
 	process.WaitExit(t, "the registry's refusal")
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("the refused process exited %d, want 1:\n%s", code, process.Output.String())

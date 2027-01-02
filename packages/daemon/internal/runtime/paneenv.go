@@ -33,6 +33,9 @@ var GitConfigurationPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
 
 const ClaudeConfigDirVariable = "CLAUDE_CONFIG_DIR"
 
+const ClaudeModelKeyCommandSecret = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+const ClaudeModelKeyCommandFileVariable = ClaudeModelKeyCommandSecret + "_FILE"
+
 var ClaudeDisabledFeatures = []string{"CLAUDE_CODE_DISABLE_CRON"}
 
 const SessionExclusiveVariable = "OMP_SESSION_EXCLUSIVE"
@@ -43,7 +46,7 @@ const PersonTradeVariable = "PERSON_SIGNIN_TRADE"
 
 const PersonTradeOff = "off"
 
-var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
+var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED", ClaudeModelKeyCommandSecret}
 
 func urlPassword(value string) bool {
 	for rest := value; ; {

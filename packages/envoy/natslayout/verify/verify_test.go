@@ -63,17 +63,19 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		var grant natsgrant.Permissions
 		switch p.Kind {
 		case natsgrant.KindDispatch:
-			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindListener:
-			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:
-			grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindIntakeReceiver:
 			grant = natsgrant.IntakeReceiver()
 		case natsgrant.KindDaemon:
 			grant = natsgrant.Daemon()
 		case natsgrant.KindMeasure:
 			grant = natsgrant.Measure()
+		case natsgrant.KindBrokerWake:
+			grant = natsgrant.BrokerWake()
 		case natsgrant.KindJSRead:
 			grant = natsgrant.JSRead()
 		case natsgrant.KindProofFrontier:
@@ -172,8 +174,8 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 // stream it creates consumers on or configures.
 func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	in := productionInput(t, natslayout.StepContainment)
-	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}] = natsgrant.Listener(testMachine)
-	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}] = natsgrant.WebhookListener(testMachine)
+	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}] = natsgrant.Listener(testMachine, natslayout.StoreAccountWords())
+	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}] = natsgrant.WebhookListener(testMachine, natslayout.StoreAccountWords())
 	refusals := Check(in)
 	require.NotEmpty(t, refusals)
 	for _, r := range refusals {
@@ -1049,7 +1051,7 @@ func verifierRows() []verifierRow {
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 			grant.Publish = append(grant.Publish, controlKeyGets)
 			in.Grants[static] = grant
 			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -1107,7 +1109,7 @@ func verifierRows() []verifierRow {
 			}, RuleControlDirectGet, get.subject, false},
 			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 				grant.Publish = append(grant.Publish, get.subject)
 				in.Grants[static] = grant
 				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -1372,9 +1374,6 @@ type nameField struct {
 	set  func(name string)
 }
 
-// nameFields is each string field that v's type can hold, with v changed to hold one of each: each
-// slice one member, each pointer a value. It fails on a field it cannot set, so a new shape of
-// field in the layout's types needs a case here and in NamePlaceholders.
 func nameFields(t *testing.T, path string, v reflect.Value) []nameField {
 	t.Helper()
 	switch v.Kind() {

@@ -5,7 +5,7 @@
 --- a/packages/envoy/internal/cipher/oauth/introspect.go
 +++ b/packages/envoy/internal/cipher/oauth/introspect.go
 @@ -94,7 +94,7 @@
- 			return oauthwire.Introspection{}, nil
+ 			return oauthwire.Introspection{}, time.Time{}, nil
  		}
  		err = brokerFailure(err)
 -		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {

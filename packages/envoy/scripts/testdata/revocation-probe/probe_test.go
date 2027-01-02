@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -740,5 +741,209 @@ func TestEdgeRowsFailEachControl(t *testing.T) {
 				t.Errorf("the rows sent requests the edge rows never send: %v", stand.faults)
 			}
 		})
+	}
+}
+
+type probeRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type observedRequestBody struct {
+	io.ReadCloser
+	reads int
+}
+
+func (b *observedRequestBody) Read(p []byte) (int, error) {
+	b.reads++
+	return b.ReadCloser.Read(p)
+}
+
+func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
+	t.Parallel()
+	tokens := []string{`first"token`, "second\\token", `first"token`}
+	transport := newHolderTransport()
+	transport.measure = newTransportMeasure()
+	for _, token := range tokens {
+		transport.track(token)
+	}
+	var observed []string
+	transport.inject = func(got []string) fault {
+		observed = slices.Clone(got)
+		return noFault
+	}
+	held := transport.hold(func(got []string) bool { return slices.Equal(got, tokens) })
+	close(held.release)
+	var body *observedRequestBody
+	transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if body.reads != 0 {
+			t.Errorf("the harness read its own batch request %d times before the underlying transport", body.reads)
+		}
+		var sent struct {
+			Tokens []string `json:"tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(sent.Tokens, tokens) || !slices.Equal(observed, sent.Tokens) {
+			t.Fatalf("request tokens %q, observed %q, want %q in order with duplicates", sent.Tokens, observed, tokens)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}}]}`))}, nil
+	})
+	renewer := newRenewer("http://broker.example", "account", transport, tokens, newLedger())
+	renewer.client.Transport = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		body = &observedRequestBody{ReadCloser: r.Body}
+		r.Body = body
+		return transport.RoundTrip(r)
+	})
+	out := renewer.renew(t.Context(), 0)
+	if out.err != nil || out.live != 3 || out.positions != 3 {
+		t.Fatalf("batch renewal = %+v, want three live positions", out)
+	}
+	select {
+	case <-held.written:
+	default:
+		t.Error("the hold did not match the request's ordered tokens")
+	}
+	if len(transport.flights) != 3 {
+		t.Fatalf("recorded %d flights, want each of three positions", len(transport.flights))
+	}
+	for i, token := range tokens {
+		if transport.flights[i].token != tokenKey(token) {
+			t.Errorf("flight %d records another token", i)
+		}
+	}
+	if _, counts, _, _ := transport.measure.summary(); counts["6"] != 3 {
+		t.Errorf("validity observations = %v, want three positions", counts)
+	}
+}
+
+func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		transport := newHolderTransport()
+		transport.inject = func([]string) fault {
+			time.Sleep(30 * time.Millisecond)
+			return noFault
+		}
+		transport.setDelay(40 * time.Millisecond)
+		transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(50 * time.Millisecond)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}}]}`))}, nil
+		})
+		renewer := newRenewer("http://broker.example", "account", transport, []string{"one"}, newLedger())
+		out := renewer.renew(t.Context(), 0)
+		if out.err != nil || out.live != 1 {
+			t.Fatalf("batch renewal = %+v, want one live position", out)
+		}
+		if out.beforeTransport != 30*time.Millisecond || out.roundTrip != 50*time.Millisecond || out.afterBody != 40*time.Millisecond {
+			t.Errorf("timings: pre-transport %s, transport %s, post-body %s; want 30 ms, 50 ms, 40 ms",
+				out.beforeTransport, out.roundTrip, out.afterBody)
+		}
+		if out.arrived.Sub(out.sent) != 120*time.Millisecond {
+			t.Errorf("send to decoded answers = %s, want 120 ms", out.arrived.Sub(out.sent))
+		}
+		if until := renewer.ledger.kept["one"].until; !until.Equal(out.sent.Add(6 * time.Second)) {
+			t.Errorf("answer deadline = %s after send, want 6 s", until.Sub(out.sent))
+		}
+	})
+}
+
+func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
+	t.Parallel()
+	transport := newHolderTransport()
+	transport.base = probeRoundTripper(func(*http.Request) (*http.Response, error) {
+		t.Fatal("a batch without observation metadata reached the broker")
+		return nil, nil
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://broker.example"+batchPath, strings.NewReader(`{"tokens":["one"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.RoundTrip(request); err == nil {
+		t.Error("a batch without observation metadata was not refused")
+	}
+}
+
+func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T) {
+	t.Parallel()
+	const warmUp, renewals = "tenfold.warmup", "tenfold.normal.batch.renewals"
+	for name, row := range map[string]struct {
+		refused, notHeld int
+		fails            string
+	}{
+		"every-check-admitted-and-seven-of-eight-answers-held": {refused: 0, notHeld: 1},
+		"one-check-of-the-warm-up-refused":                     {refused: 1, notHeld: 0, fails: warmUp},
+		"no-answer-held":                                       {refused: 0, notHeld: 8, fails: renewals},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "rows.jsonl")
+			rep, err := newReport("tenfold", "", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			begins := time.Now()
+			world := &tenfoldWorld{o: options{scalarCycle: 6 * time.Second}, rep: rep, unheldAt: map[string]int{"normal": 0}}
+			for i := range world.verifiers {
+				transport := newHolderTransport()
+				transport.measure = newTransportMeasure()
+				world.transports = append(world.transports, transport)
+				if world.verifiers[i], err = newVerifier("http://broker.example", "account", transport, tenfoldValidation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, phase := range []string{"warm-up", "normal", "failover"} {
+				world.stats = append(world.stats, &phaseStats{name: phase, start: begins.Add(time.Duration(i) * checkSteady), end: begins.Add(time.Duration(i+1) * checkSteady)})
+			}
+			world.stats[0].offered.Store(checkPopulation)
+			world.stats[0].succeeded.Store(int64(checkPopulation - row.refused))
+			for i := range 32 {
+				held := i%4 == 3
+				world.calls = append(world.calls, renewalCall{phase: 1, heldBelow: held, renewOutcome: renewOutcome{
+					sent: world.stats[1].start.Add(time.Second), status: http.StatusOK, positions: checkPopulation / 2, live: checkPopulation / 2,
+					holdPassed: held && i/4 < row.notHeld}})
+			}
+			world.report(map[string][2]map[int]int{}, 0, 0, make([][2]*sample, 2), 0, 0, 0, 0, 0, nil)
+			rep.close()
+			written, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			passes := map[string]bool{}
+			for line := range strings.Lines(string(written)) {
+				var got struct {
+					Row  string `json:"row"`
+					Pass bool   `json:"pass"`
+				}
+				if err := json.Unmarshal([]byte(line), &got); err != nil {
+					t.Fatal(err)
+				}
+				passes[got.Row] = got.Pass
+			}
+			for _, id := range []string{warmUp, renewals} {
+				if pass, reported := passes[id]; !reported || pass != (id != row.fails) {
+					t.Errorf("the row %s passes: %t (reported %t), want %t", id, pass, reported, id != row.fails)
+				}
+			}
+		})
+	}
+}
+
+func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
+	for cycle, inAPhase := range checkScheduled {
+		if warm := scheduledBefore(cycle, cycle); warm != checkPopulation {
+			t.Errorf("a warm-up of %s schedules %d validations, want each of the %d tokens once", cycle, warm, checkPopulation)
+		}
+		for phase := range tenfoldPhases {
+			begins := cycle + time.Duration(phase)*checkSteady
+			if got := scheduledBefore(begins+checkSteady, cycle) - scheduledBefore(begins, cycle); got != inAPhase {
+				t.Errorf("at one validation every %s the %s phase schedules %d, want %d", cycle, tenfoldPhases[phase], got, inAPhase)
+			}
+		}
+	}
+	if checkRate(defaultScalarCycle) != 2712.5 {
+		t.Errorf("a run that names no interval offers %g validations a second, want 2712.5", checkRate(defaultScalarCycle))
 	}
 }

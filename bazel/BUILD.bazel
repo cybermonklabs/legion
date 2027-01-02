@@ -68,6 +68,20 @@ harness_test(
 )
 
 harness_test(
+    name = "chromium_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "chromium_launcher_test",
+    ],
+    data = [
+        "chromium.bzl",
+        "chromium_launcher_test.py",
+    ],
+)
+
+harness_test(
     name = "slow_tests_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -135,21 +149,35 @@ harness_test(
     data = ["//:.bazelrc"],
 )
 
+_INVENTORY_PARTS = {
+    "graphs": "check_inventory_test",
+    "moves": "check_inventory_moves_test",
+    "replays": "check_inventory_replays_test",
+}
+
 # keep
-tool_harness_test(
-    name = "check_inventory_test",
-    size = "small",
-    src = "check-inventory.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "check-inventory.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "check-inventory.test.sh",
+        args = [part],
+        data = [
+            "bazel_patterns.py",
+            "check-inventory.sh",
+            "ratchet_moves.py",
+            "size_ratchet.py",
+            "slow_tests.py",
+            "test-inventory.sh",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "jq",
+        ],
+    )
+    for part, name in _INVENTORY_PARTS.items()
+]
 
 all_files()

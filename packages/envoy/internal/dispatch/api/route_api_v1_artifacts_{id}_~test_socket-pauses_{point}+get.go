@@ -1,20 +1,26 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/_test/socket-pauses/{point}",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "Test hook: wait until a document socket's token step parks at the armed pause.",
-	Handler:     (*server).awaitSocketParked,
-	TestHook:    true,
-	ID:          &idRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape: routeShape{
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).awaitSocketParked(arg0, arg1)
+	},
+	TestHook: true,
+	ID:       &core.IdRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
+	Read:     core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: socketPauseState{}, Params: socketPauseQuery{},
 	},
 })

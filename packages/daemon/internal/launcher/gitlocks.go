@@ -76,6 +76,7 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 		return done
 	}
 	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), cfg.cover(), cfg.Workspace, cfg.gitLock)
+	sweep.sweepNamespace = managers[0].guard.endNamespace
 	sweep.microVM = cfg.MicroVM
 	for _, m := range managers {
 		m.gitLocks = sweep

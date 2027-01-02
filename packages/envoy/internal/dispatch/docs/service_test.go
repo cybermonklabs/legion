@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -567,13 +568,9 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
-// While another build serves (serveTwoBuilds), settlement repairs an ask block's server-owned
-// attributes into step with its answered row for that build's pages (rollWindowAskAttributes),
-// once per version: the settlement after the repair finds the block in step and repairs nothing.
 func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -594,7 +591,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\" selected=\"[]\"}\nShip it?\n:::\n")
+	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\"}\nShip it?\n:::\n")
 	var repaired int
 	if err := service.store.Pool.QueryRow(context.Background(), `
 		select count(*) from events where type = 'block.repaired' and payload->>'block_id' = 'ask-block'
@@ -3431,7 +3428,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 // A decided ask given a second list is marked invalid and keeps its decided row; once the second
 // list is gone, settlement clears invalid and the block carries its decided wording again. Its
 // decided state is its ask's, on its node and its row, and its block's opener keeps of it only
-// what a version keeps on a fleet of one build (keptAskState): the state, who answered and when.
+// what a version keeps (keptAskState): the state, who answered and when.
 func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -3523,7 +3520,7 @@ func TestSettlementMarksADecisionOverTheWordingBoundInvalid(t *testing.T) {
 	t.Parallel()
 	const blockID = "ask-wording"
 	options := []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "Wait for review"}}
-	question := strings.Repeat("a", contracts.DispatchEventBodyMax+1-AskWordingUnits("", options))
+	question := strings.Repeat("a", contracts.DispatchEventBodyMax+1-asks.WordingUnits("", options))
 	service, artifactID := seedIndexedShipAsk(t, blockID)
 	setQuestion := func(text string) {
 		t.Helper()
@@ -5601,6 +5598,13 @@ func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room strin
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *failingOnceVersionedStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.loads.Add(1) == 1 {
+		return LoadedDocument{}, errors.New("transient load failure")
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 type failingVersionedStore struct {
 	VersionedStore
 	loadErr        error
@@ -5682,6 +5686,20 @@ func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (L
 		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, nil
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s failingVersionedStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.respectContext && ctx.Err() != nil {
+		return LoadedDocument{}, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return LoadedDocument{}, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		doc, err := editDocument(ctx, memoryUpdates([][]byte{s.loadUpdate}), client, maxUpdateItems)
+		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, err
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
 }
 
 func (s failingVersionedStore) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
@@ -5788,11 +5806,18 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+}
+
+func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *model.Actor {
+	t.Helper()
+	owed, named, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the pending settlement of %s: %v", artifactID, err)
+	}
+	if !owed {
+		return nil
+	}
+	return named
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
@@ -5813,7 +5838,10 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 }
 
 func joinedWrite(service *Service, write func(ctx context.Context) error) error {
-	ctx := context.Background()
+	return joinedWriteContext(context.Background(), service, write)
+}
+
+func joinedWriteContext(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the write's transaction: %w", err)
@@ -6051,7 +6079,12 @@ func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, 
 
 func editLiveTree(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
-	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+	editLiveTreeUnder(context.Background(), t, service, artifactID, edit)
+}
+
+func editLiveTreeUnder(ctx context.Context, t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+	t.Helper()
+	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		tree, err := pmdoc.Read(fragment)
 		if err != nil {
@@ -6308,12 +6341,20 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
+func setSettleFailures(service *Service, room string, failures int) {
+	state := service.room(room)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.settleFailures = failures
+}
+
 // A settlement whose room a close retires between its warm-up and its read of the room, a close
 // that moves no room generation - ygo's idle sweep, the close of the room at its issue's reopen, a
 // repeated close of a record that already reads closed; the test closes the room through ygo
 // (CloseRoom), which moves none - has no room to settle from, and no load of the document follows
 // to arm its settlement again: the timer that ran it was its only arming. It stops short
-// (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
+// (errRoomReplaced), and its retry warms the room again and settles the document. It counts as no
+// failure of the document, so its room does not fail though two settlements failed before. An eviction
 // moves the generation, so its settlement is not retried and the document is left to the reload
 // (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
 // If this test fails because it is brittle, delete it.
@@ -6331,6 +6372,7 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 		if room != artifactID || !closed.CompareAndSwap(false, true) {
 			return
 		}
+		setSettleFailures(service, room, maxSettleFailures-1)
 		if err := service.srv.CloseRoom(room, true); err != nil {
 			t.Errorf("close the room between the settlement's warm-up and its read: %v", err)
 		}
@@ -6545,5 +6587,78 @@ func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Stor
 	}
 	if versions != wantVersions || events != wantEvents {
 		t.Fatalf("document counts = versions:%d events:%d, want versions:%d events:%d", versions, events, wantVersions, wantEvents)
+	}
+}
+
+func TestTypedWordsSettleWithoutABackslashNobodyTyped(t *testing.T) {
+	t.Parallel()
+	const address = "https://en.wikipedia.org/wiki/Go_(programming_language)"
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "# Title\n\nFirst.\n\n- Item.\n\nLast.\n")
+	lineBreak := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(false)}}}
+	}
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		title, item := tree.Children[0], tree.Children[2].Children[0].Children[0]
+		title.Children = append(title.Children, lineBreak())
+		item.Children = append(item.Children, lineBreak(), lineBreak())
+		return replaceRun("First.", "First: "+address+" now.")(tree)
+	})
+	settleCurrentGeneration(t, service, artifactID)
+	want := "# Title\n\nFirst: " + address + " now.\n\n- Item.\n\nLast.\n"
+	if got := latestVersionMarkdown(t, service, artifactID); got != want {
+		t.Errorf("the typed words are stored as %q, want %q", got, want)
+	}
+	live := liveTree(t, service, artifactID)
+	if title := live.Children[0].Children; title[len(title)-1].Type != "hardbreak" {
+		t.Errorf("the open document lost the typed line break: it ends with %q", title[len(title)-1].Type)
+	}
+}
+
+func TestAWriteBesideATypedAddressAndABlankIsTaken(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	edit := func(find, with string) func(*testing.T, *Service, string) error {
+		return func(_ *testing.T, service *Service, artifactID string) error {
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, alice, nil)
+			return err
+		}
+	}
+	for _, row := range []struct {
+		name, words string
+		write       func(*testing.T, *Service, string) error
+	}{
+		{"an API edit beside it", "The last.", edit("Last.", "The last.")},
+		{"an API edit of the words before it", "Look at <https://x.test/a>&#32;", edit("See", "Look at")},
+		{"an API edit whose own text ends so", "https://x.test/b", edit("Last.", "Go to https://x.test/b ")},
+		{"an accepted suggestion beside it", "The last.", func(t *testing.T, service *Service, artifactID string) error {
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Last.", nil); err != nil {
+				t.Fatalf("mark the suggestion: %v", err)
+			}
+			return joinedAcceptSuggestion(service, artifactID, "s1", "The last.", alice)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n\nLast.\n")
+			editLiveTree(t, service, artifactID, replaceRun("First.", "See https://x.test/a "))
+			settleCurrentGeneration(t, service, artifactID)
+			if stored, want := latestVersionMarkdown(t, service, artifactID), "See <https://x.test/a>&#32;\n\nLast.\n"; stored != want {
+				t.Errorf("the typed address and its blank are stored as %q, want %q", stored, want)
+			}
+			if err := row.write(t, service, artifactID); err != nil {
+				t.Fatalf("the write is refused: %v", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); !strings.Contains(stored, row.words) {
+				t.Errorf("the write is stored as %q, which does not hold %q", stored, row.words)
+			}
+			if live := pmdoc.TextContent(liveTree(t, service, artifactID).Children[0]); !strings.HasSuffix(live, "https://x.test/a ") {
+				t.Errorf("the open document holds %q, want the typed blank kept", live)
+			}
+		})
 	}
 }

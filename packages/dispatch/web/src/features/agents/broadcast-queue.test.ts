@@ -146,7 +146,7 @@ test("a broadcast answered KEY_COMMITTED leaves the strip as made", async () => 
   }
 });
 
-test("a broadcast answered 201 with a recipient still delivering is made and delivering, then delivered", async () => {
+test("a broadcast answered 201 with a recipient still delivering is made and delivering, then sent", async () => {
   const input = press("Ship it.", "key-1").input;
   const client = signedIn();
   const createBroadcast = spyOn(api, "createBroadcast").mockResolvedValueOnce(
@@ -184,8 +184,7 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
       await act(async () => {
         await client.invalidateQueries({ queryKey: ["broadcast"] });
       });
-      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("delivered"));
-      expect(screen.getByRole("status").textContent).not.toContain("delivering");
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Sent to 1 agent"));
     } finally {
       view.unmount();
     }

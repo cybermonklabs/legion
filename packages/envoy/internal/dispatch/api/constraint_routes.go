@@ -12,10 +12,12 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type constraintInput struct {
@@ -29,17 +31,17 @@ type constraintInput struct {
 }
 
 func (input constraintInput) constraintShape() string {
-	standard := !blankText(input.Standard) || !blankText(input.Reference)
-	measurement := !blankText(input.Measurement) || !blankText(input.Value) || !blankText(input.TakenWhere)
+	standard := !core.BlankText(input.Standard) || !core.BlankText(input.Reference)
+	measurement := !core.BlankText(input.Measurement) || !core.BlankText(input.Value) || !core.BlankText(input.TakenWhere)
 	const shapes = "a constraint is a standard with its reference (standard, reference), or a measurement with its value and where it was taken (measurement, value, taken_where)"
 	switch {
 	case standard && measurement:
 		return shapes + ", and this one names fields of both"
-	case standard && (blankText(input.Standard) || blankText(input.Reference)):
+	case standard && (core.BlankText(input.Standard) || core.BlankText(input.Reference)):
 		return shapes + ", and this standard leaves out " + missingFields(map[string]string{
 			"standard": input.Standard, "reference": input.Reference,
 		})
-	case measurement && (blankText(input.Measurement) || blankText(input.Value) || blankText(input.TakenWhere)):
+	case measurement && (core.BlankText(input.Measurement) || core.BlankText(input.Value) || core.BlankText(input.TakenWhere)):
 		return shapes + ", and this measurement leaves out " + missingFields(map[string]string{
 			"measurement": input.Measurement, "value": input.Value, "taken_where": input.TakenWhere,
 		})
@@ -52,7 +54,7 @@ func (input constraintInput) constraintShape() string {
 func missingFields(fields map[string]string) string {
 	var missing []string
 	for _, name := range []string{"standard", "reference", "measurement", "value", "taken_where"} {
-		if value, named := fields[name]; named && blankText(value) {
+		if value, named := fields[name]; named && core.BlankText(value) {
 			missing = append(missing, name)
 		}
 	}
@@ -72,22 +74,22 @@ type constraintRead struct {
 	ValueTree       displaymodel.DisplayTree `json:"value_tree,omitempty"`
 	TakenWhere      *string                  `json:"taken_where"`
 	TakenWhereTree  displaymodel.DisplayTree `json:"taken_where_tree,omitempty"`
-	Author          *reasoningAuthor         `json:"author"`
+	Author          *core.ReasoningAuthor    `json:"author"`
 	CreatedAt       time.Time                `json:"created_at"`
 	State           string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
 	Visibility      string                   `json:"visibility" enum:"project,author"`
 }
 
-func (constraint *constraintRead) texts(visit textVisit) {
-	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
-	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
-	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
-	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
-	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
+func (constraint *constraintRead) texts(visit core.TextVisit) {
+	core.VisitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
+	core.VisitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
+	core.VisitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
+	core.VisitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
+	core.VisitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
 }
 
-func (constraint *constraintRead) shape(reader *displayTreeReader) {
-	constraint.texts(reader.text)
+func (constraint *constraintRead) shape(reader *texttrees.Reader) {
+	constraint.texts(reader.Text)
 }
 
 type issueConstraints struct {
@@ -97,7 +99,7 @@ type issueConstraints struct {
 
 func (input constraintInput) constraintAttributes() graphstore.ConstraintAttributes {
 	carried := func(value string) string {
-		if blankText(value) {
+		if core.BlankText(value) {
 			return ""
 		}
 		return value
@@ -109,7 +111,7 @@ func (input constraintInput) constraintAttributes() graphstore.ConstraintAttribu
 }
 
 func namedOrNull(text string) *string {
-	if blankText(text) {
+	if core.BlankText(text) {
 		return nil
 	}
 	return &text
@@ -117,11 +119,11 @@ func namedOrNull(text string) *string {
 
 func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	var input constraintInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
+	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -131,47 +133,47 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	input.Value = lineending.ToLF(input.Value)
 	input.TakenWhere = lineending.ToLF(input.TakenWhere)
 	if refusal := input.constraintShape(); refusal != "" {
-		writeError(w, r, apicode.ConstraintInput, refusal)
+		core.WriteError(w, r, apicode.ConstraintInput, refusal)
 		return
 	}
-	if _, err := graphstore.VisibilityFor(input.Visibility, caller.proving); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Proving); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	if err := s.requireIssueExists(ctx, key); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	at, err := transactionNow(ctx, tx)
+	at, err := core.TransactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	id := uuid.NewString()
-	written, err := writeReasoningNodes(ctx, tx, reasoningWrite{
-		reasoningCaller: caller, issue: key, at: at,
-		nodes: []reasoningNode{{
-			kind: graphstore.KindConstraint, id: id, visibility: input.Visibility,
-			parentKind: graphstore.KindIssue, parentID: key, attributes: input.constraintAttributes(),
+	written, err := core.WriteReasoningNodes(ctx, tx, core.ReasoningWrite{
+		ReasoningCaller: caller, Issue: key, At: at,
+		Nodes: []core.ReasoningNode{{
+			Kind: graphstore.KindConstraint, Id: id, Visibility: input.Visibility,
+			ParentKind: graphstore.KindIssue, ParentID: key, Attributes: input.constraintAttributes(),
 		}},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, r, errorf(apicode.NotFound, "issue not found"))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "issue not found"))
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	node := written[0]
@@ -182,9 +184,9 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
-	WriteJSON(w, http.StatusCreated, answer)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
+	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
 var issueConstraintsQuery = `
@@ -207,19 +209,19 @@ var issueConstraintsQuery = `
 	order by placed.seq`
 
 func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
-	reader, ok := s.actingReader(w, r)
+	reader, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	read := issueConstraints{Issue: key, Constraints: []constraintRead{}}
@@ -230,30 +232,30 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 			&constraint.Measurement, &constraint.Value, &constraint.TakenWhere, &constraint.State, &constraint.Visibility,
 			&authorKind, &authorID); err != nil {
 			rows.Close()
-			s.writeHandlerError(w, r, fmt.Errorf("scan a constraint of %s: %w", key, err))
+			s.WriteHandlerError(w, r, fmt.Errorf("scan a constraint of %s: %w", key, err))
 			return
 		}
 		constraint.Address = refs.StoreRef(graphstore.KindConstraint, constraint.ID)
 		constraint.CreatedAt = constraint.CreatedAt.UTC()
 		if authorKind != nil && authorID != nil {
-			constraint.Author = &reasoningAuthor{Kind: *authorKind, ID: *authorID}
+			constraint.Author = &core.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
 		}
 		read.Constraints = append(read.Constraints, constraint)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the constraints of %s: %w", key, err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read the constraints of %s: %w", key, err))
 		return
 	}
 	if len(read.Constraints) == 0 {
 		if err := s.requireIssueExists(ctx, key); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	trees := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range read.Constraints {
 		read.Constraints[index].shape(trees)
 	}
-	trees.resolve()
-	WriteJSON(w, http.StatusOK, read)
+	trees.Resolve()
+	core.WriteJSON(w, http.StatusOK, read)
 }

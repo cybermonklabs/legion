@@ -357,7 +357,7 @@ func TestScopedTeamWakeDiscoversACommittedOutsideGrant(t *testing.T) {
 	if queue.tracksOutsideIssue("SOURCE-102") {
 		t.Fatal("the foreign source event alone taught the executing daemon the grant")
 	}
-	wake := report.TaskDependencyWake{ID: r.freshID(), IssueKey: team, Project: r.cfg.Project, Type: report.TaskDependencyChangedEvent}
+	wake := report.NewTaskDependencyWake(r.freshID(), team, r.cfg.Project)
 	raw, err := json.Marshal(wake)
 	if err != nil {
 		t.Fatal(err)

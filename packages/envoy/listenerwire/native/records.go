@@ -53,6 +53,10 @@ func (r *recordReader) object(what string, value json.RawMessage) *recordReader 
 	return sub
 }
 
+func (r *recordReader) apart() *recordReader {
+	return &recordReader{what: r.what, fields: r.fields, err: new(error), ignoreUnknown: r.ignoreUnknown}
+}
+
 func (r *recordReader) failed() error {
 	return *r.err
 }

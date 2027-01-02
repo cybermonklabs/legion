@@ -179,14 +179,35 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	if _, err := tx.Exec(ctx, `select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds); err != nil {
 		t.Fatalf("mark scope with recorded calls: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
-		t.Fatalf("clear the warming calls: %v", err)
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
-		t.Fatalf("explain the recursive scope read with local call recording: %v", err)
-	}
-	top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
+	// The first call's recorded calls, before any explained call clears the recorder.
+	requireRecordedScopeCalls(t, ctx, tx, "the first call", want)
+	// Three explained calls of one measurement, each after the recorder is cleared, all three in
+	// this transaction, as measureScopeMarkBuffers takes them. Each call's own calls are read
+	// before the next clears the recorder, so a fault in one call alone cannot hide behind the
+	// calls of another. The reading is the first explained call, the call this check measured
+	// before a measurement took three.
+	return settledScopeBuffers(t, "scope read with local call recording", func() ([]float64, float64) {
+		var calls []float64
+		for index := range 3 {
+			if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
+				t.Fatalf("clear the recorded scope calls: %v", err)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
+				t.Fatalf("explain the recursive scope read with local call recording: %v", err)
+			}
+			requireRecordedScopeCalls(t, ctx, tx, scopeExplainedCallNames[index], want)
+			top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
+			calls = append(calls, top.SharedHitBlocks+top.SharedReadBlocks)
+		}
+		return calls, calls[0]
+	})
+}
+
+// requireRecordedScopeCalls fails unless the calls the transaction's recorder holds, in call
+// order, are want.
+func requireRecordedScopeCalls(t *testing.T, ctx context.Context, tx pgx.Tx, which string, want []scopeMark) {
+	t.Helper()
 	rows, err := tx.Query(ctx, `select coalesce(issue_key, ''), coalesce(artifact_id::text, ''), comment_id::text from pg_temp.scope_mark_calls order by position`)
 	if err != nil {
 		t.Fatalf("read ordered mark calls: %v", err)
@@ -200,9 +221,8 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 		t.Fatalf("read ordered mark calls: %v", err)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("comment_list_mark calls = %+v; want %+v in (issue_key, artifact_id, id) order", got, want)
+		t.Errorf("comment_list_mark calls of %s = %+v; want %+v in (issue_key, artifact_id, id) order", which, got, want)
 	}
-	return top.SharedHitBlocks + top.SharedReadBlocks
 }
 
 func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
@@ -307,6 +327,66 @@ func growScopeUnrelatedComments(t *testing.T, database *Store, first, last int) 
 	}
 }
 
+// scopeExplainedCallNames name the explained calls of one measurement in a failure.
+var scopeExplainedCallNames = [3]string{"the first explained call", "the second explained call", "the third explained call"}
+
+// scopeBufferSlack is how far apart the calls of one measurement may read and still be one
+// reading of the same work. Clean calls of the local replay spread by at most 12 buffers
+// (177/179/185, 189/201); the growth this test bounds is +64.
+const scopeBufferSlack = 32
+
+// scopeBufferMeasurements is how many measurements of three calls a reading takes before the
+// test reports that it cannot read the function.
+const scopeBufferMeasurements = 5
+
+// settledMeasurement takes measurements of three calls until one measurement's calls agree
+// within scopeBufferSlack, and returns that measurement's measured call: the one call this test
+// reads a number from, not the least of the three. The least of the three would accept a reading
+// that the measured call fails, as calls of 230, 230 and 260 agree within the slack while only
+// 260 crosses a bound of 241.
+//
+// A call reads hundreds of catalog buffers more when its backend first takes in another session's
+// catalog change: a VACUUM or ANALYZE of a table the call writes, or the reset of every cache
+// that an overflow of the server's shared invalidation queue forces, as other tests' migrations
+// on the same server do. Each reset's rebuild is paid by one call, so a reset makes the calls of
+// a measurement disagree: a local replay of one induced reset read 1173, 767 and 189 where the
+// same calls with no reset read 189, 189 and 189. A measurement whose calls disagree is taken
+// again, because the disagreement says the reading would be of a rebuild and not of the function.
+//
+// A function that reads more in some calls alone disagrees in every measurement, so it is never
+// taken as a reading: the caller fails with every call it read. Its controls are plant A of this
+// change and TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall.
+func settledMeasurement(measure func() (calls []float64, measured float64), measurements int) (float64, [][]float64, bool) {
+	var taken [][]float64
+	for range measurements {
+		calls, measured := measure()
+		taken = append(taken, calls)
+		if slices.Max(calls)-slices.Min(calls) <= scopeBufferSlack {
+			return measured, taken, true
+		}
+	}
+	return 0, taken, false
+}
+
+// settledScopeBuffers is settledMeasurement with this test's slack and count, which fails the
+// test when no measurement's calls agree.
+func settledScopeBuffers(t testing.TB, what string, measure func() (calls []float64, measured float64)) float64 {
+	t.Helper()
+	measured, taken, settled := settledMeasurement(measure, scopeBufferMeasurements)
+	if !settled {
+		t.Fatalf("%s read %v in %d measurements of three calls, and no measurement's calls agreed within %d shared buffers; want one measurement of calls that agree, so the reading is of the function and not of a catalog cache rebuild", what, taken, scopeBufferMeasurements, scopeBufferSlack)
+	}
+	t.Logf("%s: three calls of the measurement that agreed %v, and the measured call read %.0f", what, taken[len(taken)-1], measured)
+	return measured
+}
+
+// measureScopeMarkBuffers counts the shared buffers one call of the production scope function
+// reads once its connection's caches hold what the call needs: the committed call of a
+// measurement whose three calls agree (settledScopeBuffers), after a warm-up. The three calls run
+// the same statement with the same seeds on one connection over the same rows, as the first two
+// roll back, so a function whose reads grow with unrelated comments reads them in each call. The
+// last call commits, so its marks are published and read back (requireScopePublished), and it is
+// the call this test reads its number from, as it was before a measurement took three.
 func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	t.Helper()
 	ctx := context.Background()
@@ -314,23 +394,30 @@ func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	seeds := []string{scopeCommentID(1)}
 	const statement = `select public.comment_list_mark_scope($1::text[]::uuid[])`
 	explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds)
-	before := scopeWatermarks(t, database)
-	tx, err := connection.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, seeds).Scan(&raw); err != nil {
-		t.Fatalf("explain the production scope function: %v", err)
-	}
-	plan := explaintest.OnePlan(t, raw)
-	top := explaintest.Nodes(t, plan)[0]
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the measured scope marks: %v", err)
-	}
-	requireScopePublished(t, database, before, scopeCycleMarks())
-	return top.SharedHitBlocks + top.SharedReadBlocks
+	return settledScopeBuffers(t, "production scope function", func() ([]float64, float64) {
+		var calls []float64
+		for range 2 {
+			top := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds))[0]
+			calls = append(calls, top.SharedHitBlocks+top.SharedReadBlocks)
+		}
+		before := scopeWatermarks(t, database)
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var raw []byte
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, seeds).Scan(&raw); err != nil {
+			t.Fatalf("explain the production scope function: %v", err)
+		}
+		top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the measured scope marks: %v", err)
+		}
+		requireScopePublished(t, database, before, scopeCycleMarks())
+		committed := top.SharedHitBlocks + top.SharedReadBlocks
+		return append(calls, committed), committed
+	})
 }
 
 func TestCommentListMarkScopeBufferObservationsRejectMissingMeasurements(t *testing.T) {
@@ -375,6 +462,61 @@ func requireScopeBufferGrowth(t testing.TB, name string, before, after float64) 
 	const slack = 64
 	if after > before+slack {
 		t.Errorf("%s shared hit+read buffers grew from %.0f to %.0f with the same six reached comments; want at most %.0f (+%d)", name, before, after, before+slack, slack)
+	}
+}
+
+// TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall checks the rule that turns three
+// calls into a reading, with measurements a server cannot be made to produce on demand: calls
+// that straddle the growth bound, a catalog reset in one call, and calls that never agree.
+func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T) {
+	t.Parallel()
+	const before = 177
+	for _, row := range []struct {
+		name            string
+		groups          [][]float64
+		measured        float64
+		settles         bool
+		crossesTheBound bool
+	}{
+		{name: "three calls that agree read their measured call", groups: [][]float64{{189, 189, 189}}, measured: 189, settles: true},
+		{name: "the measured call crosses the bound while the three agree", groups: [][]float64{{230, 230, 260}}, measured: 260, settles: true, crossesTheBound: true},
+		{name: "a reset in one call is measured again", groups: [][]float64{{1173, 767, 189}, {189, 189, 189}}, measured: 189, settles: true},
+		{name: "calls that never agree are no reading", groups: [][]float64{{410, 178, 383}, {172, 404, 178}, {379, 178, 384}, {173, 383, 178}, {378, 178, 383}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			group := 0
+			measured, taken, settled := settledMeasurement(func() ([]float64, float64) {
+				calls := row.groups[min(group, len(row.groups)-1)]
+				group++
+				return calls, calls[len(calls)-1]
+			}, scopeBufferMeasurements)
+			if settled != row.settles {
+				t.Fatalf("%s settled %v in %d measurements %v; want settled %v", row.name, settled, len(taken), taken, row.settles)
+			}
+			if !settled {
+				if len(taken) != scopeBufferMeasurements {
+					t.Errorf("%s took %d measurements before it gave up; want %d", row.name, len(taken), scopeBufferMeasurements)
+				}
+				return
+			}
+			if measured != row.measured {
+				t.Errorf("%s read %.0f from the measurement that agreed; want %.0f, its measured call", row.name, measured, row.measured)
+			}
+			if len(taken) != len(row.groups) {
+				t.Errorf("%s took %d measurements; want %d", row.name, len(taken), len(row.groups))
+			}
+			if !row.crossesTheBound {
+				requireScopeBufferGrowth(t, row.name, before, measured)
+				return
+			}
+			explaintest.RequireControlFails(t, "the mark-scope growth bound", row.name,
+				"a measured call above the bound among calls whose least is under it", nil,
+				func(tb testing.TB) { requireScopeBufferGrowth(tb, row.name, before, measured) })
+			// The least of the same three calls passes the bound. That is why the reading is the
+			// measured call: 230 - 177 is under +64 where 260 - 177 is not.
+			requireScopeBufferGrowth(t, row.name+", the least of the three calls", before, slices.Min(row.groups[0]))
+		})
 	}
 }
 

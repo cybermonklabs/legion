@@ -13,6 +13,7 @@ import {
   QUERY_RETRY_DELAY_MS,
   queryRetry,
   queryRetryDelay,
+  readFailed,
   replaceQueryData,
 } from "./query-client";
 import type { DispatchEvent } from "./types";
@@ -1120,4 +1121,79 @@ test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, e
   expect(queryRetryDelay(0, unproven)).toBe(500);
   expect(queryRetryDelay(4, unproven)).toBe(5_000);
   expect(queryRetryDelay(4, readFailed)).toBe(500);
+});
+
+test("a history read the session did not answer is not asked again, since each ask waited out the session; another 409 is", () => {
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  const other = new ApiError(409, { code: "AGENT_NO_ANSWER", error: "no answer" });
+  expect(isRetryableQueryError(noAnswer)).toBe(false);
+  expect(queryRetry(0, noAnswer)).toBe(false);
+  expect(queryRetry(0, other)).toBe(true);
+});
+
+const commentsRead = ["comments", "CORE-1"];
+
+async function failedThenWritten(): Promise<DispatchQueryClient> {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(commentsRead, ["kept"]);
+  await client
+    .fetchQuery({
+      queryFn: () => Promise.reject(new Error("the server is down")),
+      queryKey: commentsRead,
+    })
+    .catch(() => undefined);
+  client.setQueryData(commentsRead, ["kept", "written"]);
+  return client;
+}
+
+function nextReadStarts(client: DispatchQueryClient): void {
+  void client
+    .fetchQuery({ queryFn: () => new Promise<string[]>(() => {}), queryKey: commentsRead })
+    .catch(() => undefined);
+}
+
+test("a failed read stays failed after a write and when the next read starts", async () => {
+  const client = await failedThenWritten();
+  expect(readFailed(client, commentsRead)).toBe(true);
+  nextReadStarts(client);
+  expect(client.getQueryState(commentsRead)?.fetchStatus).toBe("fetching");
+  expect(readFailed(client, commentsRead)).toBe(true);
+});
+
+test("a failed read stays failed while the next read is paused offline", async () => {
+  const client = await failedThenWritten();
+  onlineManager.setOnline(false);
+  try {
+    nextReadStarts(client);
+    expect(client.getQueryState(commentsRead)?.fetchStatus).toBe("paused");
+    expect(readFailed(client, commentsRead)).toBe(true);
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+test("a failed read stays failed through a write during the next read", async () => {
+  const client = await failedThenWritten();
+  nextReadStarts(client);
+  client.setQueryData(commentsRead, ["kept", "written", "again"]);
+  expect(readFailed(client, commentsRead)).toBe(true);
+});
+
+test("a failed read stays failed when the next read is cancelled after a write during it", async () => {
+  const client = await failedThenWritten();
+  nextReadStarts(client);
+  client.setQueryData(commentsRead, ["kept", "written", "again"]);
+  await client.cancelQueries({ queryKey: commentsRead });
+  expect(client.getQueryState(commentsRead)?.fetchStatus).toBe("idle");
+  expect(readFailed(client, commentsRead)).toBe(true);
+});
+
+test("a read that succeeds ends a failed read, and a read that never failed is not failed after a write", async () => {
+  const client = await failedThenWritten();
+  await client.fetchQuery({ queryFn: () => Promise.resolve(["read"]), queryKey: commentsRead });
+  expect(readFailed(client, commentsRead)).toBe(false);
+  const fresh = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await fresh.fetchQuery({ queryFn: () => Promise.resolve(["read"]), queryKey: commentsRead });
+  fresh.setQueryData(commentsRead, ["read", "written"]);
+  expect(readFailed(fresh, commentsRead)).toBe(false);
 });

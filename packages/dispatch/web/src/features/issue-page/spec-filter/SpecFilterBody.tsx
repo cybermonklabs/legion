@@ -49,6 +49,7 @@ import { standsFailed } from "../../refs/reference-target";
 import {
   buildReferencePath,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
@@ -60,7 +61,7 @@ import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { CLEARANCE } from "../identity-block";
+import { CLEARANCE, partToPlace, useHeldInRoom } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -94,6 +95,7 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
+  focusedTreeItem,
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
@@ -105,7 +107,7 @@ import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
-import { focusedTreeItem, statementWordsAt } from "./pressed-words";
+import { statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,
@@ -659,6 +661,7 @@ function useOnScreenUnderHeads(
   placesItself = true
 ): () => void {
   const placeByRule = useRowOnScreen(item, focused, undefined, placesItself);
+  const seen = useHeldInRoom(item, focused);
   const pressed = useRef(false);
   const placing = useRef(placesItself);
   placing.current = placesItself;
@@ -666,14 +669,14 @@ function useOnScreenUnderHeads(
     const element = item.current;
     if (!focused || element === null) return;
     const place = () => {
-      if (placing.current && !pressed.current) clearOfHeads(element);
+      if (placing.current && !pressed.current) clearOfHeads(partToPlace(element, seen.current));
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(place);
     grown.observe(element);
     return () => grown.disconnect();
-  }, [focused, item]);
+  }, [focused, item, seen]);
   return () => {
     placeByRule();
     pressed.current = true;
@@ -803,7 +806,7 @@ function Quote({ decision }: { decision: SpecDecision }): ReactNode {
 function routeOf(decision: SpecDecision | undefined): PagedReferenceRoute | undefined {
   const route =
     decision?.reference === undefined ? undefined : parseNodeReference(decision.reference);
-  return route?.kind === "person" ? undefined : route;
+  return route === undefined ? undefined : pagedRoute(route);
 }
 
 interface LinePart {
@@ -860,8 +863,8 @@ function Group({
             decision={run.decision}
             focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
             known={known}
-            onFocus={(cell, itself) =>
-              onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
+            onFocus={(cell, opens) =>
+              onCellFocus(cell, run.decision, opens ? run.statements[0]?.node.id : undefined)
             }
             statements={run.statements}
           />
@@ -908,7 +911,7 @@ function DecisionCell({
   decision: SpecDecision | undefined;
   focused: boolean;
   known: boolean;
-  onFocus: (cell: HTMLElement, itself: boolean) => void;
+  onFocus: (cell: HTMLElement, opens: boolean) => void;
   statements: readonly SpecStatement[];
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
@@ -933,7 +936,7 @@ function DecisionCell({
       }}
       onFocus={(event) => {
         setHoldsFocus(true);
-        onFocus(event.currentTarget, event.target === event.currentTarget);
+        onFocus(event.currentTarget, focused || event.target === event.currentTarget);
       }}
       onPointerDown={press}
       role="treeitem"

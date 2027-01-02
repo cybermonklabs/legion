@@ -33,6 +33,8 @@ const outageBucketMinutes = 10
 const (
 	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
 	apiPkg          = dispatchPkg + "api."
+	apiCorePkg      = dispatchPkg + "api/core."
+	apiGitHubPkg    = dispatchPkg + "api/github."
 	docsPkg         = dispatchPkg + "docs."
 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."
 )
@@ -74,7 +76,8 @@ var entryRules = []entryRule{
 	{entryRoomsOther, anyFrame(hasPrefix(ygoWebsocketPkg, docsPkg+"(*servicePersistenceAdapter).",
 		docsPkg+"(*roomSync).", docsPkg+"(*roomCatchUps)."))},
 	{entryOutbox, anyFrame(hasPrefix(dispatchPkg + "outbox."))},
-	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
+	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).",
+		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
 	{entryProfiling, anyFrame(hasPrefix("net/http/pprof.", "runtime/pprof."))},
 	{entryHTTPServer, anyFrame(isHTTPServerFrame)},
 	{entryScheduler, isSchedulerStack},
@@ -101,6 +104,7 @@ func entryPoint(stack []string) string {
 }
 
 var closureName = regexp.MustCompile(`\.func\d+|\.gowrap\d+|-range\d+`)
+var isAPIFrame = hasPrefix(apiPkg, apiCorePkg, apiGitHubPkg)
 
 func handlerOf(stack []string) string {
 	served := false
@@ -116,11 +120,10 @@ func handlerOf(stack []string) string {
 		if f == docsPkg+"(*Service).ServeHTTP" {
 			return docWebsocketHandler
 		}
-		name, ok := strings.CutPrefix(f, apiPkg)
-		if !ok || closureName.MatchString(name) {
+		if !isAPIFrame(f) || closureName.MatchString(f) {
 			continue
 		}
-		name = strings.TrimSuffix(name, "-fm")
+		name := strings.TrimSuffix(f, "-fm")
 		name = name[strings.LastIndexByte(name, '.')+1:]
 		if name == "streamEvents" {
 			return ""
@@ -195,7 +198,7 @@ type subsystemRule struct {
 var subsystemRules = []subsystemRule{
 	{"dispatch/docs (fold, read cache, rooms)", false, hasPrefix(docsPkg)},
 	{"pmdoc (document tree, render, block tokens)", false, hasPrefix(dispatchPkg + "pmdoc.")},
-	{"API handlers (dispatch/api)", false, hasPrefix(apiPkg)},
+	{"API handlers (dispatch/api)", false, isAPIFrame},
 	{"GC mark (background workers and assists)", false, isFunc("runtime.gcBgMarkWorker", "runtime.gcAssistAlloc", "runtime._GC")},
 	{"encoding/json (v1 and v2)", false, hasPrefix("encoding/json")},
 	{"ygo crdt (Yjs)", false, hasPrefix("github.com/reearth/ygo/crdt")},
@@ -836,7 +839,7 @@ func parseOutageCores(s string) (low, high float64, err error) {
 }
 
 func runCodepaths(args []string) error {
-	fs := flag.NewFlagSet("codepaths", flag.ExitOnError)
+	fs := newCommandFlagSet("codepaths", flag.ExitOnError)
 	step := fs.String("step", "", "the replay step directory; each file flag defaults to its file there")
 	cpuPath := fs.String("cpu", "", "the window's CPU profile (default <step>/cpu.pprof)")
 	heapStartPath := fs.String("heap-start", "", "the heap profile at the window's start (default <step>/heap-start.pprof)")
@@ -849,11 +852,9 @@ func runCodepaths(args []string) error {
 	windowOffset := fs.Duration("window-offset", 0, "how long after 22:55 the replay's window starts, in whole minutes")
 	notesPath := fs.String("residual-notes", "", "a markdown file whose list lines are what the replay does not reproduce")
 	out := fs.String("out", "", "the directory that receives CODEPATHS.md and codepaths.json (required)")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	if *out == "" || fs.NArg() != 0 {
 		fs.Usage()
 		return fmt.Errorf("name -out, and no argument")

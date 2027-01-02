@@ -81,14 +81,13 @@ func (f *createdDocuments) owed(t *testing.T, room string) bool {
 	return owes
 }
 
-func (f *createdDocuments) record(room string) (held, unsettled bool) {
+func (f *createdDocuments) record(room string) bool {
 	state := f.service.lockExistingState(room)
 	if state == nil {
-		return false, false
+		return false
 	}
-	unsettled = state.unsettled
 	f.service.unlockState(room, state)
-	return true, unsettled
+	return true
 }
 
 func (f *createdDocuments) armed(room string) bool {
@@ -118,8 +117,8 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	if f.owed(t, plain.ID) {
 		t.Errorf("the plain document's create left a pending-settlement row")
 	}
-	if held, unsettled := f.record(plain.ID); held {
-		t.Errorf("the plain document's create left a record of its room (unsettled %t)", unsettled)
+	if f.record(plain.ID) {
+		t.Errorf("the plain document's create left a record of its room")
 	}
 	if service.roomHeld(plain.ID) {
 		t.Errorf("the plain document's create loaded its room")
@@ -140,9 +139,6 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	}
 	if !f.owed(t, asking.ID) {
 		t.Errorf("the create of the document holding an ask block left no pending-settlement row")
-	}
-	if held, unsettled := f.record(asking.ID); !held || !unsettled {
-		t.Errorf("the create of the document holding an ask block left its room's record held %t, unsettled %t; want an unsettled record", held, unsettled)
 	}
 
 	deadline := time.Now().Add(roomWait(t))
@@ -169,10 +165,10 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	if state == nil {
 		t.Fatal("the load of the plain document's room left no record of it")
 	}
-	armed, unsettled := service.isSettleTimerArmed(state.settle), state.unsettled
+	armed := service.isSettleTimerArmed(state.settle)
 	service.unlockState(plain.ID, state)
-	if armed || unsettled {
-		t.Errorf("the load of the plain document's room armed its settlement (%t) or marked its record unsettled (%t)", armed, unsettled)
+	if armed {
+		t.Errorf("the load of the plain document's room armed its settlement")
 	}
 
 	drainToGiveUp(t, service)
@@ -289,7 +285,7 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document, created := f.create(t, test.issue, test.slug, test.seed)
-			if held, _ := f.record(document.ID); created.OwesSettlement || f.owed(t, document.ID) || held {
+			if held := f.record(document.ID); created.OwesSettlement || f.owed(t, document.ID) || held {
 				t.Fatalf("the create left the document owing a settlement (answer %t, row %t, room record %t): this test is for a document that owes none",
 					created.OwesSettlement, f.owed(t, document.ID), held)
 			}
@@ -301,8 +297,8 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 			if !f.owed(t, document.ID) {
 				t.Errorf("the write's commit left no pending-settlement row")
 			}
-			if held, unsettled := f.record(document.ID); !held || !unsettled {
-				t.Errorf("the write's commit left its room's record held %t, unsettled %t; want an unsettled record", held, unsettled)
+			if !f.record(document.ID) {
+				t.Errorf("the write's commit left no record of its room")
 			}
 			if !f.armed(document.ID) {
 				t.Errorf("the write's commit armed no settlement")

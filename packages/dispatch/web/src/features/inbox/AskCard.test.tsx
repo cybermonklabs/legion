@@ -12,7 +12,7 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { textBoxes } from "../../__tests__/list-picks";
+import { rows, textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -1252,8 +1252,8 @@ test("the hand-on action is on an open question and on no closed one", async () 
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    expect(await page.findByRole("textbox", { name: "Hand this question to" })).toBeTruthy();
-    expect(await page.findByRole("button", { name: /^alice/ })).toBeInTheDocument();
+    expect(await page.findByRole("dialog", { name: "Hand this question to" })).toBeTruthy();
+    expect(await page.findByRole("option", { name: "alice" })).toBeInTheDocument();
   } finally {
     view.unmount();
     listUsers.mockRestore();
@@ -1321,7 +1321,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    const bob = await page.findByRole("button", { name: "bob" });
+    const bob = await page.findByRole("option", { name: "bob" });
     const before = threadReads;
     await user.click(bob);
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
@@ -1363,26 +1363,22 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     await user.click(more);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     const picker = await page.findByRole("dialog", { name: "Hand this question to" });
-    await within(picker).findByRole("button", { name: /^bob/ });
+    await within(picker).findByRole("option", { name: "bob" });
     const own = textBoxes().filter((box) => !before.has(box));
     expect(own, "the hand-on list holds no text box of its own").toHaveLength(1);
-    expect(
-      within(within(picker).getByRole("button", { name: /^alice/ })).getByRole("img", {
-        name: "Asked of now",
-      })
-    ).toBeTruthy();
+    expect(within(picker).getByRole("option", { selected: true })).toHaveTextContent("alice");
     await user.type(own[0] as HTMLElement, "car");
     await waitFor(() =>
       expect(
-        within(picker).queryAllByRole("button", { name: /^bob/ }),
+        within(picker).queryAllByRole("option", { name: "bob" }),
         `"car" leaves bob in the hand-on list`
       ).toHaveLength(0)
     );
     expect(
-      within(picker).queryAllByRole("button", { name: /^alice/ }),
+      within(picker).queryAllByRole("option", { name: "alice" }),
       `"car" leaves alice in the hand-on list`
     ).toHaveLength(0);
-    await user.click(within(picker).getByRole("button", { name: /^carol/ }));
+    await user.click(within(picker).getByRole("option", { name: "carol" }));
     await waitFor(() =>
       expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
     );
@@ -1413,7 +1409,7 @@ test("the hand-on list says the people could not be loaded when their read fails
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     const picker = await page.findByRole("dialog", { name: "Hand this question to" });
     expect(await within(picker).findByText("Could not load the people list.")).toBeTruthy();
-    expect(within(picker).queryAllByRole("button")).toHaveLength(0);
+    expect(rows(picker), "only the person asked now").toEqual(["✓alice"]);
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2142,5 +2138,93 @@ test("an answer outside an Inbox that lands with no answer to give lands the foc
     ).toBe(document.body);
   } finally {
     view.unmount();
+  }
+});
+
+test("an outline card draws no card frame, while a block keeps its own spacing", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const draw = (frame: "block" | "outline") =>
+    renderCard(
+      <AskCard
+        ask={open}
+        frame={frame}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+        thread="collapsed"
+      />
+    ).view;
+  for (const [frame, look] of [
+    ["outline", "relative"],
+    ["block", "relative mt-3"],
+  ] as const) {
+    const view = draw(frame);
+    try {
+      await view.findByRole("radio", { name: "Ship" });
+      const card = view.container.querySelector(`[data-ask-card="${open.id}"]`);
+      expect([frame, card?.className]).toEqual([frame, look]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("an outline card draws no thread of its own, open or answered, and keeps the field that asks back", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const read = {
+    ...thread(open),
+    replies: [
+      {
+        anchor: null,
+        ask_id: open.id,
+        author: { id: "alice", kind: "user" as const },
+        body: "An earlier reply on this question.",
+        created_at: "2026-09-09T02:00:00Z",
+        edited_at: null,
+        id: "reply-outline-1",
+        issue_key: "CORE-1",
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+        turn: null,
+        ...commentDeliveryFields(),
+      },
+    ],
+  };
+  const draw = (frame: "card" | "outline") =>
+    renderCard(
+      <AskCard
+        ask={open}
+        frame={frame}
+        getAskThread={async () => read}
+        initialThread={read}
+        thread="collapsed"
+      />
+    ).view;
+  const card = draw("card");
+  try {
+    await card.findByRole("radio", { name: "Ship" });
+    expect(
+      card.container.querySelectorAll("[data-ask-answer-thread]").length,
+      "a card of its own draws its thread, so this test can tell the two apart"
+    ).toBe(1);
+  } finally {
+    card.unmount();
+  }
+  const outline = draw("outline");
+  try {
+    await outline.findByRole("radio", { name: "Ship" });
+    expect(
+      outline.container.querySelectorAll("[data-ask-answer-thread]").length,
+      "the outline draws no thread: the rows under the question are the thread"
+    ).toBe(0);
+    expect(
+      outline.queryByRole("textbox", { name: "Ask a question back" }) ??
+        outline.queryByRole("textbox", { name: /answer/iu }),
+      "the outline keeps the field a reply is written in"
+    ).not.toBeNull();
+  } finally {
+    outline.unmount();
   }
 });

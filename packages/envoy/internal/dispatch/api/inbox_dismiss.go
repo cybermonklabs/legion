@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -183,11 +185,11 @@ func (s *server) dismissInboxUnder(
 ) {
 	dismissed, events, err := s.dismissInboxThreads(r, actor, plan, rows, scope)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
-	WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
+	s.Publish(r.Context(), events...)
+	core.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
 }
 
 func (s *server) dismissInboxThreads(
@@ -195,13 +197,13 @@ func (s *server) dismissInboxThreads(
 ) (int, []model.Event, error) {
 	ctx := r.Context()
 	if !rows.named() && scope.wantsReplyThreads() {
-		credential, err := s.requestCredentialArgument(r)
+		credential, err := s.RequestCredentialArgument(r)
 		if err != nil {
 			return 0, nil, err
 		}
 		scope.replyCredential = credential
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -209,7 +211,7 @@ func (s *server) dismissInboxThreads(
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 		return 0, nil, fmt.Errorf("bound the dismissal's statements: %w", err)
 	}
-	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksBesideTheInbox); err != nil {
+	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksBesideTheInbox); err != nil {
 		return 0, nil, err
 	}
 	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope)
@@ -257,8 +259,8 @@ func (s *server) dismissInboxThreadsIn(
 			dismissed += moved.marked
 		}
 		for _, project := range moved.keys {
-			events = append(events, projectOwner(project).event(
-				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
+			events = append(events, model.UserThreadStateUpdated.New(
+				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
 	}
@@ -287,14 +289,14 @@ func readInboxDismissThreads(
 		return read, err
 	}
 	read := newInboxReadThreads()
-	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return hidesID(ctx, id) }); len(threads) > 0 {
+	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return access.HidesID(ctx, id) }); len(threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
 			login, threads); err != nil {
 			return read, err
 		}
 	}
 	if len(rows.roots) > 0 {
-		args := append(unreadDirectRepliesArgs(actor.ID, nil), rows.roots)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), rows.roots)
 		if err := readInboxAgentRows(ctx, tx, &read, plan.agentByID, args); err != nil {
 			return read, err
 		}
@@ -308,7 +310,7 @@ func readInboxDismissThreads(
 func checkInboxDismissAgentRoots(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, read *inboxReadThreads,
 ) error {
-	marks := unreadDirectRepliesArgs(actor.ID, nil)
+	marks := core.UnreadDirectRepliesArgs(actor.ID, nil)
 	newest := inboxDismissSeenOf(read.rootVersions, read.agentRoots)
 	drawn := read.drawnUnread
 	if drawn == nil {

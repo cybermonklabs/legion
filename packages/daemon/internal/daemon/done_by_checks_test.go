@@ -526,7 +526,7 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
 	planner := r.worker(claim.RolePlanner)
-	if task := r.taskOf(planner); strings.Contains(task.Message, "legion working-copy --branch ") {
+	if task := r.taskOf(planner); strings.Contains(task.Message, "working-copy --branch ") {
 		t.Fatalf("the first task of %s offers branch preparation: %q", planner.token, task.Message)
 	}
 	after, _ := r.standIn.requestsSince(sent)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,6 +85,9 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	var held string
 	if err := holder.QueryRow(ctx, `select id from artifacts where id = $1 for update`, artifactID).Scan(&held); err != nil {
 		t.Fatalf("hold the document's artifact row: %v", err)

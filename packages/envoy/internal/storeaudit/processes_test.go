@@ -114,7 +114,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	p := process{
 		name: name, binary: listenerBinary,
 		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
-		serving: "/v1/sessions", ready: readiness{"/healthz", 6 * time.Second},
+		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
 			"ENVOY_MACHINE_ID":            "dispatch-listener",
@@ -157,7 +157,6 @@ func dispatchProcess(name, roles string) process {
 
 var testPeriods = map[string]string{
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
-	"DISPATCH_TEST_HOOKS":                 "1",
 	"DISPATCH_TEST_RECONCILE_AT_START":    "1",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
 }

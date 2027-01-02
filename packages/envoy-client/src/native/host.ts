@@ -1,5 +1,9 @@
 import type { Envelope } from "@legion/contracts";
-import type { RoleMailCopy, RoleRefuseRequest } from "@legion/contracts/envoy-native";
+import type {
+  AgentInputRefusalCase,
+  RoleMailCopy,
+  RoleRefuseRequest,
+} from "@legion/contracts/envoy-native";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
@@ -17,7 +21,7 @@ interface GapItem {
 export type RoleItem = CopyItem | GapItem;
 
 type GapWord = "handled" | "handled-before" | "not-now";
-export type RoleWord = GapWord | { readonly never: RefusalReason };
+export type HostWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
 
 export type HoldNotice =
   | { readonly kind: "held" }
@@ -28,6 +32,7 @@ export type HoldNotice =
 export type RoleNotice =
   | HoldNotice
   | { readonly kind: "newer"; readonly mail: RoleMailCopy; readonly format: number }
+  | { readonly kind: "unreadable"; readonly copy: string }
   | { readonly kind: "silent"; readonly since: number }
   | { readonly kind: "answers" };
 
@@ -37,7 +42,7 @@ export interface RoleName {
 }
 
 export type RoleGiven = { readonly role: RoleName } & (
-  | (CopyItem & { readonly answer: (word: RoleWord) => void })
+  | (CopyItem & { readonly answer: (word: HostWord) => void })
   | (GapItem & { readonly answer: (word: GapWord) => void })
 );
 

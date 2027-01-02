@@ -121,6 +121,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 The checks' words name their specs and the profiles they run under, and no Go test.
 The Go steps run the supporting Go tests that these checks' before-merge results ran at the change's head, each in `packages/envoy` with the selection that result ran.
+`go-store` differs in the tests of the check rows: it runs `TestTheCheckRowsAgreeWithTheirGoCode`, or, on a serving commit from before that name, `TestEveryPredicateCheckAgreesWithItsGoCode` alone.
 A Go step fails unless `go test` exits 0 and prints at least one top-level `--- PASS` line and no `--- FAIL` line, since `go test` exits 0 for a `-run` that matches nothing.
 It also fails when a package it names ran no test, printed with `[no tests to run]` or `[no test files]`, or was not built or set up, printed as `FAIL <package> [build failed]` or `[setup failed]`, as a package whose directory does not exist is.
 A skipped Go test is printed and allowed, since a package run whole holds the opt-in tests that skip without their own setting.
@@ -143,10 +144,10 @@ The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
+  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
   `go-store-locale`, `go test -tags testhooks -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
-  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/`;
-  `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;
+  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
+  `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/documents/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
   `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
   `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
   `places-list` and `places`, `e2e/github-snippet-places.e2e.ts` under the ordinary profile

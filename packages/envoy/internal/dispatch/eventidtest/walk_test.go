@@ -3,6 +3,7 @@ package eventidtest
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +32,28 @@ func TestWalkReadsNestedRoutineWrites(t *testing.T) {
 	}
 }
 
+func TestWalkGivesEachStatementItsTextAndOffset(t *testing.T) {
+	t.Parallel()
+	const routine = "create function f() returns bigint language plpgsql as $$ begin return nextval('events_id_seq'); end $$"
+	const sql = "select 1;\n\n" + routine + ";\nselect\n  nextval('events_id_seq')"
+	visits := 0
+	if err := Walk(sql, Visitor{SQLNode: func(kind string, _ json.RawMessage, statement string, location int) error {
+		if kind != "CreateFunctionStmt" {
+			return nil
+		}
+		visits++
+		if want := strings.Index(sql, routine); statement != routine || location != want {
+			t.Errorf("the routine's statement is %q at %d, want %q at %d", statement, location, routine, want)
+		}
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if visits != 1 {
+		t.Fatalf("visited %d create function statements, want 1", visits)
+	}
+}
+
 func TestWalkKeepsNestedCallbackErrors(t *testing.T) {
 	t.Parallel()
 	want := errors.New("reject the nested write")
@@ -48,6 +71,32 @@ func TestWalkKeepsNestedCallbackErrors(t *testing.T) {
 	})
 	if err != want {
 		t.Fatalf("Walk returned %v, want the original callback error", err)
+	}
+}
+
+func TestWalkLeavesOutANestedTextThatTheVisitorHasRead(t *testing.T) {
+	t.Parallel()
+	deletes := 0
+	read := map[string]bool{}
+	if err := Walk(`do $$ begin execute 'delete from comments'; execute 'delete from asks'; execute 'delete from comments'; end $$`, Visitor{
+		SQLNode: func(kind string, _ json.RawMessage, _ string, _ int) error {
+			if kind == "DeleteStmt" {
+				deletes++
+			}
+			return nil
+		},
+		NestedSQL: func(sql string, walk func() error) error {
+			if read[sql] {
+				return nil
+			}
+			read[sql] = true
+			return walk()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if deletes != 2 {
+		t.Fatalf("visited %d deletes, want 2: one for each distinct text", deletes)
 	}
 }
 

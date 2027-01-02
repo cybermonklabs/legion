@@ -699,6 +699,29 @@ describe("over NATS", () => {
     })
   }
 
+  /**
+   * Holds the turn's first answer until `sent`, then answers with a tool call until one request
+   * carries every message: from Claude Code 2.1.333 on, a person's message during a turn has no row
+   * before the turn's next request takes it, so an answer held for that row would never come.
+   */
+  function workUntilRead(
+    barrier: string,
+    sent: Promise<void>,
+    bodies: readonly string[],
+  ): (request: Seen) => Promise<readonly Block[]> {
+    return async (request) => {
+      if (!carries(request, barrier)) return [{ type: "text", text: "Noted." }]
+      await sent
+      return bodies.every((body) => carries(request, body))
+        ? [{ type: "text", text: "Read." }]
+        : [{ type: "tool_use", name: "Bash", input: { command: "true", description: "Go on" } }]
+    }
+  }
+
+  /**
+   * The transcript row that took a message: a `user` row, or from Claude Code 2.1.326 on an
+   * `attachment` row, which holds a plugin's note or a prompt that entered a running turn.
+   */
   async function claudeUserTake(transcript: string, marker: string) {
     return until(
       `an actual Claude user row for ${marker}, not a reference-list mention`,
@@ -707,15 +730,24 @@ describe("over NATS", () => {
         return complete
           .map((line) => JSON.parse(line) as Record<string, unknown>)
           .find((row) => {
-            const content = JSON.stringify(row["message"] ?? null)
-            return (
-              row["type"] === "user" &&
-              content.includes(marker) &&
-              !content.includes("[Dispatch: what people wrote")
-            )
+            const held =
+              row["type"] === "user"
+                ? row["message"]
+                : row["type"] === "attachment"
+                  ? row["attachment"]
+                  : undefined
+            const content = JSON.stringify(held ?? null)
+            return content.includes(marker) && !content.includes("[Dispatch: what people wrote")
           })
       },
     )
+  }
+
+  function takenRowId(row: Record<string, unknown>): unknown {
+    const attachment = row["attachment"]
+    return typeof attachment === "object" && attachment !== null && "rowUuid" in attachment
+      ? attachment.rowUuid
+      : row["uuid"]
   }
 
   async function terminalRowTake(setup: ClaudeSetup, messageId: string) {
@@ -814,14 +846,12 @@ describe("over NATS", () => {
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       const sendFrame = relay.hold(send)
       const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
-      const held = Promise.withResolvers<readonly Block[]>()
-      cleanup.push(async () => {
-        held.resolve([{ type: "text", text: "Case ended." }])
-      })
-      setup.standin.respond = (request) =>
-        carries(request, "Resume reference barrier.")
-          ? held.promise
-          : [{ type: "text", text: "Noted." }]
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = workUntilRead("Resume reference barrier.", sent.promise, [
+        send.body,
+        card.body,
+      ])
       const registered = setup.routes.requests.length
       const host = streamSession(setup, ["--resume", setup.session])
       const turn = host.turn("Resume reference barrier.")
@@ -832,11 +862,10 @@ describe("over NATS", () => {
       await modConnected(setup, registered)
       await sendFrame.release()
       await cardFrame.release()
+      sent.resolve()
       const written = await terminalRowTake(setup, send.id)
-      held.resolve([{ type: "text", text: "The parent can read its rows." }])
       const transcript = await transcriptOf(setup)
-      const sendRow = await claudeUserTake(transcript, send.body)
-      expect(sendRow["uuid"]).toBe(written.row)
+      expect(takenRowId(await claudeUserTake(transcript, send.body))).toBe(written.row)
       await claudeUserTake(transcript, card.body)
       await turn
       setup.standin.respond = undefined
@@ -1268,14 +1297,14 @@ describe("over NATS", () => {
       const setup = await realSetUp()
       const keep = preservedItems(setup.session)
       setup.routes.items = keep
-      const held = Promise.withResolvers<readonly Block[]>()
-      cleanup.push(async () => {
-        held.resolve([{ type: "text", text: "Case ended." }])
-      })
-      setup.standin.respond = (request) =>
-        carries(request, "Hold the real retention terminal turn.")
-          ? held.promise
-          : [{ type: "text", text: "Noted." }]
+      const send = personMessage("CLAUDE-RETENTION-REAL-TAKE")
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = workUntilRead(
+        "Hold the real retention terminal turn.",
+        sent.promise,
+        [send.body],
+      )
       const host = streamSession(setup, ["--session-id", setup.session])
       const turn = host.turn("Hold the real retention terminal turn.")
       await until("the actual retention parent request", () =>
@@ -1284,18 +1313,16 @@ describe("over NATS", () => {
         ),
       )
       await modConnected(setup)
-      const send = personMessage("CLAUDE-RETENTION-REAL-TAKE")
       const items = [messageItem(setup.session, send, { targeted: true }), ...keep]
       setup.routes.items = items
       setup.routes.register(send)
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       await relay.hold(send).release()
+      sent.resolve()
       const written = await terminalRowTake(setup, send.id)
-      held.resolve([{ type: "text", text: "The real take can be persisted." }])
       await turn
       const transcript = await transcriptOf(setup)
-      const row = await claudeUserTake(transcript, send.body)
-      expect(row["uuid"]).toBe(written.row)
+      expect(takenRowId(await claudeUserTake(transcript, send.body))).toBe(written.row)
       await host.end()
       setup.standin.respond = undefined
       await exerciseRealTakeRetention({
@@ -1405,24 +1432,20 @@ describe("over NATS", () => {
       setup.routes.register(send)
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       const frame = relay.hold(send)
-      const held = Promise.withResolvers<readonly Block[]>()
-      cleanup.push(async () => {
-        held.resolve([{ type: "text", text: "Case ended." }])
-      })
-      setup.standin.respond = (request) =>
-        carries(request, "Deep configuration barrier.")
-          ? held.promise
-          : [{ type: "text", text: "Noted." }]
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = workUntilRead("Deep configuration barrier.", sent.promise, [
+        send.body,
+      ])
       const turn = host.turn("Deep configuration barrier.")
       await until("the deep configuration barrier's provider payload", () =>
         setup.standin.messages.find((request) => carries(request, "Deep configuration barrier.")),
       )
       await frame.release()
+      sent.resolve()
       const written = await terminalRowTake(setup, send.id)
-      held.resolve([{ type: "text", text: "Read the Send." }])
       const transcript = await transcriptOf(setup)
-      const sendRow = await claudeUserTake(transcript, send.body)
-      expect(sendRow["uuid"]).toBe(written.row)
+      expect(takenRowId(await claudeUserTake(transcript, send.body))).toBe(written.row)
       await turn
       await host.end()
     },

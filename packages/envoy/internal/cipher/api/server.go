@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -204,6 +205,13 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
+	// LoginReady reports whether the NATS auth service that this process runs may keep the pod out of
+	// its Services: nil once the hub has accepted it or has given no answer for 10 seconds, and nil for
+	// good after that, since the pod serves tokens too. Before that GET /healthz answers 503
+	// LOGIN_LEVEL_REFUSED for ErrLoginRefused and 503 LOGIN_LEVEL_PENDING for any other error, so the
+	// rollout of a release that the hub refuses stops at its first pod. Nil is a broker that runs no
+	// auth service.
+	LoginReady func() error
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
@@ -888,17 +896,27 @@ func bearer(r *http.Request) string {
 // maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	switch _, err := decoder.Token(); {
+	case err == nil:
+		return errors.New("body must contain one JSON value")
+	case !errors.Is(err, io.EOF):
+		return err
+	}
+	return nil
+}
+
 // readJSON decodes r's body as exactly one JSON value into v: at most maxJSONBodyBytes (413
 // REQUEST_TOO_LARGE), no field v does not declare and nothing after the value (400 with
 // invalidCode). It writes the refusal itself and reports whether decoding succeeded.
 func readJSON(w http.ResponseWriter, r *http.Request, v any, invalidCode string) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(v)
-	if err == nil && decoder.More() {
-		err = errors.New("body must contain one JSON value")
-	}
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:
@@ -1080,11 +1098,11 @@ func writeMemberKindUncheckable(w http.ResponseWriter, what string, err error) b
 
 // writeJSON answers status with v, which is one of this package's named response types: the
 // broker's generated HTTP reference (cmd/cipher-refgen) documents each route's answer
-// from that type's fields and refuses a value it cannot name.
-func writeJSON(w http.ResponseWriter, status int, v any) {
+// from that type's fields and refuses a value it cannot name. It returns the encoder's error.
+func writeJSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	return json.NewEncoder(w).Encode(v)
 }
 
 // stateResponse is what a denial, a cancel or a revoke answers: wire.StateResponse itself, named
@@ -1093,9 +1111,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // (handlers_introspect.go).
 type stateResponse = wire.StateResponse
 
+// ErrLoginRefused is what Deps.LoginReady returns where the NATS hub refuses this release's auth service.
+var ErrLoginRefused = errors.New("the NATS hub refuses each login level this broker's auth service offers, or its key")
+
 // healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
-// intermediate, it can reach Postgres and the committed policy head is one it can reach. No
-// refusal has a type of its own: each is the ordinary
+// intermediate, it can reach Postgres, the committed policy head is one it can reach and its NATS
+// auth service has had its hub's answer. No refusal has a type of its own: each is the ordinary
 // broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".
@@ -1124,6 +1145,16 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 	if s.deps.PolicyReady != nil {
 		if err := s.deps.PolicyReady(); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", err.Error())
+			return
+		}
+	}
+	if s.deps.LoginReady != nil {
+		switch err := s.deps.LoginReady(); {
+		case errors.Is(err, ErrLoginRefused):
+			writeError(w, http.StatusServiceUnavailable, "LOGIN_LEVEL_REFUSED", err.Error())
+			return
+		case err != nil:
+			writeError(w, http.StatusServiceUnavailable, "LOGIN_LEVEL_PENDING", err.Error())
 			return
 		}
 	}

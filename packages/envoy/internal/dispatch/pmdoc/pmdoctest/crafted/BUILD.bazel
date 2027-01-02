@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "crafted",
@@ -12,4 +12,12 @@ go_library(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
     ],
+)
+
+go_test(
+    name = "crafted_test",
+    size = "small",
+    srcs = ["crafted_test.go"],
+    embed = [":crafted"],
+    deps = ["@com_github_reearth_ygo//crdt"],
 )

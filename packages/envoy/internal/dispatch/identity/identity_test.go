@@ -268,6 +268,34 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	}
 }
 
+func TestIdentityErrorsKeepTheirWireForm(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		err    error
+		fields *ErrorFields
+		status int
+		want   string
+	}{
+		{"no identity", ErrNoIdentity, nil, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"},
+		{"issuer unavailable", ErrSignInUnavailable, nil, http.StatusServiceUnavailable, "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"},
+		{"other error", errors.New("private detail"), nil, http.StatusInternalServerError, "{\"code\":\"IDENTITY_ERROR\",\"error\":\"identity resolution failed\"}\n"},
+		{"former host", ErrNoIdentity, &ErrorFields{Former: true, Origins: []string{"https://dispatch.example"}}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":true,\"origins\":[\"https://dispatch.example\"]}\n"},
+		{"null origins", ErrNoIdentity, &ErrorFields{Former: true, Origins: nil}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":true,\"origins\":null}\n"},
+		{"empty origins", ErrNoIdentity, &ErrorFields{Former: false, Origins: []string{}}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":false,\"origins\":[]}\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			WriteErrorWithFields(response, row.err, row.fields)
+			if response.Code != row.status || response.Body.String() != row.want {
+				t.Fatalf("identity refusal = %d %q, want %d %q", response.Code, response.Body.String(), row.status, row.want)
+			}
+			if got := response.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("identity refusal Content-Type = %q", got)
+			}
+		})
+	}
+}
+
 func (s *testPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

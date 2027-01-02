@@ -16,9 +16,9 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 const CallTimeout = 5 * time.Second
@@ -30,22 +30,12 @@ type Client struct {
 	metadata brokerMetadata
 }
 
-type Option func(*Client)
-
-func WithTimeout(timeout time.Duration) Option {
-	return func(c *Client) { c.HTTP.Timeout = timeout }
-}
-
-func New(baseURL, tokenFile string, options ...Option) *Client {
-	client := &Client{
+func New(baseURL, tokenFile string) *Client {
+	return &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
 		HTTP:    &http.Client{Timeout: CallTimeout},
 	}
-	for _, option := range options {
-		option(client)
-	}
-	return client
 }
 
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
@@ -59,6 +49,15 @@ type Error struct {
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("agent-secrets: broker returned %d", e.Status)
+}
+
+// RefusalLogFields is the broker's status and, where it named one, its code, the fields a
+// refusal's log line holds of this error, and never the broker's body.
+func (e *Error) RefusalLogFields() []any {
+	if e.Code == "" {
+		return []any{"upstream_status", e.Status}
+	}
+	return []any{"upstream_status", e.Status, "upstream_code", e.Code}
 }
 
 type AccountTokenError = ciphertoken.AccountTokenError
@@ -85,7 +84,7 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if browser {
-		request.Header.Set(wire.HeaderApproverBrowser, "true")
+		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
@@ -285,6 +284,6 @@ func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
 	}
 	return Capabilities{
 		DeviceGrant:    slices.Contains(document.GrantTypesSupported, deviceCodeGrant),
-		DispatchSignIn: slices.Contains(document.ScopesSupported, oauthwire.ScopeDispatch),
+		DispatchSignIn: slices.Contains(document.ScopesSupported, cipheroauth.ScopeDispatch),
 	}, nil
 }
