@@ -1,5 +1,12 @@
 #!/usr/bin/env bun
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Person, Refused, View } from "./agent-view-person";
@@ -236,11 +243,12 @@ async function run(binaries: string, settings: Settings): Promise<number> {
   if (!gateway) throw new Unknown("MODEL_GATEWAY_URL is not set");
   const backend = { omp: "omp", claude: "claude", codex: "codex" }[program];
   const roles = ["architect", "planner", "implementer", "tester", "reviewer", "merger"];
+  const controlled = part === "inside";
   const file = join(out, "settings.yaml");
   const own = {
-    controller: "daemon",
-    acp_roles: [...roles, "controller"],
-    worker_backends: { architect: backend, controller: backend },
+    controller: controlled ? "daemon" : "operator",
+    acp_roles: controlled ? [...roles, "controller"] : roles,
+    worker_backends: { architect: backend, ...(controlled ? { controller: backend } : {}) },
   };
   writeFileSync(file, Bun.YAML.stringify(own, null, 2));
   const model = serveModel(gateway, out);
@@ -263,12 +271,22 @@ async function run(binaries: string, settings: Settings): Promise<number> {
   return code;
 }
 
-function requests(out: string, texts: string[]): number {
+function requestsWith(out: string, texts: string[]): string[] {
   const bodies = join(out, "bodies");
   return readdirSync(bodies).filter((name) => {
     const body = readFileSync(join(bodies, name), "utf8");
     return texts.every((text) => body.includes(text));
-  }).length;
+  });
+}
+
+const askedByBasic = "This is a test of the live view.";
+const reasoning = /"type": ?"(thinking_delta|response\.reasoning(_summary)?_text\.delta)"/;
+
+function reasoned(out: string): number {
+  const at = (name: string) => join(out, "answers", name);
+  const kept = requestsWith(out, [askedByBasic]).filter((name) => existsSync(at(name)));
+  if (kept.length === 0) throw new Unknown("no answer of the model was kept");
+  return kept.filter((name) => reasoning.test(readFileSync(at(name), "utf8"))).length;
 }
 
 const text = { type: "string" } as const;
@@ -293,7 +311,8 @@ const isCase =
   part in cases &&
   (cases[part] as readonly string[]).includes(settings.name);
 
-if (verb === "requests" && out) console.log(requests(out, rest));
+if (verb === "requests" && out)
+  console.log(rest[0] === "--reasoned" ? reasoned(out) : requestsWith(out, rest).length);
 else if (verb === "order" && out) await order(out);
 else if (verb === "run" && values.binaries && isCase)
   process.exit(await run(resolve(values.binaries), settings));

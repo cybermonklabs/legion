@@ -366,17 +366,30 @@ function signature(row: AgentStreamMessage): string {
   return `${row.role}: ${parts.filter((part) => !/^\w+ $/.test(part)).join(" | ")}`;
 }
 
-function twice(shown: Rows, from: number): string[] {
-  const found: string[] = [];
-  const keys = new Map<string, number>();
-  for (const row of shown.rows.filter(({ at }) => at >= from)) {
-    const own = [signature(row), ...callsOf(row).map(({ toolCallId }) => `the call ${toolCallId}`)];
-    if (row.dispatchMessageId) own.push(`the message ${row.dispatchMessageId}`);
-    for (const key of new Set(own)) keys.set(key, (keys.get(key) ?? 0) + 1);
-  }
-  for (const [key, many] of keys)
-    if (many > 1) found.push(`the view shows ${many} times ${key.slice(0, 160)}`);
-  return found;
+function pieces(row: AgentStreamMessage): string[] {
+  const own = row.parts.flatMap((part) => {
+    if (part.type === "tool-call") return [`the call ${part.toolCallId}`];
+    return part.text.trim() ? [`${row.role}: ${part.type} ${part.text.trim()}`] : [];
+  });
+  return [...(row.dispatchMessageId ? [`the message ${row.dispatchMessageId}`] : []), ...own];
+}
+
+function tally(rows: readonly AgentStreamMessage[]): Map<string, number> {
+  const many = new Map<string, number>();
+  for (const key of rows.flatMap(pieces)) many.set(key, (many.get(key) ?? 0) + 1);
+  return many;
+}
+
+const single = (tape: Tape, key: string) =>
+  !key.startsWith("assistant: ") ||
+  [tape.values.product, tape.values.word].some((value) => key.includes(value));
+
+const times = (many: number, key: string) => `the view shows ${many} times ${key.slice(0, 160)}`;
+
+function twice(tape: Tape, shown: Rows, from: number): string[] {
+  return [...tally(shown.rows.filter(({ at }) => at >= from))].flatMap(([key, many]) =>
+    many > 1 && single(tape, key) ? [times(many, key)] : []
+  );
 }
 
 function alike(tape: Tape, from: number, viewers: string[]): string[] {
@@ -410,7 +423,7 @@ function alike(tape: Tape, from: number, viewers: string[]): string[] {
     const has = keys(look);
     const lacks = [...all].filter((key) => !has.has(key));
     return [
-      ...twice(look, start).map((fault) => `${look.viewer}: ${fault}`),
+      ...twice(tape, look, start).map((fault) => `${look.viewer}: ${fault}`),
       ...lacks.map((key) => `${look.viewer}: the view lacks ${key.slice(0, 160)}`),
     ];
   });
@@ -936,15 +949,25 @@ function kept(tape: Tape): string[] {
     ({ at, viewer, state }) => viewer === "first" && at >= ended && state !== "live"
   );
   if (!away) return ["UNKNOWN the view did not lose the agent that was ended"];
+  const had = tally(before.rows);
   return said(tape, "shown")
     .filter(({ viewer }) => viewer !== "before")
     .flatMap((look) => {
-      const has = new Set(look.rows.map(signature));
-      const lost = before.rows.map(signature).filter((key) => !has.has(key));
+      const has = tally(look.rows);
+      const start = Math.max(ended, look.rows[0]?.at ?? 0);
+      const came = tally(look.rows.filter(({ at }) => at > start));
+      const lost = [...had].flatMap(([key, many]) =>
+        many > (has.get(key) ?? 0) && !key.startsWith("the message ") ? [key] : []
+      );
+      const more = [...has].filter(
+        ([key, many]) =>
+          !single(tape, key) && many > Math.max(1, (had.get(key) ?? 0) + (came.get(key) ?? 0))
+      );
       return [
-        ...lost.map((key) => `${look.viewer}: after the start the view lacks ${key.slice(0, 160)}`),
-        ...twice(look, 0).map((fault) => `${look.viewer}: ${fault}`),
-      ];
+        ...lost.map((key) => `after the start the view lacks ${key.slice(0, 160)}`),
+        ...twice(tape, look, 0),
+        ...more.map(([key, many]) => times(many, key)),
+      ].map((fault) => `${look.viewer}: ${fault}`);
     });
 }
 
@@ -1208,6 +1231,44 @@ function jobRuns(tape: Tape, word: string): string[] {
       ];
 }
 
+const earlier = (tape: Tape, key: RegExp) =>
+  said(tape, "shown")
+    .find(({ viewer }) => viewer === "before")
+    ?.rows.flatMap(pieces)
+    .find((each) => key.test(each));
+
+const forgotten = (tape: Tape, key: RegExp) => {
+  const gone = earlier(tape, key);
+  return reshown(tape, "fresh", (rows) =>
+    rows.map((row) => ({
+      ...row,
+      parts: row.parts.filter((part) => !pieces({ ...row, parts: [part] }).some((each) => each === gone)),
+    }))
+  );
+};
+
+const lostText: Fault = {
+  name: "one earlier text of the agent is gone",
+  sees: /fresh: after the start the view lacks assistant: text/,
+  plant: (tape) => forgotten(tape, /^assistant: text /),
+};
+const lostCall: Fault = {
+  name: "one earlier call is gone",
+  sees: /fresh: after the start the view lacks the call/,
+  plant: (tape) => forgotten(tape, /^the call /),
+};
+const saidAgain: Fault = {
+  name: "words of the agent come twice, and it said them once",
+  sees: /fresh: the view shows 2 times assistant: text Said once/,
+  plant: (tape) =>
+    reshown(tape, "fresh", (rows) => {
+      const old = rows.find(({ role }) => role === "assistant");
+      if (!old) return rows;
+      const made = { ...old, parts: [{ type: "text" as const, text: "Said once" }] };
+      return [{ ...made, id: "a:made" }, { ...made, id: "a:made-again" }, ...rows];
+    }),
+};
+
 const again = (view: View, had: number) => () => view.state === "live" && view.replays > had;
 
 const filled = 250;
@@ -1240,6 +1301,8 @@ const long: Case = {
     return [...kept(tape), ...alike(tape, 0, ["first", "fresh"])];
   },
   faults: [
+    lostText,
+    saidAgain,
     {
       name: "the agent never went away",
       sees: /did not lose the agent/,
@@ -1285,6 +1348,9 @@ const restart: Case = {
     return [...found, ...kept(tape), ...alike(tape, from, ["first", "fresh"])];
   },
   faults: [
+    lostText,
+    lostCall,
+    saidAgain,
     {
       name: "the agent never went away",
       sees: /did not lose the agent/,
@@ -1851,7 +1917,7 @@ const spoken = (row: AgentStreamMessage | undefined) =>
   row?.role === "assistant" && signature(row) !== "assistant: ";
 const doubled = (tape: Tape, viewer: string) =>
   reshown(tape, viewer, (rows) => {
-    const last = rows.findLast(spoken);
+    const last = rows.findLast((row) => pieces(row).some((key) => single(tape, key)));
     return last ? [...rows, { ...last, id: `${last.id}-again` }] : rows;
   });
 const lost = (tape: Tape, viewer: string) =>

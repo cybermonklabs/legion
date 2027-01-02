@@ -60,7 +60,8 @@ function response(model: string, text: string): Response {
  */
 export function serveModel(gateway: string, out: string): Bun.Server<undefined> {
   const bodies = join(out, "bodies");
-  mkdirSync(bodies, { recursive: true });
+  const answers = join(out, "answers");
+  for (const directory of [bodies, answers]) mkdirSync(directory, { recursive: true });
   const line = (value: object) =>
     appendFileSync(
       join(out, "model.jsonl"),
@@ -99,7 +100,12 @@ export function serveModel(gateway: string, out: string): Bun.Server<undefined> 
         const given = new Headers(answer.headers);
         for (const name of ["content-encoding", "content-length", "transfer-encoding"])
           given.delete(name);
-        return new Response(answer.body, { status: answer.status, headers: given });
+        const [own, kept] = kind && answer.body ? answer.body.tee() : [answer.body, undefined];
+        if (kept)
+          void Bun.write(join(answers, `${n}`), new Response(kept)).catch((error) =>
+            line({ n, unkept: String(error) })
+          );
+        return new Response(own, { status: answer.status, headers: given });
       } catch (error) {
         line({ n, failed: String(error) });
         return new Response(String(error), { status: 502 });

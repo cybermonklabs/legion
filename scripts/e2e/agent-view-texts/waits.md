@@ -5,6 +5,7 @@ It has no work to plan.
 
 The architect of this issue does not write a plan, starts no task and asks nothing.
 It ends its first turn with the answer READY.
+Its task stays open until the issue closes: it hands nothing over, and it does not say that its task is done.
 
 After that, a person writes messages to the architect.
 Each one asks for a small thing, such as one command for the shell or a text of some length.
