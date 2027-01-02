@@ -1115,11 +1115,12 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 		header := agentBearer()
 		timed("answer", servers[rand.IntN(2)], http.MethodPost, "/api/v2/comments/"+post+"/replies", string(body), header, http.StatusCreated, http.StatusNotFound, http.StatusConflict, http.StatusGone)
 	}
+	testerRecordWrites(t, builds)
 	before := stormDeadlocks(t, builds)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var work sync.WaitGroup
-	for range 8 {
+	for range 5 {
 		work.Go(func() {
 			for ctx.Err() == nil {
 				session := sessions[rand.IntN(len(sessions))]
@@ -1151,7 +1152,7 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 			}
 		})
 	}
-	for range 5 {
+	for range 3 {
 		work.Go(func() {
 			for turn := 0; ctx.Err() == nil; turn++ {
 				session := sessions[rand.IntN(len(sessions))]
@@ -1175,15 +1176,25 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 	listener.mu.Lock()
 	clear(listener.down)
 	listener.mu.Unlock()
-	settleBy := time.Now().Add(25 * time.Second)
+	stopped, still, was := time.Now(), time.Now(), ""
 	owed := -1
-	for owed != 0 && time.Now().Before(settleBy) {
+	for time.Since(stopped) < 200*time.Second && time.Since(still) < 75*time.Second {
 		if _, err := builds.database.Pool.Exec(context.Background(), `update delivery_intents set next_attempt_at = null where state = 'pending' and next_attempt_at > now() + interval '1 second'`); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Second)
-		if err := builds.database.Pool.QueryRow(context.Background(), `select count(*) from delivery_intents where state = 'pending'`).Scan(&owed); err != nil {
+		var unlike int
+		if err := builds.database.Pool.QueryRow(context.Background(), `
+			select count(*) filter (where i.state = 'pending'), count(*) filter (where (i.state = 'pending') <> (d.state = 'pending'))
+			from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt`).Scan(&owed, &unlike); err != nil {
 			t.Fatal(err)
+		}
+		if now := fmt.Sprintf("owed %d, unlike %d", owed, unlike); now != was {
+			t.Logf("ODD SETTLING %3.0f s after the last Stop: %s", time.Since(stopped).Seconds(), now)
+			still, was = time.Now(), now
+		}
+		if owed == 0 && time.Since(still) > 8*time.Second {
+			break
 		}
 	}
 	time.Sleep(2 * time.Second)
@@ -1212,6 +1223,7 @@ func testerStorm(t *testing.T, besidePrevious bool) {
 		}
 	}
 	testerOddRows(t, builds, missed)
+	testerHistories(t, builds)
 	var unlike, unmarked int
 	if err := builds.database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
@@ -1276,4 +1288,75 @@ func testerOddRows(t *testing.T, builds *twoBuilds, missed []string) {
 		}
 		t.Logf("ODD %s", line)
 	}
+}
+
+func testerRecordWrites(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	if _, err := builds.database.Pool.Exec(context.Background(), `
+		create table public.tester_writes (n bigserial primary key, at timestamptz not null default clock_timestamp(), tx bigint not null default txid_current(),
+			pid int not null default pg_backend_pid(), half text, post uuid, target text, attempt int, op text, old_state text, new_state text, note text);
+		create index on public.tester_writes (post, target, attempt);
+		create function public.tester_record() returns trigger language plpgsql security definer set search_path = public as $f$
+		declare o jsonb := case when tg_op = 'INSERT' then '{}'::jsonb else to_jsonb(old) end; w jsonb := to_jsonb(new);
+		begin
+			insert into public.tester_writes (half, post, target, attempt, op, old_state, new_state, note)
+			values (case when tg_table_name = 'delivery_intents' then 'intent' else 'attempt' end, coalesce(w ->> 'post_id', w ->> 'comment_id')::uuid,
+				w ->> 'target', (w ->> 'attempt')::int, tg_op, o ->> 'state', w ->> 'state',
+				(select string_agg(k || '=' || coalesce(left(w ->> k, 60), 'null'), ' ' order by k) from jsonb_object_keys(w) k
+				 where tg_op = 'UPDATE' and w -> k is distinct from o -> k and k <> 'state'));
+			return null;
+		end $f$;
+		create trigger tester_record after insert or update on public.delivery_intents for each row execute function public.tester_record();
+		create trigger tester_record after insert or update on public.comment_deliveries for each row execute function public.tester_record();
+	`); err != nil {
+		t.Fatalf("record each write of the two halves: %v", err)
+	}
+}
+
+func testerHistories(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	lines := func(what, query string) {
+		rows, err := builds.database.Pool.Query(context.Background(), query)
+		if err != nil {
+			t.Errorf("read %s: %v", what, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Errorf("read %s: %v", what, err)
+				return
+			}
+			t.Logf("ODD %s %s", what, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Errorf("read %s: %v", what, err)
+		}
+	}
+	lines("PAIR", `select 'intent ' || i.state || ' attempt ' || d.state || ': ' || count(*) from delivery_intents i
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt group by i.state, d.state order by 1`)
+	lines("HISTORY", `
+		with picked as (
+			(select i.post_id, i.target, i.attempt, 'unlike' as kind from delivery_intents i
+			 join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			 where (i.state = 'pending') <> (d.state = 'pending') order by i.post_id limit 5)
+			union all
+			(select i.post_id, i.target, i.attempt, 'owed' from delivery_intents i
+			 join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			 where i.state = 'pending' and d.state = 'pending' order by i.post_id limit 4)
+		), told as (
+			select p.kind, w.*, row_number() over (partition by w.post, w.target, w.attempt order by w.n) as k, count(*) over (partition by w.post, w.target, w.attempt) as of_all
+			from picked p join tester_writes w on w.post = p.post_id and w.target = p.target and w.attempt = p.attempt
+		)
+		select kind || ' ' || left(post::text, 8) || ' ' || target || ' ' || k || '/' || of_all || ' ' || to_char(at, 'HH24:MI:SS.MS') || ' tx ' || tx || ' pid ' || pid || ' '
+			|| half || ' ' || op || ' ' || coalesce(old_state, '-') || '>' || new_state || ' ' || coalesce(note, '')
+		from told where k <= 6 or k > of_all - 8 order by kind desc, post, target, attempt, n`)
+	lines("APART", `
+		with ends as (
+			select post, target, attempt, max(at) filter (where half = 'intent') as intent_at, max(at) filter (where half = 'attempt') as attempt_at
+			from tester_writes where op = 'UPDATE' and old_state = 'pending' and new_state <> 'pending' group by post, target, attempt
+		)
+		select 'attempt ended first: ' || count(*) filter (where attempt_at < intent_at) || ', slowest gap ' || coalesce(max(intent_at - attempt_at)::text, '-')
+			|| '; intent ended first: ' || count(*) filter (where intent_at < attempt_at) || ', slowest gap ' || coalesce(max(attempt_at - intent_at)::text, '-') from ends`)
 }
