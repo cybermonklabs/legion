@@ -137,7 +137,7 @@ func imageCommand(planFile string) *exec.Cmd {
 }
 
 func imageProbeMain() int {
-	say := func(key, value string) { fmt.Printf("%s=%s\n", key, value) }
+	say := func(key, value string) { fmt.Printf("%s=%s\n", key, strings.ReplaceAll(value, "\n", `\n`)) }
 	result := func(err error) string {
 		if err != nil {
 			return err.Error()
@@ -145,12 +145,13 @@ func imageProbeMain() int {
 		return "ok"
 	}
 	stage := os.Getenv(imageProbeEnv)
+	say(stage+"-pid", strconv.Itoa(os.Getpid()))
 	if status, err := os.ReadFile("/proc/self/status"); err != nil {
 		say(stage+"-status", err.Error())
 	} else {
 		for _, line := range strings.Split(string(status), "\n") {
-			if key, value, ok := strings.Cut(line, ":"); ok && (key == "NSpid" || key == "Uid") {
-				say(stage+"-"+strings.ToLower(key), strings.Join(strings.Fields(value), " "))
+			if key, value, ok := strings.Cut(line, ":"); ok && key == "Uid" {
+				say(stage+"-uid", strings.Join(strings.Fields(value), " "))
 			}
 		}
 	}
@@ -219,6 +220,9 @@ func actorImageMain() int {
 		fmt.Fprintf(os.Stderr, "actorjobs actor image: "+format+"\n", args...)
 		return 71
 	}
+	if os.Getpid() != 1 {
+		return fail("the image's first process is PID %d of its namespace, want 1", os.Getpid())
+	}
 	raw, err := os.ReadFile(os.Getenv(actorImageEnv))
 	if err != nil {
 		return fail("%v", err)
@@ -242,6 +246,7 @@ func actorImageMain() int {
 			return fail("%v", err)
 		}
 	}
+	fmt.Fprintf(os.Stderr, "%s, laid out at %s: exec %q\n", pidOneLine, plan.Root, plan.Argv)
 	return fail("exec %s: %v", path, syscall.Exec(path, plan.Argv, plan.Env))
 }
 

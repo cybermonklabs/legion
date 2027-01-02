@@ -25,10 +25,13 @@ func TestTheHarnessStartsEveryProcessAndAControllerRoleRegisters(t *testing.T) {
 
 	a := w.waitActor(controllerTemplate, 5*time.Minute)
 	pid := a.launcherPID()
-	nspid := procStatus(t, pid, "NSpid")
-	t.Logf("actor %s: PID 1 is host PID %d (NSpid %s), under atefake's process %s", a.key, pid, nspid, a.pid1Log())
-	if fields := strings.Fields(nspid); len(fields) < 2 || fields[len(fields)-1] != "1" {
-		t.Fatalf("the launcher of %s (host PID %d) is not PID 1 of a PID namespace of its own: NSpid %q", a.key, pid, nspid)
+	if !strings.Contains(a.pid1Log(), pidOneLine) {
+		t.Fatalf("the launcher of %s (host PID %d) started as no PID 1 of its own PID namespace; PID 1 log:\n%s", a.key, pid, a.pid1Log())
+	}
+	if ns, ours := pidNamespace(pid), pidNamespace(os.Getpid()); ns == ours {
+		t.Fatalf("the launcher of %s (host PID %d) is in the test's own PID namespace %s", a.key, pid, ours)
+	} else {
+		t.Logf("actor %s: the launcher is host PID %d, PID 1 of PID namespace %s (the test's is %s)", a.key, pid, ns, ours)
 	}
 	report := a.waitStandin(t, 5*time.Minute)
 	t.Logf("actor %s: the controller role's agent registered and is ready: PID %d in its namespace, session %s, report %s", a.key, report.Pid, report.SessionID, report.path)
@@ -103,23 +106,22 @@ func TestAnActorImageRunsItsCommandAsPIDOneOfItsOwnNamespaces(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		key  string
-		ok   func(string) bool
-		want string
+		key, want, what string
 	}{
-		{"pid1-nspid", endsInOne, "PID 1 of its own PID namespace"},
-		{"pid1-uid", is("0 0 0 0"), "uid 0 of its own user namespace"},
-		{"pid1-file", is("laid"), "the image's file at /opt/actorjobs/probe"},
-		{"pid1-hosts", is(hosts), "the actor's own /etc/hosts"},
-		{"pid1-volume-write", is("ok"), "a write to the volume at /legion"},
-		{"pid1-oldroot", is("absent"), "no way back to the host's root"},
-		{"role-nspid", endsInOne, "a role one user and PID namespace deeper is its PID 1"},
-		{"role-proc", is("ok"), "the role mounts its own /proc, as role-init does"},
-		{"role-overlay", is("ok"), "the role mounts a userxattr overlay on a tmpfs layer, as role-init does for its home"},
-		{"role-run", is("ok"), "the role exits 0"},
+		{"pid1-pid", "1", "PID 1 of its own PID namespace"},
+		{"pid1-uid", "0 0 0 0", "uid 0 of its own user namespace"},
+		{"pid1-file", "laid", "the image's file at /opt/actorjobs/probe"},
+		{"pid1-hosts", strings.ReplaceAll(hosts, "\n", `\n`), "the actor's own /etc/hosts"},
+		{"pid1-volume-write", "ok", "a write to the volume at /legion"},
+		{"pid1-oldroot", "absent", "no way back to the host's root"},
+		{"role-pid", "1", "a role one user and PID namespace deeper is its PID 1"},
+		{"role-uid", "0 0 0 0", "the role is uid 0 of its own user namespace"},
+		{"role-proc", "ok", "the role mounts its own /proc, as role-init does"},
+		{"role-overlay", "ok", "the role mounts a userxattr overlay on a tmpfs layer, as role-init does for its home"},
+		{"role-run", "ok", "the role exits 0"},
 	} {
-		if value, ok := said[row.key]; !ok || !row.ok(value) {
-			t.Errorf("%s: %s=%q (reported %t), want %s", row.key, row.key, value, ok, row.want)
+		if value, ok := said[row.key]; !ok || value != row.want {
+			t.Errorf("%s=%q (reported %t), want %q: %s", row.key, value, ok, row.want, row.what)
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(volume, "written")); err != nil || string(raw) != "pid1\n" {
@@ -127,12 +129,15 @@ func TestAnActorImageRunsItsCommandAsPIDOneOfItsOwnNamespaces(t *testing.T) {
 	}
 }
 
-func endsInOne(value string) bool {
-	fields := strings.Fields(value)
-	return len(fields) >= 2 && fields[len(fields)-1] == "1"
-}
+const pidOneLine = "actorjobs actor image: PID 1 of its own PID namespace"
 
-func is(want string) func(string) bool { return func(got string) bool { return got == want } }
+func pidNamespace(pid int) string {
+	link, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/ns/pid")
+	if err != nil {
+		return "unreadable (" + err.Error() + ")"
+	}
+	return link
+}
 
 func (w *world) requireReachable(t *testing.T) {
 	t.Helper()
