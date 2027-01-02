@@ -660,7 +660,7 @@ func SessionReplies(sessionID string) string {
 
 // ConnectionProbeHeader is the one header the listener's connection probe carries on a session's
 // relay subject (DeliverSubject), with the value "1", and no body: a core request whose answer, or
-// a second of silence, says something still subscribes the subject, and whose no-responders says
+// silence, says something still subscribes the subject, and whose no-responders says
 // nothing does (cmd/listener/connection_probe.go). It is not a relay frame header (Envoy-Subject
 // and the rest, RelayFrameHeader): the probe carries none of those, since a message on
 // the relay subject that carried them would be read as a frame and move the session's resume point

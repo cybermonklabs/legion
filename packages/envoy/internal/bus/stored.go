@@ -1403,13 +1403,23 @@ func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
 	return reply, nil
 }
 
-// ErrNoReply is wrapped, with ctx's error, by RequestCore's answer to a request the server
-// accepted whose ctx ended before any reply came: published, and unanswered. No other answer
-// carries it: not a request that was never published (a window that ended before the publish,
+// ErrNoReply is wrapped by RequestCore's answer to a request the server accepted that no reply came
+// to: with ctx's error once ctx ended, and alone under WithoutReplyWait. No other answer carries it:
+// not a request that was never published (a window that ended before the publish,
 // ErrWindowEndedBeforePublish, or a connection that was reconnecting, ErrReconnecting), not one
 // whose publish is not known to have been accepted (ErrPublishUnconfirmed), and not one whose
 // connection was lost before its reply came (ErrRequestLostWithConnection).
 var ErrNoReply = errors.New("the request was published and no reply came")
+
+type replyNotAwaited struct{}
+
+// WithoutReplyWait returns a context under which RequestCore waits for no reply once the server has
+// confirmed the publish. It answers what has come by then: a reply, nats.ErrNoResponders, or
+// ErrNoReply for neither. No nats.ErrNoResponders can come later: the server sends it before it
+// answers the flush that confirms the publish.
+func WithoutReplyWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replyNotAwaited{}, true)
+}
 
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
@@ -1455,14 +1465,19 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {
 			case answer := <-replies:
-				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-					return nil, nats.ErrNoResponders
-				}
-				return answer, nil
+				return coreReply(answer)
 			default:
 			}
 		}
 		return nil, err
+	}
+	if err == nil && ctx.Value(replyNotAwaited{}) != nil {
+		select {
+		case answer := <-replies:
+			return coreReply(answer)
+		default:
+			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrNoReply)
+		}
 	}
 	c.replyWaitBeginsForTest()
 	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
@@ -1490,6 +1505,10 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 			return nil, requestCtx.Err()
 		}
 	}
+	return coreReply(answer)
+}
+
+func coreReply(answer *nats.Msg) (*nats.Msg, error) {
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}

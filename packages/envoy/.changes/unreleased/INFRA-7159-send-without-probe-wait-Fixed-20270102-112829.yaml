@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message to an agent that does not answer the listener's connection check at once arrives a second
+  sooner. So does what follows on the issue after a comment that mentions such an agent: a busy one, or
+  one connected through the relay socket. The listener waited a full second for an answer that changed
+  nothing.
+time: 2027-01-02T11:28:29Z
+custom:
+  Issue: INFRA-7159
