@@ -376,6 +376,25 @@ func TestSeedFinishTimeoutCountsFromTheLastTimeACountFell(t *testing.T) {
 	}
 }
 
+func TestSeedFinishDoesNotWaitForAnEventTheOutboxHoldsBack(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	f, _ := fakeFinisher(time.Second, &logtest.Buffer{})
+	for _, event := range []struct{ kind, payload, want string }{
+		{"subscription.remove_requested", `{"pending": true}`, ""},
+		{"comment.created", `{}`, "the outbox still holds 1 unpublished events after 1 s"},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify)
+			select count(*) + 1, $1, '{}'::jsonb, $2::jsonb, false from events`, event.kind, event.payload); err != nil {
+			t.Fatal(err)
+		}
+		err := f.waitZero(t.Context(), database.Pool, sqlUnpublishedEvents, "the outbox still holds %d unpublished events")
+		if got := fmt.Sprint(err); event.want == "" && err != nil || event.want != "" && got != event.want {
+			t.Errorf("after %s %s the wait ended with %v, want %q", event.kind, event.payload, err, event.want)
+		}
+	}
+}
+
 func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

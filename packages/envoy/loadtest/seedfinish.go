@@ -34,7 +34,7 @@ const (
 const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
-	sqlUnpublishedEvents       = "select count(*) from public.events where published_at is null"
+	sqlUnpublishedEvents       = "select count(*) from public.events where published_at is null and (payload ->> 'pending') is distinct from 'true'"
 	sqlVacuumAnalyze           = "vacuum analyze"
 	sqlNoStatementTimeout      = "set statement_timeout = 0"
 	sqlRequestKeysTable        = "select to_regclass('public.request_keys') is not null"
