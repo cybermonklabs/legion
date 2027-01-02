@@ -407,6 +407,7 @@ mkdir -p /tls
 cp /certificate/cert.pem /certificate/key.pem /tls
 chown -R postgres /tls
 chmod 600 /tls/key.pem
+echo 'trusted = true' >>"$(pg_config --sharedir)/extension/vector.control"
 exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/cert.pem -c ssl_key_file=/tls/key.pem -c max_connections=300
 `
 

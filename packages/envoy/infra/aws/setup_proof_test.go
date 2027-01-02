@@ -283,6 +283,8 @@ func (s *awsSetup) startHub(t *testing.T, r *setupRig) {
 	t.Helper()
 	for _, member := range s.hub {
 		r.start(t, member)
+	}
+	for _, member := range s.hub {
 		r.healthy(t, member)
 	}
 }
