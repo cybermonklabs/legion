@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -68,12 +67,12 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, ids)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, true)
 	if err != nil {
 		s.writePodsUndecided(w, r, err)
 		return
 	}
-	rows, waited, unread := s.podsOf(ctx, w, visibility, ids)
+	rows, asked, waited, unread := s.podsOf(ctx, w, visibility, ids)
 	seen := func(id string) bool { return visibility.Seen[id] }
 	if waited {
 		if ctx, err = s.CallerAfterWait(ctx); err == nil {
@@ -85,7 +84,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows = slices.DeleteFunc(rows, func(row agentPodRow) bool { return !seen(row.SessionID) })
-	if err := unread; err != nil && slices.ContainsFunc(ids, seen) {
+	if err := unread; err != nil && slices.ContainsFunc(asked, seen) {
 		failed, message := "dispatch: cannot read the bound pods' series", podSeriesUnavailable
 		if visibility.BindingErr != nil {
 			failed = "dispatch: cannot read the pod bindings for the pods' series"
@@ -113,33 +112,35 @@ func (s *Server) writePodsUndecided(w http.ResponseWriter, r *http.Request, err 
 	s.WriteHandlerError(w, r, err)
 }
 
-func (s *Server) podsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, waited bool, err error) {
-	seen := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visibility.Seen[id] })
-	if visibility.BindingErr != nil && len(seen) > 0 {
-		return nil, false, visibility.BindingErr
+func (s *Server) podsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, asked []string, waited bool, err error) {
+	asked = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visibility.Seen[id] })
+	if visibility.BindingErr != nil && len(asked) > 0 {
+		return []agentPodRow{}, asked, false, visibility.BindingErr
 	}
-	sessions := make([]podview.Session, 0, len(seen))
-	for _, id := range seen {
-		if binding, ok := visibility.Bindings[id]; ok {
-			sessions = append(sessions, podview.Session{ID: id, Binding: binding})
-		}
+	asked = slices.DeleteFunc(asked, func(id string) bool {
+		_, bound := visibility.Bindings[id]
+		return !bound
+	})
+	if len(asked) == 0 {
+		return []agentPodRow{}, nil, false, nil
 	}
-	if len(sessions) == 0 {
-		return []agentPodRow{}, false, nil
+	slices.Sort(asked)
+	sessions := make([]podview.Session, len(asked))
+	for index, id := range asked {
+		sessions[index] = podview.Session{ID: id, Binding: visibility.Bindings[id]}
 	}
-	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
 	readings, stored := s.Deps.PodView.StoredReadings(sessions)
 	if !stored {
 		httpanswer.DeclareReadBound(w, core.PodViewReadBound)
 		if readings, err = s.Deps.PodView.Read(ctx, sessions); err != nil {
-			return nil, true, err
+			return []agentPodRow{}, asked, true, err
 		}
 	}
 	rows = make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	return rows, !stored, nil
+	return rows, asked, !stored, nil
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"

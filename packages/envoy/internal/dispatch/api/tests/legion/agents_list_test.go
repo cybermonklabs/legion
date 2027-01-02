@@ -3,7 +3,6 @@
 package legion_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -221,29 +220,10 @@ func TestTheAgentsListRefusesABadQuery(t *testing.T) {
 	}
 }
 
-// eventfulPodReader runs atBindings and atSeries once, each inside its read.
-type eventfulPodReader struct {
-	apitest.FakePodReader
-	atBindings, atSeries func()
-	bindingReads         int
-}
-
-func (reader *eventfulPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
-	reader.bindingReads++
-	runOnce(&reader.atBindings)
-	return reader.FakePodReader.Bindings(ctx)
-}
-
-func (reader *eventfulPodReader) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
-	runOnce(&reader.atSeries)
-	return reader.FakePodReader.Read(ctx, sessions)
-}
-
-func runOnce(event *func()) {
-	if run := *event; run != nil {
-		*event = nil
-		run()
-	}
+func TestTheAgentsListAnswersADelegatedToken(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t)})
+	agentsListOf(t, "GET /api/v2/agents with a delegated token", rig.Send(t, http.MethodGet, "/api/v2/agents", nil, ""))
 }
 
 func TestOpenAsksOfTheAgentsReadsCountAsTheOtherCountsOfAsksDo(t *testing.T) {
