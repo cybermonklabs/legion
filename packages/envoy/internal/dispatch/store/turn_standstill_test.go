@@ -5,9 +5,13 @@ package store
 import (
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type lineTurn struct {
@@ -381,7 +385,27 @@ func (p *linePlay) requirePlacesKept(order *turnOrder) {
 // while nothing loads.
 func TestEachWriterOfALineGoesThoughDocumentsLoad(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(3_000) {
-		newLinePlay(t, seed).run()
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		t.Fatal("the writer line profile requires the test output directory")
 	}
+	profile, err := os.Create(filepath.Join(directory, "writer-line.cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer profile.Close()
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	defer pprof.StopCPUProfile()
+	var setup, play time.Duration
+	for seed := range uint64(3_000) {
+		began := time.Now()
+		line := newLinePlay(t, seed)
+		drawn := time.Now()
+		line.run()
+		setup += drawn.Sub(began)
+		play += time.Since(drawn)
+	}
+	t.Logf("writer line phases: seeds=3000 setup=%s play=%s", setup, play)
 }
