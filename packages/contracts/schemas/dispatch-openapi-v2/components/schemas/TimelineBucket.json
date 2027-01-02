@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bucket": {
+      "type": "integer"
+    },
+    "compactions": {
+      "type": "integer"
+    },
+    "sessions": {
+      "type": "integer"
+    },
+    "subagents": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "bucket",
+    "sessions",
+    "subagents",
+    "compactions"
+  ],
+  "type": "object"
+}

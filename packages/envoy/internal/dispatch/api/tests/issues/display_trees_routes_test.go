@@ -18,6 +18,7 @@ import (
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -337,6 +338,13 @@ var plainTextFields = []plainTextField{
 	{issues.CheckInView{}, "Prompt", plainUndrawn},
 	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
+	{activity.StuckWait{}, "Label", plainProgramWords},
+	{activity.StuckWait{}, "Reason", plainProgramWords},
+	{activity.StuckActor{}, "Label", plainProgramWords},
+	{activity.StuckActor{}, "Reason", plainProgramWords},
+	{activity.StuckLine{}, "LastMovedReason", plainProgramWords},
+	{activity.TimelineMark{}, "Label", plainProgramWords},
+	{activity.Unknown{}, "Reason", plainFixedWord},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
