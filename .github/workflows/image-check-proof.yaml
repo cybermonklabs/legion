@@ -1,0 +1,132 @@
+name: Worker image of this pull request, built once and not published
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+concurrency:
+  group: image-check-proof-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'infra-8609/image-check-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Show the runner's disk
+        run: df -h / "$RUNNER_TEMP"
+
+      - uses: ./.github/actions/worker-notice-sources
+        id: worker_notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build without pushing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          build-contexts: ${{ steps.worker_notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: false
+          outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
+          labels: |
+            org.opencontainers.image.revision=${{ env.BUILT_SHA }}
+          build-args: |
+            LEGION_REVISION=${{ env.BUILT_SHA }}
+            PI_DISPATCH_VERSION=
+
+      - name: Load the image
+        id: load
+        run: |
+          ls -l "$RUNNER_TEMP/worker.oci.tar"
+          digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
+            jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          echo "DIGEST $digest"
+          skopeo copy "oci-archive:$RUNNER_TEMP/worker.oci.tar" docker-daemon:worker:once
+          docker image inspect worker:once --format 'SIZE {{.Size}}'
+          df -h / "$RUNNER_TEMP"
+
+      - name: Check the image with its plugins and without them
+        run: |
+          set -u
+          docker build --builder default -q -t worker:without - <<'EOF'
+          FROM worker:once
+          USER root
+          RUN rm -rf /opt/legion/pi-legion /opt/legion/pi-envoy /opt/legion/claude-envoy
+          USER 1000:1000
+          EOF
+          docker build --builder default -q -t worker:half - <<'EOF'
+          FROM worker:once
+          USER root
+          RUN rm -rf /opt/legion/pi-envoy
+          USER 1000:1000
+          EOF
+          docker build --builder default -q -t worker:bare - <<'EOF'
+          FROM worker:without
+          USER root
+          RUN rm -rf /opt/legion/role-files
+          USER 1000:1000
+          EOF
+          for image in once without half; do
+            echo "IMAGE $image: $(docker run --rm --entrypoint /bin/bash "worker:$image" -c 'ls -m /opt/legion | tr "\n" " "')"
+          done
+          docker run --rm --entrypoint /bin/bash worker:without -c '
+            for role in architect planner implementer tester reviewer merger controller; do
+              for host in omp claude codex; do
+                echo "ROLE $role $host skills $(ls /opt/legion/role-files/$role/$host/skills | wc -l) agents $(ls /opt/legion/role-files/$role/$host/agents 2>/dev/null | wc -l)"
+              done
+            done'
+          fail=0
+          check() {
+            local name=$1 image=$2 want=$3 text=$4 code=0; shift 4
+            docker run --rm "$@" > "$RUNNER_TEMP/probe.log" 2>&1 || code=$?
+            echo "== $name (image $image)"
+            tail -n 12 "$RUNNER_TEMP/probe.log" | cut -c1-900
+            if [ "$code" = "$want" ] && grep -qF -- "$text" "$RUNNER_TEMP/probe.log"; then
+              echo "PASS $name: exit $code, says: $text"
+            else
+              echo "FAIL $name: exit $code, wanted $want and: $text"; fail=1
+            fi
+          }
+          plugins=(--plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy)
+          ok="extensions=discovered"
+          probe=(probe-image --skip-agent-models)
+          check "with its plugins and no flag" once 0 "$ok" --entrypoint legion worker:once "${probe[@]}"
+          check "with its plugins and both flags" once 0 "$ok" --entrypoint legion worker:once "${probe[@]}" "${plugins[@]}"
+          check "with one plugin gone and no flag" half 1 "manifest at /opt/legion/pi-envoy/package.json could not be read" --entrypoint legion worker:half "${probe[@]}"
+          check "without plugins and no flag" without 0 "$ok" --entrypoint legion worker:without "${probe[@]}"
+          check "without plugins, as the boot run of a daemon" without 0 "$ok" -e LEGION_IMAGE_PROBE_RUN=boot --entrypoint legion worker:without "${probe[@]}"
+          check "without plugins and both flags" without 1 "manifest at /opt/legion/pi-legion/package.json could not be read" --entrypoint legion worker:without "${probe[@]}" "${plugins[@]}"
+          check "without plugins and one flag" without 2 "go together" --entrypoint legion worker:without "${probe[@]}" --plugin-root /opt/legion/pi-legion
+          check "without plugins and another contract" without 1 "this daemon requires 1:" --entrypoint legion worker:without "${probe[@]}" --daemon-api-version 1
+          check "without plugins and without role files" bare 1 "holds no plugin, and /opt/legion/role-files" --entrypoint legion worker:bare "${probe[@]}"
+          echo "CHECKS $fail"
+          exit $fail
