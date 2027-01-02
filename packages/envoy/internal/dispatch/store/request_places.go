@@ -14,8 +14,7 @@ import (
 const requestPlaceKey = "dispatch.request-place"
 
 // DefaultRequestShare is the share of a pool's connections that requests have or wait for up to which
-// a new request is let in. With the whole pool, the requests that have started go before the new ones
-// and nothing else changes.
+// a new request is let in: the whole pool.
 const DefaultRequestShare = 1.0
 
 // WithRequestShare sets the share of the shared pool's connections up to which a new request is let in
