@@ -2,12 +2,14 @@ package mergebotstore_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -133,24 +135,28 @@ func TestAStalledEndRefusesABuildReadAfterItsRead(t *testing.T) {
 // it, so the end's check of the journal and the start's write have one order: the end refuses a
 // start that committed first, and a start that waits is written after the end. A Job's intent
 // and its create, and a result, of a staging in flight wait the same way for an end at the test
-// limit, which reads the journal in the transaction that holds the row. A Job or a result of an
+// limit, which reads the journal in the transaction that holds the row; a result through
+// RecordBuildResult waits too, under the lock of the staging's start. A Job or a result of an
 // ended staging (a main build's) waits for nothing.
 //
 //nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
 func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		kind  string
-		ended bool
-		waits bool
+		name   string
+		kind   string
+		ended  bool
+		waits  bool
+		record bool
 	}{
-		{"an admission of a staging in flight", mergebot.BuildJobAdmitted, false, true},
-		{"a pod of a staging in flight", mergebot.BuildPodSeen, false, true},
-		{"an intent of a staging in flight", mergebot.BuildJobIntent, false, true},
-		{"a create of a staging in flight", mergebot.BuildJobCreated, false, true},
-		{"an admission of an ended staging's main build", mergebot.BuildJobAdmitted, true, false},
-		{"a result of a staging in flight", mergebot.BuildResult, false, true},
-		{"a result of an ended staging's main build", mergebot.BuildResult, true, false},
+		{"an admission of a staging in flight", mergebot.BuildJobAdmitted, false, true, false},
+		{"a pod of a staging in flight", mergebot.BuildPodSeen, false, true, false},
+		{"an intent of a staging in flight", mergebot.BuildJobIntent, false, true, false},
+		{"a create of a staging in flight", mergebot.BuildJobCreated, false, true, false},
+		{"an admission of an ended staging's main build", mergebot.BuildJobAdmitted, true, false, false},
+		{"a result of a staging in flight", mergebot.BuildResult, false, true, false},
+		{"a result of an ended staging's main build", mergebot.BuildResult, true, false, false},
+		{"a result of a staging in flight through RecordBuildResult", mergebot.BuildResult, false, true, true},
+		{"a result of an ended staging's main build through RecordBuildResult", mergebot.BuildResult, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p, g := sentBuildStaging(t)
@@ -171,7 +177,17 @@ func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				done <- s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: tc.kind, Job: "plan"})
+				e := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: tc.kind, Job: "plan"}
+				if !tc.record {
+					done <- s.AppendBuildEvent(ctx, e)
+					return
+				}
+				e.Result = "passed"
+				recorded, err := s.RecordBuildResult(ctx, e)
+				if err == nil && !recorded {
+					err = errors.New("RecordBuildResult recorded no result")
+				}
+				done <- err
 			}()
 			var appended bool
 			var appendErr error
@@ -200,6 +216,78 @@ func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 			}
 			if appendErr != nil {
 				t.Fatalf("the append gave %v once the staging row was free", appendErr)
+			}
+		})
+	}
+}
+
+// A loss at the test limit (ObserveUnendedTest) holds the staging's row and takes no advisory
+// lock, so it never waits for the lock of a staging's start that another transaction holds.
+// RecordBuildResult takes that lock before the row, so a loss that took the lock after the row
+// could deadlock with it. The control, RecordBuildResult, waits for the same hold.
+//
+//nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
+func TestALossAtTheTestLimitTakesNoLockOfAStagingStart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		waits bool
+		call  func(context.Context, *mergebotstore.Store, mergebot.Staging) error
+	}{
+		{"ObserveUnendedTest", false, func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			lost, err := s.ObserveUnendedTest(ctx, g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, nil)
+			if err == nil && !lost {
+				err = errors.New("ObserveUnendedTest stored no lost work")
+			}
+			return err
+		}},
+		{"control: RecordBuildResult", true, func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			recorded, err := s.RecordBuildResult(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Job: "plan", Result: "passed"})
+			if err == nil && !recorded {
+				err = errors.New("RecordBuildResult recorded no result")
+			}
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p, g := sentBuildStaging(t)
+			ctx := t.Context()
+			holder, err := p.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := advisorystore.LockMergeBotStagingStart(g.Repo).Exec(ctx, holder); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- tc.call(ctx, s, g) }()
+			var returned bool
+			var callErr error
+			testwait.Eventually(t, "the call's end or its wait for a lock", func() bool {
+				select {
+				case callErr = <-done:
+					returned = true
+					return true
+				default:
+				}
+				var waiting bool
+				if err := p.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
+					and wait_event_type='Lock')`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			})
+			if returned == tc.waits {
+				t.Fatalf("while another transaction held the lock of %s's staging start, the call returned %t (%v); want a wait %t", g.Repo, returned, callErr, tc.waits)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !returned {
+				callErr = <-done
+			}
+			if callErr != nil {
+				t.Fatalf("the call gave %v", callErr)
 			}
 		})
 	}
