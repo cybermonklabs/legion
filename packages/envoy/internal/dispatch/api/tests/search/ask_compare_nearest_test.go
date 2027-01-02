@@ -194,13 +194,37 @@ func cosineDistance(a, b []float32) float64 {
 	return 1 - product/math.Sqrt(ofA*ofB)
 }
 
+// halfPrecision rounds x to the nearest number of half precision, ties to even, as a copy in
+// meaning_vectors holds it.
+func halfPrecision(x float32) float32 {
+	bits := math.Float32bits(x)
+	sign, magnitude := bits&0x80000000, bits&^0x80000000
+	switch abs := math.Float32frombits(magnitude); {
+	case abs >= 65520:
+		return math.Float32frombits(sign | 0x7f800000)
+	case abs < 0x1p-14:
+		return math.Float32frombits(sign | math.Float32bits(float32(math.RoundToEven(float64(abs)/0x1p-24)*0x1p-24)))
+	default:
+		magnitude += 0x0fff + (magnitude>>13)&1
+		return math.Float32frombits(sign | magnitude&^0x1fff)
+	}
+}
+
+func halfVector(vector []float32) []float32 {
+	half := make([]float32, len(vector))
+	for axis, x := range vector {
+		half[axis] = halfPrecision(x)
+	}
+	return half
+}
+
 func exactlyNearest(windows [][]float32, stored map[string][][]float32) []string {
 	distances := map[string]float64{}
 	for ask, held := range stored {
 		distances[ask] = math.Inf(1)
 		for _, window := range windows {
 			for _, vector := range held {
-				distances[ask] = min(distances[ask], cosineDistance(window, vector))
+				distances[ask] = min(distances[ask], cosineDistance(halfVector(window), halfVector(vector)))
 			}
 		}
 	}
