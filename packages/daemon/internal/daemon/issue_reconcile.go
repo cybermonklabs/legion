@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	legionclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -202,28 +201,10 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
 }
 
-func (w *workflowRuntime) leaveOutsideReads(cause string, keys []string) []string {
-	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
-		if claim.KeyOfProject(w.dispatchProject, key) {
-			return false
-		}
-		followed := w.taskIssues != nil && w.taskIssues.tracksOutsideIssue(key)
-		if followed {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: key, Reload: true})
-		}
-		w.log.Info(outsideOwedLine, "cause", cause, "issue", key, "followed", followed)
-		return true
-	})
-}
-
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
 	relist := cause == issueReconcileOnGap
-	keys = w.leaveOutsideReads(cause, keys)
-	if !relist && len(keys) == 0 {
-		return left
-	}
 	owe := func(key string) {
 		if left.issues == nil {
 			left.issues = map[string]bool{}
