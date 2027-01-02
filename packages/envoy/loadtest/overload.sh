@@ -23,8 +23,9 @@
 #
 # Environment:
 #   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
-#   OVERLOAD_BRIDGE        the build that takes the rig's schema to a head that starts from a baseline: a commit
-#                          that holds each migration which that baseline covers (default: main of 1 January 2027)
+#   OVERLOAD_BRIDGE        the builds that take the rig's schema to a head that starts from a baseline, in their
+#                          order: a commit that holds each migration which that baseline covers, and each whose
+#                          first start copies rows that a later migration asks for (default: two of 1 January 2027)
 #   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file, a path or a name in testdata/mix, and its UTC
 #                          hour (default: mix-2026-12-29-routes.json, 0)
 #   OVERLOAD_SEARCH_PROFILE  what the searches look for: a search profile, a path or a name in
@@ -83,7 +84,7 @@ MIX_HOUR=${OVERLOAD_MIX_HOUR:-0}
 [[ $MIX_HOUR != [0-9] ]] || MIX_HOUR=0$MIX_HOUR
 SCALE=${OVERLOAD_MINUTE_SCALE:-1}
 WARMUP=${OVERLOAD_WARMUP:-5m}
-BRIDGE=${OVERLOAD_BRIDGE:-ef1e674e1dcd95011b7541b554dcde125fcaa93c}
+BRIDGE=${OVERLOAD_BRIDGE:-ef1e674e1dcd95011b7541b554dcde125fcaa93c d30b62b0f5f7e52811827a78a9bb3ea7e8ffb44d}
 CPUS=${OVERLOAD_CPUS:-server=4 worker=9 postgres=8 generator=8 address=4 proxy=4 rest=4}
 declare -A CPU_COUNT=([worker]=2) CPU_LIST=()
 
@@ -311,23 +312,38 @@ SQL
 # A build refuses a database that lacks a migration which its baseline covers, and holds no file of it.
 # The rig's schema is older than that baseline, so a build that still holds the files goes before the head.
 prepare_bridge() {
-  local src=$ROOT/src-bridge
+  local commit src
   [ ! -f "$OVERLOAD_HEAD_SRC/packages/envoy/internal/dispatch/store/migrations/0001_init.up.sql" ] || return 0
-  note "the head starts from a baseline; $BRIDGE takes the rows to it"
-  git -C "$here" cat-file -e "$BRIDGE^{commit}" 2>/dev/null || git -C "$here" fetch --quiet --depth 1 https://github.com/cybermonklabs/legion.git "$BRIDGE"
-  [ -d "$src" ] || git -C "$here" worktree add --quiet --detach "$src" "$BRIDGE" >&2
-  build_server bridge "$src"
-  stop_servers
-  migrate bridge
-  start_servers bridge
-  wait_quiet "the first start on the copied rows of the build before the head"
-  stop_servers
-  # A base that is this same build then runs on its own schema, as it did when it was main.
-  [ "$(git -C "$OVERLOAD_BASE_SRC" rev-parse HEAD)" = "$BRIDGE" ] || return 0
-  end_background sampler
-  pg dispatch -c 'vacuum analyze'
-  analyze_as_production
-  pg postgres -c 'drop database if exists dispatch_seed_base' -c 'create database dispatch_seed_base template dispatch'
+  for commit in $BRIDGE; do
+    src=$ROOT/src-bridge-${commit:0:12}
+    note "the head starts from a baseline; $commit takes the rows on towards it"
+    git -C "$here" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$here" fetch --quiet --depth 1 https://github.com/cybermonklabs/legion.git "$commit"
+    [ -d "$src" ] || git -C "$here" worktree add --quiet --detach "$src" "$commit" >&2
+    build_server bridge "$src"
+    stop_servers
+    migrate bridge
+    start_servers bridge
+    wait_copied
+    wait_quiet "the first start of ${commit:0:12} on the copied rows"
+    stop_servers
+    # A base that is this same build then runs on its own schema, as it did when it was main.
+    [ "$(git -C "$OVERLOAD_BASE_SRC" rev-parse HEAD)" = "$commit" ] || continue
+    end_background sampler
+    pg dispatch -c 'vacuum analyze'
+    analyze_as_production
+    pg postgres -c 'drop database if exists dispatch_seed_base' -c 'create database dispatch_seed_base template dispatch'
+  done
+}
+
+# A later build refuses rows whose delivery state the builds before it have not copied from the events.
+wait_copied() {
+  local began=$SECONDS
+  [ -n "$(pg dispatch -At -c "select to_regclass('public.event_delivery_rollout')")" ] || return 0
+  until [ "$(pg dispatch -At -c 'select seeded from event_delivery_rollout where one')" = t ]; do
+    ((SECONDS - began < 1800)) || die "the delivery state of the old events was not copied within 1800 s: $(pg dispatch -At -c 'select event_delivery_rollout from event_delivery_rollout')"
+    sleep 5
+  done
+  note "the delivery state of the old events is copied after $((SECONDS - began)) s: $(pg dispatch -At -c 'select count(*) from event_delivery_state') rows"
 }
 
 prepare_schema() {
