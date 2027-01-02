@@ -843,6 +843,13 @@ func TestReadOmpVersion(t *testing.T) {
 			t.Errorf("ReadOmpVersion = %q, %v, want %q", got, err, "omp/18.18.6")
 		}
 	})
+	t.Run("a coloured version", func(t *testing.T) {
+		img := s.image()
+		img.Launch = scriptedOmp(t, "\x1b[32momp/18.18.6\x1b[0m\nthe second line", withoutSessionID, 0)
+		if got, err := ReadOmpVersion(context.Background(), img); err != nil || got != "omp/18.18.6" {
+			t.Errorf("ReadOmpVersion = %q, %v, want %q", got, err, "omp/18.18.6")
+		}
+	})
 	t.Run("a failing command", func(t *testing.T) {
 		img := s.image()
 		img.Launch = scriptedOmp(t, "omp: cannot read its install", withoutSessionID, 1)
