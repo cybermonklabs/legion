@@ -55,7 +55,8 @@ Delete nothing then.
 
 **When both are lost and the other seven stand,** delete none of the seven, because they hold good leases and unread mail.
 The one exception is in step 2.
-On two sets of servers that is the loss of both on today's servers while the new ones stand:
+On two sets of servers that is the loss of both on today's servers while the new ones stand.
+Start no listener again and roll none out until step 3 is done: a listener that starts before then finds a hub without a role service, and serves every role itself.
 
 1. Make the two again with a login of your deployment that may, in the form that [Connections and stores](../../cmd/role-service/README.md#connections-and-stores) lists.
 
@@ -1090,7 +1091,13 @@ each, with the same seed files and entries. A request belongs to the set over wh
    The role service takes it as `NATIVE_NATS_URLS`, and then looks for seven of its nine stores on the new servers alone.
    Make those seven there first, and delete them on today's servers ([On two sets of NATS servers](../../cmd/role-service/README.md#on-two-sets-of-nats-servers)).
 
-**To go back**, first take the second address off the programs. Empty both settings 16 minutes later, or
+**To go back**, prepare the role service first.
+A replica of it that starts without `NATIVE_NATS_URLS` looks for all nine stores on today's servers, and takes no request while one is missing.
+
+1. Move each group of roles that is on `service` back to `listener`, since its leases and its mail lie on the new servers alone.
+2. While both groups are on `listener`, make the seven stores on today's servers again.
+
+Then take the second address off the programs. Empty both settings 16 minutes later, or
 run the older release then. If they go first, today's servers finish an end whose connection may still stand
 on the new ones, for 15 minutes at most. The older release also asks again about each end that still waits
 for its 16 minutes, and counts it once in `broker_nats_cut_overdue_total` with the reason `server_silent`,
@@ -2824,7 +2831,7 @@ A change of the input restarts the hub's pods one at a time ([A reload, not a re
 
 `accountLayout` names the layout step the hub's `auth.conf` declares.
 A hub has a step from its first start or never: no deploy gives a running hub its first step or takes the last one away ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
+Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; three users alone sit apart, in `$SYS`: the hold census's, only while the writer hold is held, `connection-cut`, only while it is not, and `role-move-census`, which lists the connections for a move of roles.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A session on the mail path `native` is refused at each step but `native`, since those steps place sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
@@ -2876,7 +2883,9 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `ROLE`, the account of the role service's storage identity and of the tool that moves role groups, has no JetStream: each entry of `natsgrant.RoleStorage` and `natsgrant.RoleMove` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Of the two, `role-move` alone may write the cutoffs of a move in the notification stream (`notifications.envoy.kept.cutoff.>`).
 An answer of the server that `role-storage` aims at such a subject returns through a service import, and the server does not store such an answer; `TestEachImportCarriesOnlyItsDeclaredOperation` holds that at both steps with another subject of the same stream.
-The shared account is accepted, because `role-storage` belongs to the role service, no agent can read its key, and it can purge the role mail already.
+`role-move` could do the same with the two purges that `ROLE` imports for `role-storage`: it names one as the address of an answer of the server, and that purge empties `KV_envoy_role_leases` or `KV_envoy_role_succession`.
+The shared account is accepted for both.
+`role-storage` belongs to the role service, and `role-move` to the tool with which an operator moves role groups; no agent can read either key, and each of the two can purge the role mail already.
 Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
@@ -2966,11 +2975,12 @@ Role mail stands in the four numbered streams alone.
 
 Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
 
-The logins stand in eight accounts without stores:
+The logins stand in ten accounts without stores:
 
 | Account | Who stands there |
 | --- | --- |
 | `SESSION` | every session |
+| `PROGRAMS` | every program that follows topics under its own name |
 | `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
 | `CATCHUP_STORE` | `catchup-store` |
 | `ROLE` | `role-storage` |

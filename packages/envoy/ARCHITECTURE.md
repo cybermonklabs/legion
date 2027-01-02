@@ -4580,6 +4580,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two reads of one record can be under way at once; then the higher number counts, whichever was asked for later.
   "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
   So a listener that has read a record answers "try again" for every role once all those stores are gone, and one that starts in that time serves every role, since it cannot know better.
+  With two sets of servers those stores are the two of the groups' records alone, because a listener asks only today's servers and the others stand on the new ones.
   A listener whose auth service gives it no right to read the records ends at its start, before it takes a webhook, and an outage of the stores ends none.
   A listener whose own `ENVOY_EDGE_PROJECTS` is not that of its entry ends there too, and so does a listener of every project whose machine id is not: the hub gives it none of the role service's answers, and each call that it passed on would stay without one.
 
@@ -4740,6 +4741,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone make a record, and the time in seconds is the lowest number that they give: after a loss of both buckets nobody can read the last number, and every process that has seen it must still follow the new record.
   An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
   It gives no group another side and moves no role between the two groups: only a move carries the unread mail and holds back a late write of the former side.
+  It takes another list for the small group only while both groups are on one side and no move is unfinished.
+  If the places of the two groups differ, it also waits until the later one is 72 hours old: a role that changes groups gets the place of its new group, which could cover a message that nobody read, and after 72 hours the log holds no such message.
   A record that a move wrote also names the goal of the move, how far the mover has read the side that the group leaves, and the place.
   Only such a record has version 2; every other one keeps version 1 byte for byte, so nothing changes for a reader until the first move starts.
   A release that knows version 1 alone takes version 2 for a later release's record and serves nobody by it, so each program on a stack has to read version 2 before the first group moves.
@@ -4747,14 +4750,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It stays after the move, since the log still holds those messages.
   The list of the small group takes 30 KiB at most, since the store takes 64 KiB and a longer list would leave no room for 500 such copies at the step that opens the new side.
 
-- The listener and the role service ask the same functions of `rolelease` (`group.go` and `move.go`) what to do while a group of roles can move: with two rules both could serve a role, or both could leave a message to the other.
-  A caller hands in what it has read: the record as `roles.Group.Note` gives it, and the last cutoff of the group in its own store.
-  `MayGoOn` says whether a side may go on with an act, `RouteCall` what it does with a call, and `Look` whether a claim, a renewal or a release counts once it is written.
-  `Place.Done` says which message of the listeners' log is done, `MayEndForAge` whether a message may end, and `GiveUpStop` which record ends a stop that has lasted for a second.
+- The role service asks the functions of `rolelease` (`group.go` and `move.go`) what to do while a group of roles can move, and the listener asks none of them.
+  They take the side that asks as an argument, because with two rules both sides could serve a role, or both could leave a message to the other.
+  The service hands in what it has read: the record of the group and the last cutoff of the group in the store of the act.
+  `NoteOf` alone says which side a record names, and whether the group is stopped or its move unfinished: the service asks it, and so does `roles.Group.Note`, which adds the place.
+  `MayGoOn` says whether the service may go on with an act, `Look` whether a claim, a renewal or a release counts once it is written, and `MayEndForAge` whether a message may end for its age.
   What nobody can tell is an answer of its own and the zero value: a caller hears "try again" then, and an act without a caller holds still.
-  A side that does not serve a group gives a call that was passed on to it back as `unavailable`, with the header `native.RoleSideChangedHeader`: a release that does not know the header tries again, and could not read a new reason in the answer.
-  Each copy that a mover writes names the number of its move, by the header `native.RoleMoveHeader` in the listeners' log and in `rolelease.CopyRecord` in a mailbox.
-  Whoever stores a message for a caller drops that sign, since a message that carries it can be left out when its group goes back.
+  A copy in a mailbox that a mover wrote names the number of its move in `rolelease.CopyRecord`, and the service ends it for its age only while the service serves the group.
 
 - The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` says on which set a store stands.
   `rolestore.OpenLog` and `rolestore.OpenNative` each open the stores of one set, and a test compares them with that table.

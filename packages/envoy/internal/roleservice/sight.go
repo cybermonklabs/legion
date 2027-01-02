@@ -22,20 +22,18 @@ type sight struct {
 	atLeader bool
 }
 
-var ruleSides = map[Side]rolelease.Side{SideListener: rolelease.SideListener, SideService: rolelease.SideService}
+var ruleSides = map[Side]rolelease.Side{
+	SideMoving: rolelease.SideMoving, SideListener: rolelease.SideListener, SideService: rolelease.SideService,
+}
 
-func (g Group) leads() Side {
-	if g.Side == SideMoving {
-		return g.From
-	}
-	return g.Side
+func (g Group) note() rolelease.GroupNote {
+	return rolelease.NoteOf(ruleSides[g.Side], ruleSides[g.From], g.StartedAt, g.Number)
 }
 
 func (s sight) rules() rolelease.GroupSight {
-	return rolelease.GroupSight{Cutoff: s.cutoff, Note: rolelease.GroupNote{
-		Side: ruleSides[s.group.leads()], Stopped: s.group.Side == SideMoving, Unfinished: !s.group.StartedAt.IsZero(),
-		Number: s.group.Number, AtLeader: s.atLeader,
-	}}
+	note := s.group.note()
+	note.AtLeader = s.atLeader
+	return rolelease.GroupSight{Cutoff: s.cutoff, Note: note}
 }
 
 func (e *Engine) goesOn(ctx context.Context, act rolelease.Act, s sight) (sight, error) {

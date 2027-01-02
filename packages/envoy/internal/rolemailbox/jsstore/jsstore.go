@@ -467,7 +467,7 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	var crossed error
 	switch {
 	case err == nil:
-		crossed = bus.RefuseCrossedAck(&jetstream.PubAck{Stream: stored.Stream, Sequence: stored.Stored}, s.name, 0)
+		crossed = bus.RefuseCrossedAck(&jetstream.PubAck{Stream: stored.Stream, Sequence: stored.Stored}, s.name, read.Sequence)
 	case stored.Stream != "":
 		crossed = bus.RefuseCrossed(s.name, stored.Stream)
 	}

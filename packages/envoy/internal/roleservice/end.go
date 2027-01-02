@@ -14,11 +14,11 @@ import (
 type ender struct {
 	*Engine
 	role     rolelease.Role
-	side     Side
+	side     rolelease.Side
 	identity string
 }
 
-func (e *Engine) ender(role rolelease.Role, side Side) rolemailbox.Ender {
+func (e *Engine) ender(role rolelease.Role, side rolelease.Side) rolemailbox.Ender {
 	return &ender{Engine: e, role: role, side: side}
 }
 
@@ -161,7 +161,7 @@ func (e *ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.En
 // older than the end covers it, so a second call for one end writes nothing and the gap moves once. For a role
 // that a listener serves it writes nothing: the listener keeps the holders of its roles itself.
 func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox.End) error {
-	if e.side == SideListener {
+	if e.side == rolelease.SideListener {
 		return nil
 	}
 	for range writeTries {

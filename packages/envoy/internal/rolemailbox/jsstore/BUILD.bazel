@@ -23,6 +23,7 @@ go_test(
     name = "jsstore_test",
     size = "small",  # keep
     srcs = [
+        "cutoff_test.go",
         "jsstore_test.go",
         "split_test.go",
     ],

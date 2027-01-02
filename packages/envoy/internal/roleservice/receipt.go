@@ -76,7 +76,7 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 		own.may = rolelease.MayDecide
 	}
 	var r rolemailbox.Reader = own
-	ends := e.ender(role, seen.group.leads())
+	ends := e.ender(role, seen.group.note().Side)
 	if seen.group.Side == SideListener {
 		left := leftCopy{reader: own, Ender: ends, listener: listener}
 		r, ends = left, left
