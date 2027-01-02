@@ -113,7 +113,7 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		{"a sort that each request gives", startsWith[struct {
 			PageKeys
 			Sort string `query:"sort" enum:"name,-name" required:"true"`
-		}](orders("name"), BodyForm{}, nil), "", ""},
+		}](orders("name"), BodyForm{}, nil), "", "in a default tag"},
 		{"a sort with a default that it does not take", startsWith[struct {
 			PageKeys
 			Sort string `query:"sort" enum:"name,-name" default:"made"`
