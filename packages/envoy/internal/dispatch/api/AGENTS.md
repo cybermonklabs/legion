@@ -80,7 +80,7 @@ If the route that takes its place does not exist yet, your feature is its first 
    The examples of a subject stand in files that carry its name, so for a route in `api/issues/` they are `module_issues.go` and `module_issues_test.go`.
 
    Begin with the request that works, since many other tests use it.
-   It has two places in `api/apitest/testserver/`: for a read a line of `ReadRowDrives` in `module_issues.go`, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
+   It has two places in the packages below `api/apitest/`: for a read a line of `ReadRowDrives`, in the `module_issues.go` that holds the others, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
    After that the failures name the list that misses your route, or print the command that writes the line; most lists are in `module_issues_test.go` of the package that failed.
    A text in an answer also needs a line in `plainTextFields` or `storedTextRegistry`, in `api/tests/issues/display_trees_routes_test.go`; `TestEachTextOfAReadHasATreeOrAReason` there says which.
 
