@@ -37,9 +37,9 @@ func (state *startupState) configureWakes() {
 	live := state.broker.Delivery()
 	listenerHub.Handle(events.CommitStampsChannel, live.Heard)
 	listenerHub.OnConnected(live.Listening)
-	wakeFor := func(id jobID, channel string) <-chan struct{} {
+	wakeFor := func(id jobID, channels ...string) <-chan struct{} {
 		if runner.allows(id) {
-			return listenerHub.Wake(channel)
+			return listenerHub.Wake(channels...)
 		}
 		return nil
 	}
@@ -49,14 +49,14 @@ func (state *startupState) configureWakes() {
 		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
-	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel, events.EventsChannel)
 	var leftBlockIndexes *docs.LeftBlockIndexes
 	if runner.allows(jobBlockIndexReconciliation) {
 		leftBlockIndexes = docs.NewLeftBlockIndexes()
 		listenerHub.Handle(docs.BlockIndexOwedChannel, leftBlockIndexes.Notify)
 	}
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
-	checkStatesWake := wakeFor(jobCheckStates, apidelivery.CheckStatesOwedChannel)
+	checkStatesWake := wakeFor(jobCheckStates, apidelivery.CheckStatesOwedChannel, events.EventsChannel)
 	var schemaWake <-chan struct{}
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)
@@ -122,7 +122,7 @@ func (state *startupState) configureWakes() {
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
-	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel, events.EventsChannel)
 	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),

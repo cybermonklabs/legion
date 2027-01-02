@@ -129,6 +129,10 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+
+	"20270102071500_search_upkeep_marks_unannounced.up.sql":          "both forms write the same marks, and the later ones only leave out a notification, which no row keeps",
+	"20270102071501_merge_window_event_rows_unannounced.up.sql":      "the trigger writes no row, and the later one only notifies for fewer",
+	"20270102071502_delivery_intents_first_tries_unannounced.up.sql": "the trigger writes no row, and the later one only notifies for fewer",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

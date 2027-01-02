@@ -37,6 +37,10 @@ func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, w
 	return w.underHold(ctx, hold, nil)
 }
 
+func (w *TestWorker) UnderHoldOnTicks(ctx context.Context, hold *duty.Hold, tick <-chan time.Time) error {
+	return w.underHold(ctx, hold, tick)
+}
+
 func (w *TestWorker) MarkBatchSize(n int) { w.markBatchSize = n }
 
 func (w *TestWorker) ReadActivityFrom(relation string) { w.activity = relation }

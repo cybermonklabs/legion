@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
@@ -116,6 +117,28 @@ func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	w.settle()
+	wake := hubtest.Wakes(t, w.database, KeptCountsChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	w.requireIdleWorkerCounts(wake, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions')`)
+}
+
+// A mark committed with an event is counted after the read of the event log that finds the event. The
+// wake here is the log's alone, so the mark's own notification reaches nobody.
+func TestAMarkedAskIsCountedOnItsEventAlone(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.settle()
+	w.requireIdleWorkerCounts(hubtest.Wakes(t, w.database, events.EventsChannel)[0], `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions');
+		insert into events (project_key, seq, type, actor, payload, notify)
+			values ('KEPT', 1, 'test.mention', '{"kind":"user","id":"alice"}', '{}', false)`)
+}
+
+// requireIdleWorkerCounts runs a worker whose clock stands still on wake, and makes link, a write of one
+// more link from the world's comment to its bare ask, once that worker waits.
+func (w *keptWorld) requireIdleWorkerCounts(wake <-chan struct{}, link string) {
+	w.t.Helper()
+	t := w.t
 	stored := func() (count int) {
 		t.Helper()
 		if err := w.pools[0].QueryRow(w.ctx, `select count from backlink_counts where target_id = $1`, w.ids.bare).Scan(&count); err != nil {
@@ -127,8 +150,6 @@ func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
 	clk := clocktest.New(time.Now())
 	idleUntil := clk.Now().Add(time.Hour)
 	worker := &KeptCounts{Pool: w.pools[0], Clock: clk, fillAfter: idleUntil}
-	wake := hubtest.Wakes(t, w.database, KeptCountsChannel)[0]
-	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -141,11 +162,58 @@ func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
 	})
 	clk.AwaitArmedAt(t, "the idle worker's wait", idleUntil)
 
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions')`, w.ids.comment, w.ids.bare)
+	w.write(link, w.ids.comment, w.ids.bare)
 	testwait.Until(t, "the worker to count the ask's new link", func() (int, bool) {
 		count := stored()
 		return count, count == before+1
 	})
+}
+
+// A migration of a later release takes the notification out of the two functions that leave the marks. The worker then
+// still counts the ask that a write marks, and its marks are the same.
+func TestTheWorkerCountsOnceTheMarksNotifyNothing(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	for signature, parts := range map[string][]string{
+		"public.backlink_mark_links(text[], text[])": {
+			"declare\n  marked bigint;\n  pending bigint;\n", "  get diagnostics marked = row_count;\n", "  get diagnostics pending = row_count;\n",
+			"  if marked + pending > 0 then\n    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');\n  end if;\n",
+		},
+		"public.backlink_mark_pending(text, text[])": {
+			"declare\n  pending bigint;\n", "  get diagnostics pending = row_count;\n",
+			"  if pending > 0 then\n    perform pg_catalog.pg_notify('dispatch_backlink_marks', '');\n  end if;\n",
+		},
+	} {
+		definition := w.functionDefinition(signature)
+		for _, part := range parts {
+			if strings.Count(definition, part) != 1 {
+				t.Fatalf("%s does not hold %q once: %s", signature, part, definition)
+			}
+			definition = strings.Replace(definition, part, "", 1)
+		}
+		w.exec(definition)
+	}
+	var manifest string
+	if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest != keptCountQuietManifest {
+		t.Fatalf("the marking functions without their notification have the manifest %q, and keptCountQuietManifest is %q", manifest, keptCountQuietManifest)
+	}
+
+	stored := func() (count int) {
+		t.Helper()
+		if err := w.pools[0].QueryRow(w.ctx, `select count from backlink_counts where target_id = $1`, w.ids.bare).Scan(&count); err != nil {
+			t.Fatalf("read the stored count: %v", err)
+		}
+		return count
+	}
+	before := stored()
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions')`, w.ids.comment, w.ids.bare)
+	w.settle()
+	if after := stored(); after != before+1 {
+		t.Fatalf("the worker holds %d links to the ask after one more, want %d", after, before+1)
+	}
 }
 
 // keptUnitGuard is the deadline the test gives a unit it holds, and a wait of its own on what the

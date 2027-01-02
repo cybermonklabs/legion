@@ -426,6 +426,7 @@ go_test(
         "window_ci_ok_end_test.go",
         "window_clean_pass_test.go",
         "window_cut_envelope_test.go",
+        "window_event_wake_test.go",
         "window_events_body_test.go",
         "window_events_test.go",
         "window_facts_test.go",

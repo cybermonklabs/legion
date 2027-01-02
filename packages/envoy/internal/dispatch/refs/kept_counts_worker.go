@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,8 +41,8 @@ type KeptCounts struct {
 	Clock clock.Clock
 	keptCountHooks
 
-	// manifest is the manifest the worker trusts the triggers under; empty is this build's
-	// (keptCountManifest), and only a test sets another.
+	// manifest is the one manifest the worker trusts the triggers under; empty is this build's two
+	// (keptCountManifest, keptCountQuietManifest), and only a test sets another.
 	manifest  string
 	fill      []string
 	fillAfter time.Time
@@ -95,22 +96,23 @@ var keptCountSettings = `set local transaction_timeout = 0; ` +
 	`set local dispatch.backlink_counts_worker = on`
 
 // errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
-// missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
+// missing or not in mode A, or the triggers and functions not this build's (trustedStorage):
 // no count it stored could be relied on, and it stores none.
 var errUnstored = errors.New("the kept backlink counts' storage identity is empty or its triggers are not this build's")
 
 // trustedStorage is the storage identity q's snapshot reads, or errUnstored where it is empty or
-// the triggers and functions are not the ones the worker trusts (keptCountManifest).
+// the triggers and functions are not the ones the worker trusts (keptCountManifest,
+// keptCountQuietManifest).
 func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (string, error) {
 	var storage, manifest string
 	if err := q.QueryRow(ctx, `select `+keptCountStorage+`, (`+keptCountManifestSQL+`)`).Scan(&storage, &manifest); err != nil {
 		return "", fmt.Errorf("read the kept backlink counts' storage identity: %w", err)
 	}
-	trusted := w.manifest
-	if trusted == "" {
-		trusted = keptCountManifest
+	trusted := []string{keptCountManifest, keptCountQuietManifest}
+	if w.manifest != "" {
+		trusted = []string{w.manifest}
 	}
-	if storage == "" || manifest != trusted {
+	if storage == "" || !slices.Contains(trusted, manifest) {
 		return "", errUnstored
 	}
 	return storage, nil
@@ -119,9 +121,9 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 // Run runs the worker until ctx ends: a unit at once, then the next one when the last has waited
 // as long as it took, or, after a unit that failed, keptCountRetry where that is longer; once no
 // unit has work it waits for wake, which the marking triggers' channel (KeptCountsChannel) signals
-// at each writer's commit and after each LISTEN of the process's hub, or for the next read of what
-// is left to fill, or, after a unit that stored nothing because the storage was not trusted, for
-// keptCountRetry.
+// at each writer's commit, and each new event and each LISTEN of the process's hub signal too, or for
+// the next read of what is left to fill, or, after a unit that stored nothing because the storage was
+// not trusted, for keptCountRetry.
 func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	clk := w.clock()
 	for ctx.Err() == nil {

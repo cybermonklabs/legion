@@ -71,6 +71,9 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 			"the keyword fill":           state.wakes.textVersionsEvents,
 			"the push sender":            state.wakes.pushEvents,
 			"the outbox":                 state.wakes.outboxEvents,
+			"the edit notices":           state.wakes.editNotices,
+			"the check states":           state.wakes.checkStates,
+			"the kept counts":            state.wakes.keptCounts,
 		},
 		queue: map[string]<-chan struct{}{
 			"the search items' worker":  state.wakes.searchItemsQueue,

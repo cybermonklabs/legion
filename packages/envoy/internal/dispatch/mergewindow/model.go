@@ -56,7 +56,8 @@ const GitHubCaller = "merge_window"
 // cmd/dispatch passes both): every write that can move an issue's delivery rank, a move of its board
 // rank, a status change to or from done, or a blocked_by link added or removed, appends its event in its
 // own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
-// fingerprint (fingerprintOf).
+// fingerprint (fingerprintOf). So a row of merge_window_dispatch_changes that records an event notifies
+// this channel not at all: pg_notify holds one lock of the whole instance until its commit is flushed.
 const MergeWindowChannel = "dispatch_merge_window"
 
 // Fact keys used in stored window facts and in unread readiness answers.

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -64,37 +65,72 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 	}
 }
 
-// A committed write wakes the upkeep on its notification. The worker's tick never comes here, and
-// the title is written only once the worker's first batch has read no marks and rolled back, so
+// The embedder's write wakes the upkeep on its notification. The worker's tick never comes here, and
+// the vector is saved only once the worker's first batch has read no marks and rolled back, so
 // nothing but the wake brings the batch that applies it.
-func TestACommittedWriteWakesTheUpkeepOnItsNotification(t *testing.T) {
+func TestAnEmbeddersWriteWakesTheUpkeepOnItsNotification(t *testing.T) {
 	t.Parallel()
 	f := openFixture(t, false)
+	issue, rest := drainedUpkeep(t, f)
+	wake := hubtest.Wakes(t, f.Store, upkeep.Channel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	rest(func(ctx context.Context, worker *upkeep.TestWorker, hold *duty.Hold) error {
+		return worker.UnderHoldWithNoTick(ctx, hold, wake)
+	})
+
+	saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
+	awaitMarksApplied(t, f, "the vector")
+	requireHeadCounts(t, f)
+}
+
+// A title notifies nothing, and the worker applies its marks at its next tick, which upkeep.Run gives
+// it each pollInterval. No wake comes here, and the title is written only once the worker's first
+// batch has read no marks and rolled back.
+func TestATitleIsAppliedAtTheUpkeepsNextTick(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	issue, rest := drainedUpkeep(t, f)
+	tick := make(chan time.Time, 1)
+	rest(func(ctx context.Context, worker *upkeep.TestWorker, hold *duty.Hold) error {
+		return worker.UnderHoldOnTicks(ctx, hold, tick)
+	})
+
+	f.title(t, issue.Key, "Title before the tick")
+	tick <- time.Now()
+	awaitMarksApplied(t, f, "the title")
+	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
+}
+
+// drainedUpkeep returns an issue whose marks a worker has applied, and rest, which starts run of that
+// worker and returns once its first batch has read no marks and rolled back.
+func drainedUpkeep(t *testing.T, f *fixture) (issue model.Issue, rest func(run func(context.Context, *upkeep.TestWorker, *duty.Hold) error)) {
+	t.Helper()
 	f.api(t)
 	gate := storetest.NewStatementGate()
 	through, _ := storetest.LinkedStore(t, f.Store, gate)
 	worker, hold := (&fixture{Store: through}).worker(t)
 	must(t, worker.Activate(t.Context()))
-	issue := f.create(t, "Title before the wake", "")
+	issue = f.create(t, "Title before the worker rests", "")
 	drain(t, worker, f)
-	wake := hubtest.Wakes(t, f.Store, upkeep.Channel)[0]
-	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	return issue, func(run func(context.Context, *upkeep.TestWorker, *duty.Hold) error) {
+		t.Helper()
+		gate.Arm(storetest.IsRollback, func(context.Context, *pgx.Conn) {})
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := async(func() error { return run(ctx, worker, hold) })
+		t.Cleanup(func() {
+			cancel()
+			testwait.Receive(t, "the worker to stop", stopped)
+		})
+		must(t, testwait.Receive(t, "the worker's first batch to roll back with no marks read", gate.RolledBack()))
+	}
+}
 
-	gate.Arm(storetest.IsRollback, func(context.Context, *pgx.Conn) {})
-	ctx, cancel := context.WithCancel(t.Context())
-	stopped := async(func() error { return worker.UnderHoldWithNoTick(ctx, hold, wake) })
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the worker to stop", stopped)
-	})
-	must(t, testwait.Receive(t, "the worker's first batch to roll back with no marks read", gate.RolledBack()))
-
-	f.title(t, issue.Key, "Title after the wake")
-	testwait.Until(t, "the worker to apply the title's marks", func() (int, bool) {
+func awaitMarksApplied(t *testing.T, f *fixture, write string) {
+	t.Helper()
+	testwait.Until(t, "the worker to apply the marks of "+write, func() (int, bool) {
 		n := number(t, f, ownMarks, upkeep.OwnSources)
 		return n, n == 0
 	})
-	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 }
 
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {

@@ -1,11 +1,17 @@
 package outbox
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 )
 
 // TestARelayWithNoNATSDeliversIntents: where NATS is off, the outbox's relay-only loop - the same
@@ -65,5 +71,35 @@ func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 		if publishedAt(t, rig.database, event) != nil {
 			t.Fatalf("event %d was published by an outbox with no publisher, want it left unpublished", event)
 		}
+	}
+}
+
+// Where NATS is off, a mention written while the outbox rests is sent after the read of the event log
+// that finds its event. The outbox here never gets a LISTEN connection, so it hears no notification,
+// and its clock stands still, so no timer starts the pass.
+func TestARelayWithNoNATSSendsANewMentionOnItsEventAlone(t *testing.T) {
+	t.Parallel()
+	const session = "s-quiet"
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{session: answersStored}, nil))
+	deps := rig.deps(t)
+	deps.Publisher = nil
+	deps.Events = hubtest.Wakes(t, rig.database, events.EventsChannel)[0]
+	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	outbox, start := New(deps), time.Time{}
+	timers := clocktest.New(start)
+	outbox.clock = timers
+	t.Cleanup(runOn(t, outbox))
+	timers.AwaitArmedAt(t, "the wait after the outbox's first intent pass", start.Add(adoptEvery))
+
+	comment := rig.mention(t, "s-quiet, with NATS off.", nil, "session:"+session)
+	intents := intentsOfPost(t, rig.database, comment)
+	if len(intents) != 1 {
+		t.Fatalf("the mention committed the intents %+v, want one", intents)
+	}
+	if settled := awaitIntentSettled(t, rig.database, intents[0].ID); settled.State != model.IntentSent {
+		t.Fatalf("the intent of the mention settled as %+v, want sent", settled)
 	}
 }

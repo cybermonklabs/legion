@@ -39,15 +39,19 @@ func (h *Hub) Handle(channel string, onNotify func(payload string)) {
 	h.handlers[channel] = append(h.handlers[channel], onNotify)
 }
 
-func (h *Hub) Wake(channel string) <-chan struct{} {
+// Wake returns one wake for all of channels: a notification on any of them signals it, and so does each
+// Signal of one of them. Signals that come before it is received from fold into one.
+func (h *Hub) Wake(channels ...string) <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.register("Wake", channel)
-	if h.wakes == nil {
-		h.wakes = map[string][]chan struct{}{}
-	}
 	wake := make(chan struct{}, 1)
-	h.wakes[channel] = append(h.wakes[channel], wake)
+	for _, channel := range channels {
+		h.register("Wake", channel)
+		if h.wakes == nil {
+			h.wakes = map[string][]chan struct{}{}
+		}
+		h.wakes[channel] = append(h.wakes[channel], wake)
+	}
 	return wake
 }
 
@@ -116,9 +120,13 @@ func (h *Hub) onConnected() {
 	for _, callback := range h.connected {
 		callback()
 	}
+	signalled := map[chan struct{}]bool{}
 	for _, wakes := range h.wakes {
 		for _, wake := range wakes {
-			signal(wake)
+			if !signalled[wake] {
+				signalled[wake] = true
+				signal(wake)
+			}
 		}
 	}
 }

@@ -66,7 +66,7 @@ func brokerTokenGiveUpArm(bootConfig) func(context.Context, time.Duration) (cont
 
 type blockIndexTestWake struct{}
 
-func blockIndexTestWakeOf(bootConfig, func(jobID, string) <-chan struct{}) blockIndexTestWake {
+func blockIndexTestWakeOf(bootConfig, func(jobID, ...string) <-chan struct{}) blockIndexTestWake {
 	return blockIndexTestWake{}
 }
 

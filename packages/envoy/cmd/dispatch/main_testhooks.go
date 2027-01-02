@@ -231,7 +231,7 @@ const blockIndexTestWakeChannel = "dispatch_test_block_index"
 
 type blockIndexTestWake struct{ wake <-chan struct{} }
 
-func blockIndexTestWakeOf(boot bootConfig, wakeFor func(jobID, string) <-chan struct{}) blockIndexTestWake {
+func blockIndexTestWakeOf(boot bootConfig, wakeFor func(jobID, ...string) <-chan struct{}) blockIndexTestWake {
 	if !boot.BlockIndexTestWake {
 		return blockIndexTestWake{}
 	}

@@ -22,6 +22,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// CheckStatesOwedChannel wakes the settler of the check states when a write owes one a new settlement. The
+// settler wakes on each event too (events.EventsChannel; cmd/dispatch passes one wake for both), but a
+// pull request's head, its CI and a role's holder owe one without an event.
 const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 const CheckStatesGitHubCaller = "check_states"

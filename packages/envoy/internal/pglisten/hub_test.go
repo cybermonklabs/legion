@@ -223,6 +223,22 @@ func TestSignalReachesEveryRegistrationOfItsChannelWithNoConnection(t *testing.T
 	wantNoSignal(t, other, "the wake of hub_test_b")
 }
 
+// Fault: Wake registers the first of its channels alone.
+func TestAWakeOnTwoChannelsIsSignalledOnEachOfThem(t *testing.T) {
+	t.Parallel()
+	hub := &Hub{}
+	both, other := hub.Wake("hub_test_a", "hub_test_b"), hub.Wake("hub_test_c")
+	for _, channel := range []string{"hub_test_a", "hub_test_b"} {
+		hub.Signal(channel)
+		testwait.Receive(t, "the wake of both channels after a signal on "+channel, both)
+	}
+	hub.Signal("hub_test_a")
+	hub.Signal("hub_test_b")
+	testwait.Receive(t, "the wake of both channels after a signal on each", both)
+	wantNoSignal(t, both, "the wake of both channels once read")
+	wantNoSignal(t, other, "the wake of hub_test_c")
+}
+
 func TestANotificationOnASignalOnlyChannelReachesNobody(t *testing.T) {
 	t.Parallel()
 	database := emptyDatabase(t)

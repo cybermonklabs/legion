@@ -16,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// KeptCountsChannel wakes the worker of the kept counts (KeptCounts) for the marks that a write leaves.
+// The worker wakes on each event too (events.EventsChannel; cmd/dispatch passes one wake for both),
+// since a write of a person or an agent leaves its marks with an event.
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
@@ -62,6 +65,11 @@ var keptCountStorage = func() string {
 }()
 
 const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
+
+// keptCountQuietManifest is the manifest of the same triggers and functions where backlink_mark_links and
+// backlink_mark_pending leave the same marks and notify nothing, so a worker of this build goes on
+// counting once a migration of a later release makes them so.
+const keptCountQuietManifest = "d3f15f30f93b7d0cafa00318786bbc5b"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string

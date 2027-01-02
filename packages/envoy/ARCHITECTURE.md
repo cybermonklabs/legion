@@ -2618,11 +2618,19 @@ The six share one module, which pins their dependency versions, and one image; t
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
-  Three loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), the count of the lengths of the search items (`search.RunSearchItemLengths`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
+  Four loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), the count of the lengths of the search items (`search.RunSearchItemLengths`), the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named, and the search upkeep (`upkeep.Run`).
+  The search upkeep reads its marks once a second, because a title, a document's version and a check's result notify it of nothing: only the embedder's own writes do.
   The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write would take one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
   Neither an append nor an insert into the search queue notifies `dispatch_events`, so only that read, and each new connection of the process's listener hub, wakes those readers, the relay of the live feeds among them.
   So the relay nominally reads an event for the open pages within 125 ms of its commit.
   That is the period of the read, not a bound: a read that is slow, fails or is cancelled after a second leaves its wake to the next.
+  A loop that works off a table which a write fills beside its event is a reader of the event log in this sense too: `cmd/dispatch` registers its wake for `events.EventsChannel` as well as for the table's own channel.
+  The evaluator of the merge window, the settler of the check states, the sender of the edit notices and the worker of the kept backlink counts are such loops.
+  The outbox is another: the batch that publishes an event wakes the intent pass for that event's delivery intents, and where no batch runs the event wakes the pass itself.
+  So a row of `merge_window_dispatch_changes` that records an event, and the first delivery intent of a post, notify nothing.
+  A row with no event of its own still notifies: a Retry's intent, and a change of a design gate, of an issue's role holders or of a workflow's step.
+  The owed check states, the edit notices and the marks of the kept backlink counts notify at each write, because `legion-envoy-v102.6`, which can serve beside this build during a deploy, waits for that alone.
+  So the commit of a comment, a message, a question, a document's version or a check's result still takes the lock of the instance.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
   The read of the event log proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
   A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.

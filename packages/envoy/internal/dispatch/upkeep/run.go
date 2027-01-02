@@ -15,6 +15,8 @@ import (
 )
 
 const (
+	// Channel wakes the search upkeep for the marks of the embedder's work. The marks of a request (a
+	// title, a document's version, a check result) notify nothing and wait at most pollInterval.
 	Channel           = "dispatch_upkeep"
 	HoldName          = "search-upkeep"
 	pollInterval      = time.Second

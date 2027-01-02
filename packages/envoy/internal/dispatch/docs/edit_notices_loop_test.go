@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,26 +39,6 @@ func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 		cancel()
 		testwait.Receive(t, "the edit notice sweep to return once its context ended", done)
 	})
-}
-
-func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
-	t.Helper()
-	hub := &pglisten.Hub{Owner: "edit notices test", Dial: database.Pool.Listener}
-	wake := hub.Wake(EditNoticesChannel)
-	connected := make(chan struct{})
-	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
-	ctx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		hub.Run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		stop()
-		<-done
-	})
-	testwait.Receive(t, "the hub to connect", connected)
-	return wake
 }
 
 func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
@@ -89,6 +68,8 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	}
 }
 
+// The read of the event log that finds a settled version's event wakes the sweep for the notice of that
+// version. The wake here is the log's alone, so the notice's own notification reaches nobody.
 func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -98,7 +79,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 
-	wake := startEditNoticeHub(t, service.store)
+	wake := hubtest.Wakes(t, service.store, events.EventsChannel)[0]
 	counter := &storetest.StatementCounter{}
 	counted := &store.Store{Pool: storetest.Traced(t, service.store.Pool, counter, nil)}
 	fake := clocktest.New(time.Now())
