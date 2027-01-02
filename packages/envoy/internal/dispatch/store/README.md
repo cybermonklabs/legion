@@ -298,7 +298,6 @@ A partitioned table counts as several, and `lock table` on the parent takes its 
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
-The tables of `contentStampedAlone` get their triggers in a file each, since their writers seldom leave them free at one moment.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
