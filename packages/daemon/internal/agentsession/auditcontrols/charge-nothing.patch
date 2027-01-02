@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/migrations/20270102113158_model_pace_budget_spend.up.sql
++++ b/packages/daemon/internal/agentsession/sessionlog/migrations/20270102113158_model_pace_budget_spend.up.sql
+@@ -43,7 +43,7 @@
+         return new;
+     end if;
+     select budget_key into charged from public.sessions where id = new.session_id;
+-    if coalesce(charged, '') = '' then
++    if true then
+         return new;
+     end if;
+     insert into public.budget_spend (key, day, usd)

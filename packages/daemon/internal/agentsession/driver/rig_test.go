@@ -194,7 +194,7 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	if tweak != nil {
 		tweak(&cfg)
 	}
-	if cfg.CostLimit > 0 {
+	if cfg.CostLimit > 0 || len(cfg.Budgets) > 0 {
 		r.priceSyntheticModels(&cfg.Deployment)
 	}
 	d, err := New(cfg, opts...)

@@ -362,6 +362,20 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestRunToolEndsTheTurn",
             "want done, ended by t1s1_submit",
         ),
+        (
+            "ignore-daily-budget",
+            _HARNESS + "driver",
+            "driver",
+            "TestDailyBudget/spent-key",
+            "the spent budget key's turn ended",
+        ),
+        (
+            "charge-nothing",
+            _HARNESS + "sessionlog",
+            "driver",
+            "TestDailyBudget/charged-key",
+            "the budget key spent $",
+        ),
     ]
 ]
 

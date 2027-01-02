@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/driver/limits.go
++++ b/packages/daemon/internal/agentsession/driver/limits.go
+@@ -95,6 +95,7 @@
+ func (s *session) stopAtDailyBudget(turn int64) error {
+ 	st := s.state
+ 	key := s.head.Spec.BudgetKey
++	key = ""
+ 	if key == "" || s.stopping || st.Turn != turn || (st.Phase != core.Starting && st.Phase != core.Running) ||
+ 		st.Cancel != core.CancelNone {
+ 		return nil
