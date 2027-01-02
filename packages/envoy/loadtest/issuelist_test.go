@@ -127,7 +127,7 @@ func testIssueListCorpus() issuelistseed.Corpus {
 		AfterEveryUpdate: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
 		UpdatedWindow:    issuelistseed.Window{From: time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)},
 		ClosedWindow:     issuelistseed.Window{From: time.Date(2026, 10, 27, 6, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)},
-		PinnedBy:         "person-0", Pinned: 40, CheckInSession: issuelistseed.CheckInSession,
+		PinnedBy:         "person-0", Pinned: 40,
 	}
 	for n := range 100 {
 		c.Keys = append(c.Keys, "P01-"+strconv.Itoa(n*75+1))
@@ -437,11 +437,12 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 }
 
 // TestTheV2TenfoldMixSendsEachFilterTheListsTake holds routes-INFRA-7548-v2-tenfold.txt to the
-// filters of the two /api/v2 issue lists: each query parameter that Dispatch's published contract
-// gives a list's route is on a line of that route, but for those named here, which choose no issue.
-// So the test goes red when a list gains a filter, until the load sends it. Dispatch's own tests
-// hold the contract to the query types of the two routes.
+// filters of the two /api/v2 issue lists: each query key that a list's route declares is on a line
+// of that route, but for those named here, which are no filters: continuation, limit, offset and
+// page_token place a page, as_of reads a past cut, include adds to a row, and sort orders. So the
+// test goes red when a list gains a filter, until the load sends it.
 func TestTheV2TenfoldMixSendsEachFilterTheListsTake(t *testing.T) {
+	t.Parallel()
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
 	sent := map[string][]string{}
 	for _, rt := range mix.Routes {
@@ -461,37 +462,17 @@ func TestTheV2TenfoldMixSendsEachFilterTheListsTake(t *testing.T) {
 			}
 		}
 	}
-	for list, document := range map[string]string{
-		issueListV2Route:      "%2Fapi%2Fv2%2Fissues.json",
-		issueListProjectRoute: "%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fissues.json",
-	} {
-		raw, err := os.ReadFile(filepath.Join("../../contracts/schemas/dispatch-openapi-v2/paths", document))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var published struct {
-			Get struct {
-				Parameters []struct{ Name, In string }
+	noFilters := []string{"as_of", "continuation", "include", "limit", "offset", "page_token", "sort"}
+	for list, path := range map[string]string{issueListV2Route: "/api/v2/issues", issueListProjectRoute: "/api/v2/projects/{key}/issues"} {
+		declared := declaredListKeys(t, 2, path)
+		for _, key := range declared {
+			if !slices.Contains(noFilters, key) && !slices.Contains(sent[list], key) {
+				t.Errorf("%s takes %s=, and no line of %s sends it there: add one, and its count to %s, or name it here if it is no filter", list, key, issueListV2TenfoldMixName, v2TenfoldCountsName)
 			}
 		}
-		if err := json.Unmarshal(raw, &published); err != nil {
-			t.Fatalf("%s: %v", document, err)
-		}
-		var takes []string
-		for _, parameter := range published.Get.Parameters {
-			if parameter.In == "query" {
-				takes = append(takes, parameter.Name)
-			}
-		}
-		choosesNoIssue := []string{"as_of", "continuation", "include", "limit", "offset", "page_token", "session", "sort"}
-		for _, name := range takes {
-			if !slices.Contains(choosesNoIssue, name) && !slices.Contains(sent[list], name) {
-				t.Errorf("%s takes %s=, and no line of %s sends it there: add one, and its count to %s, or name it here if it chooses no issue", list, name, issueListV2TenfoldMixName, v2TenfoldCountsName)
-			}
-		}
-		for _, name := range choosesNoIssue {
-			if !slices.Contains(takes, name) {
-				t.Errorf("%s takes no %s=, which this test names as a parameter that chooses no issue", list, name)
+		for _, key := range noFilters {
+			if !slices.Contains(declared, key) {
+				t.Errorf("%s takes no %s=, which this test names as no filter", list, key)
 			}
 		}
 	}
@@ -905,6 +886,70 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 		t.Fatalf("the counts' variables are %v, want each of %v", slices.Sorted(maps.Keys(values)), v2TenfoldCountVariables)
 	}
 	return values
+}
+
+// TestTheV2CountsTakeAValueForEachVariable runs the Job's v2_count_vars on a corpus and a roster: it
+// gives psql each variable of the counts' statements (v2TenfoldCountVariables), with the value that
+// the load client renders in its requests. A corpus that lacks one is refused, naming how many it
+// gave. Otherwise a variable that the script lacks would fail the run only after its whole load.
+func TestTheV2CountsTakeAValueForEachVariable(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
+	given := func(corpus issuelistseed.Corpus) (string, error) {
+		work := t.TempDir()
+		if err := writeIssueListCorpus(filepath.Join(work, "issue-list-corpus.json"), corpus); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(work, "totals"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"totals/roster-before.json": `{"reached":[],"held":[],"blocking":[]}`,
+			"run.sh":                    definitions + "\nmode=v2-tenfold out=$LOADTEST_ROOT\nv2_count_vars\nprintf '%s\\n' \"${count_vars[@]}\"\n",
+		} {
+			if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("bash", filepath.Join(work, "run.sh"))
+		cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+	corpus := testIssueListCorpus()
+	corpus.PrivateProject, corpus.CheckInSession = "P24", issuelistseed.CheckInSession
+	output, err := given(corpus)
+	if err != nil {
+		t.Fatalf("v2_count_vars: %v\n%s", err, output)
+	}
+	got := map[string]string{}
+	for line := range strings.Lines(output) {
+		if line = strings.TrimSuffix(line, "\n"); line != "-v" {
+			name, value, _ := strings.Cut(line, "=")
+			got[name] = value
+		}
+	}
+	want := v2TenfoldCountValues(t, corpus)
+	for name, value := range want {
+		if set, ok := got[name]; !ok || set != value {
+			t.Errorf("v2_count_vars gives the counts' %s as %q (given: %t), want %q, as the load sends it", name, set, ok, value)
+		}
+	}
+	if len(got) > len(want) {
+		t.Errorf("v2_count_vars gives %v, more than the counts' variables %v", slices.Sorted(maps.Keys(got)), v2TenfoldCountVariables)
+	}
+	corpus.CheckInSession = ""
+	output, err = given(corpus)
+	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 4 || !strings.Contains(output, "gave 30 of the counts' 32") {
+		t.Errorf("a corpus with no check-in session ended with %v, want exit 4 naming the count of the arguments:\n%s", err, output)
+	}
 }
 
 var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-readers-see-all-but-the-private-project",
@@ -2183,8 +2228,9 @@ func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 // its size, as `loadgen seed-issue-lists` seeds a profile (seedIssueLists) and reads its counts
 // back as the command does: each project's issues and open issues, every issue, the events and
 // the priorities' lists equal the corpus's, and the corpus file it writes reads back with the
-// corpus's values and changed_after cursor. The /api/v1 list of its largest project answers that
-// project's issues at production's bytes an issue (holdV1BigProjectBytes).
+// corpus's values and changed_after cursor. The mix of c-v2-tenfold starts on it, so the harness can
+// be tried at a tenth, where no board is written. The /api/v1 list of its largest project answers
+// that project's issues at production's bytes an issue (holdV1BigProjectBytes).
 func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	db := storetest.Open(t)
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
@@ -2209,6 +2255,13 @@ func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	values, wantValues := issueListValues(read), issueListValues(corpus)
 	if !maps.Equal(values, wantValues) || read.ChangedAfter != corpus.ChangedAfter || read.ChangedAfter <= 0 {
 		t.Errorf("the corpus file reads back as %v (cursor %d), want %v (cursor %d)", values, read.ChangedAfter, wantValues, corpus.ChangedAfter)
+	}
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindIssueList(read, out, mix); err != nil {
+		t.Errorf("the mix does not start on the small seed: %v", err)
 	}
 	largest := slices.IndexFunc(counts.Projects, func(p issuelistseed.ProjectSize) bool { return p.Key == corpus.LargestProject })
 	if largest < 0 {

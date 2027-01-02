@@ -224,7 +224,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{issuelistseed.Login(0)},
 		},
 		{
-			name: "check_in", values: url.Values{"check_in": {corpus.CheckInSession}},
+			name: "check_in", values: url.Values{"check_in": {corpus.CheckInSession}}, board: true,
 			count: issues + ` and exists (
 				select 1 from check_ins c where c.issue_key = i.key and c.session_id = $2 and c.state <> 'removed')`,
 			countArguments: []any{corpus.CheckInSession},
@@ -1205,15 +1205,14 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 // may not read, which changes nothing for a reader of every project; a reader who may not read
 // AccessTree's private project is held to that rule by the filter tests
 // (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
-// 574fc92a hold no check_in and none of the board's filters (q, roots, open_asks, unread and
-// claim), so their forms are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues
-// counts them, and TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds the board's to the
-// access rule. Each corpus's
-// two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
-// GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test and the Job's
-// scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
-// They read the gathering text's whole answer once for each form and hold each page to its slice of
-// it, where AccessTree's read that text at each page's own offset.
+// 574fc92a hold none of the filters q, roots, open_asks, unread, claim and check_in, so their forms
+// (board) are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
+// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds all but check_in to the access rule.
+// Each corpus's two routes are a test each, so that none holds Bazel's 60 s case cap: this test is
+// AccessTree's GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test
+// and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// (requireIssueListScaleTests). They read the gathering text's whole answer once for each form and
+// hold each page to its slice of it, where AccessTree's read that text at each page's own offset.
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
 	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
@@ -1253,7 +1252,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	defer wait()
 	for _, route := range routes(v2PageRoutes(c.corpus)) {
 		for _, form := range slices.Concat(v2PageForms(c.corpus), v2PageFilteredForms(c.corpus)) {
-			if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board || form.values.Has("check_in") {
+			if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board {
 				continue
 			}
 			run(form.name+" on "+route.path, func(t *testing.T) {

@@ -345,7 +345,7 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		"il_largest_subtree_project": projectOf(c.LargestSubtree),
 		"il_parent_20":               c.ParentOf20,
 		"il_leaf":                    c.Leaf,
-		"il_check_in_session":        c.CheckInSession,
+		"il_check_in_session":        issuelistseed.CheckInSession,
 		largestPriorityHole:          largest,
 		"il_open_priority":           c.OpenListPriority,
 		"il_after_every_update":      moment(c.AfterEveryUpdate),
