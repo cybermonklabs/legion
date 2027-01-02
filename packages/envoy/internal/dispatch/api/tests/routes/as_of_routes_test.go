@@ -129,8 +129,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // reads the query. A write to an issue's project refuses a daemon where the issue of the path stands
 // in no project, before Huma reads the query too, so newAsOfRig stores the issue that each probe
 // names, as a row: the server's work that follows an issue created by a request would write while the
-// walk compares what is stored. No recorder stands in for the handler of a write there, so the walk
-// holds too that its requests stored nothing. Every row of kind answers runs its handler
+// walk compares what is stored. It stores the person who asks too, since a person's first request
+// records them. No recorder stands in for the handler of a write there, so the walk holds too that its
+// requests stored nothing. Every row of kind answers runs its handler
 // once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
 // runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
@@ -246,6 +247,7 @@ type asOfRig struct {
 
 func newAsOfRig(t *testing.T, database *store.Store, daemon *testserver.BrokerCaller, reader string) asOfRig {
 	t.Helper()
+	apitest.SeedPeople(t, database, "alice")
 	issue := storetest.SeedIssues(t, database.Pool, "TEST", "example/test", 1)[0]
 	if path := testserver.ReadOnlyProbePath("/issues/{key}"); path != "/issues/"+issue {
 		t.Fatalf("a probe asks %s, and the issue stored for it is %s", path, issue)
