@@ -27,14 +27,15 @@ type outlined struct {
 	id, typ string
 	depth   int
 	empty   bool
+	placed  bool
 	number  *int32
 	changed int
 }
 
 // KeptVersions answers the version of each block of ids that the next indexing of markdown, a
 // rendering this build made with these blocks, leaves at its version because only its spelling
-// differs (BlockIndexing.KeepRespelledWith). A block whose id is not known stands in blocks under its
-// path (pmdoc.UnderPaths), for the block of its type that the index holds in its place.
+// differs (BlockIndexing.KeepRespelledWith). The ids of untyped blocks are not read, since a Markdown
+// text carries none: such a block stands for the one of its type that the index holds in its place.
 func KeptVersions(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID, markdown string, blocks []pmdoc.BlockOffset, ids []string) (map[string]int, error) {
 	stored, err := storedBlocks(ctx, q, artifactID)
 	if err != nil || len(stored) == 0 {
@@ -55,7 +56,7 @@ func KeptVersions(ctx context.Context, q store.Queryer, codec doctext.Codec, art
 	if err != nil {
 		return nil, err
 	}
-	kept, err := respelledBlocks(ctx, q, codec, artifactID, respellings(BlockIndex{blocks: stored, stand: stand}, markdown, nodes, candidates), outsideFootnotes(markdown))
+	kept, err := respelledBlocks(ctx, q, codec, artifactID, respellings(BlockIndex{blocks: stored, stand: stand}, markdown, nodes, candidates, true), outsideFootnotes(markdown))
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,7 @@ func KeptVersions(ctx context.Context, q store.Queryer, codec doctext.Codec, art
 }
 
 func (b *BlockIndexing) planRespellings(index BlockIndex, markdown string, nodes versionNodes) {
-	b.respellings = respellings(index, markdown, nodes, b.candidates)
+	b.respellings = respellings(index, markdown, nodes, b.candidates, false)
 	b.candidates = nil
 	if len(b.respellings) > 0 {
 		b.footnotes = outsideFootnotes(markdown)
@@ -81,7 +82,7 @@ func outsideFootnotes(markdown string) []string {
 	return doctext.FootnoteLabels(markdown)
 }
 
-func respellings(index BlockIndex, markdown string, nodes versionNodes, candidates []respellCandidate) []respelling {
+func respellings(index BlockIndex, markdown string, nodes versionNodes, candidates []respellCandidate, byPlace bool) []respelling {
 	if len(candidates) == 0 || index.stand.latestIndexed == nil {
 		return nil
 	}
@@ -104,11 +105,14 @@ func respellings(index BlockIndex, markdown string, nodes versionNodes, candidat
 		} else {
 			depths[block.ID] = depths[parent] + 1
 		}
-		open.now = append(open.now, outlined{id: block.ID, typ: block.Type, depth: depths[block.ID], empty: block.From == block.To})
+		open.now = append(open.now, outlined{
+			id: block.ID, typ: block.Type, depth: depths[block.ID], empty: block.From == block.To,
+			placed: byPlace && !pmdoc.IsTypedBlock(block.Type),
+		})
 		if candidate, changed := moved[block.ID]; changed {
 			if len(open.changed) == 0 {
 				top := open.now[0].id
-				if pmdoc.IsPath(top) {
+				if open.now[0].placed {
 					top, _ = index.top(candidate.id)
 				}
 				order, blocks[top] = append(order, open), open
@@ -199,7 +203,7 @@ func within(outline []outlined, at int) []outlined {
 }
 
 func (was outlined) standsFor(now outlined) bool {
-	return was.id == now.id || pmdoc.IsPath(now.id) && was.typ == now.typ
+	return was.id == now.id || now.placed && was.typ == now.typ
 }
 
 func sameOutline(was, now outlined) bool {
