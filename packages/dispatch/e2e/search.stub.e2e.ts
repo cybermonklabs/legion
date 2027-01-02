@@ -88,26 +88,6 @@ phoneTest(
 
     const dialog = page.getByRole("dialog", { name: "Search" });
     const options = dialog.getByRole("option");
-    const touchTargets = async (count: number, list: string) => {
-      for (let index = 0; index < count; index += 1) {
-        const box = await options.nth(index).boundingBox();
-        expect(box, `${list} option ${index} has a layout box`).not.toBeNull();
-        expect(
-          box?.height ?? 0,
-          `${list} option ${index} is a touch target`
-        ).toBeGreaterThanOrEqual(44);
-      }
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-      ).toBe(true);
-    };
-    const compactRows = 3;
-    await expect(options).toHaveCount(compactRows);
-    await expect(options.last()).toHaveAccessibleName("Show all 4 hits");
-    await expect(dialog.getByRole("option", { name: /^ask / })).toHaveCount(0);
-    await touchTargets(compactRows, "compact");
-
-    await options.last().tap();
     const hits = 4;
     await expect(
       dialog.getByTestId("search-degraded"),
@@ -118,7 +98,17 @@ phoneTest(
     await expect(dialog.getByRole("option", { name: /^ask / })).toContainText(
       "Chose On the chart table"
     );
-    await touchTargets(hits, "full");
+    for (let index = 0; index < hits; index += 1) {
+      const box = await options.nth(index).boundingBox();
+      expect(box, `result option ${index} has a layout box`).not.toBeNull();
+      expect(box?.height ?? 0, `result option ${index} is a touch target`).toBeGreaterThanOrEqual(
+        44
+      );
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+
     await dialog.getByRole("option", { name: /^comment / }).click();
     await expect(page).toHaveURL(
       new RegExp(`/issues/${scene.commentIssueKey}/comments/${scene.commentID}$`)

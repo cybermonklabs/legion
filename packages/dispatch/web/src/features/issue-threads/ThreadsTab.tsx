@@ -41,8 +41,8 @@ import {
 import { rowPaneKeys } from "../../components/list-pane/row-pane-keys";
 import {
   columnTemplate,
-  holdsBothPanes,
-  useBoxWidth,
+  LIST_MIN_WIDTH,
+  PANE_MIN_WIDTH,
   useListWidth,
 } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
@@ -106,11 +106,28 @@ import {
   useIssueThreads,
 } from "./useIssueThreads";
 
-function useShownBoxWidth(box: HTMLElement | null): number | undefined {
-  const width = useBoxWidth(box);
-  const [shown, setShown] = useState(width);
-  if (width !== undefined && width > 0 && width !== shown) setShown(width);
-  return shown;
+const DIVIDER_ROOM = 32;
+
+export const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
+
+function useBox(): [
+  HTMLDivElement | null,
+  (box: HTMLDivElement | null) => void,
+  number | undefined,
+] {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (box === null) return;
+    const measure = () => {
+      if (box.clientWidth > 0) setWidth(box.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [box]);
+  return [box, setBox, width];
 }
 
 const LIST_SCROLLER = "[data-issue-threads-scroller]";
@@ -666,9 +683,8 @@ export default function ThreadsTab({
     [issueKey, priority, priority_from, resolved_priority, title]
   );
   const location = useLocation();
-  const [box, boxRef] = useState<HTMLDivElement | null>(null);
-  const width = useShownBoxWidth(box);
-  const columns = holdsBothPanes(width) === true;
+  const [box, boxRef, width] = useBox();
+  const columns = width !== undefined && width >= SPLIT_WIDTH;
   const mark = inboxEntryState(location.state);
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);

@@ -13,7 +13,7 @@ import {
 } from "../../api/board-reads";
 import { failedRead } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
-import { issuePriority } from "../../components/list/issue-priority";
+import { issuePriority } from "../issue/issue-priority";
 import { cardsInPages, withCardByRank } from "./board-lanes";
 import { issueStatuses, laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";

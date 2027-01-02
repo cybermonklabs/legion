@@ -5,7 +5,6 @@ import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
-import { issuePriority } from "../../components/list/issue-priority";
 import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
@@ -22,11 +21,11 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { issuePriority } from "../issue/issue-priority";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
-import { PlannedChanges } from "../refs/Planned";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
@@ -196,7 +195,6 @@ const renderings = (
             ) : null}
           </span>
         ) : null}
-        <PlannedChanges item={row.original.issue.key} />
       </div>
     ),
   },

@@ -1,6 +1,5 @@
 import { test as base, type Page } from "@playwright/test";
 
-import { isJsonMediaType, mediaTypeOf } from "../../fake/contract";
 import { type Ask, type Endpoint, NO_ENDPOINT, respond } from "../../fake/endpoint";
 import { world as makeWorld, type World, type WorldInput } from "../../fake/world";
 import { requestKey } from "../known-misses";
@@ -32,13 +31,7 @@ export async function serveEndpoints(
       unanswered.push(answer.unanswered === NO_ENDPOINT ? key : `${key} (${answer.unanswered})`);
       return route.abort();
     }
-    const type = new Headers(answer.headers).get("content-type");
-    const body = answer.body;
-    return route.fulfill(
-      typeof body === "string" && type !== null && !isJsonMediaType(mediaTypeOf(type))
-        ? { body, headers: answer.headers, status: answer.status }
-        : { headers: answer.headers, json: body, status: answer.status }
-    );
+    return route.fulfill({ headers: answer.headers, json: answer.body, status: answer.status });
   });
   return unanswered;
 }

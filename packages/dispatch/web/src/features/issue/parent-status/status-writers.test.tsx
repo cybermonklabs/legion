@@ -33,7 +33,6 @@ import type {
   UpdateIssueInput,
   UserIssueState,
 } from "../../../api/types";
-import { issuePriority } from "../../../components/list/issue-priority";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { issueStatuses } from "../../project/board-model";
@@ -42,6 +41,7 @@ import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { IssueHeader } from "../IssueHeader";
+import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
 import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
 

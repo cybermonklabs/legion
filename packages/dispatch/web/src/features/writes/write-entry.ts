@@ -71,7 +71,6 @@ export interface Entry {
   takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
   replaces: readonly string[];
   readonly endsWithSession: boolean;
-  readonly signInEnds?: boolean;
   readonly inline: InlineRefusal;
   out: boolean;
 }

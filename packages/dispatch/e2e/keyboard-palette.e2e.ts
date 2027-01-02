@@ -27,7 +27,7 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     const input = page.getByRole("combobox", { name: "Search" });
     const actions = dialog.getByRole("group", { name: "Actions" });
     await expect(actions).toBeVisible();
-    await expect(page.getByText("Type at least 2 characters")).toHaveCount(0);
+    await expect(page.getByText("Type at least 2 characters")).toBeVisible();
 
     const close = actions.getByRole("option", { name: "Close issue" });
     await expect(close).toBeVisible();

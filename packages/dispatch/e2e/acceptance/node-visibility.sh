@@ -7,26 +7,22 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         DEV_SIGNIN_LOGIN=alice FAKE_MODEL_PORT=<port> node-visibility.sh
+         DEV_SIGNIN_LOGIN=alice node-visibility.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
        mount its dev sign-in route, as `bun run dispatch:local` does, for DEV_SIGNIN_LOGIN, for bob
-       and for a third login of the run's own, and answer the command bar with the harness's
-       stand-in model, as `DISPATCH_E2E_MODELS=fake bun run dispatch:local` does, at
-       FAKE_MODEL_PORT: the driver holds its run's model call there, so the run is live while it
-       writes under it)
+       and for a third login of the run's own)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-require_env DISPATCH_URL PROJECT DEV_SIGNIN_LOGIN FAKE_MODEL_PORT
+require_env DISPATCH_URL PROJECT DEV_SIGNIN_LOGIN
 require_commands cmp curl jq sed tr
 read_bearer
 
 readonly driver=node-visibility.sh
 # shellcheck disable=SC2031 # the DISPATCH_URL lib.sh's `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
-readonly model="http://127.0.0.1:$FAKE_MODEL_PORT/__fixture"
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 readonly project="$PROJECT"
 stamp="$(date +%s)-$$"
@@ -61,17 +57,8 @@ readonly issue_counts='{referenced_by_count, last_seq, artifacts: (.artifacts | 
 work_dir
 
 issues=()
-model_fixture() {
-  curl -sS --max-time 10 -o "$work/model" -w '%{http_code}' -X "$1" -H 'Content-Type: application/json' \
-    ${2:+--data-binary "$2"} "$model/$3" 2>"$work/curl"
-}
-
 cleanup() {
   local code=$? issue
-  if [[ "${model_held:-}" == 1 ]]; then
-    model_fixture PUT "" release >/dev/null || printf '%s: could not let the held model call go\n' "$driver" >&2
-    model_fixture PUT '[]' rules >/dev/null || printf '%s: could not clear the stand-in model'"'"'s rules\n' "$driver" >&2
-  fi
   revoke_tokens
   for issue in "${issues[@]}"; do
     close_issue "$issue"
@@ -154,27 +141,13 @@ seed() {
       "$(jq -cnS --arg p "$premortem" --arg c "$check" '{lens: $p, prevented_by: [$c]}')" \
       '{lens, prevented_by}'
 
-    code="$(model_fixture PUT "$(jq -cn --arg w "$run_word" '[{contains: $w, reply: {held: true, text: "Held."}}]')" rules)" ||
-      fail "$section" "hold the model call of the run at the stand-in model" "$(<"$work/curl")"
-    [[ "$code" == 2?? ]] || fail "$section" "hold the model call of the run at the stand-in model" "HTTP $code: $(head -c 300 "$work/model")"
-    model_held=1
     request "cookie:$first" POST /api/v2/going-requests "$(jq -cn --arg p "$project" --arg w "$run_word" \
       '{words: "Which run changed the comment, \($w)?", project: $p}')"
     want_status 201 "$section" "$first asks the command bar one question"
     run_id="$(jq -er '.id' "$work/body")" || fail "$section" "ask the command bar" "no id: $(body)"
-    for _ in $(seq 1 100); do
-      code="$(model_fixture GET "" requests)" || fail "$section" "read the stand-in model's requests" "$(<"$work/curl")"
-      jq -e --arg w "$run_word" 'any(.requests[]; (.text | contains($w)) and .releasedAt == null)' "$work/model" >/dev/null && break
-      sleep 0.1
-    done
-    jq -e --arg w "$run_word" 'any(.requests[]; (.text | contains($w)) and .releasedAt == null)' "$work/model" >/dev/null ||
-      fail "$section" "the stand-in model holds the model call of run $run_id" "$(head -c 600 "$work/model")"
-    pass "$section" "$first's run $run_id works, its model call held, so it is live, its lease until $(jq -r '.ends_at' "$work/body")"
+    pass "$section" "$first's run $run_id is live until $(jq -r '.ends_at' "$work/body")"
     request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body" "$run_id"
-    want_status 201 "$section" "$first writes a public comment on $key under her live run, named in the Dispatch-Going-Run header"
-    code="$(model_fixture PUT "" release)" || fail "$section" "let the held model call go" "$(<"$work/curl")"
-    model_fixture PUT '[]' rules >/dev/null || fail "$section" "clear the stand-in model's rules" "$(<"$work/curl")"
-    model_held=
+    want_status 201 "$section" "$first writes a public comment on $key under her run, named in the Dispatch-Going-Run header"
   else
     request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body"
     want_status 201 "$section" "$first writes the same public comment on $key under no run"

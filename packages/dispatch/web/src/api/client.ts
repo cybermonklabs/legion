@@ -81,7 +81,6 @@ import type {
   CommentBodyV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
   type BrowserRequestTiming,
@@ -354,10 +353,6 @@ export function isKeyCommitted(error: unknown): error is ApiError {
 
 export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
-}
-
-export function refusedOutright(error: unknown): boolean {
-  return error instanceof ApiError && !mayHaveReachedServer(error.status) && !isKeyInFlight(error);
 }
 
 export function isRefusal(error: unknown): boolean {
@@ -1760,22 +1755,6 @@ export class DispatchApiClient {
 
   getGoingCapability() {
     return this.read("/api/v1/going/capability", {});
-  }
-
-  getApprovalMode() {
-    return this.read("/api/v2/me/approval-mode", {});
-  }
-
-  nameGoingLine(input: Body<"/api/v2/going-lines", "post">, { deadlineMs }: RequestBounds = {}) {
-    return this.json<Json200<Op<"/api/v2/going-lines", "post">>>(
-      "/api/v2/going-lines",
-      {
-        body: JSON.stringify(input),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      },
-      deadlineMs
-    );
   }
 
   createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {

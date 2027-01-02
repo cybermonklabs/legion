@@ -32,7 +32,7 @@ import {
 import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { knownMisses } from "./stub/known-misses";
-import { settleReads, stubbed } from "./stub/stub-test";
+import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
@@ -86,7 +86,6 @@ async function cardsInThePane(page: Page, scene: Seed): Promise<void> {
   await expect(anchoredCard).toContainText(ANCHORED_QUESTION);
   await expect(anchoredCard).toContainText(ANCHOR_QUOTE);
   await expect(anchoredCard.locator("[data-ask-answer]")).toBeVisible();
-  await settleReads(page);
 
   await navigateInApp(page, inboxAt(scene.plainAskId));
   const plainCard = pane.getByTestId(`ask-${scene.plainAskId}`);
@@ -100,17 +99,14 @@ async function keysDriveThePane(page: Page, scene: Seed): Promise<void> {
 
   await page.goto(INBOX);
   await expect(page).toHaveURL(inboxAt(scene.decisionAskId));
-  await settleReads(page);
 
   await page.keyboard.press("j");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.approvalAskId);
-  await settleReads(page);
   await page.keyboard.press("k");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 
   await page.goto(inboxAt(scene.plainAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.plainAskId);
-  await settleReads(page);
   await page.reload();
   await expect(page).toHaveURL(inboxAt(scene.plainAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.plainAskId);
@@ -121,7 +117,6 @@ async function keysDriveThePane(page: Page, scene: Seed): Promise<void> {
   await expect(page.locator(`[data-inbox-row="${scene.plainAskId}"]`)).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", scene.plainAskId);
-  await settleReads(page);
   await page.keyboard.press("ArrowDown");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.plainAskId);
 
@@ -147,7 +142,6 @@ async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
     view.getByTestId(`ask-${scene.plainAskId}`).locator("[data-ask-answer]")
   ).toBeVisible();
   await expect(page).toHaveURL(inboxAt(scene.plainAskId));
-  await settleReads(page);
   await view.getByRole("button", { exact: true, name: "Back to the Inbox list" }).click();
   await expect(view).toHaveCount(0);
   await expect(row).toBeFocused();
@@ -164,13 +158,11 @@ async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
     scroll: document.documentElement.scrollWidth,
   }));
   expect(widths.scroll).toBe(widths.client);
-  await settleReads(page);
   await page.goBack();
   await expect(view).toHaveCount(0);
   await expect(row).toBeFocused();
 
   await page.goto(`/issues/${scene.decisionIssueKey}`);
-  await settleReads(page);
   await peekTrigger(page).click();
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer).toBeVisible();

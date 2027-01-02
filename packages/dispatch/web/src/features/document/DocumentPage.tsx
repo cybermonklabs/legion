@@ -15,7 +15,6 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
-import { PlanDrawingPage } from "../refs/Planned";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { firstHighlightTerm } from "../search/search-model";
@@ -106,39 +105,37 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
 
   const file = { artifact: artifact.data, comparison, version };
   return (
-    <PlanDrawingPage>
-      <FilePage {...file} plannedArtifact={artifact.data.id} toolbar={shownToolbar}>
-        <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
-        <FileContent {...file}>
-          {artifact.data.kind === "doc" ? (
-            <ArtifactDocument
-              artifact={artifact.data}
-              askId={item?.kind === "ask" ? item.id : undefined}
-              closeComparison={comparison.pair === undefined ? undefined : comparison.toggle}
-              commentId={item?.kind === "comment" ? item.id : undefined}
-              factsInHeader
-              highlightTerm={highlightTerm}
-              isClosed={false}
-              onToolbarChange={setToolbar}
-              onVersionChange={(next) =>
-                navigate(
-                  buildProjectPath({
-                    kind: "document",
-                    project,
-                    slug,
-                    ...(next === null ? {} : { version: next }),
-                  })
-                )
-              }
-              owner={{ artifactId: artifact.data.id, kind: "document", project, slug }}
-              paragraphsActive={comparison.pair === undefined}
-              showDiff={false}
-              version={version}
-            />
-          ) : undefined}
-        </FileContent>
-      </FilePage>
-    </PlanDrawingPage>
+    <FilePage {...file} toolbar={shownToolbar}>
+      <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+      <FileContent {...file}>
+        {artifact.data.kind === "doc" ? (
+          <ArtifactDocument
+            artifact={artifact.data}
+            askId={item?.kind === "ask" ? item.id : undefined}
+            closeComparison={comparison.pair === undefined ? undefined : comparison.toggle}
+            commentId={item?.kind === "comment" ? item.id : undefined}
+            factsInHeader
+            highlightTerm={highlightTerm}
+            isClosed={false}
+            onToolbarChange={setToolbar}
+            onVersionChange={(next) =>
+              navigate(
+                buildProjectPath({
+                  kind: "document",
+                  project,
+                  slug,
+                  ...(next === null ? {} : { version: next }),
+                })
+              )
+            }
+            owner={{ artifactId: artifact.data.id, kind: "document", project, slug }}
+            paragraphsActive={comparison.pair === undefined}
+            showDiff={false}
+            version={version}
+          />
+        ) : undefined}
+      </FileContent>
+    </FilePage>
   );
 }
 

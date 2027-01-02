@@ -1,4 +1,4 @@
-import type { GoingCapability, WhoamiUser } from "@legion/contracts";
+import type { WhoamiUser } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
@@ -7,7 +7,6 @@ import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
-import { standInLine } from "./line-stand-in";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -62,26 +61,9 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
-  http.get("/api/v2/me/approval-mode", () => Response.json({ mode: "ask" })),
-  http.get("/api/v2/going-conversations", () =>
-    Response.json({ items: [], limit: 200, offset: 0, total: 0 })
-  ),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
-  http.get("/api/v1/going/capability", () =>
-    Response.json({
-      answer: { configured: false, model: "" },
-      can_answer: false,
-      can_change: false,
-      model_configured: false,
-    } satisfies GoingCapability)
-  ),
-  http.post("/api/v2/going-lines", async ({ request }) => {
-    const body: unknown = await request.json();
-    const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
-    return Response.json(standInLine(typeof words === "string" ? words : ""));
-  }),
   http.get(
     "/api/v2/asks/:id/rewrite",
     () =>
@@ -241,7 +223,6 @@ export async function answerMyInbox(
     asks_waiting: asksWaiting,
     by_type: {},
     needs_you: asksWaiting + unread.total,
-    plans_waiting: 0,
     threads_unread: unread.total,
   };
   if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };

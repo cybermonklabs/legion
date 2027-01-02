@@ -1,17 +1,16 @@
 import { useState } from "react";
 
-import { refusedOutright } from "../../api/client";
+import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { errorWords } from "../going/run-states";
 import { endedWithoutVerdict } from "../writes/keyed-write";
+import type { Attempt } from "../writes/write-entry";
+import { plainWrite, type Writes } from "../writes/write-store";
 
 export interface OfferRow {
-  readonly busy?: boolean;
   readonly id: string;
   readonly kind: "offer";
   readonly label: string;
   readonly select: () => void;
-  readonly step?: { readonly verb: string; readonly words: string };
 }
 
 export interface Offer<Said> {
@@ -31,14 +30,36 @@ export function useWordsState<T extends { readonly words: string }>(
 
 export const barNoteClassName = `shrink-0 px-3 py-2 text-xs ${textMutedOnSurface}`;
 
+export function press<T>(
+  writes: Writes,
+  label: string,
+  method: WriteMethod,
+  write: Attempt<T>
+): Promise<T | null> {
+  return writes.run({
+    detail: null,
+    inline: true,
+    kind: plainWrite,
+    label,
+    method,
+    presentation: "indicator",
+    write,
+  });
+}
+
 export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
-  | { readonly kind: "unanswered" };
+  | { readonly kind: "stopped"; readonly stopped: Error };
+
+export function refusalText(error: unknown, whenSilent: string): string {
+  return error instanceof Error && error.message !== "" ? error.message : whenSilent;
+}
 
 export function unconfirmedWrite(error: unknown, whenSilent: string): UnconfirmedWrite {
-  return refusedOutright(error) && !endedWithoutVerdict(error)
-    ? { kind: "refused", refusal: errorWords(error, whenSilent) }
-    : { kind: "unanswered" };
+  if (error instanceof Error && endedWithoutVerdict(error)) {
+    return { kind: "stopped", stopped: error };
+  }
+  return { kind: "refused", refusal: refusalText(error, whenSilent) };
 }
 
 export type UnconfirmedPress = UnconfirmedWrite & { readonly words: string };

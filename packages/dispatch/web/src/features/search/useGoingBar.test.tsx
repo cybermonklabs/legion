@@ -29,16 +29,7 @@ test.each([
       .mockRejectedValueOnce(lost())
       .mockRejectedValueOnce(second());
     const words = "What waits on me?";
-    const context = {
-      block: "",
-      blocks: [],
-      issue: "",
-      issues: [],
-      path: "/",
-      project: "CORE",
-      selection: "",
-      session: "",
-    };
+    const context = { block: "", issue: "", path: "/", project: "CORE" };
     const trial: CardTrial = {
       input: { current: { context, words } },
       login: "alice",
