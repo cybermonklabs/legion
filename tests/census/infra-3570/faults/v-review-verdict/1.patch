@@ -1,0 +1,11 @@
+Fault: a report that carries the earlier launch's binding is taken for the replacement review launch, so the old launch decides the new review
+Expect: status=200 body=.*"summary":"Reviewed the assigned commit","verdict":"pass","commit":"0123456789abcdef0123456789abcdef01234567"
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..bde37b1d0acb 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -525,3 +525,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
+-	if binding != launch.BindingID {
++	if binding != launch.BindingID && false {
+ 		if launch.WorkerKey != nil && !write.writer.ProvesProjectDaemon(project) {
