@@ -73,7 +73,7 @@ test.each([
     comes: ["␣␣white space"],
     goes: ["␣␣␣white space"],
     kind: "replace",
-    marked: " \t ",
+    marked: "   ",
     replaceWith: " \n ",
     text: "The deploy runs on removed ␣␣␣white space added ␣␣white space.",
   },
@@ -113,9 +113,32 @@ test.each([
 );
 
 test.each([
+  ["\u200b", "", "removed U+200B"],
+  ["\u00ad", "", "removed U+00AD"],
+  ["\u00a0", " ", "removed U+00A0 added ␣white space"],
+  ["\t", " ", "removed U+0009 added ␣white space"],
+  [" ", "\u00a0", "removed ␣white space added U+00A0"],
+  ["  \u200b", "", "removed ␣␣white space U+200B"],
+  ["\u200b\u200b", "", "removed U+200B U+200B"],
+  ["\u{e0061}", "", "removed U+E0061"],
+  ["\ufe0f\u034f\u3164", "", "removed U+FE0F U+034F U+3164"],
+  ["\u0001", "", "removed U+0001"],
+  ["\u2800", "", "removed U+2800"],
+  ["\n", " ", "removed white space added ␣white space"],
+  ["Fri\u00adday", "Fri\u200bday", "removed Fri\u00adday added Fri\u200bday"],
+])(
+  "the mark %j with the new text %j, in which a character cannot be seen: %s",
+  (marked, replaceWith, change) => {
+    expect(drawn(open(replaceWith === "" ? "delete" : "replace", marked), replaceWith).text).toBe(
+      `The deploy runs on ${change}.`
+    );
+  }
+);
+
+test.each([
   [" ", "The deploy runs on removed Friday."],
   ["Monday", "The deploy runs on removed Friday added Monday."],
-  ["\u00a0", "The deploy runs on removed Friday added ␣white space."],
+  ["\u00a0", "The deploy runs on removed Friday added U+00A0."],
 ])(
   "at the edge of a block, where the accept drops a space, the card of the new text %j reads %j",
   (replaceWith, text) => {

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { heldIssueQuery } from "../../api/queries";
@@ -22,16 +22,30 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { type MarkedSentence, useDocumentOpen } from "./open-sentences";
 import type { MarginOwner } from "./useMarginItems";
 
-const isWhiteSpace = (text: string) => text.trim() === "";
+const UNSEEN = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]*$/u;
 const withoutLineBreaks = (text: string) => text.replaceAll("\n", "");
 
-function WhiteSpace({ text }: { readonly text: string }): ReactNode {
-  return (
-    <>
-      <span aria-hidden="true">{"␣".repeat(withoutLineBreaks(text).length)}</span>
-      <span className="sr-only">white space</span>
-    </>
-  );
+function characterCode(character: string): string {
+  const code = character.codePointAt(0) ?? 0;
+  return `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+function Unseen({ text }: { readonly text: string }): ReactNode {
+  const shown = withoutLineBreaks(text);
+  if (shown === "") return <span className="sr-only">white space</span>;
+  return [...shown.matchAll(/ +|[^ ]/gu)].map(({ 0: run, index: at }) => (
+    <Fragment key={at}>
+      {at === 0 ? null : " "}
+      {run.startsWith(" ") ? (
+        <>
+          <span aria-hidden="true">{"␣".repeat(run.length)}</span>
+          <span className="sr-only">white space</span>
+        </>
+      ) : (
+        characterCode(run)
+      )}
+    </Fragment>
+  ));
 }
 
 function newWords(
@@ -68,7 +82,7 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">removed </span>
           <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>
-            {isWhiteSpace(marked) ? <WhiteSpace text={marked} /> : marked}
+            {UNSEEN.test(marked) ? <Unseen text={marked} /> : marked}
           </del>
           {comes === "" ? null : " "}
         </>
@@ -77,8 +91,8 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">added </span>
           <ins className={`${suggestionAddedBg} ${suggestionAddedText}`}>
-            {isWhiteSpace(comes) ? (
-              <WhiteSpace text={comes} />
+            {UNSEEN.test(comes) ? (
+              <Unseen text={comes} />
             ) : (
               <ReferenceHostIs host="diff">
                 <MarkdownBody
