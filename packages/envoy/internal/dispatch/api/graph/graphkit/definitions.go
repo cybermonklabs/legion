@@ -393,12 +393,9 @@ func (s *Server) blockWordingAt(ctx context.Context, askID string, subject revie
 	if err != nil {
 		return nil, err
 	}
-	var (
-		question string
-		options  []model.AskOption
-	)
+	var words docs.AskBlockWords
 	if err = stored.Admit(); err == nil {
-		question, options, err = docs.AskBlockWording(stored.Text, subject.BlockID)
+		words, err = docs.AskBlockWording(stored.Text, subject.BlockID)
 	}
 	if err != nil {
 		var unreadable *docs.ErrAskBlockUnrepresentable
@@ -408,5 +405,5 @@ func (s *Server) blockWordingAt(ctx context.Context, askID string, subject revie
 		}
 		return &model.TextWording{}, nil
 	}
-	return &model.TextWording{Body: question, Options: options}, nil
+	return &model.TextWording{Body: words.Markdown, Options: words.Options}, nil
 }

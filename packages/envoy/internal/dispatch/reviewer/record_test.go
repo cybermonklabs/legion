@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The authors the seeded rows carry.
@@ -25,7 +26,23 @@ var recordAt = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 
 // seeded are the ids of the rows seedRecords writes.
 type seeded struct {
-	ask, blockAsk, notes, handbook string
+	ask, blockAsk, spec, decisions, notes, handbook string
+}
+
+type newestTexts struct{ database *store.Store }
+
+func (n newestTexts) TextsNow(ctx context.Context, ids []string) (map[string]versions.Stored, error) {
+	return versions.NewestTexts(ctx, n.database.Pool, ids)
+}
+
+type typedTexts struct {
+	texts map[string]versions.Stored
+	calls [][]string
+}
+
+func (n *typedTexts) TextsNow(_ context.Context, ids []string) (map[string]versions.Stored, error) {
+	n.calls = append(n.calls, ids)
+	return n.texts, nil
 }
 
 // seedRecords writes an issue with its primary document at two versions, its decisions document,
@@ -54,11 +71,11 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	version := func(id string, number int, markdown string, written time.Time) {
 		exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4) returning id`, id, number, markdown, written)
 	}
-	spec := document("PRJ-1", "spec", true, nil)
-	version(spec, 1, "# Spec\n\nThe first version.\n", at(-48*time.Hour))
-	version(spec, 2, "# Spec\n\nA version written after the text.\n", at(time.Hour))
-	decisions := document("PRJ-1", "decisions-md", false, "decisions")
-	version(decisions, 1, "# Decisions\n\n1. We keep one store.\n", at(-24*time.Hour))
+	s.spec = document("PRJ-1", "spec", true, nil)
+	version(s.spec, 1, "# Spec\n\nThe first version.\n", at(-48*time.Hour))
+	version(s.spec, 2, "# Spec\n\nA version written after the text.\n", at(time.Hour))
+	s.decisions = document("PRJ-1", "decisions-md", false, "decisions")
+	version(s.decisions, 1, "# Decisions\n\n1. We keep one store.\n", at(-24*time.Hour))
 	s.notes = document("PRJ-1", "notes", false, nil)
 	version(s.notes, 1, "# Notes\n\nThe east region is the quiet one.\n\n:::ask{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n"+
 		"- A: one store\n- B: see [the memo](https://memo.test)\n:::\n", at(-24*time.Hour))
@@ -123,7 +140,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
 	held := Text{Kind: KindComment, Body: "The store keeps one copy."}
-	record, err := BuildRecord(t.Context(), database, Subject{
+	record, err := BuildRecord(t.Context(), database, newestTexts{database}, Subject{
 		Text: held, IssueKey: "PRJ-1", AskID: s.ask, Writer: "s-writer", Reader: "Sami", At: recordAt,
 	})
 	if err != nil {
@@ -157,7 +174,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 		t.Errorf("reader words = %q, want %q", record.ReaderWords, want)
 	}
 	// A record read at no time reads the word recorded later too.
-	later, err := BuildRecord(t.Context(), database, Subject{Text: held, IssueKey: "PRJ-1", Reader: "sami"})
+	later, err := BuildRecord(t.Context(), database, newestTexts{database}, Subject{Text: held, IssueKey: "PRJ-1", Reader: "sami"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +230,7 @@ func TestTheReaderWordsOfAPrivateProjectReachItsOwnTextsAlone(t *testing.T) {
 			"a document of HID":       {Subject{DocumentID: manual}, state.hid},
 		} {
 			row.subject.Text, row.subject.Reader, row.subject.At = Text{Kind: KindMessage, Body: "It keeps rows."}, "sami", recordAt
-			record, err := BuildRecord(t.Context(), database, row.subject)
+			record, err := BuildRecord(t.Context(), database, newestTexts{database}, row.subject)
 			if err != nil {
 				t.Fatalf("%s: %v", text, err)
 			}
@@ -242,7 +259,7 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	if !reflect.DeepEqual(subject, want) {
 		t.Errorf("subject = %+v, want %+v", subject, want)
 	}
-	record, err := BuildRecord(t.Context(), database, subject)
+	record, err := BuildRecord(t.Context(), database, newestTexts{database}, subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +280,7 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	if subject.Text.Kind != KindDecisionBlock || subject.DocumentID != s.notes || subject.BlockID != "blk" {
 		t.Fatalf("a decision block's subject = %+v", subject)
 	}
-	record, err = BuildRecord(t.Context(), database, subject)
+	record, err = BuildRecord(t.Context(), database, newestTexts{database}, subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +303,7 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
 
-	record, err := BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindComment, Body: "Thanks."}, DocumentID: s.notes, Quote: "the quiet one", Writer: "s-writer", At: recordAt})
+	record, err := BuildRecord(t.Context(), database, newestTexts{database}, Subject{Text: Text{Kind: KindComment, Body: "Thanks."}, DocumentID: s.notes, Quote: "the quiet one", Writer: "s-writer", At: recordAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +314,7 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 		t.Error("the input does not show the quoted place")
 	}
 
-	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindMessage, Body: "It keeps rows."}, Writer: "s-writer", At: recordAt})
+	record, err = BuildRecord(t.Context(), database, newestTexts{database}, Subject{Text: Text{Kind: KindMessage, Body: "It keeps rows."}, Writer: "s-writer", At: recordAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,12 +322,149 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 		t.Errorf("a direct conversation's record = %+v, want no issue", record)
 	}
 
-	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook, Writer: "s-writer"})
+	record, err = BuildRecord(t.Context(), database, newestTexts{database}, Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook, Writer: "s-writer"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if record.Project != "Project One" || record.IssueKey != "" || record.Document == nil || record.Document.Name != "handbook" {
 		t.Errorf("a project document's record = %+v, want its project's name", record)
+	}
+}
+
+func TestBuildRecordReadsTheTextAsItStandsNow(t *testing.T) {
+	database := storetest.Open(t)
+	s := seedRecords(t, database)
+	typed := map[string]versions.Stored{
+		s.spec:      {Text: "# Spec\n\nTyped into the spec.\n"},
+		s.decisions: {Text: "# Decisions\n\nTyped into the decisions.\n"},
+		s.notes: {Text: "# Notes\n\nTyped into the notes.\n\n:::ask{#blk urgency=\"med\" multiple=\"true\"}\n" +
+			"Which store, by [the audit](https://audit.test)?\n\n- A: a typed line\n- C: a typed option\n:::\n"},
+		s.handbook: {Text: "# Handbook\n\nTyped into the handbook.\n"},
+	}
+	subjectOf := func(id string) Subject {
+		t.Helper()
+		subject, err := AskSubject(t.Context(), database, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return subject
+	}
+	read := func(subject Subject, wantCalls ...[]string) Record {
+		t.Helper()
+		now := &typedTexts{texts: typed}
+		record, err := BuildRecord(t.Context(), database, now, subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(now.calls, wantCalls) {
+			t.Errorf("the record asked for the text now of %v, want %v", now.calls, wantCalls)
+		}
+		return record
+	}
+
+	ask := read(subjectOf(s.ask), []string{s.spec, s.decisions})
+	if ask.Document == nil || ask.Document.Markdown != typed[s.spec].Text || ask.Decisions != typed[s.decisions].Text {
+		t.Errorf("an ask's record holds the spec %+v and the decisions %q, want the typed words of both", ask.Document, ask.Decisions)
+	}
+	if !reflect.DeepEqual(ask.Asked, ask.Text) || ask.Text.Body != "Which store do we keep?" {
+		t.Errorf("an ask's record asks %+v and %+v, want the wording of its row twice", ask.Text, ask.Asked)
+	}
+
+	block := subjectOf(s.blockAsk)
+	record := read(block, []string{s.notes, s.decisions})
+	options := []model.AskOption{{Label: "A", Description: "a typed line"}, {Label: "C", Description: "a typed option"}}
+	if want := (Text{Kind: KindDecisionBlock, Body: "Which store, by [the audit](https://audit.test)?", Options: options, Multiple: true}); !reflect.DeepEqual(record.Text, want) {
+		t.Errorf("the block's record asks %+v, want %+v", record.Text, want)
+	}
+	if want := (Text{Kind: KindDecisionBlock, Body: "Which store, by the audit?", Options: options, Multiple: true}); !reflect.DeepEqual(record.Asked, want) {
+		t.Errorf("the block's record holds the row's form %+v, want %+v", record.Asked, want)
+	}
+	if record.Document == nil || record.Document.Markdown != typed[s.notes].Text {
+		t.Errorf("the block's record holds the document %+v, want its typed words", record.Document)
+	}
+
+	block.At = recordAt
+	record = read(block)
+	if record.Text.Body != "Which store?" || record.Text.Multiple || len(record.Text.Options) != 2 || record.Text.Options[0].Description != "one store" ||
+		!strings.Contains(record.Document.Markdown, "The east region is the quiet one.") || record.Decisions != "# Decisions\n\n1. We keep one store.\n" {
+		t.Errorf("the block's record at a time = %+v with the document %+v, want the words of the versions", record.Text, record.Document)
+	}
+
+	document := read(Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook})
+	if document.Document == nil || document.Document.Markdown != "# Handbook\n\nHow we work.\n" {
+		t.Errorf("a document's record holds %+v, want the words of its version", document.Document)
+	}
+}
+
+func TestBuildRecordReadsTheDocumentOfEachSpellingOfItsID(t *testing.T) {
+	database := storetest.Open(t)
+	s := seedRecords(t, database)
+	for _, spelling := range []string{strings.ToUpper(s.notes), "{" + s.notes + "}"} {
+		subject := Subject{Text: Text{Kind: KindAsk, Body: "Which store?"}, DocumentID: spelling, Quote: "the quiet one"}
+		now := &typedTexts{texts: map[string]versions.Stored{
+			s.notes:     {Text: "# Notes\n\nTyped: the quiet one.\n"},
+			s.decisions: {Text: "# Decisions\n\nTyped.\n"},
+		}}
+		record, err := BuildRecord(t.Context(), database, now, subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := [][]string{{s.notes, s.decisions}}; !reflect.DeepEqual(now.calls, want) {
+			t.Errorf("a record of document %s asked for the text now of %v, want %v", spelling, now.calls, want)
+		}
+		if record.Document == nil || record.Document.Markdown != "# Notes\n\nTyped: the quiet one.\n" {
+			t.Errorf("a record of document %s holds %+v, want the document's words", spelling, record.Document)
+		}
+
+		subject.At = recordAt
+		if record, err = BuildRecord(t.Context(), database, now, subject); err != nil {
+			t.Fatal(err)
+		}
+		if record.Document == nil || !strings.Contains(record.Document.Markdown, "The east region is the quiet one.") {
+			t.Errorf("a record of document %s at a time holds %+v, want the words of its version", spelling, record.Document)
+		}
+	}
+}
+
+func TestBuildRecordRefusesADocumentWithNoTextNow(t *testing.T) {
+	database := storetest.Open(t)
+	s := seedRecords(t, database)
+	var file string
+	if err := database.Pool.QueryRow(t.Context(), `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('PRJ-1', 'PRJ', 'chart', 'chart.csv', 'file', $1) returning id::text`, samiActor).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	subjectOf := func(document string, at time.Time) Subject {
+		return Subject{Text: Text{Kind: KindAsk, Body: "Which store?"}, DocumentID: document, At: at}
+	}
+	for _, row := range []struct {
+		name    string
+		missing string
+		subject Subject
+	}{
+		{"the document that the text is about", s.notes, subjectOf(s.notes, time.Time{})},
+		{"the decisions of the issue", s.decisions, subjectOf(s.notes, time.Time{})},
+		{"the spec of the issue", s.spec, Subject{Text: Text{Kind: KindAsk, Body: "Which store?"}, IssueKey: "PRJ-1"}},
+	} {
+		texts := map[string]versions.Stored{s.notes: {Text: "# Notes\n"}, s.decisions: {Text: "# Decisions\n"}, s.spec: {Text: "# Spec\n"}}
+		delete(texts, row.missing)
+		if record, err := BuildRecord(t.Context(), database, &typedTexts{texts: texts}, row.subject); err == nil || !strings.Contains(err.Error(), row.missing) {
+			t.Errorf("%s has no text: record of %+v and %v, want an error that names it", row.name, record.Document, err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		subject Subject
+	}{
+		{"a file", subjectOf(file, time.Time{})},
+		{"a document that had no version yet at the time", subjectOf(s.notes, recordAt.Add(-30*24*time.Hour))},
+	} {
+		record, err := BuildRecord(t.Context(), database, newestTexts{database}, row.subject)
+		if err != nil {
+			t.Errorf("the record of %s: %v", row.name, err)
+		} else if record.Document == nil || record.Document.Markdown != "" {
+			t.Errorf("the record of %s holds %+v, want its name and no text", row.name, record.Document)
+		}
 	}
 }
 
@@ -354,9 +508,10 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
-		blockQuestion(&text, Document{Markdown: test.markdown, BlockID: test.blockID})
-		if text.Body != test.want {
-			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
+		record := Record{Text: text, Asked: text, Document: &Document{Markdown: test.markdown, BlockID: test.blockID}}
+		record.askAsTheBlockStands()
+		if record.Text.Body != test.want {
+			t.Errorf("%s: the record's question is %q, want %q", name, record.Text.Body, test.want)
 		}
 	}
 }

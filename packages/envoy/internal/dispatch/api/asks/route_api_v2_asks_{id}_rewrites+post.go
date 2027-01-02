@@ -30,7 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the question since, and a later answer or a refused refine changes nothing. A rewrite that " +
 			"changes an option's label, their number or order, the choice, a short first line, a `Ref: ` line, a picture " +
 			"line, a link or a decision block's option line is not applied, nor one written over a wording the asking agent " +
-			"changed meanwhile; the ask then stays as it was, and ask.rewrite_failed carries why. An applied rewrite keeps " +
+			"changed meanwhile, or over a decision block in which anybody changed the question, an option or the choice " +
+			"meanwhile, typing that no version holds included; the ask then stays as it was, and ask.rewrite_failed carries " +
+			"why. An applied rewrite keeps " +
 			"each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the " +
 			"agent's answer was read; a refine's ask.edited also holds the agent's own wording as rewrite.original. A " +
 			"refine is an edit: an answer to the wording before it is 409 ASK_EDITED. ask.rewriting, " +

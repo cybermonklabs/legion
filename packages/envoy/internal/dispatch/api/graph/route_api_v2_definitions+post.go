@@ -27,7 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 " +
 			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
 			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
-			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
+			"deleted it and when, before any model call, and no definition is stored. The model reads the documents beside an " +
+			"ask as they stand now, with typing that no version holds yet; where this server cannot load one now, the answer " +
+			"is 503 DOC_SERVICE_UNAVAILABLE and no definition is stored. Answers 201 once the definition " +
 			"and its use are stored, without waiting for the model. The initial read has state defining; GET " +
 			"/definitions/{id} streams its draft and reads its final result (defined or failed). " +
 			"The selections the ask's own text holds also send the session that asked it one " +
@@ -60,7 +62,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeSession,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, core.DocumentMissingRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
+			definitionInputRefusal, definedAskRefusal, core.DocumentMissingRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal,
+			core.DocumentServiceDownRefusal, definitionMissingRefusal,
 		},
 	}
 })

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Rewriting or explaining a question reads its document with the latest typing, including the question's options.
+  A rewrite preserves newer typing by refusing to replace a question that changed while the model worked.
+time: 2027-01-02T04:40:00Z
+custom:
+  Issue: INFRA-10565

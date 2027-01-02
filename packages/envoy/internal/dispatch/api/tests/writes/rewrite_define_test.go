@@ -1527,11 +1527,11 @@ func (p *pendingRewrite) stored(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	question, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), p.block)
+	words, err := docs.AskBlockWording(apitest.RenderDocument(t, loaded.Doc), p.block)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return question
+	return words.Markdown
 }
 
 func (p *pendingRewrite) finish(t *testing.T) string {
@@ -1562,10 +1562,11 @@ func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 			}
 			reader := apitest.ConnectBrowserPeer(t, rig.service, rig.artifact)
 			testcleanup.Add(t, reader.Close)
-			visible, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, reader.Doc), rig.block)
+			words, err := docs.AskBlockWording(apitest.RenderDocument(t, reader.Doc), rig.block)
 			if err != nil {
 				t.Fatal(err)
 			}
+			visible := words.Markdown
 			end := rewriteDocumentHead(t, rig.Database, rig.id)
 			t.Logf("state %s, stored before and after release %q / %q, new reader %q, document head %d / %d / %d", state, beforeRelease, after, visible, before, committed, end)
 			if visible != after || end != committed {
@@ -1975,6 +1976,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a document too large":         {tooLarge, apicode.CapExceededTooLarge.V1Name(), tooLarge.Error()},
 		"a block gone":                 {anchorGone, "", anchorGone.Error()},
 		"a block that cannot hold it":  {unrepresentable, "", "the decision block cannot hold the rewrite: it drops the picture"},
+		"a block someone changed":      {fmt.Errorf("edit the block: %w", docs.ErrAskBlockChanged), "", "the question changed while it was rewritten"},
 		"a block the edit cannot read": {invalid, "", "the decision block cannot hold the rewrite: the block holds no question"},
 		"a newer build's document":     {newer, apicode.DocNewerContent.V1Name(), docs.ErrDocNewerContent.Error()},
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
