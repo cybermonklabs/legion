@@ -937,7 +937,7 @@ func withoutExceptedReads(faults []OwnerFunctionFault, exceptions []indexExcepti
 	}), nil
 }
 
-func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]OwnerFunctionProof) ([]OwnerFunctionFault, error) {
+func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]OwnerFunctionProof, only ...string) ([]OwnerFunctionFault, error) {
 	tx, err := beginCheck(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("begin the catalogue proof transaction: %w", err)
@@ -947,8 +947,16 @@ func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]
 	if err != nil {
 		return nil, err
 	}
+	for _, key := range only {
+		if _, known := catalog.bodies[key]; !known {
+			return nil, fmt.Errorf("the catalogue holds no function %s", key)
+		}
+	}
 	var faults []OwnerFunctionFault
 	for _, key := range slices.Sorted(maps.Keys(catalog.bodies)) {
+		if len(only) > 0 && !slices.Contains(only, key) {
+			continue
+		}
 		body := catalog.bodies[key]
 		if !body.Executable {
 			continue
