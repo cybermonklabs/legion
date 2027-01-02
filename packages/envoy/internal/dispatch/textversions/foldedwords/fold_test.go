@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/deltatest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,35 +40,10 @@ func lockRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return err
 }
 
-func seedDocument(t *testing.T, db *store.Store, slug string) (id string) {
-	t.Helper()
-	for _, write := range []string{
-		`insert into projects (key, name, default_assignee) values ('FLD', 'FLD', 'alice@d.example') on conflict (key) do nothing`,
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('FLD-1', 'FLD', 1, 'Doc', '{"kind":"user","id":"alice"}', 'U') on conflict (key) do nothing`,
-	} {
-		if _, err := db.Pool.Exec(t.Context(), write); err != nil {
-			t.Fatalf("seed the issue of %s: %v", slug, err)
-		}
-	}
-	if err := db.Pool.QueryRow(t.Context(), `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('FLD-1', 'FLD', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}') returning id::text`, slug).Scan(&id); err != nil {
-		t.Fatalf("seed document %s: %v", slug, err)
-	}
-	return id
-}
-
 func writeVersions(t *testing.T, db *store.Store, artifactID string, texts []string) {
 	t.Helper()
 	for i, text := range texts {
-		stmt, args, err := versions.Insert(versions.InsertParams{
-			Columns: "artifact_id, number, authors", Values: "$1::uuid, $2, '[]'", Args: []any{artifactID, i + 1}, Markdown: text, SchemaVersion: 1,
-		})
-		if err != nil {
-			t.Fatalf("versions.Insert: %v", err)
-		}
-		if _, err := db.Pool.Exec(t.Context(), stmt, args...); err != nil {
-			t.Fatalf("insert version %d: %v", i+1, err)
-		}
+		deltatest.InsertWhole(t, db.Pool, artifactID, i+1, text, 1)
 	}
 	storetest.MakeVersionWords(t, db)
 }
@@ -146,15 +122,11 @@ func requireSameWords(t *testing.T, before, after map[int]string) {
 
 func seedOldVersions(t *testing.T, db *store.Store, slug string, old int) string {
 	t.Helper()
-	id := seedDocument(t, db, slug)
-	var knots strings.Builder
-	for i := range 300 {
-		fmt.Fprintf(&knots, "knot%d ", i)
-	}
+	id := deltatest.SeedDocument(t, db.Pool, "FLD", "FLD-1", 1, slug)
 	texts := make([]string, old+1)
 	for i := range texts {
 		texts[i] = fmt.Sprintf("# Rope\n\nThe %s rope holds version%d fast.\n\n%s\n\n%s\n\nIt ends after %d turns.\n",
-			slug, i, strings.Repeat("Coil it down by the mast. ", 40), knots.String(), i/3)
+			slug, i, strings.Repeat("Coil it down by the mast. ", 40), deltatest.ManyWords(), i/3)
 	}
 	writeVersions(t, db, id, texts)
 	return id
@@ -264,25 +236,6 @@ func TestAWordWithManyPlacesInEachVersionStaysInOneRow(t *testing.T) {
 	requireSameAnswers(t, db, id, `'rope'`, `'anchor' <-> 'sail'`, `'anchor' & 'rope'`)
 }
 
-func storeAsDelta(t *testing.T, db *store.Store, artifactID string, number int, delta []byte) {
-	t.Helper()
-	tag, err := db.Pool.Exec(t.Context(), `
-		with form as (
-		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
-		  select v.id, 2, v.number + 1, $3::jsonb, sha256(convert_to(v.markdown, 'UTF8')), octet_length(v.markdown)
-		    from artifact_versions v
-		   where v.artifact_id = $1::uuid and v.number = $2
-		  on conflict (version_id) do update
-		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
-		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
-		  returning f.version_id
-		)
-		update artifact_versions v set markdown = null, content = null from form where v.id = form.version_id`, artifactID, number, string(delta))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("store version %d as a delta: %d rows, %v", number, tag.RowsAffected(), err)
-	}
-}
-
 func TestASectionThatIsNotWholeRaisesUntilItIsUnfolded(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -293,7 +246,7 @@ func TestASectionThatIsNotWholeRaisesUntilItIsUnfolded(t *testing.T) {
 		}
 		return markdown
 	}
-	storeAsDelta(t, db, id, 24, versions.Encode(text(25), text(24)))
+	deltatest.ConvertToDelta(t, db.Pool, id, 24, text(25), text(24))
 	before := wordsRead(t, db, id, "v.search")
 	foldToTheEnd(t, db)
 	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(140)) {
@@ -667,7 +620,7 @@ func TestALargeDocumentsSmallEditsCostLittle(t *testing.T) {
 	t.Parallel()
 	const old, mostBytesAVersion = 100, 30_000
 	db := storetest.Open(t)
-	id := seedDocument(t, db, "large")
+	id := deltatest.SeedDocument(t, db.Pool, "FLD", "FLD-1", 1, "large")
 	random := rand.New(rand.NewPCG(1, 2))
 	word := func() string { return fmt.Sprintf("word%d", int(random.ExpFloat64()*1500)) }
 	var text []string
