@@ -455,6 +455,8 @@ export type UnsubscribeInput = {
   readonly holderEpochs?: Readonly<Record<string, number>>;
 };
 
+export class WildcardTopicError extends TypeError {}
+
 export function expandSubscriptionTopics(
   topics: readonly string[],
   options?: { readonly preserveSpelling?: boolean }
@@ -471,7 +473,7 @@ export function expandSubscriptionTopics(
     }
     const segments = base.split(".");
     if (segments.length < 2 || segments.some((segment) => segment.length === 0)) {
-      throw new TypeError(
+      throw new WildcardTopicError(
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
@@ -480,8 +482,6 @@ export function expandSubscriptionTopics(
   }
   return [...expanded];
 }
-
-export type MessageSource = "agent" | "human";
 
 export type AgentSourceInput = {
   readonly source?: "agent";
@@ -724,25 +724,6 @@ export type EnvoyClient = {
   readonly getRole: (role: string) => Promise<RoleInfo>;
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
-
-export type TransportSessionList = {
-  readonly sessions: readonly SessionInfo[];
-  readonly notice?: string;
-};
-
-export async function listTransportSessions(
-  listener: Pick<EnvoyClient, "listSessions">,
-  isNativeSession: (session: SessionInfo) => boolean,
-  input?: ListSessionsInput
-): Promise<TransportSessionList> {
-  const sessions = await listener.listSessions(input);
-  return sessions.some(isNativeSession)
-    ? { sessions }
-    : {
-        sessions,
-        notice: "A session missing from this list can still be live on native delivery.",
-      };
-}
 
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 

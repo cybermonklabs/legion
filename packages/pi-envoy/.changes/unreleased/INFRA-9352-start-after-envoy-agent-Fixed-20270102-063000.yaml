@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A start after `envoy-agent` no longer loses a topic that the agent was asked for since `envoy-agent` last saved
+  its topics. Such a start makes the session's list of topics new, and until now it left that topic out where the
+  listener's list of the session did not hold it yet.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-9352

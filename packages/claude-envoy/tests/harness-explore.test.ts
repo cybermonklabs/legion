@@ -498,6 +498,16 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
 
+  test("a topic followed again after a person's removal stays where the process is killed before the listener has answered, and an older removal comes after the restart", async () => {
+    const steps = [
+      "p1:dispatch-removal:between-follows",
+      "kill:p1",
+      "start",
+      "p2:dispatch-removal:stale",
+    ]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1)
     for (const step of ["p1:stop", "start:handoff", "p2:mail"]) await run.play(step)

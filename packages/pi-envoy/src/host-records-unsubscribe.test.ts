@@ -856,6 +856,29 @@ test(
   })
 );
 
+test(
+  "a person's unsubscribe on the relay from between the agent's follow and a later one of its task subagent ends the agent's alone",
+  inRow(async () => {
+    const sessionDirectory = workDirectory();
+    await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+    const { dispatch } = requestingDispatch();
+    const label = "child-later-relay";
+    const askedAt = Date.now() - 2 * MINUTE;
+    setSystemTime(new Date(askedAt - MINUTE));
+    const host = await following(label, { dispatch, sessionDirectory });
+    setSystemTime();
+    const child = await bootSubagent(label, sessionDirectory);
+    await child.use("envoy_subscribe", { topics: [TOPIC] });
+    await settlement(host, host.relay(1, removalNotice(askedAt)));
+    await settle();
+    expect({
+      followed: followsIn(host.journal().rows)?.topics,
+      listed: FORMS.map(host.listed),
+      told: child.shown("ended your subscription"),
+    }).toEqual({ followed: [RECORDED_AGENT], listed: [true, true], told: [] });
+  })
+);
+
 describe("a task subagent's topic", () => {
   const subagentOf = async (label: string, options: RecordedHostOptions = {}) => {
     const sessionDirectory = workDirectory();
@@ -968,6 +991,179 @@ describe("a person's unsubscribe on the native path", () => {
     })
   );
 
+  describe("for a topic that the agent did not name", () => {
+    const keptIn = (host: Host): readonly string[] =>
+      FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
+    const lists = async (
+      { library }: StandInEnvoy,
+      topics: readonly string[],
+      listSeq = AT.listSeq
+    ) => {
+      const answered = library.changes.splice(0).map(({ id }) => id);
+      await library.save({ answered, list: { topics, leavesOut: [], at: { ...AT, listSeq } } });
+      await settle();
+    };
+    const subagentFollows = async (label: string, before?: (host: Host) => Promise<unknown>) => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { host, envoy } = await start(label, new StandInEnvoy(), { sessionDirectory });
+      await before?.(host);
+      const child = await bootSubagent(label, sessionDirectory);
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      return { host, envoy, child };
+    };
+
+    test.each([
+      { asked: "before", offset: -MINUTE, kept: FORMS, told: 0 },
+      { asked: "after", offset: MINUTE, kept: [], told: 1 },
+    ])("is judged by the ask of the task subagent that follows it, from $asked that ask", (row) =>
+      inRow(async () => {
+        const { host, envoy, child } = await subagentFollows(`child-${row.asked}`);
+        await lists(envoy, FORMS);
+        const notice = removalNotice(Date.now() + row.offset);
+        expect(await envoy.library.give("m-1", notice)).toBe("handled");
+        await settle();
+        expect({
+          kept: keptIn(host),
+          asks: asksOf(envoy),
+          told: child.shown(`ended your subscription to ${TOPIC}.`).length,
+        }).toEqual({ kept: row.kept, asks: row.told === 0 ? [] : UNFOLLOWS, told: row.told });
+      })()
+    );
+
+    test(
+      "counts the ask of a task subagent, and not the news in which Envoy answers it",
+      inRow(async () => {
+        const { host, envoy } = await subagentFollows("child-news");
+        const askedAt = Date.now() + MINUTE;
+        setSystemTime(new Date(Date.now() + 2 * MINUTE));
+        try {
+          await lists(envoy, FORMS);
+          expect(await envoy.library.give("m-1", removalNotice(askedAt))).toBe("handled");
+          await settle();
+          expect(keptIn(host)).toEqual([]);
+        } finally {
+          setSystemTime();
+        }
+      })
+    );
+
+    test(
+      "leaves the topic to the agent too where its task subagent followed it after the request",
+      inRow(async () => {
+        const askedAt = Date.now() - 2 * MINUTE;
+        const { host, envoy, child } = await subagentFollows("child-later", async (host) => {
+          setSystemTime(new Date(askedAt - MINUTE));
+          try {
+            await host.follow(TOPIC);
+          } finally {
+            setSystemTime();
+          }
+        });
+        await lists(envoy, FORMS);
+        expect(await envoy.library.give("m-1", removalNotice(askedAt))).toBe("handled");
+        await settle();
+        expect([keptIn(host), asksOf(envoy), child.shown("ended your subscription")]).toEqual([
+          FORMS,
+          [],
+          [],
+        ]);
+      })
+    );
+
+    test(
+      "leaves the topic to an ask of the agent that waits meanwhile, where its task subagent followed it after the request",
+      inRow(async () => {
+        const now = Date.now();
+        setSystemTime(new Date(now + 2 * MINUTE));
+        try {
+          const { host, envoy } = await subagentFollows("child-and-waiting");
+          await lists(envoy, FORMS);
+          setSystemTime(new Date(now));
+          const journal = host.journal();
+          journal.hold(() => true);
+          const first = host.follow(TOPIC);
+          await until(
+            "the save of the agent's first follow",
+            rowProbe(() => journal.waiting().length > 0)
+          );
+          const waiting = host.follow(TOPIC);
+          await settle();
+          setSystemTime(new Date(now + 3 * MINUTE));
+          const given = envoy.library.give("m-1", removalNotice(now + MINUTE));
+          await settle();
+          for (const row of journal.waiting()) journal.release(row);
+          await settle();
+          journal.release();
+          const told = JSON.stringify(await Promise.all([first, waiting]));
+          expect(await given).toBe("handled");
+          await settle();
+          expect(told).not.toContain("not followed");
+          expect([keptIn(host), asksOf(envoy)]).toEqual([FORMS, []]);
+        } finally {
+          setSystemTime();
+        }
+      })
+    );
+
+    test.each([
+      { asked: "before", offset: -MINUTE, kept: FORMS },
+      { asked: "after", offset: MINUTE, kept: [] },
+    ])("is judged by the claim of the role that brought it, from $asked that claim", (row) =>
+      inRow(async () => {
+        process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ deployer: [TOPIC] });
+        const { host, envoy } = await start(`role-${row.asked}`);
+        await host.takeRole("deployer");
+        await until(
+          "the role's topic to be asked for",
+          rowProbe(() => envoy.library.changes.length > 0)
+        );
+        await lists(envoy, FORMS);
+        const { rows } = host.journal();
+        expect(FORMS.map((topic) => lastAskIn(rows, topic) !== undefined)).toEqual([true, true]);
+        expect(followsIn(rows)?.asked).toBeUndefined();
+        const notice = removalNotice(Date.now() + row.offset);
+        expect(await envoy.library.give("m-1", notice)).toBe("handled");
+        await settle();
+        expect(keptIn(host)).toEqual(row.kept);
+      })()
+    );
+
+    test(
+      "leaves one that Envoy's list had lacked since the agent's ask",
+      inRow(async () => {
+        const askedAt = Date.now() - MINUTE;
+        const { host, envoy } = await start("lacked");
+        await host.follow(TOPIC);
+        await lists(envoy, FORMS, 1n);
+        await lists(envoy, [], 2n);
+        await host.follow(TEAM);
+        expect(keptIn(host)).toEqual([]);
+        await lists(envoy, [...FORMS, TEAM], 3n);
+        expect(keptIn(host)).toEqual(FORMS);
+        expect(await envoy.library.give("m-1", removalNotice(askedAt))).toBe("handled");
+        await settle();
+        expect(keptIn(host)).toEqual(FORMS);
+      })
+    );
+
+    test(
+      "ends one that only Envoy's list brought, also where the session read that list after the request",
+      inRow(async () => {
+        const { host, envoy } = await start("only-listed");
+        const askedAt = Date.now() - MINUTE;
+        await lists(envoy, FORMS);
+        await host.follow(TEAM);
+        const { rows } = host.journal();
+        expect(keptIn(host)).toEqual(FORMS);
+        expect(FORMS.map((topic) => lastAskIn(rows, topic))).toEqual([undefined, undefined]);
+        expect(await envoy.library.give("m-1", removalNotice(askedAt))).toBe("handled");
+        await settle();
+        expect(keptIn(host)).toEqual([]);
+      })
+    );
+  });
+
   test(
     "that Envoy has not answered as the session moves to the relay ends at the listener",
     inRow(async () => {
@@ -1036,6 +1232,34 @@ describe("a person's unsubscribe on the native path", () => {
         })()
     );
 
+    test(
+      "leaves what the agent followed after it, where Dispatch's list comes while the saved follows cannot be read",
+      inRow(async () => {
+        const askedAt = Date.now() - MINUTE;
+        const { host } = await followingOnNative("listed-early", {});
+        const kept = await killed(host);
+        const { dispatch, open, reports, lists } = requestingDispatch();
+        open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
+        const envoy = new StandInEnvoy();
+        let isOut = true;
+        kept.failReads(() => isOut && envoy.libraries.length > 0);
+        const starting = start("listed-early-restarted", envoy, { dispatch }, kept);
+        await until(
+          "Dispatch's list and a read that fails",
+          rowProbe(() => lists.length > 0 && kept.refusals() > 0)
+        );
+        await settle();
+        isOut = false;
+        const { host: back } = await starting;
+        await until(
+          "the request to be settled",
+          rowProbe(() => reports.length + envoy.library.changes.length > 0)
+        );
+        await settle();
+        expect(keptIn(back)).toEqual(FORMS);
+      })
+    );
+
     test.each(ROUTES)(
       "ends what the agent had followed before it, %s",
       async (route) =>
@@ -1044,6 +1268,115 @@ describe("a person's unsubscribe on the native path", () => {
           const askedAt = Date.now() + MINUTE;
           expect(await restarted("followed-before", host, route, askedAt)).toEqual([]);
         })()
+    );
+
+    test.each([
+      { hours: 73, told: 1 },
+      { hours: 1, told: 0 },
+    ])(
+      "ends what Dispatch's list asks for after $hours hours, where the list comes before the follows are back, and tells the agent $told times",
+      async ({ hours, told }) =>
+        await inRow(async () => {
+          const { host } = await followingOnNative("old-request", {});
+          const askedAt = Date.now() + MINUTE;
+          const kept = await killed(host);
+          setSystemTime(new Date(Date.now() + hours * 60 * MINUTE));
+          const { dispatch, open, reports, lists } = requestingDispatch();
+          open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
+          const envoy = new StandInEnvoy();
+          let isOut = true;
+          kept.failReads(() => isOut && envoy.libraries.length > 0);
+          const starting = start("old-request-restarted", envoy, { dispatch }, kept);
+          await until(
+            "Dispatch's list and a read that fails",
+            rowProbe(() => lists.length > 0 && kept.refusals() > 0)
+          );
+          await settle();
+          isOut = false;
+          const { host: back } = await starting;
+          await until(
+            "the request to be settled",
+            rowProbe(() => reports.length + envoy.library.changes.length > 0)
+          );
+          await settle();
+          expect({
+            kept: keptIn(back),
+            told: back.shown("A person asked to end").length,
+          }).toEqual({ kept: [], told });
+        })()
+    );
+
+    const followedTwice = async (label: string) => {
+      const { host } = await followingOnNative(label, {});
+      const between = Date.now() + MINUTE;
+      setSystemTime(new Date(Date.now() + 2 * MINUTE));
+      await host.follow(TOPIC);
+      await settle();
+      return { host, between, after: Date.now() + MINUTE };
+    };
+
+    test.each(ROUTES)(
+      "leaves what the agent followed once more after it, %s",
+      async (route) =>
+        await inRow(async () => {
+          const { host, between } = await followedTwice("twice-after");
+          expect(await restarted("twice-after", host, route, between)).toEqual(FORMS);
+        })()
+    );
+
+    test.each(ROUTES)(
+      "ends what the agent had followed twice before it, %s",
+      async (route) =>
+        await inRow(async () => {
+          const { host, after } = await followedTwice("twice-before");
+          expect(await restarted("twice-before", host, route, after)).toEqual([]);
+        })()
+    );
+
+    test.each([
+      { how: "takes no such line yet", reached: { waiting: 1, refused: 0 } },
+      { how: "refuses such a line", reached: { waiting: 0, refused: 1 } },
+    ])(
+      "leaves the answer to a repeated follow as it is, where the journal $how",
+      async ({ how, reached }) =>
+        await inRow(async () => {
+          const { host } = await followedTwice("twice-unsaved");
+          const usual = await host.follow(TOPIC);
+          await settle();
+          const journal = host.journal();
+          const isRepeat = (row: unknown) => JSON.stringify(row).includes('"added":{"asked"');
+          if (how === "refuses such a line") journal.fail(new Error("the disk is full"), isRepeat);
+          else journal.hold(isRepeat);
+          setSystemTime(new Date(Date.now() + MINUTE));
+          expect(await host.follow(TOPIC)).toEqual(usual);
+          await settle();
+          const tried = { waiting: journal.waiting().length, refused: journal.refusals() };
+          expect(tried).toEqual(reached);
+          journal.fail(undefined);
+          journal.release();
+        })()
+    );
+
+    test(
+      "finds no time of a repeated follow that the agent left while its line was saved",
+      inRow(async () => {
+        const { host } = await followedTwice("twice-left");
+        const journal = host.journal();
+        journal.hold((row) => JSON.stringify(row).includes('"added":{"asked"'));
+        await host.follow(TOPIC);
+        const leaving = host.unfollow(TOPIC);
+        await settle();
+        journal.release();
+        await leaving;
+        await settle();
+        const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
+        const records = followChangesIn(journal.rows).map((change, at) => ({
+          raw: "",
+          record: hostRecord(binding, "follow-change", change as FollowPayload, at + 1),
+        }));
+        const { asked, lastAskAt } = savedFollows({ records });
+        expect([asked, lastAskAt.get(TOPIC)]).toEqual([[], undefined]);
+      })
     );
 
     test(
@@ -1125,6 +1458,35 @@ describe("a person's unsubscribe on the native path", () => {
       })
     );
 
+    test.each([
+      { request: "that is older than that follow", followed: TOPIC, forms: FORMS, offset: -MINUTE },
+      { request: "for another topic", followed: TEAM, forms: [TEAM], offset: MINUTE },
+    ])(
+      "$request and comes before Envoy's first list leaves a follow waiting for that list",
+      (row) =>
+        inRow(async () => {
+          const label = `before-list-${row.forms.length}`;
+          const earlier = new ConfirmedJournal();
+          earlier.append("message", { message: { role: "user", content: "earlier words" } });
+          const { host, envoy } = await start(
+            label,
+            new StandInEnvoy(),
+            {},
+            earlier.reopened("all")
+          );
+          await host.follow(row.followed);
+          const notice = removalNotice(Date.now() + row.offset);
+          expect(await envoy.library.give("m-1", notice)).toBe("handled");
+          await settle();
+          const again = await start(`${label}-back`, new StandInEnvoy(), {}, await killed(host));
+          const { start: given, host: asks } = again.envoy.library.options;
+          expect(await asks.wholeList()).toBe("not-known");
+          expect(
+            given.changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic)
+          ).toEqual([...row.forms]);
+        })()
+    );
+
     test(
       "ends what the agent followed while the clock ran ahead, where the person asks after the start",
       inRow(async () => {
@@ -1157,4 +1519,18 @@ describe("a person's unsubscribe on the native path", () => {
       })
     );
   });
+});
+
+describe("the agent's own unsubscribe on the native path", () => {
+  useNativePath();
+
+  test(
+    "ends the topic that the agent follows in the same moment",
+    inRow(async () => {
+      const { host } = await start("followed-and-left");
+      await Promise.all([host.follow(TOPIC), host.unfollow(TOPIC)]);
+      await settle();
+      expect(followsIn(host.journal().rows)?.topics ?? []).not.toContain(TOPIC);
+    })
+  );
 });

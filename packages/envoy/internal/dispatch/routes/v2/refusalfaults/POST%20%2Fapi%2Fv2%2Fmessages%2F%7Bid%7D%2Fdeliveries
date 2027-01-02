@@ -1,2 +1,3 @@
 MESSAGE_INPUT message target or delivery refused
 POST_DELETED post deleted
+THREAD_FORBIDDEN direct conversation read as a session outside it

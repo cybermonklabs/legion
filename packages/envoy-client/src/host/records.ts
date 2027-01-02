@@ -23,6 +23,15 @@ import {
   NativeSessionPayloadSchema,
 } from "./records-native";
 
+export const WaitingGapSchema = /* @__PURE__ */ lazySchema("WaitingGapSchema", () =>
+  z.object({
+    id: z.string().min(1),
+    stream: z.string().optional(),
+    floor: z.number().int().nonnegative().optional(),
+  })
+);
+export type WaitingGap = z.infer<typeof WaitingGapSchema>;
+
 export type Binding = { readonly sessionId: string; readonly journalId: string };
 export type JournalIdentity = { readonly journalId: string; readonly incarnation: string };
 export type RowLocation =
@@ -187,6 +196,7 @@ export interface FollowLists {
   readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
+  readonly unnamed?: readonly string[] | undefined;
 }
 export type FollowPayload = { readonly native?: NativeSessionPayload | undefined } & (
   | (FollowLists & {
@@ -216,6 +226,7 @@ export type Debt =
             readonly messageId: string;
             readonly project: string;
             readonly storedAt: number;
+            readonly wasNamed?: boolean | undefined;
           }
         | undefined;
     }
@@ -262,6 +273,10 @@ export type HostRecordPayloads = {
     readonly sequence: number;
     readonly follows?: FollowTimes | undefined;
     readonly ended?: FollowTimes | undefined;
+    readonly gap_floor?: number | undefined;
+    readonly gap_pending?: boolean | undefined;
+    readonly waiting_gap?: WaitingGap | undefined;
+    readonly gap_notice_id?: string | undefined;
     readonly drain?:
       | {
           readonly owed: readonly {
@@ -713,6 +728,7 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
       asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
+      unnamed: z.array(text).optional(),
     })
     .passthrough()
 );
@@ -762,7 +778,13 @@ const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
         subject: text,
         raw: text,
         handledElsewhere: z
-          .object({ from: text.optional(), messageId: text, project: z.string(), storedAt: time })
+          .object({
+            from: text.optional(),
+            messageId: text,
+            project: z.string(),
+            storedAt: time,
+            wasNamed: z.boolean().optional(),
+          })
           .optional(),
       })
       .passthrough(),
@@ -917,6 +939,10 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
             sequence: ordinal,
             follows: z.record(text, time).optional(),
             ended: z.record(text, time).optional(),
+            gap_floor: z.number().int().nonnegative().optional(),
+            gap_pending: z.boolean().optional(),
+            waiting_gap: z.union([z.undefined(), z.lazy(() => WaitingGapSchema)]).optional(),
+            gap_notice_id: z.string().optional(),
             drain: z
               .object({
                 owed: z.array(

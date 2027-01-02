@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -170,7 +171,7 @@ func TestTreeBranchPage(t *testing.T) {
 
 func TestEveryFormOfTheTreeOfNoIssueAnswersAsAHiddenIssuesDoes(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	before := time.Now().UTC().Format(threadpage.ActivityTime) + "," + uuid.NewString()
 	for _, query := range []url.Values{
@@ -192,7 +193,7 @@ func TestEveryFormOfTheTreeOfNoIssueAnswersAsAHiddenIssuesDoes(t *testing.T) {
 
 func TestTreeProjectionsAccess(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	issuePath := "/api/v2/issues/" + f.Hidden.Issue
 	treePath := issuePath + "/tree"
@@ -397,7 +398,7 @@ func TestTreeEachSourceAnswersItsChildren(t *testing.T) {
 	for _, example := range []struct{ parent, id, kind string }{
 		{ref, ref + "#chosen", "block"},
 		{ask.ID, discussion.ID, "comment"},
-		{post.ID, reply.ID, "message"},
+		{post.ID, reply.ID, "comment"},
 	} {
 		got, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler,
 			"/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(example.parent))

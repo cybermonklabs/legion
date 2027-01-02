@@ -3,7 +3,6 @@
 import {
   createComment,
   createIssue,
-  createMessage,
   createProject,
   getArtifactText,
   listComments,
@@ -150,7 +149,7 @@ const WIDE_TABLE = [
   `| ${WIDE_HEADINGS.map((_, index) => `short ${index}`).join(" | ")} |`,
 ].join("\n");
 
-const WIDE_PLACES = ["document", "ask", "comment", "message"] as const;
+const WIDE_PLACES = ["document", "ask", "comment"] as const;
 
 async function openWideTable(page: Page, place: (typeof WIDE_PLACES)[number]): Promise<Locator> {
   await createProject({ key: "CORE", name: "Core" });
@@ -167,7 +166,7 @@ async function openWideTable(page: Page, place: (typeof WIDE_PLACES)[number]): P
     const ask = await seedAskWithQuestion(issue.key, { question: `Which?\n\n${WIDE_TABLE}` });
     await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
     scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
-  } else if (place === "comment") {
+  } else {
     const comment = await createComment(issue.key, { body: WIDE_TABLE });
     await page.goto(`/issues/${issue.key}/conversation`);
     if ((page.viewportSize()?.width ?? DESKTOP.width) >= 600) {
@@ -178,10 +177,6 @@ async function openWideTable(page: Page, place: (typeof WIDE_PLACES)[number]): P
         .click();
       scope = page.getByRole("dialog", { name: "Thread" });
     }
-  } else {
-    const message = await createMessage(issue.key, { body: WIDE_TABLE });
-    await page.goto(`/issues/${issue.key}/conversation`);
-    scope = conversationTurn(page, "message", message.id);
   }
   const table = scope.locator("table").filter({ hasText: "Heading12" }).first();
   await expect(table).toBeVisible();

@@ -1222,7 +1222,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   ): Promise<RecordedWrite | undefined> => {
     const storeKey = recordKey(key, session)
     const stored = recordedWrite(await engine.storeGet(storeKey).catch(() => undefined))
-    if (stored === undefined || !serverVerifiedAbsent || writtenEvents.has(key)) return stored
+    if (stored === undefined || writtenEvents.has(key)) return stored
+    if (!serverVerifiedAbsent) {
+      if (stored.as !== "row") return stored
+      const stands = await engine.rowStands(stored.uuid).catch(() => undefined)
+      if (stands !== false) return stored
+    }
     await engine.storeDelete(storeKey).catch(() => undefined)
     return undefined
   }

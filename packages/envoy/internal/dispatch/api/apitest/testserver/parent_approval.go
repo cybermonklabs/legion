@@ -143,7 +143,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 		review.ParentIssueKey == nil || *review.ParentIssueKey != f.Parent.Key {
 		t.Fatalf("review of %s = %+v, want v%d approved by the proven parent architect without an ask", artifactID, review, version)
 	}
-	path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, version)
+	path := fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifactID, version)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the reviewed version", read, http.StatusOK)
 	stored := apitest.DecodeBody[documents.ArtifactVersionText](t, read)

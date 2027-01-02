@@ -15,10 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-var rulesVersion1 = newRuleSet(1, rulesBefore(2), map[string]postBodyRead{
-	kindComment: postBodyReadOf("comments", "comment_id", "comment.edited"),
-	kindMessage: postBodyReadOf("messages", "message_id"),
-}, false)
+var rulesVersion1 = newRuleSet(1, rulesBefore(2), postBodyReadOf("comment.edited"), false)
 
 func rulesBefore(version int) map[string]rule {
 	rules := maps.Clone(versionRules)

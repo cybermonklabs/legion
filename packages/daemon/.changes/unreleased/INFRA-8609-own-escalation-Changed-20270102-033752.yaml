@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  After an upgrade, a notice that an earlier release queued to give an architect back its own escalation no longer costs a turn: the daemon deletes it unsent.
+  The controller still gets the escalation, and the daemon's log names each notice it deletes, with the issue.
+time: 2027-01-02T03:37:52Z
+custom:
+  Issue: INFRA-8609

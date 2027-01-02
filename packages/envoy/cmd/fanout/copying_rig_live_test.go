@@ -3,9 +3,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,13 +21,17 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -34,6 +45,27 @@ const (
 	sessionsOfSlice = 2
 	rights          = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 )
+
+const childOfMain = "main"
+
+func init() {
+	child = func() int {
+		ctx, stop := serviceboot.SignalContext(context.Background())
+		defer stop()
+		return run(ctx, nil, os.Environ(), os.Stdout, os.Stderr, func(values service.Values, logger *slog.Logger) *service.Service {
+			if os.Getenv(childSetting) == childOfMain {
+				s := newFanout(values, logger)
+				s.Hook(service.Hooks{Rule: hubRule})
+				return s
+			}
+			s := service.New(values, logger, clock.Real(), func(ctx context.Context, taken service.Taken) service.Slice {
+				return &copier{ctx: ctx, Taken: taken, on: taken.Stores, deaf: true}
+			})
+			s.Hook(service.Hooks{Rule: hubRule, Pace: pace})
+			return s
+		})
+	}
+}
 
 type letter struct {
 	logSeq uint64
@@ -296,6 +328,9 @@ func (c *copying) readMailboxes(t *testing.T) {
 	t.Helper()
 	for last := c.copies(t); c.next <= last; c.next++ {
 		raw, err := c.mailJS.GetMsg(native.MailboxStream, c.next)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,4 +400,95 @@ func (c *copying) requireEachOnce(t *testing.T) {
 		total += len(want)
 	}
 	t.Logf("%d messages for %d sessions stand in their mailboxes once", total, len(c.sent))
+}
+
+type replica struct {
+	of      *copying
+	command *exec.Cmd
+	logs    *logtest.Buffer
+	address string
+	ended   chan error
+}
+
+func (c *copying) start(t *testing.T, settings ...string) *replica {
+	t.Helper()
+	p := &replica{of: c, command: exec.Command(os.Args[0]), logs: &logtest.Buffer{}, ended: make(chan error, 1)}
+	p.command.Env = append([]string{
+		childSetting + "=" + childOfMain, "TEST_TIMEOUT=", "NATS_URLS=" + c.log.url, "ENVOY_FANOUT_NATS_TOKEN_FILE=" + c.token,
+		fmt.Sprintf("ENVOY_FANOUT_HEALTH_PORT=%d", freePort(t)),
+	}, settings...)
+	p.command.Stdout, p.command.Stderr = io.Discard, p.logs
+	if err := p.command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { p.ended <- p.command.Wait() }()
+	t.Cleanup(func() {
+		_ = p.command.Process.Kill()
+		if t.Failed() {
+			t.Logf("process %d said:\n%s", p.command.Process.Pid, p.logs)
+		}
+	})
+	p.address = testwait.Until(t, "the program to say where its health is", func() (string, bool) {
+		found := regexp.MustCompile(`"health_listen":"[^"]*:(\d+)"`).FindStringSubmatch(p.logs.String())
+		if found == nil {
+			return p.logs.String(), false
+		}
+		return "http://127.0.0.1:" + found[1], true
+	})
+	return p
+}
+
+func (p *replica) awaitReady(t *testing.T) {
+	t.Helper()
+	p.awaitReadyz(t, http.StatusOK, "")
+}
+
+func (p *replica) get(path string) (status int, body string) {
+	response, err := http.Get(p.address + path)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer response.Body.Close()
+	answer, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(answer)
+}
+
+func (p *replica) awaitReadyz(t *testing.T, status int, says string) {
+	t.Helper()
+	await(t, p.of, fmt.Sprintf("/readyz to answer %d with %q", status, says), func() (string, bool) {
+		got, body := p.get("/readyz")
+		return body, got == status && strings.Contains(body, says)
+	})
+}
+
+// pair starts two replicas that share the slices, with mail on its way to sessions of each slice. It returns
+// them and the slices of the first.
+func (c *copying) pair(t *testing.T) (first, second *replica, slicesOfFirst []int) {
+	t.Helper()
+	first = c.start(t)
+	first.awaitReady(t)
+	var own string
+	await(t, c, "the first replica to hold each slice", func() (map[string][]int, bool) {
+		held := c.owners(t)
+		for process, of := range held {
+			own = process
+			return held, len(of) == native.FanoutSlices
+		}
+		return held, false
+	})
+	c.awaitPlaces(t)
+	for session := range c.sessions {
+		c.list(t, session)
+	}
+	c.keepSending(t)
+	second = c.start(t)
+	second.awaitReady(t)
+	held := await(t, c, "the replicas to share the slices", func() (map[string][]int, bool) {
+		held := c.owners(t)
+		return held, len(held) == 2 && len(held[own]) == native.FanoutSlices/2
+	})
+	if c.awaitMail(t, time.Now(), 20*time.Second); t.Failed() {
+		t.FailNow()
+	}
+	return first, second, held[own]
 }

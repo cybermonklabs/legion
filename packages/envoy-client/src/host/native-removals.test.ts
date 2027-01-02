@@ -19,7 +19,7 @@ const UNFOLLOWS = topics.map((topic) => `unfollow ${topic}`);
 const REPORT = `report ${eventId}`;
 
 async function opened(world: World, agent: RemovalAgent): Promise<Process> {
-  const process = await world.start({ removals: agent.removals });
+  const process = await world.start({ removals: agent.removals, handOn: agent.handOn });
   process.mail.removals?.start();
   await world.settle();
   return process;
@@ -58,7 +58,7 @@ describe("a person's end of a subscription on native", () => {
     agent.follow(...topics);
     await process.mail.change(
       topics.map((topic) => ({ topic, kind: "follow" })),
-      agent.removals.handOn
+      agent.handOn
     );
     await world.pass(MINUTE);
     expect(agent.steps).toEqual(["list", REPORT]);
@@ -96,7 +96,7 @@ describe("a person's end of a subscription on native", () => {
     const world = new World(REMOVED.seed);
     const killed = await opened(world, new RemovalAgent(...topics, team));
     const agent = new RemovalAgent(...topics, team);
-    const other = await world.openBeside({ removals: agent.removals });
+    const other = await world.openBeside({ removals: agent.removals, handOn: agent.handOn });
     world.holdWrite = (batch) => {
       if (batch.some(({ kind }) => kind === "removal"))
         world.kill = { at: world.writes + 1, when: "after" };
@@ -130,4 +130,16 @@ describe("a person's end of a subscription on native", () => {
     await world.settle();
     expect(agent.steps).toEqual(["list", "list", "list"]);
   });
+});
+
+test("an ask before Envoy's first list is saved with its own time, also where the process forgets that time before the write", async () => {
+  const world = new World();
+  const agent = new RemovalAgent(team);
+  agent.followed.ask([team]);
+  agent.removals.turns.follow([team], T0 - 5);
+  const { mail } = await opened(world, agent);
+  const saving = mail.change([{ topic: team, kind: "follow" }], agent.handOn);
+  agent.removals.turns.forgetFollowTimes();
+  await saving;
+  expect(savedFollows(await world.view()).lastAskAt.get(team)).toBe(T0 - 5);
 });

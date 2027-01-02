@@ -242,6 +242,7 @@ function createClaudeMailHarness(
       return opens(given, placed)
     },
     knowsHandOver: (identity) => openCard(identity) !== undefined,
+    isUnread: (line) => runtime.isUnread(line),
     async mayHaveSeen(identity) {
       if (runtime.mayBeRepeat(identity)) return true
       const take = openTake(await runtime.read(), identity, runtime.now())

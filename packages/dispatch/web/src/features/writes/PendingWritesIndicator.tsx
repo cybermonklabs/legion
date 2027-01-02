@@ -19,6 +19,7 @@ import {
 } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { focusOnDocument } from "../../lib/roving";
 import {
   borderDefault,
   calloutWarningBorder,
@@ -29,7 +30,6 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {

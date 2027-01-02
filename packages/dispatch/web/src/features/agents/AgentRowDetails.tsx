@@ -1,7 +1,8 @@
 import type { Agent } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-import { agentMessagesQuery } from "../../api/queries";
+
+import { agentCommentsQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -12,6 +13,7 @@ import { deliveryCapabilities, deliveryModesOf, MODE_LABELS } from "../conversat
 import { quoteInto } from "../threads/quote-reply";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import { AgentMessageList } from "./AgentMessageList";
+import { rowPosts } from "./exchange-delivery";
 import { leaveAgentComposer } from "./keyboard";
 
 /** What a row shows once opened: its conversation and its composer. It reads the row's send, so
@@ -43,10 +45,11 @@ export function AgentRowDetails({
   // drawn itself (`ListedReplies`). Until the read answers, every kept reply is as it was. The
   // message a reply quotes is looked up there too, so a draft open when its author deletes or
   // edits that message quotes what became of it.
-  const messages = useQuery(agentMessagesQuery(agent.session_id));
+  const messages = useQuery(agentCommentsQuery(agent.session_id));
+  const posts = useMemo(() => (messages.data ?? []).flatMap(rowPosts), [messages.data]);
   const listed = useMemo(
-    () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
-    [messages.data]
+    () => (messages.data === undefined ? undefined : listedReplies(posts)),
+    [messages.data, posts]
   );
   // The conversation grows above the composer inside the same absolutely positioned row.
   // Exclude this box from window anchoring so an anchor below the inserted content cannot move
@@ -100,7 +103,7 @@ export function AgentRowDetails({
           listed={listed}
           onCancelReply={() => setReplyTo(null)}
           onClose={leaveAgentComposer}
-          replyParent={replyParentOf(replyTo?.target ?? null, [], messages.data ?? [])}
+          replyParent={replyParentOf(replyTo?.target ?? null, posts)}
           replyTo={replyTo}
           sendKey={sendKey}
         />

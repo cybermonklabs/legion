@@ -71,8 +71,9 @@ func TestTheCheckOfATextAnswersWhatAnUploadOfItStores(t *testing.T) {
 			upload, _, uploadErr := seedRendering(markdown, notInTransaction)
 			checked, err := SeedRendering(markdown)
 			if doc, read, err := pmdoc.ParseWrittenToCheck(markdown); err == nil {
-				if size, want := pmdoc.MeasureRendering(doc, read.Markdown, &read), pmdoc.MeasureDocument(read.Markdown); size != want {
-					t.Errorf("the check of %s takes its size as %+v, and a reading of its rendering makes %+v", of, size, want)
+				input, size, err := checkedInput(markdown, doc, read, nil)
+				if got, want := size.size(), pmdoc.MeasureDocument(input.markdown); err != nil || got != want {
+					t.Errorf("the check of %s takes its size as %+v (%v), and a reading of its rendering makes %+v", of, got, err, want)
 				}
 			}
 			sameAnswer(t, "a new document of "+of, markdown, checked, err, upload.markdown, uploadErr)

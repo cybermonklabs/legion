@@ -1,5 +1,6 @@
 import {
   type IconName,
+  ListboxFoot,
   ListboxHead,
   ListboxNote,
   ListboxSearch,
@@ -25,9 +26,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { appKeymap } from "../hooks/keymap";
 import { pageHairBorder } from "../theme/classes";
 import type { ControlName, ControlSize } from "./control-names";
 import { ChoiceRows, FieldChoice, FieldClear, useKeptFoot } from "./field-list";
@@ -690,18 +690,19 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             </ListboxNote>
           )}
           {props.mode === "single" || !drawsFoot ? null : (
-            <FieldClear
-              disabled={disabled}
-              footRef={footRef}
-              label={label}
-              onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-              onPress={() => {
-                if (activeRow !== undefined) setActiveValue(activeRow);
-                awaiting.current = { cleared: true };
-                props.onChange([]);
-              }}
-              picked={selected.length}
-            />
+            <ListboxFoot ref={footRef}>
+              <FieldClear
+                disabled={disabled}
+                label={label}
+                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+                onPress={() => {
+                  if (activeRow !== undefined) setActiveValue(activeRow);
+                  awaiting.current = { cleared: true };
+                  props.onChange([]);
+                }}
+                picked={selected.length}
+              />
+            </ListboxFoot>
           )}
         </PanelPopover>
       ) : null}
