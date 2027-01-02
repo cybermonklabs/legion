@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -60,6 +61,7 @@ const (
 var mailMark = regexp.MustCompile(`mark-(?:PRIV|PUBL)-[0-9]{4}`)
 
 type mailRig struct {
+	silent    *silentList
 	t         *testing.T
 	began     time.Time
 	dispatch  *dispatchProcess
@@ -342,6 +344,9 @@ func (r *mailRig) startListener(name string) *mailListener {
 	if r.hub == nil {
 		l.proxy = testnats.StartProxy(t, r.natsURL)
 		hub = l.proxy.URL()
+	}
+	if r.silent != nil {
+		hub = r.silent.front(t, hub)
 	}
 	held := cmdtest.HoldPort(t)
 	l.port = held.Port
@@ -1402,3 +1407,203 @@ func TestMailLostActsOn(t *testing.T) {
 }
 
 var _ = os.Getenv
+
+// silentList stands between a listener and NATS. While it is on, each request about the bucket of the list of private projects
+// gets no answer, as while that stream has no leader. Everything else passes.
+// It can also cut the listener's main connection alone: the one that asks for that bucket, known by its name from then on.
+type silentList struct {
+	on        atomic.Bool
+	swallowed atomic.Int64
+
+	mu      sync.Mutex
+	main    string
+	cut     bool
+	refused int
+	open    map[net.Conn]string
+}
+
+// signsIn takes the name of a connection, and says whether it may stay.
+func (s *silentList) signsIn(client net.Conn, name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cut && name == s.main {
+		s.refused++
+		return false
+	}
+	if s.open == nil {
+		s.open = map[net.Conn]string{}
+	}
+	s.open[client] = name
+	return true
+}
+
+func (s *silentList) asksForTheList(client net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.main = s.open[client]
+}
+
+// turnMain cuts the main connection, or lets it in again. It answers the names of the connections that stand.
+func (s *silentList) turnMain(cut bool) (main string, stand []string, refused int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cut = cut
+	for client, name := range s.open {
+		if cut && name == s.main {
+			_ = client.Close()
+			continue
+		}
+		stand = append(stand, name)
+	}
+	sort.Strings(stand)
+	return s.main, stand, s.refused
+}
+
+func (s *silentList) front(t *testing.T, natsURL string) string {
+	t.Helper()
+	target, err := url.Parse(natsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = front.Close() })
+	go func() {
+		for {
+			client, err := front.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", target.Host)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go func() {
+				_, _ = io.Copy(client, server)
+				_, _ = client.Close(), server.Close()
+			}()
+			go func() {
+				s.requests(client, bufio.NewReaderSize(client, 1<<20), server)
+				_, _ = client.Close(), server.Close()
+				s.mu.Lock()
+				delete(s.open, client)
+				s.mu.Unlock()
+			}()
+		}
+	}()
+	target.Host = front.Addr().String()
+	return target.String()
+}
+
+func (s *silentList) requests(client net.Conn, from *bufio.Reader, to io.Writer) {
+	for {
+		line, err := from.ReadString('\n')
+		if err != nil {
+			return
+		}
+		whole, words := []byte(line), strings.Fields(line)
+		if _, said, is := strings.Cut(line, "CONNECT "); is && strings.HasPrefix(line, "CONNECT ") {
+			var hello struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal([]byte(said), &hello) != nil || !s.signsIn(client, hello.Name) {
+				return
+			}
+		}
+		if len(words) > 2 && (strings.EqualFold(words[0], "PUB") || strings.EqualFold(words[0], "HPUB")) {
+			size, err := strconv.Atoi(words[len(words)-1])
+			if err != nil {
+				return
+			}
+			body := make([]byte, size+2)
+			if _, err := io.ReadFull(from, body); err != nil {
+				return
+			}
+			if strings.Contains(words[1], "KV_"+topology.PrivateProjectsBucket) {
+				s.asksForTheList(client)
+				if s.on.Load() {
+					s.swallowed.Add(1)
+					continue
+				}
+			}
+			whole = append(whole, body...)
+		}
+		if _, err := to.Write(whole); err != nil {
+			return
+		}
+	}
+}
+
+// speaksAgain ends the silence at after, counted from the switch.
+func (r *mailRig) speaksAgain(after time.Duration) {
+	r.untilT(after)
+	r.silent.on.Store(false)
+	r.note("the list", fmt.Sprintf("answers again; %d requests got no answer", r.silent.swallowed.Load()))
+}
+
+func TestMailStartUnread(t *testing.T) {
+	r := startMailRig(t)
+	r.silent = &silentList{}
+	one := r.startListener("one")
+	crew := r.mailCrew(one, "loses-quiet", "keeps-quiet")
+	stopWriting := r.writes(time.Second)
+	time.Sleep(8 * time.Second)
+	one.process.Terminate(t)
+	one.process.WaitExit(t, "SIGTERM")
+	r.note("listener one", "has stopped")
+	r.turnPrivate()
+	r.untilT(15 * time.Second)
+	r.silent.on.Store(true)
+	var speaks sync.WaitGroup
+	speaks.Go(func() { r.speaksAgain(35 * time.Second) })
+	two := r.startListener("two")
+	r.entrance.Store(int64(two.port))
+	speaks.Wait()
+	r.say("rig", r.silent.swallowed.Load() > 0, "the list was silent", fmt.Sprintf("%d requests without an answer", r.silent.swallowed.Load()))
+	r.untilT(60 * time.Second)
+	r.mailEnds("start with a silent list", stopWriting, crew, two)
+}
+
+func TestMailReconnectUnread(t *testing.T) {
+	r := startMailRig(t)
+	r.silent = &silentList{}
+	one := r.startListener("one")
+	crew := r.mailCrew(one, "loses-quiet", "keeps-quiet")
+	stopWriting := r.writes(time.Second)
+	time.Sleep(8 * time.Second)
+	one.proxy.Cut()
+	r.note("listener one", "loses NATS")
+	time.Sleep(time.Second)
+	r.turnPrivate()
+	r.untilT(15 * time.Second)
+	r.silent.on.Store(true)
+	one.proxy.Restore()
+	r.note("listener one", "has NATS again")
+	r.speaksAgain(35 * time.Second)
+	r.say("rig", r.silent.swallowed.Load() > 0, "the list was silent", fmt.Sprintf("%d requests without an answer", r.silent.swallowed.Load()))
+	r.untilT(60 * time.Second)
+	r.mailEnds("reconnect with a silent list", stopWriting, crew, one)
+}
+
+func TestMailMainLinkDown(t *testing.T) {
+	r := startMailRig(t)
+	r.silent = &silentList{}
+	one := r.startListener("one")
+	crew := r.mailCrew(one, "loses-quiet", "keeps-quiet")
+	stopWriting := r.writes(time.Second)
+	time.Sleep(8 * time.Second)
+	main, stand, _ := r.silent.turnMain(true)
+	r.note("listener one", fmt.Sprintf("loses its main connection %q alone; these stand: %q", main, stand))
+	r.say("rig", main != "" && len(stand) > 0 && !slices.Contains(stand, main), "only the main connection is down", fmt.Sprintf("%q is cut, %q stand", main, stand))
+	time.Sleep(time.Second)
+	r.turnPrivate()
+	r.untilT(25 * time.Second)
+	_, _, refused := r.silent.turnMain(false)
+	r.note("listener one", fmt.Sprintf("may have its main connection again; it was refused %d times", refused))
+	r.say("rig", refused > 0, "the main connection was away", fmt.Sprintf("refused %d times", refused))
+	r.untilT(60 * time.Second)
+	r.mailEnds("the main link down", stopWriting, crew, one)
+}
