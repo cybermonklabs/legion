@@ -176,12 +176,6 @@ func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t 
 			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutRankState(ctx, tx, "LEGION",
-					record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
-			}); err != nil {
-				t.Fatal(err)
-			}
 			board := &nativeStopBoard{events: map[int64]json.RawMessage{}, rows: make(map[string]dispatch.Issue)}
 			restart := func() *taskIssueQueue {
 				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -257,6 +251,10 @@ func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t 
 			move(6, person, "todo", nil)
 			take(6)
 			take(6)
+			// Let the admission pass read the resumed root's rank and give it a slot.
+			applyFact(t, pool, "test", "admission-after-persons-todo", intake.ControllerTick{}, queue.lifecycleHandlers...)
+			drainFixtureRank(t, pool, queue.work.admission, &outboxDispatch{}, queue.lifecycleHandlers...)
+			settleOwedPasses(t, pool, queue.lifecycleHandlers...)
 			resumed := readIssue(t, pool, key)
 			if resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.ReadmittedSeq != 6 {
 				t.Fatalf("the person's Todo left %+v, want one new generation resumed at sequence 6", resumed)
@@ -270,7 +268,8 @@ func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t 
 			}
 			told := "dispatch://" + key + "/ask/" + ask + " (ask-answered by " + person.Name() + ")"
 			if starts != 1 || !strings.Contains(prompt, told) {
-				t.Fatalf("the person's Todo queued %d architect starts with prompt %q, want one naming the kept answer %q", starts, prompt, told)
+				t.Fatalf("the person's Todo left the root at %s/%s and queued %d architect starts with prompt %q, want one naming the kept answer %q",
+					resumed.Phase, resumed.Status, starts, prompt, told)
 			}
 		})
 	}
