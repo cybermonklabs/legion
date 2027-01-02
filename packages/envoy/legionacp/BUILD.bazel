@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "join.go",
         "legionacp.go",
+        "provenance.go",
     ],
     importpath = "github.com/sjawhar/envoy/legionacp",
     visibility = ["//visibility:public"],
