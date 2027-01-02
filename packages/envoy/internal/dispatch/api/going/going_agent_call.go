@@ -27,7 +27,13 @@ import (
 )
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	try := a.tryOf(ctx, request)
+	try, refusal := a.tryOf(ctx, request)
+	switch {
+	case refusal != nil:
+		return agentwire.CallAnswer{}, refusal
+	case try.spent:
+		return a.keepFailed(ctx, request, try, GoingAgentRefusal(apicode.AgentCallFailed, "the change had its %d tries", agentwire.RowTries))
+	}
 	answer, refusal := a.callWith(ctx, request, try)
 	if try.final && refusal != nil && passingRefusal(refusal) {
 		return a.keepFailed(ctx, request, try, refusal)
