@@ -201,7 +201,6 @@ var ownWrite = regexp.MustCompile(`"pinned_at":"[^"]*",|,"event_ids":\[\d+\]`)
 
 const everyMark = `select jsonb_build_object(
 	'threads', (select jsonb_agg(jsonb_build_array(thread_id, read_through, dismissed_at) order by thread_id) from user_threads where login = $1),
-	'conversations', (select jsonb_agg(comment_id order by comment_id) from user_agent_comment_thread_dismissed where login = $1),
 	'replies', (select jsonb_agg(reply_id order by reply_id) from user_agent_reply_read where login = $1),
 	'agents', (select jsonb_agg(jsonb_build_array(session_id, read_through, cleared_before, pinned_at is not null)) from user_agents where login = $1),
 	'snoozes', (select jsonb_agg(thread_id order by thread_id) from user_threads where login = $1 and snoozed_until is not null),
@@ -291,15 +290,16 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		for _, reader := range callers {
 			login := reader.login
 			apitest.SeedExec(t, database, "set the person's marks back", `
-				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_agent_comment_thread_dismissed where login = $1),
+				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_threads where login = $1 and agent_session_id is not null),
 					agents as (delete from user_agents where login = $1), snoozes as (delete from user_threads where login = $1 and read_through is null),
 					documents as (delete from user_document_reads where login = $1), issues as (delete from user_issue_state where login = $1)
 				update user_threads set read_through = now() - interval '1 day', dismissed_at = case when $2 then now() - interval '1 hour' end, snoozed_until = null
-				where login = $1 and read_through is not null`,
+				where login = $1 and project_key is not null and read_through is not null`,
 				login, write.dismissed)
 			if write.dismissed {
 				apitest.SeedExec(t, database, "dismiss the person's conversation",
-					`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2::uuid, now() - interval '1 hour')`,
+					`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+					select $1, id, 'comment', direct_session_id, created_at, now() - interval '1 hour' from comments where id = $2::uuid`,
 					login, seeded[login].conversation)
 				storetest.PutAside(t, database.Pool, login, seeded[login].rows[question], time.Now().Add(24*time.Hour))
 			}

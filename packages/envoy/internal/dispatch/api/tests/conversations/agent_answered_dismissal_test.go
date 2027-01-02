@@ -259,7 +259,7 @@ func (d *answeredDismissals) wantStored(t *testing.T, when string, root model.Me
 	var leftOut []string
 	if err := d.Rig.Database.Pool.QueryRow(t.Context(), `
 		select count(*) > 0, coalesce(array_agg(answer::text order by answer) filter (where answer is not null), '{}')
-		from user_agent_comment_thread_dismissed left join lateral unnest(uncovered) as answer on true where comment_id = $1
+		from user_threads left join lateral unnest(uncovered) as answer on true where thread_id = $1 and dismissed_at is not null
 	`, root.ID).Scan(&stored, &leftOut); err != nil {
 		t.Fatalf("read the stored dismissal: %v", err)
 	}
@@ -315,8 +315,49 @@ func TestADismissalCoversTheAnswersThatItsReaderMayRead(t *testing.T) {
 	}
 
 	d.HiddenNoLonger(t)
-	d.wantUnread(t, "once HIDDEN is public", d.outsider, roots[d.outsider.name], slices.Clone(hidden[d.outsider.name]))
+	passed := len(hidden[d.outsider.name]) - 1
+	d.wantUnread(t, "once HIDDEN is public, after they read past all but the last", d.outsider, roots[d.outsider.name], slices.Clone(hidden[d.outsider.name][passed:]))
 	d.wantUnread(t, "once HIDDEN is public", d.member, roots[d.narrow.name], slices.Clone(hidden[d.narrow.name]))
+}
+
+// TestOnlyTheAnswersThatADismissalLeavesOutCountAsUnread: an answer that a dismissal covers is read wherever answers are counted, also
+// one that comes after an answer that the dismissal leaves out.
+func TestOnlyTheAnswersThatADismissalLeavesOutCountAsUnread(t *testing.T) {
+	t.Parallel()
+	d := newAnsweredDismissals(t)
+	for dismissed, form := range []string{"v1", "v2", "every one"} {
+		root := d.ask(t, d.member.name, "Which port is it?")
+		first, hidden, last := d.answer(t, root, dismissalAgent), d.answer(t, root, d.HiddenSession), d.answer(t, root, otherDismissalAgent)
+		d.dismiss(t, d.narrow, form, root, first, last)
+		when := "after a dismissal by " + form + " beside an answer that their agent may not read"
+		d.wantUnread(t, when, d.narrow, root, nil)
+		d.wantUnread(t, when, d.member, root, []string{hidden})
+		for _, reader := range []struct {
+			dismissalReader
+			unread int
+		}{{d.narrow, 0}, {d.member, dismissed + 1}} {
+			var states inbox.UserAgentStates
+			if err := json.Unmarshal([]byte(d.get(t, reader.dismissalReader, "/api/v1/me/agents/state")), &states); err != nil {
+				t.Fatalf("decode the states of the agents: %v", err)
+			}
+			var mark inbox.UserAgentState
+			if err := json.Unmarshal([]byte(d.get(t, reader.dismissalReader, "/api/v2/me/marks/agent/"+dismissalAgent)), &mark); err != nil {
+				t.Fatalf("decode the mark of the agent: %v", err)
+			}
+			if state := states[dismissalAgent]; state.UnreadReplies != reader.unread || mark.UnreadReplies != reader.unread {
+				t.Errorf("%s, %s counts %d unread answers in the states and %d in the mark, want %d", when, reader.name, state.UnreadReplies, mark.UnreadReplies, reader.unread)
+			}
+		}
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(d.get(t, d.narrow, "/api/v2/agents/"+dismissalAgent+"/comments?unread=true")), &page); err != nil {
+			t.Fatalf("decode the unread comments of the agent: %v", err)
+		}
+		if len(page.Items) != 0 {
+			t.Errorf("%s, their agent finds %d unread conversations of the agent, want none", when, len(page.Items))
+		}
+	}
 }
 
 // TestADismissalThatLeavesAnAnswerOutEnds: a restore and an answer while no project is private end it as they end one that covers
@@ -366,7 +407,9 @@ func TestADismissalThatLeavesAnAnswerOutEnds(t *testing.T) {
 	d.dismiss(t, d.member, "every one", shared)
 	d.wantStored(t, "after the person's own dismissal", shared, true)
 	d.wantUnread(t, "after the person's own dismissal", d.narrow, shared, nil)
-	apitest.SeedExec(t, d.Rig.Database, "forget that the person has read the hidden answer", `delete from user_agent_reply_read where reply_id = $1`, older)
+	apitest.SeedExec(t, d.Rig.Database, "forget that the person has read the answers",
+		`update user_threads set read_through = (select created_at from comments where id = $1) where thread_id = $1`, shared.ID)
+	apitest.SeedExec(t, d.Rig.Database, "forget each single answer that the person has read", `delete from user_agent_reply_read where reply_id in (select id from comments where reply_to = $1)`, shared.ID)
 	d.dismiss(t, d.narrow, "v2", shared, d.answer(t, shared, dismissalAgent))
 	d.wantStored(t, "after their agent's dismissal beside an unread answer that the one before covers", shared, true)
 	newer, seen := d.wantStoredAfterHidden(t, shared), d.answer(t, shared, otherDismissalAgent)
@@ -374,7 +417,7 @@ func TestADismissalThatLeavesAnAnswerOutEnds(t *testing.T) {
 	d.dismiss(t, d.narrow, "v2", shared, seen)
 	d.wantStored(t, "after their agent's dismissal beside one that none covers", shared, true, newer)
 	d.wantUnread(t, "after their agent's last dismissal", d.narrow, shared, nil)
-	d.wantUnread(t, "after their agent's last dismissal", d.member, shared, []string{older, newer})
+	d.wantUnread(t, "after their agent's last dismissal", d.member, shared, []string{newer})
 
 	later := d.ask(t, d.member.name, "Which port is it?")
 	covered, left := d.answer(t, later, dismissalAgent), d.answer(t, later, d.HiddenSession)

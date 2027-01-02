@@ -100,7 +100,7 @@ const (
 		order by u.dismissed_at, u.thread_id
 		limit $5`
 	myAgentDismissedForwardCut = `
-		order by d.dismissed_at, d.comment_id
+		order by d.dismissed_at, d.thread_id
 		limit $4
 	)`
 )
@@ -140,7 +140,7 @@ func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
+	return query + dismissedAbove("d.dismissed_at", "d.thread_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
@@ -151,8 +151,8 @@ var myDismissedReachesQuery = `
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
 		select 1 from ` + inboxsql.AgentDismissals("$4") + ` d
-		where (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
-		  and ` + myAgentRootListed("d.comment_id", "$4") + `
+		where (d.dismissed_at, d.thread_id) >= ($2::text::timestamptz, $3::uuid)
+		  and ` + myAgentRootListed("d.thread_id", "$4") + `
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {

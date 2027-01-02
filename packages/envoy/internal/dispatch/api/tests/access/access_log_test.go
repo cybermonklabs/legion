@@ -1050,8 +1050,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			var sent []map[string]any
 			listener := apitest.SessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
-			trace := &apitest.StatementTrace{}
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: trace})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			root, sessionReply := apitest.AgentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
@@ -1066,10 +1065,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
-			dismissPID := apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxDismissLockAgentRootsForTest)
-			if queued, err := storetest.QueuedBehind(t.Context(), hold.Tx, dismissPID); err != nil || queued {
-				t.Fatalf("the Dismiss's backend waits behind the reply: %t, error: %v; want a nonblocking attempt", queued, err)
-			}
+			apitest.AwaitMarkTurnPlaces(t, database, nil, 1, 0, dismiss)
 			hold.Release()
 
 			agentAnswer := apitest.AwaitResponse(t, agentReply)

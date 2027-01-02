@@ -136,7 +136,8 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 			from `+each("agent")+`, (select * from `+eachWriter("writer")+` union all select null) writers`,
 		`insert into comments (direct_session_id, author, body, reply_to)
 			select root.direct_session_id, jsonb_build_object('kind', 'session', 'id', answerer), 'Yes.', root.id from comments root, `+each("answerer"),
-		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select '`+seenReader+`', id, now() from comments where reply_to is null`,
+		`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+			select '`+seenReader+`', id, 'comment', direct_session_id, '2026-01-01', now() from comments where reply_to is null`,
 		`insert into comments (direct_session_id, author, body)
 			select agent, jsonb_build_object('kind', 'session', 'id', author, 'act', jsonb_build_object('session', writer)), 'Ready?' from `+each("agent")+`, `+each("author")+`, `+each("writer"),
 		`insert into user_agents (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
@@ -160,7 +161,7 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 			apitest.WantStatus(t, who+" reads the marks of messages", send(http.MethodGet, "/api/v2/me/marks?kind=message&limit=100", nil), http.StatusOK)).Items {
 			messages = append(messages, mark.ID)
 		}
-		sent := recorder.Matching("user_agent_comment_thread_dismissed", "visible_session")
+		sent := recorder.Matching("r.dismissed_at is not null", "visible_session")
 		if len(sent) == 0 {
 			t.Fatalf("%s reads the marks of messages by no statement that asks who sees them", who)
 		}
