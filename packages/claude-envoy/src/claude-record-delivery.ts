@@ -156,7 +156,7 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
   findNamedRow?(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
   findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
-  isEmpty?(): Promise<HostRead<boolean>>
+  isFirstStart?(): Promise<HostRead<boolean>>
   carried?(identity: HandledIdentity): void
 }
 
@@ -201,7 +201,7 @@ export interface ClaudeRecordRuntime {
   findRepeat(identity: HandledIdentity): Promise<RowReference | undefined>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
   takenLines(): Promise<TakenLines | undefined>
-  isEmpty(): Promise<boolean>
+  isFirstStart(): Promise<boolean>
   row(
     identity: HandledIdentity,
     check: () => void,
@@ -599,10 +599,10 @@ export function createClaudeRecordRuntime(
       const lines = await ask(() => during(calls, takenLines()))
       return lines.kind === "found" ? lines.value : undefined
     },
-    async isEmpty() {
-      const { isEmpty } = store
-      if (isEmpty === undefined) return false
-      const answer = await ask(() => during(calls, isEmpty()))
+    async isFirstStart() {
+      const { isFirstStart } = store
+      if (isFirstStart === undefined) return false
+      const answer = await ask(() => during(calls, isFirstStart()))
       return answer.kind === "found" && answer.value
     },
     find,
@@ -1758,7 +1758,8 @@ export function createClaudeRecordDelivery(
         }
       }
       for (const { identity, debt } of (await runtime.read()).owed) {
-        if (debt.kind === "card") void show(identity, debt.subject, debt.raw).catch(() => undefined)
+        if (debt.kind !== "card" || debt.handledElsewhere !== undefined) continue
+        void show(identity, debt.subject, debt.raw).catch(() => undefined)
       }
     },
 
@@ -1901,12 +1902,19 @@ function preparedTurnKind(
   return prepared?.kind === "turn" ? prepared.turn.kind : undefined
 }
 
+function movedDebt(debt: Debt, left: string): Debt {
+  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt
+  const { from = left, ...card } = debt.handledElsewhere
+  return { ...debt, handledElsewhere: { ...card, from } }
+}
+
 export async function moveOwedCards(
   from: ClaudeRecordRuntime,
   to: ClaudeRecordRuntime,
 ): Promise<void> {
   const { sessionId } = to.binding
-  if (sessionId === from.binding.sessionId) return
+  const left = from.binding.sessionId
+  if (sessionId === left) return
   const cards = (await from.read()).owed.filter(
     ({ identity, debt }) =>
       debt.kind === "card" && !from.wasCarried(identity) && !from.wasStopped(identity),
@@ -1914,7 +1922,7 @@ export async function moveOwedCards(
   if (cards.length === 0) return
   await to.append(
     cards.map(({ identity, debt }) =>
-      to.record("owed", { identity: { ...identity, sessionId }, debt }),
+      to.record("owed", { identity: { ...identity, sessionId }, debt: movedDebt(debt, left) }),
     ),
   )
   await from.append(

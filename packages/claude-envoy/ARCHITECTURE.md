@@ -266,6 +266,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds;
   a failed read is never evidence of absence.
+  Only a host with a record writes marks on a card.
+  So the takeover of a session without a record saves that the record was lost (`recordLostAt`) where its history has such a card of its own from the last 72 hours.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
   So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
   A person can paste or quote a card, so a row that Claude Code marks as a person's own words is no card:
@@ -436,6 +438,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.
   It is not a claim over delivery: no lock is held while a harness takes a message.
+  A new sidecar is empty, and every reader takes an empty sidecar as a missing one, so taking the lock syncs neither the new sidecar nor its directory.
+  The sidecar holds a mark once the records are set up.
+  A new mark is written only after the record data and its directory entry are synced.
+  When the write or sync of a new mark fails, the store empties the sidecar again, and a start that finds it empty writes and syncs the mark anew; a mark that was already there stays.
+  When the sidecar cannot be emptied, the error names both failures.
+  A process that dies after it writes the mark and before its sync returns leaves the mark, and the next start trusts it.
 
 - `src/kept-file.ts` reads every small file that says something about one message: an earlier release's lists and take markers, an inbox item, a hook's notes, a queue run, and the whole words of a long card.
   A missing file says nothing.
