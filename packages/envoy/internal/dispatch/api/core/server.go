@@ -336,21 +336,22 @@ type Deps struct {
 	// deployment runs; a line of any other function of the package, which writes through slog
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
-	Logger           *slog.Logger
-	ChecksDeps       `dispatch:"private"`
-	IssuesDeps       `dispatch:"private"`
-	DeploysDeps      `dispatch:"private"`
-	DocumentsDeps    `dispatch:"private"`
-	SearchDeps       `dispatch:"private"`
-	GoingDeps        `dispatch:"private"`
-	GithubDeps       `dispatch:"private"`
-	ArchitectureDeps `dispatch:"private"`
-	DeliveryDeps     `dispatch:"private"`
-	IdentityDeps     `dispatch:"private"`
-	AgentsDeps       `dispatch:"private"`
-	PostsDeps        `dispatch:"private"`
-	ProjectsDeps     `dispatch:"private"`
-	GraphDeps        `dispatch:"private"`
+	Logger               *slog.Logger
+	ChecksDeps           `dispatch:"private"`
+	IssuesDeps           `dispatch:"private"`
+	DeploysDeps          `dispatch:"private"`
+	DocumentsDeps        `dispatch:"private"`
+	SearchDeps           `dispatch:"private"`
+	GoingDeps            `dispatch:"private"`
+	GithubDeps           `dispatch:"private"`
+	ArchitectureDeps     `dispatch:"private"`
+	DeliveryDeps         `dispatch:"private"`
+	IdentityDeps         `dispatch:"private"`
+	AgentsDeps           `dispatch:"private"`
+	PostsDeps            `dispatch:"private"`
+	ProjectsDeps         `dispatch:"private"`
+	GraphDeps            `dispatch:"private"`
+	ActivityTimelineDeps `dispatch:"private"`
 }
 
 // defaultStreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
