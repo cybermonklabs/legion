@@ -66,7 +66,7 @@ func TestStrongStopKeepsALostMessage(t *testing.T) {
 				r.turn("m-3", "And on.").next()
 				pass(time.Hour)
 				r.wantGiven("after the one after that", "Use main.", given)
-				wantPrompts(t, r, "Do it.", "was interrupted", "Go on.", "And on.")
+				wantPrompts(t, r, "Do it.", "was interrupted", "Go on.", "What came in at the very end of your turn", "And on.")
 				wantShown(t, r, "Use main.", 1)
 			})
 		})
