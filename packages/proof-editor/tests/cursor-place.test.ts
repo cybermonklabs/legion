@@ -231,6 +231,19 @@ test("a selected picture after a word comes back, and not as the next one once i
   await comesBackNowhere(cut.copy, cut.place);
 });
 
+test("a selected picture that somebody moved behind the next one does not come back as that one", async () => {
+  const pictures = "see ![One](https://example.com/1.png)![Two](https://example.com/2.png) there\n";
+  const { copy, place } = await placeIn(pictures, (view) =>
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 5)))
+  );
+  await withMarksEditor(copy, ({ view }) => {
+    const one = view.state.doc.nodeAt(5);
+    if (one === null) throw new Error("the line holds no picture");
+    view.dispatch(view.state.tr.insert(7, one).delete(5, 6));
+  });
+  await comesBackNowhere(copy, place);
+});
+
 const TABLE = "| One | Two |\n| - | - |\n| a | b |\n| c | d |\n";
 
 function selectCells(view: EditorView, from: string, to: string): void {

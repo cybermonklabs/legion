@@ -165,7 +165,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
 
 - A selection stays through another page's change only while each end stands in the block that it stood in (`restoreRelativeSelection` in the patch of `y-prosemirror`).
-  That holds for a block or a picture selected whole, for text, and for table cells.
+  That holds for a block or a picture selected whole, and for text.
+  Selected table cells are not selected again: after any change of another page, only the text of the cell where the selection ended stays selected, under the same rule.
   The Yjs item at an end does not tell, because a move inside one list is written into the items that are there already, so the `blockId` decides.
   Where another page deleted or moved that block, a caret goes near the place, in text, so the next letter replaces no block that the person did not select.
   What another page puts between two ends that both stay is selected too, and the page shows it so.

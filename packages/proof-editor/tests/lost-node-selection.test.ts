@@ -2,29 +2,22 @@ import { expect, test } from "bun:test";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
-import type { ProofEditorHandle } from "../src/lib";
-import { selectRange, selectWords, startOfWords } from "./block-id-paste-fixture";
-import { typeText } from "./marks-editor";
+import { selectItem, selectRange, selectWords, startOfWords } from "./block-id-paste-fixture";
+import { typeText, words } from "./marks-editor";
 import {
+  cellHolding,
   copySelection,
   endOfText,
   pasteEvent,
   placeCaret,
   replayDrag,
+  selectCells,
+  tableRows,
   withHTMLElementGlobal,
 } from "./paste";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const LIST = "first\n\n- one\n- two\n- three\n\nlast\n";
-
-function words(handle: ProofEditorHandle): string {
-  return handle.getMarkdown().replace(/<\/?span[^>]*>/g, "");
-}
-
-function selectItem(view: EditorView, text: string): void {
-  const item = view.state.doc.resolve(endOfText(view.state.doc, text)).before(-1);
-  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, item)));
-}
 
 function typeAfter(view: EditorView, text: string, letters: string): void {
   placeCaret(view, endOfText(view.state.doc, text));
@@ -64,6 +57,8 @@ function dragItemBelow(text: string): (alice: EditorView) => void {
 }
 
 const FOUR = "- one\n- two\n- three\n- four\n";
+
+const SAME_PICTURE = `- one ${PICTURE}\n- two ${PICTURE}\n- three ${PICTURE}\n- end\n`;
 
 const SENTENCES = "- Ask one.\n- Ask two.\n- Ask three.\n- end\n";
 
@@ -155,6 +150,13 @@ const LOSSES: Record<string, Loss> = {
     change: dragItem("Ask one.", "Ask three."),
     markdown: "* Ask Xtwo.\n* Ask three.\n* Ask one.\n* end\n",
   },
+  "the picture of an item selected whole, which another page drags below an item with the same picture":
+    {
+      stored: SAME_PICTURE,
+      select: selectPicture,
+      change: dragItem("one ", "two "),
+      markdown: `* two X${PICTURE}\n* one ${PICTURE}\n* three ${PICTURE}\n* end\n`,
+    },
 };
 
 for (const [what, { stored, select, change, markdown }] of Object.entries(LOSSES)) {
@@ -174,6 +176,28 @@ for (const [what, { stored, select, change, markdown }] of Object.entries(LOSSES
     );
   });
 }
+
+test("a page with cells of a table selected, whose row another page moves, takes the change, and its next letter replaces nothing", async () => {
+  await withTwoEditors(
+    "| One | Two |\n| - | - |\n| a | b |\n| c | d |\n",
+    ({ alice, bob, sync }) => {
+      selectCells(bob, cellHolding(bob.state.doc, "a"), cellHolding(bob.state.doc, "b"));
+      const $row = alice.state.doc.resolve(cellHolding(alice.state.doc, "a"));
+      const end = alice.state.doc.resolve($row.after()).end();
+      alice.dispatch(alice.state.tr.insert(end, $row.parent).delete($row.before(), $row.after()));
+      sync();
+      typeText(bob, "X");
+      sync();
+      for (const { state } of [alice, bob]) {
+        expect(tableRows(state.doc).slice(1)).toEqual([
+          ["table_cell:c", "table_cell:Xd"],
+          ["table_cell:a", "table_cell:b"],
+        ]);
+      }
+    },
+    SHARED_UNDO
+  );
+});
 
 const SERVER_LINES: Record<string, { stored: string; emptyText?: true; markdown: string }> = {
   "between two texts": { stored: `see ${PICTURE} there\n`, markdown: "see X there\n" },

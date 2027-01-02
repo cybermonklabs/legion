@@ -1,14 +1,19 @@
 import { expect, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
-import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yDocToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
-import type { ProofEditorHandle } from "../src/lib";
 import { moveOutlineRange } from "../src/outliner-structure";
 import { handleDrop, withTransfer } from "../src/transfers";
-import { selectRange, selectTopLevel, startOfWords, withEditor } from "./block-id-paste-fixture";
-import { press, pressKey, typeText } from "./marks-editor";
+import {
+  selectItem,
+  selectRange,
+  selectTopLevel,
+  startOfWords,
+  withEditor,
+} from "./block-id-paste-fixture";
+import { press, pressKey, typeText, words } from "./marks-editor";
 import {
   copySelection,
   endOfText,
@@ -18,10 +23,6 @@ import {
   withHTMLElementGlobal,
 } from "./paste";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
-
-function words(handle: ProofEditorHandle): string {
-  return handle.getMarkdown().replace(/<\/?span[^>]*>/g, "");
-}
 
 function typeAfter(view: EditorView, text: string, letters: string): void {
   view.dom.focus();
@@ -155,11 +156,6 @@ for (const [place, { at, markdown, typed }] of Object.entries(STORED)) {
       }
     );
   });
-}
-
-function selectItem(view: EditorView, text: string): void {
-  const item = view.state.doc.resolve(endOfText(view.state.doc, text)).before(-1);
-  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, item)));
 }
 
 test("one numbered item, copied before any edit and pasted after a paragraph, is a numbered list, and one Undo takes it back", async () => {
