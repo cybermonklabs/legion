@@ -9,6 +9,7 @@ go_library(
         "bot.go",
         "bot_view.go",
         "build_cluster.go",
+        "build_job_template.go",
         "build_jobs.go",
         "build_journal.go",
         "build_owned.go",

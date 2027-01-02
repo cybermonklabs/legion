@@ -346,21 +346,32 @@ func (c *client) attach(ctx context.Context, writer string) error {
 		return fmt.Errorf("join the agent's session: %w", err)
 	}
 	var state []json.RawMessage
-	for key, into := range map[string]any{
-		legionacp.KeyLog: &c.log.name, legionacp.KeyLogStart: &c.log.start, legionacp.KeyFirst: &c.first,
-		legionacp.KeyLast: &c.last, legionacp.KeyTurn: &c.turn, legionacp.KeyState: &state,
-	} {
-		if raw, ok := joined.Meta[key]; ok {
-			if err := json.Unmarshal(raw, into); err != nil {
-				return fmt.Errorf("the agent's answer to the join has a wrong %s: %w", key, err)
-			}
-		}
+	if err := errors.Join(
+		readMeta(joined.Meta, legionacp.KeyLog, &c.log.name),
+		readMeta(joined.Meta, legionacp.KeyLogStart, &c.log.start),
+		readMeta(joined.Meta, legionacp.KeyFirst, &c.first),
+		readMeta(joined.Meta, legionacp.KeyLast, &c.last),
+		readMeta(joined.Meta, legionacp.KeyTurn, &c.turn),
+		readMeta(joined.Meta, legionacp.KeyState, &state),
+	); err != nil {
+		return err
 	}
 	c.log.root = joined.SessionID
 	for _, raw := range state {
 		if l, ok := readLine(raw); ok {
 			c.state = append(c.state, l)
 		}
+	}
+	return nil
+}
+
+func readMeta[T any](meta acp.Meta, key string, into *T) error {
+	raw, ok := meta[key]
+	if !ok {
+		return nil
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("the agent's answer to the join has a wrong %s: %w", key, err)
 	}
 	return nil
 }

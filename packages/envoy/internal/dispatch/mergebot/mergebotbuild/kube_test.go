@@ -105,7 +105,7 @@ func TestBuildKubeDeleteCarriesTheUIDPrecondition(t *testing.T) {
 	if err := k.DeleteJob(context.Background(), "mbb-1-plan", "uid-1"); err != nil {
 		t.Fatal(err)
 	}
-	if method != http.MethodDelete || path != "/apis/batch/v1/namespaces/builds/jobs/mbb-1-plan" || !strings.Contains(body, `"preconditions":{"uid":"uid-1"}`) {
+	if method != http.MethodDelete || path != "/apis/batch/v1/namespaces/builds/jobs/mbb-1-plan" || body != `{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"uid-1"},"propagationPolicy":"Background"}` {
 		t.Fatalf("sent %s %s %s, want a DELETE of the Job with the UID precondition", method, path, body)
 	}
 	if err := k.DeleteJob(context.Background(), "mbb-1-plan", ""); err == nil {

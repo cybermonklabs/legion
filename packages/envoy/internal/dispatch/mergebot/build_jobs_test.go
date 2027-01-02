@@ -7,7 +7,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -189,6 +191,54 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 	if err := buildJobsAdmission(raw); err != nil || !strings.Contains(string(raw), `"activeDeadlineSeconds":10800`) || !strings.Contains(string(raw), `"activeDeadlineSeconds":14400`) {
 		t.Fatalf("a 4-hour deadline: admission %v, Job %s", err, raw)
+	}
+}
+
+// TestBuildJobCarriesEveryOtherMemberOfTheTemplate: a Job differs from the deployment's template in
+// the members that Dispatch sets, the template's run and ref, and the three members of metadata that
+// belong to the API server. Every other member, known to Dispatch or not, is as the deployment wrote it.
+func TestBuildJobCarriesEveryOtherMemberOfTheTemplate(t *testing.T) {
+	t.Parallel()
+	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", Deadline: time.Hour,
+		NativeJob: json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","x-job":{"a":[1,null,true,"template-run"]},
+"metadata":{"name":"template-run","uid":"u","resourceVersion":"7","generateName":"g-","namespace":"other","finalizers":["example.invalid/keep"],
+"labels":{"team":"builds","run":"template-run"},"annotations":{"example.invalid/template-run":"template-ref"}},
+"spec":{"activeDeadlineSeconds":9,"backoffLimit":0,"suspend":true,"template":{"x-template":{"b":"kept"},
+"metadata":{"name":"pod","annotations":{"run":"template-run"}},
+"spec":{"activeDeadlineSeconds":20,"serviceAccountName":"builder","initContainers":[{"name":"test","env":[{"name":"RT_CMD","value":"x"}]}],
+"volumes":[{"name":"scratch","emptyDir":{"sizeLimit":"8Gi"}}],"containers":[
+{"name":"side","image":"side:1","args":["template-run"],"env":[{"name":"RT_CMD","value":"x"}]},
+{"name":"test","image":"test:1","command":["/run"],"args":["given"],"resources":{"limits":{"cpu":"4"}},"securityContext":{"runAsUser":10001},"env":[
+{"name":"RT_RUN","value":"template-run"},{"name":"RT_REF","value":"template-ref","x-env":7},
+{"name":"RT_CMD","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+{"name":"EMPTY","value":""},{"name":"NODE","valueFrom":{"fieldRef":{"fieldPath":"spec.nodeName"}}}]}]}}}}`)}
+	req := buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: BuildArchNative, Parts: 2, Commit: "commit", Base: "base"}
+	command, err := jsontext.AppendQuote(nil, strings.ReplaceAll(s.command(req), "$", "$$"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := jsontext.Value(`{"apiVersion":"batch/v1","kind":"Job","x-job":{"a":[1,null,true,"mbb-1-plan"]},
+"metadata":{"generateName":"mbb-1-plan-","namespace":"builds","finalizers":["example.invalid/keep"],
+"labels":{"team":"builds","run":"mbb-1-plan","example.invalid/run-token":"token"},"annotations":{"example.invalid/mbb-1-plan":"commit"}},
+"spec":{"activeDeadlineSeconds":3600,"backoffLimit":0,"suspend":true,"template":{"x-template":{"b":"kept"},
+"metadata":{"name":"pod","annotations":{"run":"mbb-1-plan"},"labels":{"example.invalid/run-token":"token"}},
+"spec":{"activeDeadlineSeconds":20,"serviceAccountName":"builder","initContainers":[{"name":"test","env":[{"name":"RT_CMD","value":"x"}]}],
+"volumes":[{"name":"scratch","emptyDir":{"sizeLimit":"8Gi"}}],"containers":[
+{"name":"side","image":"side:1","args":["mbb-1-plan"],"env":[{"name":"RT_CMD","value":"x"}]},
+{"name":"test","image":"test:1","command":["/run"],"args":["given"],"resources":{"limits":{"cpu":"4"}},"securityContext":{"runAsUser":10001},"env":[
+{"name":"RT_RUN","value":"mbb-1-plan"},{"name":"RT_REF","value":"commit","x-env":7},
+{"name":"RT_CMD","value":` + string(command) + `},
+{"name":"EMPTY","value":""},{"name":"NODE","valueFrom":{"fieldRef":{"fieldPath":"spec.nodeName"}}}]}]}}}}`)
+	raw, err := s.renderJob(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := jsontext.Value(raw)
+	if err := errors.Join(got.Canonicalize(), want.Canonicalize()); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("the Job is\n%s\nwant\n%s", got, want)
 	}
 }
 
