@@ -15,7 +15,7 @@ import types
 from collections.abc import Callable, Iterable, Mapping, Set
 from typing import Any, NamedTuple
 
-from incremental_watch._hooks import IMPORTS, behind
+from incremental_watch._hooks import IMPORTS, behind, other_threads
 from incremental_watch._places import STANDARD_LIBRARY, whole
 from incremental_watch._reach import Left, Reach
 from incremental_watch._things import (
@@ -26,6 +26,7 @@ from incremental_watch._things import (
     address,
     change,
     is_being_imported,
+    is_of_text,
     names_in,
     names_of,
     state,
@@ -166,7 +167,7 @@ class Kept:
         self._told.clear()
         self._thread = threading.get_ident()
         self._looked.clear()
-        self._threads = sys._current_frames().keys()
+        self._threads = {*sys._current_frames()}
         self._threads_of_imports &= self._threads
 
     def hears(self, *, is_between: bool = False) -> None:
@@ -190,7 +191,7 @@ class Kept:
         that waits for work is in the standard library alone."""
         if not self._looked:
             return False
-        for thread, frame in sys._current_frames().items():
+        for thread, frame in other_threads().items():
             while thread in self._looked and frame is not None:
                 if self._kind_of(frame, own) in (_LIBRARY, _PROJECT, _SETS):
                     return True
@@ -241,11 +242,13 @@ class Kept:
         """`frame` is at a place in the code from which a file is read, and `number` is that of this
         place where it is a new one. `beside` has those at which other threads are meanwhile, each
         with its calls. Gives the numbers of those behind which the same stand for each file: what an
-        import reads counts for the modules that are being imported then, and that is asked anew."""
+        import reads counts for the modules that are being imported then, and that is asked anew. So
+        is what a text reads, since a place that is known is kept with its names."""
         known = list[int]()
         if number is not None:
             askers = self._on_the_way(frame, own)
-            if not (askers.imports or askers.kept_for_all or _is_in_an_import(frame)):
+            is_new_each_time = _is_in_an_import(frame) or self._has_text(frame, own)
+            if not (askers.imports or askers.kept_for_all or is_new_each_time):
                 is_of_other = threading.get_ident() != self._thread
                 self._behind[number] = _Behind(askers.libraries, askers.lines, _NOBODY, is_of_other)
                 known.append(number)
@@ -253,7 +256,7 @@ class Kept:
             call: Any = None
             for code, space, line in reversed(calls):
                 call = _Call(code, space, line, call)
-            if not _is_in_an_import(call):
+            if not (_is_in_an_import(call) or self._has_text(call, own)):
                 self._behind[place] = _beside(self._lines_beside(call, own))
                 known.append(place)
         return known
@@ -286,8 +289,27 @@ class Kept:
         if askers.imports:
             self._note_libraries(name, askers, own)
 
+    def _kind_in(self, space: Space, frame: types.FrameType, own: tuple[str, ...]) -> int:
+        """While the names are kept with it, nothing else gets their address."""
+        if (known := self._kinds.get(address(space))) is not None:
+            return known[0]
+        kind = self._kind_of(frame, own)
+        if not is_of_text(space):
+            self._kinds[address(space)] = kind, space
+        return kind
+
+    def _has_text(self, frame: types.FrameType | None, own: tuple[str, ...]) -> bool:
+        while frame is not None:
+            if self._kind_in(frame.f_globals, frame, own) == _HOST:
+                frame = behind(frame)
+                continue
+            if is_of_text(frame.f_globals):
+                return True
+            frame = frame.f_back
+        return False
+
     def _on_the_way(self, frame: types.FrameType | None, own: tuple[str, ...]) -> _Askers:
-        kinds, askers = self._kinds, _Askers(set(), set(), set(), set(), set(), [])
+        askers = _Askers(set(), set(), set(), set(), set(), [])
         # Who started another thread is not to be seen from there.
         if (thread := threading.get_ident()) != self._thread:
             self._looked.add(thread)
@@ -298,9 +320,7 @@ class Kept:
         while frame is not None:
             space = frame.f_globals
             at = address(space)
-            if at not in kinds:
-                kinds[at] = self._kind_of(frame, own), space
-            kind = kinds[at][0]
+            kind = self._kind_in(space, frame, own)
             if kind == _HOST:
                 frame = behind(frame)
                 continue
@@ -329,25 +349,19 @@ class Kept:
     def _beside_the_look(self, own: tuple[str, ...]) -> set[tuple[int, int]]:
         """Where the code of libraries runs in the other threads now, by the address of its names.
         What a library holds of which nothing else was looked at is first looked at here."""
-        lines, frames = set[tuple[int, int]](), sys._current_frames()
-        if len(frames) < 2:
-            return lines
-        me = threading.get_ident()
-        for thread, frame in frames.items():
-            if thread != me:
-                lines |= self._lines_beside(frame, own)
+        lines = set[tuple[int, int]]()
+        for frame in other_threads().values():
+            lines |= self._lines_beside(frame, own)
         return lines
 
     def _lines_beside(
         self, frame: types.FrameType | None, own: tuple[str, ...]
     ) -> set[tuple[int, int]]:
-        lines, kinds = set[tuple[int, int]](), self._kinds
+        lines = set[tuple[int, int]]()
         while frame is not None:
             space = frame.f_globals
             at = address(space)
-            if at not in kinds:
-                kinds[at] = self._kind_of(frame, own), space
-            kind = kinds[at][0]
+            kind = self._kind_in(space, frame, own)
             if kind == _HOST:
                 frame = behind(frame)
                 continue

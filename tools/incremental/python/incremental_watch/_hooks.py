@@ -363,6 +363,14 @@ def caller(depth: int) -> types.FrameType:
         _here.is_quiet = before
 
 
+def other_threads() -> dict[int, types.FrameType]:
+    """Where each of them is. A call that had its own frame would hold itself, and with it what all
+    its callers have, until Python looks for such rings."""
+    frames = sys._current_frames()
+    frames.pop(threading.get_ident(), None)
+    return frames
+
+
 def _asker(depth: int = 2) -> str:
     """The file of the code that asks, without Python's own library and what stands before it."""
     frame: types.FrameType | None = caller(depth)

@@ -237,6 +237,15 @@ def is_being_imported(space: Space) -> bool:
     return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
 
 
+def is_of_text(space: Space) -> bool:
+    """Whether these are the names of a text that `exec` ran, and not of a module or a copy of one,
+    which has its file. The stage can throw them away and wait for that, so nobody keeps them."""
+    if isinstance(space.get("__file__"), str):
+        return False
+    module = sys.modules.get(str(space.get("__name__")))
+    return not issubclass(type(module), types.ModuleType) or names_in(module) is not space
+
+
 def is_shared(value: Any) -> bool:
     """Whether Python can have one such thing for many who made it, such as a short text."""
     kind = type(value)

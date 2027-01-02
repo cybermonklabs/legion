@@ -1702,6 +1702,154 @@ def test_what_the_stage_throws_away_is_gone(
     assert first.left == [None]
 
 
+@pytest.mark.parametrize(
+    "reads",
+    [
+        "",
+        "open('table.txt').read()",
+        "def reads(): return open('table.txt').read()\nreads()",
+        "import os; os.listdir('.'), open('table.txt').read(), open('table.txt').read()",
+    ],
+)
+def test_the_names_of_a_text_are_gone_when_the_stage_throws_them_away(
+    reads: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """As a large table can be among them."""
+    first = load("""
+        import gc, weakref
+        class Rows: pass
+        def use(text):
+            names = {"Rows": Rows}
+            exec(text, names)
+            kept = weakref.ref(names["rows"])
+            del names
+            gc.collect()
+            left.append(kept())
+        left = []
+        """)
+    record = stage(lambda: first.use(f"rows = Rows()\n{reads}"))
+    assert first.left == [None]
+    assert ("table.txt" in record["files"]) == bool(reads)
+
+
+@pytest.fixture
+def no_collector() -> Iterator[None]:
+    gc.disable()
+    yield
+    gc.enable()
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        "open('table.txt').read()",
+        "open('other.txt', 'w').close()",
+        "os.listdir('.')",
+        "os.path.exists('table.txt')",
+        "os.environ.get('TABLE')",
+        "exec('import colorsys')",
+    ],
+)
+@pytest.mark.usefixtures("no_collector")
+def test_a_look_holds_nothing_of_those_who_made_it(
+    look: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """What they had is gone as soon as they are over, and not as Python next looks for rings."""
+    sys.modules.pop("colorsys", None)
+    first = load(f"""
+        import os, weakref
+        class Rows: pass
+        def reads():
+            rows = Rows()
+            {look}
+            return weakref.ref(rows)
+        def use(): left.append(reads()())
+        left = []
+        """)
+    stage(first.use)
+    assert first.left == [None]
+
+
+@pytest.mark.usefixtures("no_collector")
+def test_a_stage_that_is_over_holds_nothing_of_who_began_it(root: pathlib.Path, stage: Finish) -> None:
+    class Rows:
+        pass
+
+    def begins() -> weakref.ref[Rows]:
+        rows = Rows()
+        watch.begin(str(root), str(root / ".scratch"))
+        return weakref.ref(rows)
+
+    kept = begins()
+    watch.pause()
+    watch.finish_stage()
+    assert kept() is None
+
+
+# Runs each text in new names, which have the address of those that the text before it had.
+AT_ONE_ADDRESS = """
+def run(*texts):
+    addresses = set()
+    for text, given in texts:
+        names = {**given}
+        addresses.add(id(names))
+        exec(text, names)
+        del names
+    assert len(addresses) == 1
+"""
+
+
+def test_a_text_changes_what_another_one_in_the_place_of_its_names_did_not_have(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    source = "class Table: rows = []\ndef use(): return Table.rows"
+    one, two = load(source, "one"), load(source, "two")
+    first = load(AT_ONE_ADDRESS)
+    reads = "kind.rows.append(open('table.txt').read())"
+    texts = ("kind.rows", {"kind": one.Table}), (reads, {"kind": two.Table})
+    stage(functools.partial(first.run, *texts))
+    assert two.Table.rows == ["old"]
+    assert "table.txt" in stage(two.use)["files"]
+
+
+def test_a_library_has_what_its_text_read_in_the_place_of_the_names_of_another_text(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    one = library("one")
+    first = load(AT_ONE_ADDRESS)
+    of_library = compile("kept.append(open('table.txt').read())", str(one.__file__), "exec")
+    texts = ("open('own.txt').read()", {}), (of_library, {"kept": one.kept})
+    stage(functools.partial(first.run, *texts))
+    assert one.kept == ["old"]
+    record = stage(load("def use(): import one; return one.kept", "second").use)
+    assert "table.txt" in record["files"]
+
+
+@pytest.mark.usefixtures("more_modules")
+def test_what_a_text_had_in_names_that_are_gone_counts_as_reached(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    pathlib.Path("gives.py").write_text("text = open('table.txt').read() + 'and more'\n")
+    runs = load(
+        "def runs(text): exec(text, {'given': kept[0]})", "runs", f"{sys.prefix}/lib/runs.py"
+    )
+    first = load("""
+        import runs
+        def imports(): import gives
+        def nothing(): runs.runs("1 + 1")
+        def use(): runs.runs("given + given")
+        """)
+    stage(first.imports)
+    vars(runs)["kept"] = [sys.modules["gives"].text]
+    nothing, record = stage(first.nothing), stage(first.use)
+    del sys.modules["gives"]
+    assert nothing["unreached"] == {"table.txt": ["gives"]}
+    assert "table.txt" in record["files"]
+    assert record["unreached"] == {}
+
+
 @pytest.mark.parametrize("made", ["Row", "Row()"])
 @pytest.mark.usefixtures("more_modules")
 def test_what_is_gone_by_the_end_still_says_who_made_it(

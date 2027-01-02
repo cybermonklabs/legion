@@ -23,7 +23,7 @@ from typing import Any, NamedTuple
 
 from incremental_watch._assigns import Target, targets
 from incremental_watch._heard import heard
-from incremental_watch._hooks import caller
+from incremental_watch._hooks import caller, other_threads
 from incremental_watch._things import (
     CACHED,
     Name,
@@ -33,6 +33,7 @@ from incremental_watch._things import (
     address,
     all_in,
     is_being_imported,
+    is_of_text,
     is_part,
     is_shared,
     module_of,
@@ -206,8 +207,9 @@ class Reach:
                 return
             if is_between:
                 self._is_known = True
-            for thread, frame in sys._current_frames().items():
-                while thread != threading.get_ident() and frame is not None:
+            frame: types.FrameType | None
+            for frame in other_threads().values():
+                while frame is not None:
                     self._runs(frame.f_code, frame)
                     frame = frame.f_back
         except Exception:  # as in `starts`
@@ -332,7 +334,12 @@ class Reach:
             self._hand([one for one, is_there in zip(kinds, stays, strict=True) if not is_there])
             kinds = [one for one, is_there in zip(kinds, stays, strict=True) if is_there]
             values = [*kinds, *(values[len(given) :] if is_strange else ())]
-            self._own.append(_Own(space, values, read, is_strange or read.is_all))
+            is_all = is_strange or read.is_all
+            if self._can_go(space):
+                names = all_in(space) if is_all else read.asked
+                self._hand([space[name] for name in names if name in space])
+                space = {}
+            self._own.append(_Own(space, values, read, is_all))
         if read.targets:
             heard.hears_lines(code)
 
@@ -444,7 +451,9 @@ class Reach:
     def _ask_in_copy(self, space: Space, names: Set[str] | None) -> list[Space]:
         """What is no copy there is one of those things for which pickle has only a name: each has
         one in a module that stays."""
-        asked = self._asked_in_copies.setdefault(address(space), _Asked(space))
+        asked = self._asked_in_copies.get(address(space)) or _Asked(space)
+        if not self._can_go(space):
+            self._asked_in_copies[address(space)] = asked
         assert asked.names is not None
         names = {*all_in(space)} if names is None else names
         copy = self._things()
@@ -466,6 +475,9 @@ class Reach:
                 if (found := self._values_that_stay().get(address(value))) is not None:
                     self._ask(found[0], {found[1]})
         return [asked.modules[name] for name in asked.modules.keys() & names]
+
+    def _can_go(self, space: Space) -> bool:
+        return address(space) not in self._known and is_of_text(space)
 
     def _ask_at_home(self, module: object, name: object) -> None:
         """In the module where it is from, if that stays."""
