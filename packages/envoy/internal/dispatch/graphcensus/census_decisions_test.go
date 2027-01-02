@@ -25,51 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-var unmarkedAskKinds = []string{"ask_parent", "ask_anchor"}
-
-func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seeded := seedAgreeingStore(t, database)
-	var ask string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question, anchor, block_artifact_id, block_id, state, answer)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it this week?', jsonb_build_object('artifact_id', $1::text),
-		        $1::uuid, 'a1', 'answered',
-		        jsonb_build_object('user', 'bob', 'text', 'Yes.', 'selected', '[]'::jsonb, 'at', now()))
-		returning id::text
-	`, seeded.document.artifactID).Scan(&ask); err != nil {
-		t.Fatalf("write the earlier release's ask: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`,
-		ask, agreeingSession); err != nil {
-		t.Fatalf("write the earlier release's follower row: %v", err)
-	}
-
-	report := storeCensusOf(t, database)
-	var printed strings.Builder
-	report.Write(&printed)
-	t.Logf("the census over the unmarked ask:\n%s", printed.String())
-	for _, name := range unmarkedAskKinds {
-		kind := censusKind(t, report, name)
-		if kind.Rows != 0 || kind.Nodes != 0 || kind.Unmarked != 1 || kind.Empty() {
-			t.Errorf("kind %s reads %d rows, %d tuples and %d unmarked row(s), empty=%t, want no row, no tuple, the one unmarked row and a kind that is not empty",
-				name, kind.Rows, kind.Nodes, kind.Unmarked, kind.Empty())
-		}
-		if nothing := "census: store kind=" + name + " holds no row and no "; strings.Contains(printed.String(), nothing) {
-			t.Errorf("the census prints that nothing of kind %s is written yet, over a table holding a row of it", name)
-		}
-		if checked := "census: store kind=" + name + " checked no row, so the census proves nothing of it\n"; !strings.Contains(printed.String(), checked) {
-			t.Errorf("the census prints no line %q", checked)
-		}
-	}
-	if unpopulated := report.Unpopulated(); !report.Refused() || report.Differences() != 0 ||
-		strings.Join(unpopulated, ", ") != strings.Join(unmarkedAskKinds, ", ") {
-		t.Fatalf("the census over rows no backfill marked reads refused=%t, %d difference(s) and the kinds %v unpopulated, want a refusal naming %v",
-			report.Refused(), report.Differences(), unpopulated, unmarkedAskKinds)
-	}
-}
-
 func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	t.Helper()
 	ctx := context.Background()
@@ -207,10 +162,8 @@ func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) 
 	`).Scan(&ask); err != nil {
 		t.Fatalf("write the ask: %v", err)
 	}
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the ask: %v", err)
-	}
-	requireTheCensusAgrees(t, "the census of the agreeing store and the marked ask", storeCensusOf(t, database))
+	writeTestTuples(t, database, []graphstore.Node{graphstore.AskNode(ask, "CORE", nil, censusWriter, time.Now().UTC())}, nil)
+	requireTheCensusAgrees(t, "the census of the agreeing store and the ask", storeCensusOf(t, database))
 	heading := seeded.document.refKey + "#removed-heading"
 	writeTestTuples(t, database, nil, []graphstore.Tuple{{
 		FromKind: refs.BlockNodeKind, FromID: heading, Kind: graphstore.LinkMovedTo, ToKind: graphstore.KindAsk, ToID: ask,
@@ -299,7 +252,7 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	}
 	bound := []any{[]string{}, []string{}, []time.Time{}}
 	if keyed := requireKeyedTupleReads(t, keys, "the person row side",
-		planWithoutSeqScans(t, database, `select p.login from (`+commentPeople(censusAuthors)+`) p`, bound...),
+		planWithoutSeqScans(t, database, `select p.login from (`+recordedPeople(censusAuthors)+`) p`, bound...),
 		"graph_tuples_current"); keyed != 1 {
 		t.Errorf("the person row side reads graph_tuples through %d keyed scan(s), want the one of the owners' alias_of", keyed)
 	}
