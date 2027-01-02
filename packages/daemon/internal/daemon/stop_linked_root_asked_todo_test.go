@@ -33,7 +33,7 @@ func (b *linkedAskedTodoBoard) DeliveryRank(ctx context.Context, project string,
 	return rankFromListing(project, returned, starting, holding, waiting, rows), err
 }
 
-func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
+func TestALinkedRootNeedsThePersonsOwnTodoOnReload(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -73,7 +73,7 @@ func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
 					"status": status, "rank": "Y", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": parent})
 			}
 			var stopped intake.IssueHint
-			hold := &report.TaskLifecycleEvent{Cause: "backlog", Actor: report.TaskLifecycleActor{Kind: tc.actor.Kind, ID: tc.actor.ID}}
+			hold := &report.TaskLifecycleEvent{Cause: "backlog", Actor: report.TaskLifecycleActor{Kind: tc.actor.Kind, ID: tc.actor.ID}, CutBindings: new([]string{})}
 			if tc.ancestor {
 				const parentSeq = 1
 				stopped = r.board.store(xpRoot, intake.StopReachedEventType, tc.actor, map[string]any{"by": parent, "by_seq": parentSeq, "cause": hold.Cause})
@@ -85,9 +85,27 @@ func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
 			hold.ID, hold.Seq = stopped.Event, stopped.Revision
 			recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: xpRoot, ReadingSeq: stopped.Revision, Status: "todo",
 				Requester: record.RequesterPerson, Person: gcPerson.ID, Operation: "asked-after-stop"})
-			todo := move(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(xpRoot)}, "todo")
+			move(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(xpRoot)}, "todo")
 			board := &linkedAskedTodoBoard{xpBoard: r.board, lifecycle: report.TaskLifecycle{Last: hold, Holding: hold, HoldSeq: hold.Seq}}
 			r.w.dispatch, r.queue.client = board, board
+			initial := r.issue()
+			if err := r.queue.reconcile(ctx, intake.IssueHint{Issue: xpRoot, Reload: true}); err != nil {
+				t.Fatal(err)
+			}
+			r.settle()
+			r.pass()
+			drainFixtureRank(t, r.pool, r.w.admission, board, r.w.handlers...)
+			r.settle()
+			held := r.issue()
+			if held.StoppedBy != hold.By || record.InWorkflow(held) || held.Generation != initial.Generation || held.ReadmittedSeq != initial.ReadmittedSeq {
+				t.Fatalf("the daemon's Todo must leave the linked root stopped at its original generation: %+v", held)
+			}
+			todo := move(gcPerson, "todo")
+			board.lifecycle.Holding, board.lifecycle.HoldSeq = nil, 0
+			board.lifecycle.Resumed = &report.TaskLifecycleEvent{
+				ID: todo.Event, Seq: todo.Revision, By: hold.By, BySeq: hold.BySeq, ClearsSeq: hold.Seq,
+				Status: "todo", Parent: parent, Labeled: true, Actor: report.TaskLifecycleActor{Kind: gcPerson.Kind, ID: gcPerson.ID},
+			}
 			if err := r.queue.reconcile(ctx, intake.IssueHint{Issue: xpRoot, Reload: true}); err != nil {
 				t.Fatal(err)
 			}
@@ -97,9 +115,9 @@ func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
 			r.settle()
 			got := r.issue()
 			t.Logf("status %s, hold %q, generation %d, cursor %d, readmitted at %d", got.Status, got.StoppedBy, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq)
-			if got.StoppedBy != "" || !record.InWorkflow(got) || got.Generation != 2 ||
+			if got.StoppedBy != "" || !record.InWorkflow(got) || got.Generation != initial.Generation+1 ||
 				got.ReadmittedSeq != todo.Revision || got.LastDispatchSeq != todo.Revision {
-				t.Fatalf("the worker reload did not readmit the root on the requested Todo at %d: %+v", todo.Revision, got)
+				t.Fatalf("the worker reload did not readmit the root on the person's Todo at %d: %+v", todo.Revision, got)
 			}
 		})
 	}

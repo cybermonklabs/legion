@@ -397,7 +397,7 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 		if _, err := pool.Exec(ctx, `update issues set stopped_by = key, stop_seq = 2, stop_actor = 'user:person' where key = $1`, child); err != nil {
 			t.Fatal(err)
 		}
-		last := &report.TaskLifecycleEvent{ID: 1004, Seq: 4, Cause: "backlog", By: parent, BySeq: 14}
+		last := &report.TaskLifecycleEvent{ID: 1004, Seq: 4, Cause: "backlog", By: parent, BySeq: 14, CutBindings: new([]string{})}
 		todo := &report.TaskLifecycleEvent{ID: 1003, Seq: 3, By: child, BySeq: 2, ClearsSeq: 2, Status: "todo",
 			Actor: report.TaskLifecycleActor{Kind: "user", ID: "person"}, Parent: parent, Labeled: true}
 		snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 4,

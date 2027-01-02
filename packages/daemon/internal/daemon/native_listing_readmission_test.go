@@ -307,7 +307,7 @@ func TestAPersonCanParkARootThatAListingReadmittedAcrossAHistoryGap(t *testing.T
 
 			actor := report.TaskLifecycleActor{Kind: listedProofPerson.Kind, ID: listedProofPerson.ID}
 			park := &report.TaskLifecycleEvent{ID: 1008, Seq: 8, Status: "backlog", Labeled: true,
-				Cause: "backlog", By: writeChild, BySeq: 8, Actor: actor}
+				Cause: "backlog", By: writeChild, BySeq: 8, Actor: actor, CutBindings: new([]string{})}
 			parked := show("backlog", 8, report.TaskLifecycle{CloseSeq: 3, Last: park, Holding: park, HoldSeq: 8})
 			checkPark := func(stage string, got record.Issue) {
 				t.Helper()
