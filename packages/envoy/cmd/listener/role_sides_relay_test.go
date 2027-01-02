@@ -367,6 +367,7 @@ func TestAnActThatIsHeldBetweenItsLookAndItsWriteWritesNothingOnceTheListenerHas
 				rig.takes(t, token, sidesHolder, sidesRole)
 			}
 			rig.awaitHandoverIdle(t, sidesRole)
+			rig.deps.delivery.clock = &heldBounds{Fake: rig.harness.sessionClock}
 			if row.keeps {
 				rig.keepAtListener(t, "held-sweep")
 			}

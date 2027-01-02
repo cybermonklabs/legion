@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -24,10 +25,12 @@ type roleLook struct {
 type roleLooks struct {
 	next *roleLook
 	turn sync.Mutex
+
+	over  rolePassLifetime
+	first chan struct{}
 }
 
-func (s *roleSides) fresh(ctx context.Context, key string) roleKey {
-	s.mu.Lock()
+func (s *roleSides) looksOf(key string) *roleLooks {
 	looks := s.looks[key]
 	if looks == nil {
 		if s.looks == nil {
@@ -36,6 +39,12 @@ func (s *roleSides) fresh(ctx context.Context, key string) roleKey {
 		looks = &roleLooks{}
 		s.looks[key] = looks
 	}
+	return looks
+}
+
+func (s *roleSides) fresh(ctx context.Context, key string) roleKey {
+	s.mu.Lock()
+	looks := s.looksOf(key)
 	look := looks.next
 	if look == nil {
 		look = &roleLook{done: make(chan struct{})}
@@ -73,6 +82,37 @@ func (s *roleSides) freshKeys(ctx context.Context) roleKeysNow {
 	}
 	now.at = s.clk.Now()
 	return now
+}
+
+func (s *roleSides) firstLook(ctx context.Context, key string, link rolePassLifetime) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	looks := s.looksOf(key)
+	if looks.first == nil || looks.over != link {
+		first := make(chan struct{})
+		looks.first, looks.over = first, link
+		go func() {
+			defer close(first)
+			_ = s.look(context.WithoutCancel(ctx), key)
+		}()
+	}
+	return looks.first
+}
+
+func (s *roleSides) keysOver(ctx context.Context, link rolePassLifetime) roleKeysNow {
+	if !s.now().goesOn() {
+		return s.freshKeys(ctx)
+	}
+	for _, looked := range []<-chan struct{}{s.firstLook(ctx, bus.RoleGroupSmall, link), s.firstLook(ctx, bus.RoleGroupRest, link)} {
+		select {
+		case <-looked:
+		case <-ctx.Done():
+		}
+	}
+	if noted := s.now(); ctx.Err() == nil && noted.goesOn() && s.neverMoved(ctx) == nil && s.link() == link {
+		return noted
+	}
+	return s.freshKeys(ctx)
 }
 
 func (s *roleSides) waiting() <-chan struct{} {
@@ -206,14 +246,24 @@ func (s *roleSides) stillServes(ctx context.Context, act rolelease.Act, role str
 }
 
 func (s *roleSides) neverMoved(ctx context.Context) error {
-	for _, group := range []contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
-		if cutoff, err := s.holderCutoff(ctx, group); err != nil {
-			return err
-		} else if cutoff.Ours {
-			return errRoleStoresLost
-		}
+	groups := []contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest}
+	failed := make([]error, len(groups))
+	var reads sync.WaitGroup
+	for i, group := range groups {
+		reads.Go(func() {
+			cutoff, err := s.holderCutoff(ctx, group)
+			if err == nil && cutoff.Ours {
+				err = errRoleStoresLost
+			}
+			failed[i] = err
+		})
 	}
-	return nil
+	reads.Wait()
+	failed = slices.DeleteFunc(failed, func(err error) bool { return err == nil })
+	if len(failed) == 0 {
+		return nil
+	}
+	return failed[max(0, slices.IndexFunc(failed, func(err error) bool { return !rolestore.Silent(err) }))]
 }
 
 func (s *roleSides) linksSessions(ctx context.Context) (bool, error) {
@@ -239,12 +289,10 @@ func (k roleKey) note(atLeader bool) rolelease.GroupNote {
 	return k.group.Note(atLeader)
 }
 
-// mayGoOn asks for the cutoffs of both groups where no note was ever written. A mover writes one before the other side
-// serves, so as long as none stands, this listener serves each role as on a hub without a role service.
 func (s *roleSides) mayGoOn(ctx context.Context, act rolelease.Act, role string, cutoffOf store.RoleCutoffOf) (store.RoleSight, error) {
 	keys, atLeader := s.now(), false
 	if link := s.link(); keys.small.on != link || keys.rest.on != link {
-		keys, atLeader = s.freshKeys(ctx), true
+		keys, atLeader = s.keysOver(ctx, link), true
 	}
 	var sight store.RoleSight
 	for ; ; keys, atLeader = s.freshKeys(ctx), true {
@@ -301,8 +349,8 @@ func (m storeMoves) Cutoff(ctx context.Context, group contracts.CutoffGroup) (ui
 
 func (m storeMoves) Notes(ctx context.Context) store.RoleNotes {
 	keys := m.now()
-	if !keys.small.none || keys.small.on != m.link() || keys.unfit(keys.small) != "" {
-		keys = m.freshKeys(ctx)
+	if link := m.link(); !keys.small.none || keys.small.on != link || keys.unfit(keys.small) != "" {
+		keys = m.keysOver(ctx, link)
 	}
 	return func(role string) (rolelease.GroupNote, error) {
 		key, _, why := keys.keyOf(role)

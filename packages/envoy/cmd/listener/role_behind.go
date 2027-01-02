@@ -60,22 +60,17 @@ func (l *olderLook) read(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return &olderKept{stored: stored, claimed: claimed}, nil
 }
 
-func (s *roleSides) olderMayWait(role string) (place uint64, may bool) {
-	if place = s.place(role).Number; place == 0 {
+func (s *roleSides) olderMayWait(role string) (note uint64, may bool) {
+	group := s.note(role)
+	if group.Place.Number == 0 {
 		return 0, false
 	}
 	emptied, _ := s.emptied.Load(role)
-	return place, emptied != place
-}
-
-func (s *roleSides) noneWaits(role string, place uint64) {
-	if place != 0 {
-		s.emptied.Store(role, place)
-	}
+	return group.Number, emptied != group.Number
 }
 
 func goesBehind(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) bool {
-	place, mayWait := cfg.sides.olderMayWait(role)
+	note, mayWait := cfg.sides.olderMayWait(role)
 	if !mayWait || cfg.edge != nil {
 		return false
 	}
@@ -84,7 +79,7 @@ func goesBehind(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	var look olderLook
 	older, err := look.read(ctx, cfg, role, item)
 	if look.emptied {
-		cfg.sides.noneWaits(role, place)
+		cfg.sides.emptied.Store(role, note)
 	}
 	return older != nil || err != nil && !errors.Is(err, bus.ErrUnreadableSubject)
 }
@@ -107,7 +102,6 @@ func (s *roleSend) intoLaneBehind() {
 	}
 }
 
-func (s *roleSend) edgeWaitOver(ctx context.Context) bool {
-	deadline, _ := ctx.Deadline()
-	return s.d.delivery.edge != nil && !s.d.clk().Now().Before(deadline.Add(-edgeOlderWait))
+func (s *roleSend) edgeWaitOver() bool {
+	return s.d.delivery.edge != nil && s.d.clk().Now().Sub(s.arrived) >= publishDeliveryWindow-edgeOlderWait
 }

@@ -293,7 +293,7 @@ func TestACopyOfARoleThatTheServiceServesNoMoreIsPassedOverAndStoredAgainIfTheRo
 		service.Does(func() { service.Unsettled = true })
 		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		h.serves(true)
-		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a", 1))
+		require.Equal(t, Receipted, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		asked := len(service.Asked())
 		r.Push(push(7))
 		time.Sleep(time.Hour)

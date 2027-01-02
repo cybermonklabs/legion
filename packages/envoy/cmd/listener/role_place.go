@@ -7,19 +7,22 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func (s *roleSides) place(role string) rolelease.Place {
+func (s *roleSides) note(role string) roles.Group {
 	if s == nil || role == "" {
-		return rolelease.Place{}
+		return roles.Group{}
 	}
 	key, _, why := s.now().keyOf(role)
 	if why != "" || key.none {
-		return rolelease.Place{}
+		return roles.Group{}
 	}
-	return key.group.Place
+	return key.group
 }
+
+func (s *roleSides) place(role string) rolelease.Place { return s.note(role).Place }
 
 func (s *roleSides) carriedOver(role string, sequence uint64, at time.Time, msgID string) bool {
 	return s.place(role).Done(sequence, at, msgID)
@@ -45,11 +48,12 @@ func (m *sessionRelays) passOver(sessionID, streamID string, msg bus.SessionMess
 	return roleFrameResult{handled: true, ended: true}
 }
 
-// roleOrderGrace is how long a later message waits past the moment at which the server sends the earlier one again. An
-// earlier one that is gone from the log stops its role no longer than that.
 const roleOrderGrace = 10 * time.Second
 
-type roleLine struct{ session, role string }
+type roleLine struct {
+	session, role string
+	service       bool
+}
 
 type waitingRoleMail struct {
 	mu    sync.Mutex
@@ -65,7 +69,7 @@ func (w *waitingRoleMail) waits(line roleLine, sequence uint64, until time.Time)
 	if w.lines[line] == nil {
 		w.lines[line] = map[uint64]time.Time{}
 	}
-	w.lines[line][sequence] = until.Add(roleOrderGrace)
+	w.lines[line][sequence] = until
 }
 
 func (w *waitingRoleMail) left(line roleLine, sequence uint64) {
@@ -77,14 +81,17 @@ func (w *waitingRoleMail) left(line roleLine, sequence uint64) {
 	}
 }
 
-func (w *waitingRoleMail) behind(line roleLine, sequence uint64, now time.Time) bool {
+func (w *waitingRoleMail) behind(line roleLine, sequence uint64, now time.Time) (until time.Time, waits bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	maps.DeleteFunc(w.lines[line], func(_ uint64, until time.Time) bool { return now.After(until) })
-	for earlier := range w.lines[line] {
+	maps.DeleteFunc(w.lines[line], func(_ uint64, until time.Time) bool { return now.After(until.Add(roleOrderGrace)) })
+	for earlier, back := range w.lines[line] {
 		if earlier < sequence {
-			return true
+			waits = true
+			if back.After(until) {
+				until = back
+			}
 		}
 	}
-	return false
+	return until, waits
 }

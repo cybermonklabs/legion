@@ -283,11 +283,22 @@ func (m *holderMail) stop() {
 }
 
 func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, copied roleCopy, reserve func() bool) roleFrameResult {
-	verdict := m.cfg.roleMail.judge(ctx, sessionID, copied, msg.StreamSeq)
-	if verdict == holdermail.Receipted {
-		m.receiptTaken(sessionID, streamID, msg.StreamSeq)
+	line := roleLine{session: sessionID, role: contracts.RoleClaimKey(copied.held.Project, copied.held.Role), service: true}
+	now := m.clk().Now()
+	earlier, behind := m.waiting.behind(line, msg.StreamSeq, now)
+	verdict, why, delay := holdermail.Wait, "an earlier message of its role to this session still waits", max(m.nakDelay, earlier.Sub(now))
+	if !behind {
+		verdict = m.cfg.roleMail.judge(ctx, sessionID, copied, msg.StreamSeq)
+		why, delay = "the role service does not say now whether its session still gets it", relayNakDelayFor(m.nakDelay, msg.Delivered)
 	}
-	if verdict == holdermail.Give || reserve != nil && !reserve() {
+	switch verdict {
+	case holdermail.Receipted:
+		m.receiptTaken(sessionID, streamID, msg.StreamSeq)
+	case holdermail.Give:
+		m.waiting.left(line, msg.StreamSeq)
+		return roleFrameResult{}
+	}
+	if reserve != nil && !reserve() {
 		return roleFrameResult{}
 	}
 	attrs := []slog.Attr{slog.String("session_id", sessionID), slog.String("role", copied.held.Role), slog.String("copy", copied.id), slog.Uint64("stream_seq", msg.StreamSeq)}
@@ -296,13 +307,15 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 			m.logger.LogEvent(slog.LevelInfo, roleFrameLeftLine, attrs...)
 			return roleFrameResult{handled: true, left: true}
 		}
-		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
 		if err := msg.NakWithDelay(delay); err != nil {
 			attrs = append(attrs, slog.String("error", err.Error()))
 		}
-		m.logger.LogEvent(slog.LevelInfo, "listener gave a role's message back to the server: the role service does not say now whether its session still gets it", attrs...)
-		return roleFrameResult{handled: true, nakUntil: m.clk().Now().Add(delay)}
+		until := m.clk().Now().Add(delay)
+		m.waiting.waits(line, msg.StreamSeq, until)
+		m.logger.LogEvent(slog.LevelInfo, "listener gave a role's message back to the server: "+why, attrs...)
+		return roleFrameResult{handled: true, nakUntil: until}
 	}
+	m.waiting.left(line, msg.StreamSeq)
 	return m.passOver(sessionID, streamID, msg, attrs...)
 }
 
