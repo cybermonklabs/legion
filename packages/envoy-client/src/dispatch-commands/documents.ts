@@ -8,10 +8,16 @@ import type {
   EditPrecondition,
   UploadPrecondition,
 } from "@legion/contracts";
+import { uploadStoredName } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
-import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  DispatchServiceError,
+  type DocumentArtifact,
+} from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
@@ -75,7 +81,7 @@ import {
 import { deleteCountOf, documentTrailer, liveTextAsks, settledAskLines } from "./text-asks";
 import {
   artifactNameExistsProblem,
-  heldArtifactForUpload,
+  artifactUnderName,
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
@@ -340,7 +346,7 @@ export async function docReadCommand(
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
   if (version !== undefined && leavesOutVersion(artifact, version)) {
-    artifact = await client.getArtifact(resolved.artifact.id, cut);
+    artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = versionsOf(artifact) ?? [];
   const probed =
@@ -353,7 +359,7 @@ export async function docReadCommand(
   if (kind === "file" || kind === "image" || storedAsBytes) {
     return readUploadedFile(
       client,
-      "versions" in artifact ? artifact : await client.getArtifact(resolved.artifact.id, cut),
+      "versions" in artifact ? artifact : await client.getArtifact(artifact.id, cut),
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,
@@ -465,7 +471,7 @@ async function recordedVersionReview(
 ): Promise<VersionApprovalReview | undefined> {
   const { artifact, issue } = resolved;
   if (cut === undefined) {
-    const reviews = await client.getArtifactReviews(resolved.artifact.id);
+    const reviews = await client.getArtifactReviews(artifact.id);
     const index = reviews.findIndex((review) => review.version === version);
     const review = reviews[index];
     if (review?.state !== "approved" || review.carries_version !== undefined) return review;
@@ -491,7 +497,7 @@ async function recordedVersionReview(
   while (true) {
     const page =
       issue === undefined
-        ? await client.getArtifactEvents(resolved.artifact.id, after, pageSize, cut)
+        ? await client.getArtifactEvents(artifact.id, after, pageSize, cut)
         : await client.getIssueEvents(issue.key, after, pageSize, cut);
     for (const event of page) {
       if (event.type !== "artifact.approved" && event.type !== "artifact.changes_requested")
@@ -734,9 +740,15 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const content = optionalString(args, "content");
   const path = optionalString(args, "path");
   const precondition = optionalPrecondition<UploadPrecondition>(args);
+  const options = {
+    name,
+    ...(summary === undefined ? {} : { summary }),
+    ...(precondition === undefined ? {} : { precondition }),
+    actor,
+  };
   const artifactOwner = documentOwner();
   const force = optionalBoolean(args, "force") === true;
-  const hasBody = path !== undefined || (content !== undefined && !goBlankPattern.test(content));
+  const blank = content === undefined || goBlankPattern.test(content);
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
@@ -758,7 +770,17 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     if (refusal !== undefined) throw refusal;
   }
   const held =
-    force || hasBody ? await heldArtifactForUpload(client, artifactOwner, name, force) : undefined;
+    (path !== undefined || !blank) &&
+    (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
+      ? artifactUnderName<DocumentArtifact>(
+          artifactOwner.kind === "project"
+            ? await client.listProjectDocuments(artifactOwner.project, {
+                reference: uploadStoredName(name),
+              })
+            : await client.listIssueArtifacts(issue()),
+          name
+        )
+      : undefined;
   if (held !== undefined && !force) {
     const kind = await uploadKindOf(name, path, input.cwd, (named) =>
       readPictureHead(resolvePath(input.cwd, named))
@@ -772,28 +794,19 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     ]);
   }
   const deleteCount =
-    given ??
-    (hasBody && held?.kind === "doc" && uploadIsDocument(args, input.cwd)
-      ? await deleteCountOf(client.docRead(held.id))
-      : undefined);
-  const options = {
-    name: held?.slug ?? name,
-    ...(summary === undefined ? {} : { summary }),
-    ...(precondition === undefined ? {} : { precondition }),
-    ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
-    actor,
-  };
+    given ?? (held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined);
+  const carried = deleteCount === undefined ? options : { ...options, delete_count: deleteCount };
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
   const artifactInput =
     file !== undefined
       ? {
-          ...options,
+          ...carried,
           file: documentBytes === undefined ? file : new Blob([documentBytes], { type: file.type }),
         }
       : sent !== undefined
-        ? { ...options, content: sent }
-        : options;
+        ? { ...carried, content: sent }
+        : carried;
   const result =
     artifactOwner.kind === "project"
       ? await client.projectArtifact(artifactOwner.project, artifactInput)

@@ -8882,32 +8882,14 @@ describe("the register request an architect's call builds at its first use", () 
         "utf8"
       )
     ) as Record<string, unknown>;
-    const document = {
-      id: artifactId,
-      issue_key: "REPO-43",
-      slug: "plan",
-      name: "plan.md",
-      kind: "doc",
-      primary: false,
-      approval: { state: "draft", latest_version: 4 },
-    };
     const { value: pane, used: atStart } = await usedBy(() =>
       bootPane({
         role: "architect",
         issue: "REPO-42",
         sessionId: "ses_first_use_register_plan",
-        extraRoutes: (url) => {
-          if (url.pathname === route) return Response.json(answer);
-          if (url.host !== "dispatch.register.test") return undefined;
-          if (url.pathname === "/api/v1/issues/REPO-43") {
-            return Response.json({ key: "REPO-43", artifacts: [document] });
-          }
-          return Response.json({ error: "no route" }, { status: 404 });
-        },
+        extraRoutes: (url) => (url.pathname === route ? Response.json(answer) : undefined),
       })
     );
-    process.env.DISPATCH_URL = "http://dispatch.register.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const legion = pane.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the legion tool was not registered");
     const { value: result, used: atCall } = await usedBy(() =>

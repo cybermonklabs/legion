@@ -110,11 +110,9 @@ export function replyBlockProblem(
   kind: ItemKind,
   value: string
 ): string | undefined {
-  if (!value.startsWith("dispatch://")) return undefined;
-  if (field === "in_reply_to" && !value.includes("#b-")) return undefined;
-  const ref = parseDispatchRef(value);
-  if (ref?.kind === kind) return undefined;
+  if (!value.startsWith("dispatch://") || !value.includes("#b-")) return undefined;
   const form = `dispatch://KEY/${kind}/<id>#b-<block id>`;
+  const ref = parseDispatchRef(value);
   if (ref?.kind !== "block") {
     return `${field} ${value} names no block; a block of ${article(kind)} reads ${form}`;
   }
@@ -142,8 +140,8 @@ export function replyBlockProblem(
 }
 
 export function replyToProblem(value: string): string | undefined {
-  if (value.startsWith("dispatch://") && value.includes("#b-"))
-    return replyBlockProblem("reply_to", "comment", value);
+  const problem = replyBlockProblem("reply_to", "comment", value);
+  if (problem !== undefined) return problem;
   if (!value.startsWith("dispatch://") || commentRefOf(value) !== undefined) return undefined;
   return (
     itemRefProblem(value) ??
@@ -187,8 +185,9 @@ export async function refuseItemOffRef(
         item.block_artifact?.id,
         item.approval?.artifact_id,
       ].includes(id)
-    )
+    ) {
       return;
+    }
   }
   const where =
     item.issue_key === null
@@ -261,16 +260,12 @@ export function messageInReplyTo(args: ToolArguments): ReplyTarget | undefined {
 export function itemReplyTo(
   args: ToolArguments,
   field: "reply_to" | "reply_to_ask"
-): (ReplyTarget & { readonly ref?: ParsedDispatchRef }) | undefined {
+): ReplyTarget | undefined {
   const replyTo = optionalString(args, field);
   if (replyTo === undefined) return undefined;
-  const ref =
-    field === "reply_to" ? commentRefOf(replyTo) : (parseDispatchRef(replyTo) ?? undefined);
+  const ref = field === "reply_to" ? commentRefOf(replyTo) : itemBlockOf(replyTo);
   if (ref === undefined) return { id: replyTo };
-  if (ref.item !== undefined && ref.block !== undefined) {
-    return { id: ref.item.id, block: ref.block, ref };
-  }
-  return { id: ref.id, ref };
+  return { id: ref.id, ...(ref.block === undefined ? {} : { block: ref.block }) };
 }
 export function innerRefProblem(
   tool: string,

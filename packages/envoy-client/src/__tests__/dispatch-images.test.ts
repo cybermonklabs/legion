@@ -18,7 +18,6 @@ import {
 } from "../dispatch-picture-tools";
 import { pictureAddresses } from "../dispatch-pictures";
 import { ToolInputError } from "../tool-input-errors";
-import { projectDocumentPage } from "./dispatch-document-request";
 import { executeDispatchTool } from "./whoami-stand-in";
 
 const config = {
@@ -74,7 +73,7 @@ interface Upload {
 }
 
 function dispatch(
-  routes: (pathname: string, init: RequestInit, url: URL) => Response | undefined = () => undefined
+  routes: (pathname: string, init: RequestInit) => Response | undefined = () => undefined
 ) {
   const requests: string[] = [];
   const uploads: Upload[] = [];
@@ -84,7 +83,7 @@ function dispatch(
     const target = new URL(String(url));
     const method = init.method ?? "GET";
     requests.push(`${method} ${target.pathname}`);
-    const answered = routes(target.pathname, init, target);
+    const answered = routes(target.pathname, init);
     if (method === "POST" && !target.pathname.endsWith("/artifacts")) {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posted.push(body);
@@ -444,11 +443,8 @@ describe("sending pictures", () => {
       kind: "doc",
       versions: [],
     };
-    const server = dispatch((pathname, init, url) => {
+    const server = dispatch((pathname) => {
       if (pathname === "/api/v1/projects/CORE/artifacts/notes") return json(document);
-      if (pathname === "/api/v2/projects/CORE/artifacts" && init.method !== "POST") {
-        return projectDocumentPage(url, [document]);
-      }
       if (pathname === "/api/v1/projects/CORE/artifacts") return json([document]);
       return undefined;
     });

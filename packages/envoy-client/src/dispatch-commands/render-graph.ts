@@ -221,12 +221,15 @@ export function blockLines(
 
 export async function typedBlockOf(
   client: DispatchClient,
-  artifact: string,
-  block: string | undefined
+  ref: ParsedDispatchRef
 ): Promise<ArtifactBlock | undefined> {
-  if (block === undefined) return undefined;
+  if (ref.item !== undefined || ref.block === undefined) return undefined;
   try {
-    return (await client.artifactBlocks(artifact)).find((candidate) => candidate.id === block);
+    const blocks =
+      ref.owner.kind === "project"
+        ? await client.projectArtifactBlocks(ref.owner.project, ref.id)
+        : await client.issueArtifactBlocks(ref.owner.issue, ref.id);
+    return blocks.find((block) => block.id === ref.block);
   } catch {
     return undefined;
   }

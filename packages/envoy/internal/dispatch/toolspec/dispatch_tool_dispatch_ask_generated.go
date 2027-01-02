@@ -16,7 +16,7 @@ var _ = declareTool(600, DispatchTool{
 		{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
 		{Name: "artifact", Kind: ToolFieldString, Description: "Document ID, slug, or filename. Required with --project. Use --anchor-json to quote a passage."},
-		{Name: "ref", Kind: ToolFieldString, Description: "A dispatch:// link. In dispatch ask, an explicit issue or project makes it a citation. Without an owner flag, an issue document link selects that document and needs an anchor with a quote or existing ask mark."},
+		{Name: "ref", Kind: ToolFieldString, Description: "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."},
 		{Name: "under", Kind: ToolFieldString, Description: "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree."},
 		{Name: "after", Kind: ToolFieldString, Description: "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."},
 		{Name: "responds_to", Kind: ToolFieldString, Description: "Pass the dispatch:// address of the earlier ask or comment of the issue that the ask responds to, one that stands right under the same node: without --under the ask goes under that node too, and without --after right after that row and the rows that respond to it."},
@@ -27,10 +27,9 @@ var _ = declareTool(600, DispatchTool{
 		}}},
 		{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
 		{Name: "urgency", Kind: ToolFieldEnum, Description: "Use high when work on this issue stops until the person answers.", Values: pmdoc.AskUrgencyChoices},
-		{Name: "anchor", Kind: ToolFieldObject, Description: "Optional document location for the question. Give an exact quote or existing ask mark, not both.", Fields: []ToolField{
-			{Name: "artifact", Kind: ToolFieldString, Description: "Artifact ID, slug or filename. In dispatch ask, omit it if a document link selects the artifact. When sending an anchor directly to Dispatch, provide the artifact ID."},
-			{Name: "quote", Kind: ToolFieldString, Description: "Exact text the question concerns; omit it when using mark_id.", Min: new(float64(1))},
-			{Name: "mark_id", Kind: ToolFieldString, Description: "An existing ask mark instead of a quote.", Min: new(float64(1))},
+		{Name: "anchor", Kind: ToolFieldObject, Description: "Select the document passage this question concerns. Dispatch marks the quoted text.", Fields: []ToolField{
+			{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "Artifact slug or id containing the quoted text."},
+			{Name: "quote", Kind: ToolFieldString, Required: true, Description: "Exact text the decision concerns."},
 			{Name: "occurrence", Kind: ToolFieldNumber, Description: "Zero-based occurrence of the quote.", Min: new(float64(0))},
 		}},
 		{Name: "images", Kind: ToolFieldArray, Description: "In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. The CLI uploads to the issue (or the project document's project) and appends a Markdown image reference per file, in order after a blank line. A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. If the post needs that picture, recover its reference before posting. Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},

@@ -38,7 +38,6 @@ import {
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { projectDocumentPage } from "./dispatch-document-request";
 import { fakeSearchResponse } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
@@ -97,7 +96,6 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
 }
 
 function answerFor(
-  tool: string,
   method: string,
   pathname: string,
   body?: unknown,
@@ -287,9 +285,8 @@ function answerFor(
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
     if (rest === "artifacts" && query.get("include_deleted") === "true") {
-      if (tool === "dispatch_artifact") return response(issueBody(segments[3]).artifacts);
       return response([
-        ...issueBody(segments[3]).artifacts,
+        artifactBody("spec.md"),
         { ...artifactBody("design.md"), id: OTHER_UUID, deleted_at: AT, deleted_by: actor },
       ]);
     }
@@ -422,18 +419,8 @@ function answerFor(
   }
   if (segments[2] === "projects" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
-      return projectDocumentPage(new URL(`${pathname}?${query}`, "http://dispatch.test"), [
-        projectDocumentBody(segments[3]),
-      ]);
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
     }
-    if (
-      segments[1] === "v1" &&
-      rest === "artifacts" &&
-      method === "GET" &&
-      query.get("unlinked") === "true" &&
-      query.get("include_deleted") === "true"
-    )
-      return response([projectDocumentBody(segments[3])]);
     if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
     if (rest === "artifacts" && method === "POST")
       return response(
@@ -693,7 +680,7 @@ test("every write reports recipients", async () => {
         const method = init?.method ?? "GET";
         const target = new URL(String(url));
         const pathname = target.pathname;
-        const answer = answerFor(call.tool, method, pathname, init?.body, target.searchParams);
+        const answer = answerFor(method, pathname, init?.body, target.searchParams);
         const records =
           method !== "GET" &&
           !pathname.includes("/markdown-") &&
@@ -754,11 +741,13 @@ test("every write reports recipients", async () => {
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {
   const requests: RecordedRequest[] = [];
-  const fetchImpl = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
-    const target = new URL(String(url));
-    requests.push(recordRequest(String(url), init));
-    return answerFor(tool, init?.method ?? "GET", target.pathname, init?.body, target.searchParams);
-  });
+  const fetchImpl = keyedLayer(
+    async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const target = new URL(String(url));
+      requests.push(recordRequest(String(url), init));
+      return answerFor(init?.method ?? "GET", target.pathname, init?.body, target.searchParams);
+    }
+  );
   const run = await executeDispatchTool({
     tool,
     args,
@@ -790,7 +779,6 @@ interface RefusalCase {
   readonly tool: string;
   readonly call: string;
   readonly args: Record<string, unknown>;
-  readonly checksDocumentIdentity?: true;
 }
 
 const documentItemRef = `dispatch://${ISSUE}/artifact/spec/ask/${UUID}`;
@@ -883,7 +871,6 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_ask",
     call: "artifact beside another anchor artifact",
-    checksDocumentIdentity: true,
     args: {
       issue: ISSUE,
       question: "Which way should the release go?",
@@ -1089,9 +1076,8 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_doc_edit",
     call: "artifact beside a ref naming another document",
-    checksDocumentIdentity: true,
     args: {
-      ref: `dispatch://${ISSUE}/artifact/spec-md`,
+      ref: `dispatch://${ISSUE}/artifact/spec`,
       artifact: "plan.md",
       ops: [{ op: "delete_column", block: "table-123", index: 1 }],
     },
@@ -1148,27 +1134,14 @@ describe("the Dispatch command surface", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("syntax refusals send no requests; document selector refusals read only metadata", () => {
+  test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];
     };
     const refused = golden.runs.filter((run) => run.call.startsWith("refusal: "));
     for (const run of refused) {
       expect(run.outcome, run.call).toBe("error");
-      const refusal = refusals.find(
-        ({ tool, call }) => run.tool === tool && run.call === `refusal: ${call}`
-      );
-      expect(
-        run.requests.map(({ method, path }) => `${method} ${path}`),
-        run.call
-      ).toEqual(
-        refusal?.checksDocumentIdentity === true
-          ? [
-              `GET /api/v1/issues/${ISSUE}?referenced_by_count=none&versions=latest`,
-              `GET /api/v1/issues/${ISSUE}/artifacts?include_deleted=true&versions=latest`,
-            ]
-          : []
-      );
+      expect(run.requests, run.call).toEqual([]);
       expect(run.text[0], run.call).toEndWith("1 problem");
     }
   });

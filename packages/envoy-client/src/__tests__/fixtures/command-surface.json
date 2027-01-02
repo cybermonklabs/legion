@@ -277,7 +277,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+          "path": "/api/v1/issues/DSP-1/artifacts?versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -403,16 +403,6 @@
           "body": null
         },
         {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
           "method": "PATCH",
           "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b",
           "headers": {
@@ -510,32 +500,11 @@
         "issue": "DSP-1",
         "question": "Which way should the release go?"
       },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
+      "requests": [],
       "outcome": "error",
       "text": [
         "dispatch ask was not called: 1 problem",
-        "- --artifact spec names spec.md (01234567-0000-4000-8000-00000000000a) on DSP-1; anchor.artifact plan.md names plan.md (01234567-0000-4000-8000-00000000000b) on DSP-1. Use only one selector.",
+        "- artifact spec and anchor.artifact plan.md name two documents; name the document once",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
         "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
@@ -1319,34 +1288,13 @@
             "op": "delete_column"
           }
         ],
-        "ref": "dispatch://DSP-1/artifact/spec-md"
+        "ref": "dispatch://DSP-1/artifact/spec"
       },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
+      "requests": [],
       "outcome": "error",
       "text": [
         "dispatch doc-edit was not called: 1 problem",
-        "- --artifact plan.md names plan.md (01234567-0000-4000-8000-00000000000b) on DSP-1; --ref dispatch://DSP-1/artifact/spec-md names spec.md (01234567-0000-4000-8000-00000000000a) on DSP-1. Use only one selector.",
+        "- artifact plan.md and ref dispatch://DSP-1/artifact/spec name two documents; --ref dispatch://DSP-1/artifact/spec alone names spec, and --issue DSP-1 --artifact plan.md names plan.md",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --delete-count, --summary, --summary-file, --help, --dry-run",
         "- Example: dispatch doc-edit --issue DSP-1 --artifact spec --ops-json '[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}]' --precondition-json '{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}'"
       ]

@@ -11,7 +11,7 @@ var _ = declareTool(3900, DispatchTool{
 	Arguments: []ToolField{
 		{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
-		{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document's artifact ID, slug or filename, even if it is marked deleted. A full ID must match the document's ID, not its slug or filename."},
+		{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document's artifact ID, slug or filename, even if it is marked deleted. An ID matches first, then a slug, then a filename."},
 	},
 	Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"design.md\"}"),
 })

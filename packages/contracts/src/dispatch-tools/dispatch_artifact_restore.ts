@@ -26,7 +26,7 @@ export function dispatch_artifact_restore() {
         .string()
         .describe(
           "The document's artifact ID, slug or filename. " +
-            "A full ID must match the document's ID, not its slug or filename."
+            "An ID matches first, then a slug, then a filename."
         ),
     }),
     validation: documentOwnerValidation(true),

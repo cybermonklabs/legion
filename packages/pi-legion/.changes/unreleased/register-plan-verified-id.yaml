@@ -1,3 +1,0 @@
-kind: Fixed
-body: |-
-  `register_plan` verifies a full document ID against its issue in Dispatch, and needs a connection to Dispatch to verify the document owner.

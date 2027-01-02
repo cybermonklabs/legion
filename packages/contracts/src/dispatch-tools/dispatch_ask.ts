@@ -46,7 +46,7 @@ export function dispatch_ask() {
       ref: z
         .string()
         .describe(
-          "A dispatch:// link. In dispatch ask, an explicit issue or project makes it a citation. Without an owner flag, an issue document link selects that document and needs an anchor with a quote or existing ask mark."
+          "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
         )
         .optional(),
       under: z
@@ -97,27 +97,15 @@ export function dispatch_ask() {
         .optional(),
       anchor: z
         .object({
-          artifact: z
-            .string()
-            .describe(
-              "Artifact ID, slug or filename. In dispatch ask, omit it if a document link selects the artifact. When sending an anchor directly to Dispatch, provide the artifact ID."
-            )
-            .optional(),
-          quote: z
-            .string({ min: 1 })
-            .describe("Exact text the question concerns; omit it when using mark_id.")
-            .optional(),
-          mark_id: z
-            .string({ min: 1 })
-            .describe("An existing ask mark instead of a quote.")
-            .optional(),
+          artifact: z.string().describe("Artifact slug or id containing the quoted text."),
+          quote: z.string().describe("Exact text the decision concerns."),
           occurrence: z
             .number({ int: true, min: 0 })
             .describe("Zero-based occurrence of the quote.")
             .optional(),
         })
         .describe(
-          "Optional document location for the question. Give an exact quote or existing ask mark, not both."
+          "Select the document passage this question concerns. Dispatch marks the quoted text."
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),

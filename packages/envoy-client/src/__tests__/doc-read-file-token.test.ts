@@ -114,18 +114,11 @@ beforeEach(() => {
 
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
-  const { pathname, search } = new URL(request.url);
+  const { pathname } = new URL(request.url);
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
-  requests.push(`${request.method} ${pathname}${search}`);
+  requests.push(`${request.method} ${pathname}`);
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
     return Response.json(issue);
-  }
-  if (
-    request.method === "GET" &&
-    pathname === "/api/v1/issues/DSP-1/artifacts" &&
-    search === "?include_deleted=true&versions=latest"
-  ) {
-    return Response.json(issue.artifacts);
   }
   const file = served[pathname];
   if (request.method === "GET" && file !== undefined) {
@@ -177,8 +170,7 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(stdout.endsWith(`\n\n${SWEEP[1]}`)).toBe(true);
     expect(stdout.split("\n").filter((line) => line.startsWith("Document token:"))).toHaveLength(1);
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      "GET /api/v1/issues/DSP-1",
       "GET /api/v1/artifacts/file-7/versions/2",
     ]);
   });
@@ -208,10 +200,7 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
 
     expect(code, stdout).toBe(0);
     expect(secondLine(stdout)).toBe(`Document token: sha256:${hexOf("4")}`);
-    expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
-    ]);
+    expect(requests).toEqual(["GET /api/v1/issues/DSP-1"]);
   });
 
   test("prints the token of a file that is not UTF-8 text", async () => {
@@ -265,12 +254,8 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(code, stdout).toBe(0);
     expect(documentRequests(calls)).toEqual([
       `GET /api/v1/issues/${bytes.issue}`,
-      `GET /api/v1/issues/${bytes.issue}/artifacts`,
       `GET /api/v1/artifacts/${bytes.artifact}/versions/1`,
     ]);
-    expect(calls).toContain(
-      `GET /api/v1/issues/${bytes.issue}/artifacts?include_deleted=true&as_of=${encodeURIComponent(producer.cut)}`
-    );
     const [leftOut, header] = stdout.split("\n");
     expect(leftOut).toStartWith(`Left out at ${producer.cut}: `);
     expect(leftOut).toContain(

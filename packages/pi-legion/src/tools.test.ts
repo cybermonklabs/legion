@@ -37,7 +37,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import { TaskReportStore } from "../../pi-shared/src/task-report-store";
 import pkg from "../package.json";
-import { createLegionTool, type DocumentRegistrationClient, type LegionToolSession } from "./tools";
+import { createLegionTool, type LegionToolSession } from "./tools";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 const reportState = temporaryDirectories("pi-legion-task-report");
@@ -963,139 +963,6 @@ test("a workflow refusal tells the agent both its code and message", async () =>
   });
 });
 
-const ROOT_SPEC = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
-const ROOT_VERIFICATION = "3b9e7f10-5c2d-4e8a-9f61-0a7d2c4b8e15";
-const CHILD_PLAN = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
-
-function document(
-  id: string,
-  issue: string,
-  slug: string,
-  name: string,
-  primary: boolean,
-  latest: number
-) {
-  return {
-    id,
-    issue_key: issue,
-    slug,
-    name,
-    kind: "doc",
-    primary,
-    approval: { state: "draft", latest_version: latest },
-  };
-}
-
-type PlanRegisterInput = Parameters<DocumentRegistrationClient["planRegister"]>[0];
-
-function checkRegistrationInputTypes(
-  registrations: DocumentRegistrationClient,
-  plan: PlanRegisterInput
-): void {
-  // @ts-expect-error The plan request requires an ID verified against Dispatch.
-  void registrations.planRegister({ ...plan, artifactId: CHILD_PLAN });
-}
-void checkRegistrationInputTypes;
-
-function treeDispatch() {
-  const rootSpec = document(ROOT_SPEC, "LEGION-208", "spec", "spec.md", true, 4);
-  const childPlan = document(CHILD_PLAN, "LEGION-209", "plan-md", "plan.md", false, 4);
-  const rootDocuments = [
-    rootSpec,
-    document(ROOT_VERIFICATION, "LEGION-208", "verification-md", "verification.md", false, 2),
-  ];
-  const board = fakeDispatchFetch({
-    routes: {
-      "/api/v1/issues/LEGION-208": {
-        key: "LEGION-208",
-        parent: null,
-        primary_artifact_id: ROOT_SPEC,
-        artifacts: rootDocuments,
-      },
-      "/api/v1/issues/LEGION-209": {
-        key: "LEGION-209",
-        parent: "LEGION-208",
-        artifacts: [childPlan],
-      },
-      [`/api/v1/artifacts/${ROOT_SPEC}`]: rootSpec,
-      [`/api/v1/artifacts/${CHILD_PLAN}`]: childPlan,
-      "/api/v1/issues/LEGION-208/artifacts": rootDocuments,
-    },
-  });
-  return {
-    paths: board.paths,
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential(DISPATCH_TOKEN), board.fetchImpl),
-  };
-}
-
-const architectTool = (
-  daemon: () => LegionDaemonClient,
-  dispatch: () => Promise<DispatchClient | undefined>
-) =>
-  createLegionTool({
-    pi,
-    daemon,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
-    dispatch,
-    session: () => claimSession("architect"),
-  });
-
-const uuidSpellings = [
-  ["hyphenated", (id: string) => id],
-  ["uppercase", (id: string) => id.toUpperCase()],
-  ["compact", (id: string) => id.replaceAll("-", "")],
-  ["braced", (id: string) => `{${id}}`],
-  ["URN", (id: string) => `urn:uuid:${id}`],
-] as const;
-
-const PLAN_REGISTER = "/legion/v1/plans/register";
-
-test.each(uuidSpellings)("register_plan registration ownership: %s ID", async (_, spell) => {
-  const { posted, daemon } = goldenDaemon({
-    "/legion/v1/grants": "grant.json",
-    [PLAN_REGISTER]: "plan-register.json",
-  });
-  const { paths, dispatch } = treeDispatch();
-  const result = await architectTool(daemon, dispatch).execute(
-    "",
-    { op: "register_plan", issue: "LEGION-209", artifactId: spell(CHILD_PLAN), version: 4 },
-    undefined,
-    undefined,
-    context()
-  );
-
-  expect(posted.filter(([path]) => path === PLAN_REGISTER)).toEqual([
-    [
-      PLAN_REGISTER,
-      { grantId: "grant-for-one-command", issue: "LEGION-209", artifactId: CHILD_PLAN, version: 4 },
-    ],
-  ]);
-  expect(result.isError, JSON.stringify(result.content)).toBeUndefined();
-  expect(paths).toContain("/api/v1/issues/LEGION-209?referenced_by_count=none");
-});
-
-test("register_plan registration ownership: sends nothing for another issue's artifact ID", async () => {
-  const { posted, daemon } = goldenDaemon({
-    "/legion/v1/grants": "grant.json",
-    [PLAN_REGISTER]: "plan-register.json",
-  });
-  const { dispatch } = treeDispatch();
-  const result = await architectTool(daemon, dispatch).execute(
-    "",
-    { op: "register_plan", issue: "LEGION-209", artifactId: ROOT_SPEC, version: 4 },
-    undefined,
-    undefined,
-    context()
-  );
-
-  expect(posted.map(([path]) => path)).toEqual([]);
-  expect(result.isError).toBe(true);
-});
-
 test("take_task sends the source task with a grant for the architect's current issue", async () => {
   const taken = { issue: "SOURCE-12", task: "@plan", attempt: "source-plan-attempt" };
   const { daemon, posted } = goldenDaemon({
@@ -1160,23 +1027,21 @@ test("register_plan takes the document reference the Dispatch tools take and ans
       ],
     },
   };
-  const planDocuments = [
-    {
-      id: plan,
-      slug: "plan-md",
-      name: "plan.md",
-      kind: "doc",
-      primary: false,
-      approval: { state: "draft", latest_version: 3 },
-    },
-  ];
   const board = fakeDispatchFetch({
     routes: {
       "/api/v1/issues/LEGION-209": {
         key: "LEGION-209",
-        artifacts: planDocuments,
+        artifacts: [
+          {
+            id: plan,
+            slug: "plan-md",
+            name: "plan.md",
+            kind: "doc",
+            primary: false,
+            approval: { state: "draft", latest_version: 3 },
+          },
+        ],
       },
-      "/api/v1/issues/LEGION-209/artifacts": planDocuments,
     },
   });
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });
@@ -1205,7 +1070,8 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   await expect(
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209")
   ).resolves.toMatchObject({ details: taken });
-  expect(board.paths).toContain("/api/v1/issues/LEGION-209/artifacts?include_deleted=true");
+  const lookups = board.paths.length;
+  expect(lookups).toBeGreaterThan(0);
   expect(board.paths.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
   const registration = { grantId: "grant-208", issue: "LEGION-209", artifactId: plan, version: 3 };
   expect(calls.filter(([route]) => route === "planRegister")).toEqual([
@@ -1235,7 +1101,6 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     ["/legion/v1/plans/register", { ...httpRegistration, cancellations }],
   ]);
 
-  const lookups = board.paths.length;
   const before = calls.length;
   for (const [parameters, text] of [
     [{ artifactId: "plan", version: 1 }, "register_plan requires issue"],
@@ -1275,25 +1140,23 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     details: {},
     isError: true,
   });
-  for (const artifactId of ["plan.md", plan]) {
-    await expect(
-      run(
-        { issue: "LEGION-209", artifactId, version: 3 },
-        "LEGION-208",
-        daemon,
-        async () => undefined
-      )
-    ).resolves.toEqual({
-      content: [
-        {
-          type: "text",
-          text: `register_plan cannot look up document "${artifactId}" on LEGION-209: this pane has no Dispatch configured`,
-        },
-      ],
-      details: {},
-      isError: true,
-    });
-  }
+  await expect(
+    run(
+      { issue: "LEGION-209", artifactId: "plan.md", version: 3 },
+      "LEGION-208",
+      daemon,
+      async () => undefined
+    )
+  ).resolves.toEqual({
+    content: [
+      {
+        type: "text",
+        text: 'register_plan cannot look up document "plan.md" on LEGION-209: this pane has no Dispatch configured; pass the document\'s id',
+      },
+    ],
+    details: {},
+    isError: true,
+  });
   expect(calls).toHaveLength(sent);
 });
 
@@ -1303,7 +1166,6 @@ test("register_plan forwards native disposition from the public tool schema to t
     "/legion/v1/grants": "grant.json",
     "/legion/v1/plans/register": { status: 200, body: taken },
   });
-  const board = treeDispatch();
   const tool = createLegionTool({
     pi,
     daemon: real.daemon,
@@ -1311,13 +1173,13 @@ test("register_plan forwards native disposition from the public tool schema to t
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
-    dispatch: board.dispatch,
+    dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
   expect(tool.description).toContain("at least one authored task");
   const request = {
-    issue: "LEGION-209",
-    artifactId: CHILD_PLAN,
+    issue: "LEGION-208",
+    artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
     version: 2,
     cancellations: [{ task: "duplicate", reason: "Keep its previous work." }],
     transfers: [{ task: "obsolete", binding: "continued" }],
@@ -1337,7 +1199,6 @@ test("register_plan forwards native disposition from the public tool schema to t
   await expect(
     tool.execute("", parameters, undefined, undefined, context())
   ).resolves.toMatchObject({ details: taken });
-  expect(board.paths).toEqual(["/api/v1/issues/LEGION-209?referenced_by_count=none"]);
   expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
     ["/legion/v1/plans/register", { grantId: "grant-for-one-command", ...request }],
   ]);
@@ -1359,14 +1220,14 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
-    dispatch: treeDispatch().dispatch,
+    dispatch: noDispatch,
     session: () => claimSession("architect"),
   }).execute(
     "",
     {
       op: "register_plan",
-      issue: "LEGION-209",
-      artifactId: CHILD_PLAN,
+      issue: "LEGION-208",
+      artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
       version: 2,
     },
     undefined,

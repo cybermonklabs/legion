@@ -6,11 +6,9 @@ import {
   type LegionIssue,
   LegionP0BoundNumber,
   LegionPlanRegisterRequest,
-  type LegionPlanRegisterResponse,
   type LegionState,
 } from "@legion/contracts/legion-api";
 import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-commands/document-targets";
-import type { VerifiedDocumentId } from "@legion/envoy-client/dispatch-execute";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -591,23 +589,17 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
   throw new Error(unknownFieldsRefusal(operation, refused, fields));
 }
 
-type RegistrationDocument = { readonly artifactId: VerifiedDocumentId };
-
-export interface DocumentRegistrationClient {
-  readonly planRegister: (
-    input: Parameters<LegionDaemonClient["planRegister"]>[0] & RegistrationDocument
-  ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-}
-
 async function documentIdOf(
   dispatch: () => Promise<DispatchClient | undefined>,
   issue: string,
   reference: string
-): Promise<VerifiedDocumentId> {
+): Promise<string> {
+  // The document id as register_plan's own request to the daemon takes it.
+  if (LegionPlanRegisterRequest.shape.artifactId.safeParse(reference).success) return reference;
   const board = await dispatch();
   if (board === undefined) {
     throw new Error(
-      `register_plan cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured`
+      `register_plan cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured; pass the document's id`
     );
   }
   try {
@@ -1031,11 +1023,10 @@ export function createLegionTool(deps: {
             const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
             const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
             const artifactId = await documentIdOf(dispatch, issue, reference);
-            const registrations: DocumentRegistrationClient = client;
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
               async () =>
-                registrations.planRegister({
+                client.planRegister({
                   grantId: await mintClaimGrant(client, active),
                   issue,
                   artifactId,

@@ -39,7 +39,7 @@ export function dispatch_artifact_delete() {
         .string()
         .describe(
           "The document's artifact ID, slug or filename, even if it is marked deleted. " +
-            "A full ID must match the document's ID, not its slug or filename."
+            "An ID matches first, then a slug, then a filename."
         ),
     }),
     validation: documentOwnerValidation(true),

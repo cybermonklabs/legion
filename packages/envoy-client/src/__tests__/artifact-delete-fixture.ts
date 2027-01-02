@@ -69,6 +69,7 @@ export class ArtifactDeleteFixture {
     },
   ];
   requests: string[] = [];
+  readonly deleteKeys: (string | null)[] = [];
   refuseDeletedList = false;
   artifactReadRefusal: 400 | 404 | undefined;
   markedDeleteEnabled = false;
@@ -224,6 +225,7 @@ export class ArtifactDeleteFixture {
         return Response.json([]);
       }
       if (request.method === "DELETE" && byId[2] === undefined) {
+        this.deleteKeys.push(request.headers.get("Idempotency-Key"));
         if (this.deleteAnswer !== undefined) return this.deleteAnswer();
         if (document.deleted !== undefined) return new Response(null, { status: 204 });
         if (document.primary || (!this.markedDeleteEnabled && document.markdown !== undefined)) {

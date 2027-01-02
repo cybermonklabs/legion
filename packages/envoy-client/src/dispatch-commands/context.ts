@@ -99,20 +99,12 @@ export type DryRunVerdict =
   | { readonly kind: "refused"; readonly refusal: Error }
   | { readonly kind: "passed"; readonly warning?: string };
 
-declare const verifiedDocumentId: unique symbol;
-export type VerifiedDocumentId = string & { readonly [verifiedDocumentId]: true };
-
 export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: DocumentArtifact;
   readonly retired?: true;
 }
-
-export type ResolvedIssueDocument = ResolvedArtifact & {
-  readonly artifact: DocumentArtifact & { readonly id: VerifiedDocumentId };
-};
-
 export interface OwnerResolution {
   readonly args: ToolArguments;
   readonly ref: ParsedDispatchRef | null;
@@ -243,8 +235,6 @@ export interface CommandContext extends SessionContext {
   readonly owner: Owner | null;
   documentOwner(): Owner;
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
-  readonly hasDocumentSelector: boolean;
-  readonly checkDocumentSelectors: (() => Promise<ResolvedArtifact>) | undefined;
   issue(): string;
   postWithPictures(
     text: string,

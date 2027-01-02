@@ -8,7 +8,6 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
-import { projectDocumentInventory } from "./dispatch-document-request";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("artifact-held-file-name");
@@ -450,7 +449,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     }
   );
 
-  test("a project upload refuses ambiguity after reading all normalized-name matches", async () => {
+  test("a project upload reads all normalized-name matches before preferring a held slug", async () => {
     projectOwner = true;
     held = [
       ...Array.from({ length: 200 }, (_, index) => ({
@@ -477,14 +476,15 @@ describe("dispatch artifact under a name the owner holds", () => {
       "--path",
       pathOf("shared.txt", textOf("second")),
     ]);
-    expect(refused.code, refused.stdout).not.toBe(0);
-    expect(refused.stdout).toContain('"shared" names 201 documents on project DSP');
-    expect(refused.stdout).toContain("Held slug (slug-holder)");
-    expect(requests.filter((request) => request.startsWith("GET "))).toEqual([
-      `GET ${projectDocumentInventory("DSP", "shared")}`,
-      `GET ${projectDocumentInventory("DSP", "shared", 199)}`,
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(refused.stdout).toContain(
+      "project DSP already holds Held slug (slug shared, kind file)"
+    );
+    expect(requests).toEqual([
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=199",
+      "GET /api/v1/artifacts/slug-holder",
     ]);
-    expect(uploads).toEqual([]);
   });
 
   test("a project upload on a server without reference= checks the name in one v1 list", async () => {
@@ -502,8 +502,8 @@ describe("dispatch artifact under a name the owner holds", () => {
     expect(refused.code, refused.stdout).toBe(2);
     expect(refused.stdout).toContain("project DSP already holds notes");
     expect(requests).toEqual([
-      `GET ${projectDocumentInventory("DSP", "notes")}`,
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true&include_deleted=true",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=notes&limit=200&offset=0",
+      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
     ]);
   });
 

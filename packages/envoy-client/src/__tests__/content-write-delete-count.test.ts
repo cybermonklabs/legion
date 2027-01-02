@@ -575,7 +575,7 @@ describe("a command that names the count its content was made at", () => {
       command: "artifact --force",
       tool: "dispatch_artifact",
       args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-      reads: ["POST /api/v2/markdown-round-trips", "GET /api/v1/issues/DSP-42/artifacts"],
+      reads: ["POST /api/v2/markdown-round-trips"],
       write: "POST /api/v2/issues/DSP-42/artifacts",
     },
     {
@@ -585,7 +585,7 @@ describe("a command that names the count its content was made at", () => {
       reads: [],
       write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
     },
-  ])("$command sends the earlier count without reading a replacement count", async (row) => {
+  ])("$command with the earlier count sends it and reads nothing for it", async (row) => {
     const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
     const named = "precondition" in row.args ? row.args : { ...row.args, delete_count: 0 };
 
