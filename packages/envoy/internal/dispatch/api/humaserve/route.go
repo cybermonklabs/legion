@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// humasRefusals are what Huma's reader answers a request with, inside the handler of its route.
+// humasRefusals are what Huma's reader answers a request with.
 var humasRefusals = []apicode.Refusal{core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal}
 
 // RouteAt is the route that the server serves the operation of facts as at version, and false where
