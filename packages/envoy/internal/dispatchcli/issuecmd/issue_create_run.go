@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
@@ -23,18 +23,9 @@ import (
 
 const architectureComponentsAction = "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
 
-type createdIssue struct {
-	issues.Written
-	Advice *advice.Advice `json:"advice"`
-}
-
-type architectureSource struct {
-	Repo string `json:"repo"`
-}
-
 func runIssueCreate(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	cmd := x.Command()
-	if err := refuseRetiredBlockedBy(cmd); err != nil {
+	if err := refuseRetiredBlockedBy(cmd, false); err != nil {
 		return err
 	}
 	if len(args) > 0 {
@@ -50,10 +41,10 @@ func runIssueCreate(ctx context.Context, x dispatchcli.Exec, args []string) erro
 	if in.Actor, err = dispatchcli.Actor(ctx, x); err != nil {
 		return err
 	}
-	var created createdIssue
+	var created issues.Updated[advice.Advice]
 	answer, err := x.Step(ctx, "create-issue", dispatchcli.StepInput{Body: in}, &created)
 	if err != nil {
-		return err
+		return duplicateRefusal(err, in.Title, x.Link)
 	}
 	isNew := answer.Status == http.StatusCreated
 	verb := "already holds"
@@ -125,11 +116,11 @@ func createInput(x dispatchcli.Exec, cmd *cobra.Command) (issues.CreateInput, st
 	}
 	in.Title = title
 	in.Parent = optionalString(cmd, "parent")
-	needs, _ := flags.GetStringArray("needs")
+	needs := arrayFlag(cmd, "needs")
 	problems = append(problems, keyList("needs", needs, contracts.MaxIssueBlockers)...)
 	in.Needs = needs
 	if flags.Changed("advance") || flags.Changed("clear-advances") {
-		advances, _ := flags.GetStringArray("advance")
+		advances := arrayFlag(cmd, "advance")
 		problems = append(problems, keyList("advance", advances, contracts.MaxIssueAdvances)...)
 		in.Advances = nonNilList(advances)
 	}
@@ -146,7 +137,7 @@ func createInput(x dispatchcli.Exec, cmd *cobra.Command) (issues.CreateInput, st
 		in.Spec = &spec
 	}
 	if flags.Changed("label") || flags.Changed("clear-labels") {
-		labels, _ := flags.GetStringArray("label")
+		labels := arrayFlag(cmd, "label")
 		problems = append(problems, labelList("label", labels)...)
 		in.Labels = nonNilList(labels)
 	}
@@ -186,15 +177,15 @@ func architectureGuidance(ctx context.Context, x dispatchcli.Exec, project strin
 	if components.Mode == "none" || len(components.IDs) > 0 {
 		return ""
 	}
-	read := func(ctx context.Context, limit, offset int) (wholelist.Page[architectureSource], error) {
-		var page wholelist.Page[architectureSource]
+	read := func(ctx context.Context, limit, offset int) (wholelist.Page[issues.ArchitectureSource], error) {
+		var page dispatchwire.Page[issues.ArchitectureSource]
 		_, err := x.Step(ctx, "list-architecture-source", dispatchcli.StepInput{
 			Path:  map[string]string{"key": project},
-			Query: url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}},
+			Query: issues.ListPageQuery{Limit: limit, Offset: offset}.Values(),
 		}, &page)
-		return page, err
+		return wholelist.Page[issues.ArchitectureSource]{Items: page.Items, Total: &page.Total}, err
 	}
-	sources, err := wholelist.Read(ctx, read, func(s architectureSource) string { return s.Repo }, wholelist.KeptChanging)
+	sources, err := wholelist.Read(ctx, read, func(s issues.ArchitectureSource) string { return s.Repo }, wholelist.KeptChanging)
 	if err != nil {
 		return fmt.Sprintf("Could not check whether project %s has an architecture model: %s. %s", project, err.Error(), architectureComponentsAction)
 	}
@@ -209,39 +200,37 @@ func componentsInput(x dispatchcli.Exec, cmd *cobra.Command) (json.RawMessage, e
 	if err != nil {
 		return nil, err
 	}
-	var components struct {
-		Mode   *string   `json:"mode"`
-		IDs    *[]string `json:"ids"`
-		Reason *string   `json:"reason"`
-	}
+	var components issues.Components
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	refuse := clikit.Usage(`--components-json must be {"mode":"explicit","ids":[...]}, {"mode":"none","reason":"..."} or {"mode":"inherit"}: components mode explicit names ids, and mode none names a reason.`)
-	if err := decoder.Decode(&components); err != nil || decoder.More() || components.Mode == nil {
+	if err := decoder.Decode(&components); err != nil || decoder.More() {
 		return nil, refuse
 	}
-	switch *components.Mode {
+	switch components.Mode {
 	case "inherit", "explicit", "none":
 	default:
 		return nil, refuse
 	}
 	if ids := components.IDs; ids != nil {
-		if len(*ids) == 0 || len(*ids) > contracts.MaxIssueComponents || hasBlank(*ids) {
+		if len(ids) == 0 || len(ids) > contracts.MaxIssueComponents || hasBlank(ids) {
 			return nil, refuse
 		}
 	}
 	if components.Reason != nil && *components.Reason == "" {
 		return nil, refuse
 	}
-	if *components.Mode == "explicit" && components.IDs == nil ||
-		*components.Mode == "none" && (components.Reason == nil || strings.TrimSpace(*components.Reason) == "") {
+	if components.Mode == "explicit" && components.IDs == nil ||
+		components.Mode == "none" && (components.Reason == nil || strings.TrimSpace(*components.Reason) == "") {
 		return nil, refuse
 	}
-	out := struct {
-		Mode   string    `json:"mode"`
-		IDs    *[]string `json:"ids,omitempty"`
-		Reason *string   `json:"reason,omitempty"`
-	}{*components.Mode, components.IDs, components.Reason}
+	out := map[string]any{"mode": components.Mode}
+	if components.IDs != nil {
+		out["ids"] = components.IDs
+	}
+	if components.Reason != nil {
+		out["reason"] = *components.Reason
+	}
 	return json.Marshal(out)
 }
 

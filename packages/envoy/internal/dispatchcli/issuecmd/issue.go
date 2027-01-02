@@ -3,25 +3,31 @@ package issuecmd
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
-func refuseRetiredBlockedBy(cmd *cobra.Command) error {
+func refuseRetiredBlockedBy(cmd *cobra.Command, update bool) error {
 	flags := cmd.Flags()
 	var problems []string
 	if flags.Changed("blocked-by") {
-		problems = append(problems, "--blocked-by is retired: give --needs KEY2 once for each key the issue waits for")
+		if update {
+			problems = append(problems, "--blocked-by is retired: add a link with dispatch issue update KEY --needs KEY2 and remove one with dispatch issue update KEY --remove-needs KEY2, once for each key; each keeps every other link")
+		} else {
+			problems = append(problems, "--blocked-by is retired: give --needs KEY2 once for each key the issue waits for")
+		}
 	}
 	if flags.Changed("clear-blocked-by") {
-		problems = append(problems, "--clear-blocked-by is retired: remove a link with dispatch issue update KEY --remove-needs KEY2")
+		problems = append(problems, "--clear-blocked-by is retired: remove a link with dispatch issue update KEY --remove-needs KEY2, once for each key")
 	}
 	if len(problems) > 0 {
 		return clikit.Usage(problems...)
@@ -54,6 +60,17 @@ func optionalString(cmd *cobra.Command, name string) *string {
 	}
 	value, _ := cmd.Flags().GetString(name)
 	return &value
+}
+
+func arrayFlag(cmd *cobra.Command, name string) []string {
+	flag := cmd.Flags().Lookup(name)
+	if flag == nil || !flag.Changed {
+		return nil
+	}
+	if values, ok := flag.Value.(pflag.SliceValue); ok {
+		return values.GetSlice()
+	}
+	return nil
 }
 
 func units16(s string) int {
@@ -110,18 +127,12 @@ func issueOperand(command string, args []string) (string, error) {
 	return args[0], nil
 }
 
-type resolvedIssues struct {
-	Items []struct {
-		Key string `json:"key"`
-	} `json:"items"`
-}
-
 func resolveIssue(ctx context.Context, x dispatchcli.Exec, ref string) (string, error) {
 	if !strings.Contains(ref, "#") {
 		return ref, nil
 	}
-	var found resolvedIssues
-	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: url.Values{"ref": {ref}}}, &found); err != nil {
+	var found dispatchwire.Page[issues.IssueAddress]
+	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: issues.ResolveQuery{Ref: ref}.Values()}, &found); err != nil {
 		return "", err
 	}
 	keys := make([]string, 0, len(found.Items))

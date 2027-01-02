@@ -12,6 +12,7 @@ go_library(
         "milestone.go",
         "patch.go",
         "state.go",
+        "update.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/issues",
     visibility = ["//visibility:public"],

@@ -5,11 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
 	"github.com/spf13/cobra"
@@ -83,7 +87,86 @@ func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 		return leaf.Run(cmd.Context(), x, args)
 	}
 	r.root.SetArgs(args)
-	return r.root.ExecuteContext(context.Background())
+	err = r.root.ExecuteContext(context.Background())
+	requireDeclared(t, command, leaf, x)
+	return err
+}
+
+func declarationOf(t *testing.T, command *cobra.Command, leaf dispatchcli.Command) tools.Declaration {
+	t.Helper()
+	decl, ok := tools.Lookup(leaf.Tool)
+	if !ok {
+		t.Fatalf("%s names tool %q, which has no declaration", command.CommandPath(), leaf.Tool)
+	}
+	path := strings.Fields(command.CommandPath())[1:]
+	for _, candidate := range tools.All() {
+		for _, form := range candidate.Commands {
+			if len(form.Targets) == 0 || !slices.Equal(form.Path, path) {
+				continue
+			}
+			match := true
+			for _, target := range form.Targets {
+				flag := command.Flags().Lookup(strings.TrimPrefix(target, "--"))
+				match = match && flag != nil && flag.Changed
+			}
+			if match {
+				decl = candidate
+			}
+		}
+	}
+	return decl
+}
+
+func requireDeclared(t *testing.T, command *cobra.Command, leaf dispatchcli.Command, x *cmdtest.Exec) {
+	t.Helper()
+	for _, problem := range undeclared(t, declarationOf(t, command, leaf), x.Calls) {
+		t.Errorf("%s: %s", command.CommandPath(), problem)
+	}
+}
+
+func undeclared(t *testing.T, decl tools.Declaration, calls []cmdtest.Call) []string {
+	t.Helper()
+	var problems []string
+	for _, call := range calls {
+		i := slices.IndexFunc(decl.Steps, func(step tools.Step) bool { return step.Name == call.Name })
+		if i < 0 {
+			problems = append(problems, fmt.Sprintf("sent step %q, which %s does not declare", call.Name, decl.Tool))
+			continue
+		}
+		route := decl.Steps[i].Route
+		for _, key := range slices.Sorted(maps.Keys(call.In.Query)) {
+			if !slices.Contains(route.QueryKeys, key) {
+				problems = append(problems, fmt.Sprintf("step %s of %s sent query key %q; the declaration lists %v", call.Name, decl.Tool, key, route.QueryKeys))
+			}
+		}
+		for _, member := range bodyMembers(t, call.In.Body) {
+			if !slices.Contains(route.BodyMembers, member) {
+				problems = append(problems, fmt.Sprintf("step %s of %s sent body member %q; the declaration lists %v", call.Name, decl.Tool, member, route.BodyMembers))
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(call.In.Path)) {
+			if !strings.Contains(route.Path, "{"+name+"}") {
+				problems = append(problems, fmt.Sprintf("step %s of %s filled path parameter %q, which %s lacks", call.Name, decl.Tool, name, route.Path))
+			}
+		}
+	}
+	return problems
+}
+
+func bodyMembers(t *testing.T, body any) []string {
+	t.Helper()
+	if body == nil {
+		return nil
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("body %#v: %v", body, err)
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(data, &members) != nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(members))
 }
 
 func requireUsageWithoutCall(t *testing.T, x *cmdtest.Exec, err error, want string) {

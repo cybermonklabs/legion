@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
@@ -265,6 +266,27 @@ func TestIssueCreateDuplicateRefusal(t *testing.T) {
 	err := runLeaf(t, x, "issue", "create", "--project", "DSP", "--title", "Native workspace")
 	if err == nil || len(x.Printed) != 0 {
 		t.Fatalf("a duplicate refusal returned %v and printed %+v", err, x.Printed)
+	}
+	requireNames(t, x, "create-issue")
+}
+
+func TestIssueCreateDuplicateRefusalNamesTheCandidatesOfTheBody(t *testing.T) {
+	body := `{"code":"POSSIBLE_DUPLICATE","status":409,"detail":"near copy","candidates":[` +
+		`{"key":"DSP-4","title":"Native workspaces","status":"todo","snippet":"s","shared_terms":2,"href":"/issues/DSP-4"},` +
+		`{"key":"DSP-7","title":"Workspace in Go","status":"in_progress","snippet":"s","shared_terms":1,"href":"/issues/DSP-7"}]}`
+	refusal := &dispatchclient.Error{Problem: dispatchwire.Problem{Code: "POSSIBLE_DUPLICATE", Status: 409, Detail: "near copy"}, Body: []byte(body), Outcome: dispatchclient.NotApplied, Sent: true}
+	x := &cmdtest.Exec{Place: place, Replies: map[string][]cmdtest.Reply{"create-issue": {{Err: refusal}}}}
+	err := runLeaf(t, x, "issue", "create", "--project", "DSP", "--title", "Native workspace")
+	want := strings.Join([]string{
+		`Not created: "Native workspace" is a near copy of an open issue.`,
+		"DSP-4 [todo] Native workspaces → https://dispatch.example/issues/DSP-4",
+		"DSP-7 [in_progress] Workspace in Go → https://dispatch.example/issues/DSP-7",
+		"Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
+		"If none is, run dispatch issue create again with --force, and write in the new issue's spec why it is not each issue named here.",
+	}, "\n")
+	failure := requireFailure(t, err, "POSSIBLE_DUPLICATE", want)
+	if failure.Problem.Detail != want || failure.Problem.Status != 409 || failure.Problem.Applied != clikit.AppliedNo || len(x.Printed) != 0 {
+		t.Fatalf("problem %+v, printed %+v", failure.Problem, x.Printed)
 	}
 	requireNames(t, x, "create-issue")
 }
