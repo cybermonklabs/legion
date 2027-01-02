@@ -455,27 +455,56 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 		if err != nil {
 			return Admission{}, nil, err
 		}
-		path, link := stored.path, stored.link
-		judged := rules.judge(l, path)
-		if judged.refused != "" {
-			return Admission{}, &Refused{Code: judged.refused}, nil
+		admission, refused := rules.admission(l, stored)
+		if refused != nil {
+			return Admission{}, refused, nil
 		}
 		var kept bool
 		if found {
 			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
 		} else {
-			if path == "" {
-				path, link = l.firstPath(), logindb.NewID()
+			if stored.path == "" {
+				admission.Link = logindb.NewID()
 			}
-			kept, err = s.storeFirst(ctx, l, path, link, programs)
+			kept, err = s.storeFirst(ctx, l, admission.Path, admission.Link, programs)
 		}
 		if err != nil {
 			return Admission{}, nil, err
 		}
 		if kept {
-			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
+			return admission, nil, nil
 		}
 	}
+}
+
+func (r Rules) admission(l Login, stored storedPath) (Admission, *Refused) {
+	judged := r.judge(l, stored.path)
+	if judged.refused != "" {
+		return Admission{}, &Refused{Code: judged.refused}
+	}
+	path := stored.path
+	if path == "" {
+		path = l.firstPath()
+	}
+	return Admission{Path: path, Link: stored.link, TwoSubscribes: judged.problem == ProgramTooOld}, nil
+}
+
+// WouldAdmit answers what Admit would answer now, and stores and locks nothing. Where Admit would store a new path,
+// it answers that path without a link.
+func (s Store) WouldAdmit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
+	if rules.Offer == Restoring {
+		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
+	}
+	return Admission{Path: Legacy}, nil, nil
+}
+
+// PrepareWouldAdmit prepares the statement of WouldAdmit on conn, as PrepareAdmit does those of Admit.
+func (s Store) PrepareWouldAdmit(ctx context.Context, conn *pgx.Conn) error {
+	statement := s.selectRowAndNewestChange()
+	if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+		return fmt.Errorf("sessionpath: prepare the statement of a login that stores nothing: %w", err)
+	}
+	return nil
 }
 
 func (s Store) insertPath() string {
