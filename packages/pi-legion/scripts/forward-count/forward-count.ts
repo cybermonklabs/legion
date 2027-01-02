@@ -1189,7 +1189,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     try {
       issues = await listIssues(dispatch, project, args.from);
     } catch (error) {
-      cannotRead(project, `the issue listing did not answer: ${messageOf(error)}`);
+      process.stderr.write(`${project}: the issue listing did not answer: ${messageOf(error)}\n`);
       lastStepsPassed.push({ project, count: 0 });
       continue;
     }
