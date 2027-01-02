@@ -344,11 +344,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		moved := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues",
 			map[string]any{"project": project, "title": "Splice the hawser", "spec": "The splicing plan."}, "alice")).Key
 		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
-		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
-			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
 		coveringDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
-		deletedMessage := w.Message(t, "The anchor is aweigh.")
 		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 		apitest.ProcessAllPending(t, w.database, w.embedder)
 		graphs(t, w.database)
@@ -370,8 +367,6 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		rows := []struct{ name, kind, owner string }{
 			{"an issue moved to another project", "issue", moved},
 			{"an ask moved to another project", "ask", movedAsk},
-			{"a message moved to another project", "message", movedMessage},
-			{"a deleted message", "message", deletedMessage},
 			{"a deleted comment", "comment", deletedComment},
 			{"a document whose window covers a block reserved for its author", "document", coveringDocument.ID},
 		}
@@ -383,12 +378,10 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 
 		storetest.StopMeaningVectorSync(t, w.database)
-		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden;
-			alter table messages disable trigger meaning_vectors_message_hidden`)
+		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden`)
 		apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-		apitest.SeedExec(t, w.database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
-		apitest.SeedExec(t, w.database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
-			update messages set deleted_at = now() where id = $2::uuid`, deletedComment, deletedMessage)
+		apitest.SeedExec(t, w.database, "move the issue, with its ask", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
+		apitest.SeedExec(t, w.database, "delete a comment", `update comments set deleted_at = now() where id = $1::uuid`, deletedComment)
 		apitest.SeedExec(t, w.database, "make a document's window cover the reserved block", `update embeddings set covers = array[$2::text]
 			where kind = 'document_block' and split_part(id, '#', 1) = $1`, coveringDocument.ID, block)
 		alice := model.Actor{Kind: "user", ID: "alice"}
@@ -486,7 +479,7 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 // graph stays walked and the walk leaves the windows out (embedded_hash is not content_hash). In
 // "moved in" the issue and the notes move from another warm project into the searched one, whose
 // partition holds no copy of them until their repair, which no loop runs here, copies them. The
-// issue's move queues its comments', messages' and asks' rows of search_items in its own
+// issue's move queues its comments' and asks' rows of search_items in its own
 // transaction, so the worker relabels them with the new project, as every move must since a
 // scoped search tests that label (searchBM25Label);
 // the notes' own row is queued by the artifact's move. In
@@ -524,7 +517,6 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 					`with moved as (update issues set project_key = $2, number = 1000 where key = $1 returning key)
 					 insert into search_items_queue (kind, item_id)
 					 select 'comment', c.id::text from comments c join moved on c.issue_key = moved.key
-					 union all select 'message', m.id::text from messages m join moved on m.issue_key = moved.key
 					 union all select 'ask', k.id::text from asks k join moved on k.issue_key = moved.key`, w.issue, row.to)
 				apitest.SeedExec(t, w.database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
 				apitest.DrainSearchItems(t, ctx, w.database)
@@ -688,9 +680,8 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 // TestEveryPublishedSearchDescriptionSaysHowCommentsAndDocumentsAreFound holds every description a
 // client reads of search to what a search does. The committed OpenAPI documents' GET /api/v1/search,
 // GET /api/v1/search/results and GET /api/v2/search-results say that a comment or a document must
-// share a word with the query, and name the header that also finds them by meaning. The
-// dispatch_search tool, which sends no such header, says that it finds them by keyword. None says
-// that they wait for vector indexes of their own. The control is the related-item route's
+// share a word with the query, and the dispatch_search tool that it finds them by keyword. None
+// says that they wait for vector indexes of their own. The control is the related-item route's
 // description, which says that its check finds them by their words alone.
 func TestEveryPublishedSearchDescriptionSaysHowCommentsAndDocumentsAreFound(t *testing.T) {
 	t.Parallel()
@@ -715,9 +706,6 @@ func TestEveryPublishedSearchDescriptionSaysHowCommentsAndDocumentsAreFound(t *t
 		for _, path := range document.paths {
 			described["GET "+path] = read.Paths[path]["get"].Description
 			byWords["GET "+path] = "a comment or a document must share a word with the query"
-			if header := searchkit.MeaningVectorArmsHeader + ": all"; !strings.Contains(described["GET "+path], header) {
-				t.Errorf("GET %s's description does not name the header %s, which also finds comments and documents by meaning", path, header)
-			}
 		}
 		if document.version == core.ApiV2 {
 			related = read.Paths["/api/v2/projects/{key}/related-searches"]["post"].Description

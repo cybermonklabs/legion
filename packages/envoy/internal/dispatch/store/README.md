@@ -291,11 +291,25 @@ In the same release as the code that depends on a migration, only add: a table, 
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
-It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
-One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
+One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
-A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
+A table that the migration drops does not count as busy.
+Such a migration may also drop tables that point to the busy one, because that drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+
+```sql
+set local lock_timeout = '500ms';
+lock table public.<busy> in access exclusive mode;
+lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+```
+
+Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
+While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
+Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
+
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
@@ -411,6 +425,11 @@ With `=`, PostgreSQL can sort the list and join it with the key's index on the s
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
 With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+None of these forms helps where the table was analyzed after its first rows were written and before they were committed.
+Its statistics then say that it has pages and no row, so the plan kept for lists of every length expects one stored row and compares each row with each entry: 13,107 links took 22 s.
+So a `WriteBatch` queues such a statement with `QueueList`, and a batch of its own plans it with `QueueListPlan`: from 100 entries on, PostgreSQL makes a plan for that list, which knows its length.
+A statement that also writes a column of a foreign key ends its `where` with `EndListPlan`, because PostgreSQL would otherwise plan the check of the key again for each row.
+A read takes each entry's row in a `cross join lateral` with `limit 1` instead, as `respelledBlocks` does: every plan then looks each entry up by itself, by its key or, in a table of a few pages, in the whole table.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
@@ -640,7 +659,7 @@ Both functions take the pool from their caller, and a route gives them the syste
 A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
 Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
 Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
-A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`, `OwnerJudgesChecks`).
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
@@ -1713,9 +1732,9 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
    Then wait until a later log line `dispatch: meaning vector prewarm session read` says `graphs_left` 0: that number counts the graphs that are built and not yet warm, and leaves a missing graph out.
 
 6. Turn the arms on again, where step 1 turned them off.
-   With the arms on before the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues, asks or messages out and mark its answer `meaning_partial`.
+   With the arms on before the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues or asks out and mark its answer `meaning_partial`.
 
-While an issue, ask or message graph is missing and the arms are on, a search reads that slice exactly, which takes longer.
+While an issue or ask graph is missing and the arms are on, a search reads that slice exactly, which takes longer.
 A search with the header `Dispatch-Meaning-Vector-Arms: all` that would walk a missing document or comment graph leaves that slice out and marks its answer `meaning_partial`.
 
 ### The test of a search's condition
@@ -1757,6 +1776,7 @@ The prewarm needs the extension `pg_prewarm`, which is not a trusted one.
 Where Dispatch's login may not create it, the pass logs that once and every large graph stays cold, until a superuser runs `create extension pg_prewarm;` in Dispatch's database.
 
 While the switch is off, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
+With the header's value `all`, whatever the switch says, the search also runs the arms of comments and documents, which the switch leaves out.
 `envoy_dispatch_search_degraded_total` counts none of such a search's marks.
 The header is no part of the HTTP API's contract, and is removed with the switch.
 

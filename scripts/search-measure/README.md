@@ -70,7 +70,7 @@ HEADER=Dispatch-Meaning-Vector-Arms=on MARK=full:shape-ends=+vectors REASON="key
 MODELS=(--model-under-test embed-v-4-0)
 ```
 
-`on` runs the vector arms of issues, asks and messages.
+`on` runs the vector arms of issues and asks.
 To measure those of comments and documents too, set the value `all` in `HEADER`.
 
 `MODELS` names each model that the searches under test use, one `--model-under-test` for each, and the gate refuses a judge or a second judge of the same family as one of them.

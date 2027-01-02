@@ -26,7 +26,7 @@ import (
 
 // TestTheArmsSettingOffDarkensTheReadSideAlone holds DISPATCH_MEANING_VECTOR_ARMS off
 // (Deps.MeaningVectorArms): the server sends, for a search of documents and comments, the statement
-// main sent before the arms - the set's own meaning forms, whose issue, ask and message arms walk
+// main sent before the arms - the set's own meaning forms, whose issue and ask arms walk
 // the graphs of embeddings and whose documents and comments take the meaning of their own windows,
 // named by their shape alone (runMeaningSearch adds +vectors exactly where its meaning queue runs)
 // and marked nothing - for a small project and for a large one whose graphs the database records as
@@ -172,7 +172,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 					t.Errorf("the search read the slice %s, whose project %s may not open", slice, hiddenRowsReader)
 				}
 				if !row.document && (strings.HasPrefix(slice, "document ") || strings.HasPrefix(slice, "comment ")) {
-					t.Errorf("the search read the slice %s, want slices of issues, asks and messages alone", slice)
+					t.Errorf("the search read the slice %s, want slices of issues and asks alone", slice)
 				}
 			}
 		})
