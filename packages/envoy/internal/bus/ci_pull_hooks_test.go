@@ -148,13 +148,13 @@ const emptyReadRounds = 16
 func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)
-	ctx, expires := rowWait(t), testwait.UntilGiveUp(t)
+	ctx := rowWait(t)
 	for round := range emptyReadRounds {
-		pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t, ctx, client, expires, round)
+		pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t, ctx, client, round)
 	}
 }
 
-func pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T, ctx context.Context, client *Client, expires time.Time, round int) {
+func pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T, ctx context.Context, client *Client, round int) {
 	t.Helper()
 	reader := fmt.Sprintf("ci-wait-queued-after-empty-read-%d", round)
 	subject := fmt.Sprintf("notifications.github.octo-org.octo-repo.pr.%d.checks", 44+round)
@@ -200,6 +200,7 @@ func pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T, ctx co
 		err error
 	}
 	answers := make(chan answer, 1)
+	expires := testwait.UntilGiveUp(t)
 	go func() {
 		msg, err := pull.Next(caller, expires)
 		answers <- answer{msg, err}
