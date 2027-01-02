@@ -29,8 +29,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"type in the query, beside a set and in place of filter.kind, takes one or more, separated by commas, of the " +
 			"types the Inbox's Type filter draws a thread row as: question, decision and approval for the thread of an " +
 			"ask of that type (the row's ask_type, as GET /api/v2/me/threads answers it), comment for a comment thread " +
-			"with no check-in, check-in for a comment thread with a check-in that is not removed, " +
-			"message for an issue message thread and agent for an Agent row, so type=comment,message takes no ask's " +
+			"with no check-in, the thread of a message on an issue among them, check-in for a comment thread with a check-in that is not removed, " +
+			"message for no thread, since every message is a comment, and agent for an Agent row, so type=comment takes no ask's " +
 			"thread and no thread with a check-in. The rest of the filter narrows beside it. A server that does not know the key refuses it 400 " +
 			"QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. " +
 			"An empty type or one outside those seven is 400 INVALID_QUERY. Both forms at once, neither, an items that is empty or null, a malformed filter, a set of " +
