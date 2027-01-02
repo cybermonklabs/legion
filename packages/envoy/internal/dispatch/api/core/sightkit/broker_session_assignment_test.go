@@ -75,6 +75,8 @@ func TestBrokerSessionAssignmentHoldsAnInstanceToTheCurrentMove(t *testing.T) {
 		{"a person's pod is still held to its Sandbox, not to an instance", ciphertoken.Caller{Session: session, Person: "ada", PersonPod: true, SandboxUID: previous, Instance: current}, moved, true, true},
 		{"a person's pod on the current Sandbox passes", ciphertoken.Caller{Session: session, Person: "ada", PersonPod: true, SandboxUID: current}, moved, true, false},
 		{"a person's pod with no attested Sandbox is refused", ciphertoken.Caller{Session: session, Person: "ada", PersonPod: true}, moved, true, true},
+		{"a person's actor on the workload record is not asked about, though the session ran in a pod", ciphertoken.Caller{Session: session, Person: "ada", PersonPod: true,
+			WorkloadPrincipal: "person:ada", WorkloadRecord: session + "/1"}, moved, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

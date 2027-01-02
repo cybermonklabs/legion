@@ -381,12 +381,14 @@ func TestAWorkloadSignsInByItsOwnTokenFromTheRecord(t *testing.T) {
 			require.NoError(t, err)
 			if row.session == personal.Session {
 				require.Equal(t, person, answer.Person)
+				require.True(t, answer.PersonPod, "a person's actor is marked as the person's pod is")
 				pod, err := oauthwire.Authority(oauthwire.Claims{Person: person, ProjectScope: oauthwire.ProjectScopePerson, PersonPod: true}, nil)
 				require.NoError(t, err)
 				require.Equal(t, string(pod), string(answer.Authority))
 			} else {
 				require.Equal(t, []string{"EXAMPLE"}, answer.Projects)
 				require.Empty(t, answer.Person)
+				require.False(t, answer.PersonPod)
 				require.Equal(t, []string{"EXAMPLE"}, stated.Projects)
 				require.Equal(t, project.Principal, stated.OnBehalfOf)
 			}

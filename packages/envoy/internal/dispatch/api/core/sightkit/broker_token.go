@@ -132,10 +132,16 @@ func NoteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential
 // (ciphertoken.Caller.Instance). An instance's token of a session no move has assigned is refused
 // too: Dispatch admits an instance only on its own record that the session runs there, so it does
 // not admit the new instance of a move it has not recorded. Every other token, and a person's
-// pod's token of a session no move has assigned, passes. BrokerTokenActor and BrokerCallerStands
-// both hold a token to this check.
+// pod's token of a session no move has assigned, passes. A workload session of the service's own
+// record (ciphertoken.Caller.WorkloadRecord) passes too: it stands on that record alone, which the
+// verifier's Admits and SessionAssignmentStands hold each request to, and an actor has no Sandbox to
+// compare with a session_moves row the session kept from an earlier pod. BrokerTokenActor and
+// BrokerCallerStands both hold a token to this check.
 // It decides who the caller is, so no caller's sight can admit its read: on a pool, ctx is the server's own work.
 func CheckBrokerSessionAssignment(ctx context.Context, q wirekit.Queryer, caller ciphertoken.Caller) error {
+	if caller.WorkloadRecord != "" {
+		return nil
+	}
 	workload := caller.SandboxUID
 	if !caller.PersonPod {
 		workload = caller.Instance

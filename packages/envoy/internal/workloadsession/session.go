@@ -139,7 +139,9 @@ func (s *Sessions) Introspect(ctx context.Context, token, session string) (oauth
 		Workload:   &oauthwire.WorkloadAssignment{Principal: assignment.Principal, Record: assignment.Record()},
 	}
 	if person := account.Person(); person != "" {
-		answer.Person, answer.ProjectScope = person, oauthwire.ProjectScopePerson
+		// PersonPod marks the session as a person's pod is marked, so that each service keeps the
+		// person's own decisions from it as from the pod (a Dispatch credential's PersonPod).
+		answer.Person, answer.ProjectScope, answer.PersonPod = person, oauthwire.ProjectScopePerson, true
 		answer.Authority, _ = oauthwire.Authority(oauthwire.Claims{Person: person, ProjectScope: answer.ProjectScope, PersonPod: true}, nil)
 	} else {
 		answer.ProjectScope, answer.Projects = oauthwire.ProjectScopeNamed, []string{account.Project()}
