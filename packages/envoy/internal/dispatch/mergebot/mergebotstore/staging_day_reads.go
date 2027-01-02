@@ -33,8 +33,6 @@ func (s Reader) LeftOfStagings(ctx context.Context, repo string, ids []uuid.UUID
 	return s.stagingLeft(ctx, `s.id=any($2) order by s.id,l.number`, repo, ids)
 }
 
-// dayStagingLeft answers departures of the stagings whose time at, a column of merge_bot_stagings s,
-// falls on the day.
 func (s Reader) dayStagingLeft(ctx context.Context, at, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	start, end := dayBounds(day)
 	return s.stagingLeft(ctx, at+` >= $2 and `+at+` < $3 order by `+at+`,s.id,l.number`, repo, start, end)

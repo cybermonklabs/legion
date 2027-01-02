@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -21,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordList is one list of records that Dispatch answers at /api/internal, beside the address that
-// answered the same records whole.
 type recordList struct {
 	address, whole, member string
 }
@@ -186,10 +187,20 @@ func TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay(t *testing.T)
 	}
 }
 
+type commitInSnapshot struct{ *storetest.CommitBetweenReads }
+
+func (c commitInSnapshot) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if conn.PgConn().TxStatus() != 'T' {
+		return ctx
+	}
+	return c.CommitBetweenReads.TraceQueryStart(ctx, conn, data)
+}
+
 // TestTheMergeBotsRecordListsReadTheCallerAndTheRecordsTogether commits a record between the read of
 // the caller's projects and the read of the records, in the transaction order of a project that changes
 // its visibility as the record lands. The list answers the records of the moment at which it read the
-// caller, and the next request reads both anew.
+// caller, and the next request reads both anew. The record lands after a read inside a transaction, since
+// the route's gate reads the caller's projects before the handler opens its snapshot.
 func TestTheMergeBotsRecordListsReadTheCallerAndTheRecordsTogether(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
@@ -205,7 +216,7 @@ func TestTheMergeBotsRecordListsReadTheCallerAndTheRecordsTogether(t *testing.T)
 		t.Run(read.list.address, func(t *testing.T) {
 			database := storetest.Open(t)
 			commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits), Register: apptest.RegisterModules})
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commitInSnapshot{commits}), Register: apptest.RegisterModules})
 			writer, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.SeedPeople(t, database, "alice", "bob")
 			apitest.CreateTestProject(t, writer, "VAULT")
