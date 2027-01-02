@@ -228,9 +228,9 @@ Each progress choice draws one of 16 slots. Stop, reaper, model and launch work 
 While a committed start still has a starting record, the driver gets extra chances to take over the lease and reconcile before the tool releases or its wrapper exits.
 The full session group is always available through at least one slot.
 The fault group lists `exCrash` twice so a crash can land inside a Run's release window and leave a still-starting toolwrap for a new driver to reconcile.
-[`steps-agree.sh`](steps-agree.sh) checks that both steps offer the same progress and fault actions and that the log model uses the same progress and fault weights.
-The log model's `fault` must list each entry of `faultWeighted` as often: the name of an action it wraps, or the protocol action's body where it inlines one.
-Keep every other list on one line.
+[`steps-agree.sh`](steps-agree.sh) checks that both steps offer the same progress and fault choices, with the same weights in the log model.
+The log model's `fault` must list each entry of `faultWeighted` as often: the name of a log action that wraps it under the same name, or the protocol action's body where the log model inlines it. A wrapper is compared by its name, not its body; an inlined body that calls `P::` for a name the log model wraps differs.
+Keep `fault`, `faultWeighted`, `stepOnce`, `stepWeighted`, `progress`, `sessionProgress` and `stopProgress` in `protocol.qnt`, and `step`, `sessionProgress` and `stopProgress` in the log model, each on one line.
 
 ## Turn liveness
 

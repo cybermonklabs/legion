@@ -59,40 +59,98 @@ check_progress_weights() {
   [[ ${choice[3]} == '    else sessionProgress' ]]
 }
 
-# Print the definition of action $1 in file $2 on one line, without P:: qualifiers. The
-# definition runs to the first line indented less than four spaces; a closing "  }" belongs to it.
+# Print the definition of action $1 in file $2 on one line. It runs to the first line indented less
+# than four spaces, past blank lines inside open brackets; a closing "  }" belongs to it. P::X
+# becomes X unless X is one of the names in $3, which the log model defines itself, so a call that
+# bypasses a log wrapper still differs. Text in string literals is kept, and a comma before a
+# closing bracket is dropped.
 action_text() {
-  awk -v name="$1" '
-    found && /^    / { printf " %s", $0; next }
-    found && /^  }$/ { printf " }"; exit }
+  awk -v name="$1" -v keep=" ${3:-} " '
+    function depth_of(s,   i, c, d, q) {
+      d = 0
+      q = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\"") q = !q
+        else if (!q && (c == "{" || c == "(" || c == "[")) d++
+        else if (!q && (c == "}" || c == ")" || c == "]")) d--
+      }
+      return d
+    }
+    function norm(s,   out, n, parts, i, seg, id, t) {
+      n = split(s, parts, "\"")
+      out = ""
+      for (i = 1; i <= n; i++) {
+        seg = parts[i]
+        if (i % 2 == 0) {
+          out = out "\"" seg "\""
+          continue
+        }
+        gsub(/[ \t]+/, " ", seg)
+        t = ""
+        while (match(seg, /P::[A-Za-z_][A-Za-z0-9_]*/)) {
+          id = substr(seg, RSTART + 3, RLENGTH - 3)
+          t = t substr(seg, 1, RSTART - 1) (index(keep, " " id " ") ? "P::" id : id)
+          seg = substr(seg, RSTART + RLENGTH)
+        }
+        t = t seg
+        gsub(/ *, *\}/, " }", t)
+        gsub(/ *\}/, " }", t)
+        gsub(/ *, *\)/, ")", t)
+        gsub(/ *\)/, ")", t)
+        gsub(/\( */, "(", t)
+        gsub(/ *, *\]/, "]", t)
+        gsub(/ *\]/, "]", t)
+        gsub(/\[ */, "[", t)
+        out = out t
+      }
+      gsub(/^ +| +$/, "", out)
+      return out
+    }
+    found && ($0 ~ /^    / || ($0 ~ /^[ \t]*$/ && depth > 0)) { text = text " " $0; depth += depth_of($0); next }
+    found && $0 == "  }" { text = text " }"; exit }
     found { exit }
-    $0 ~ "^  action " name "(: bool)? =" { found = 1; sub(/^[^=]*=/, ""); printf "%s", $0 }
-  ' "$2" | sed -E 's/P:://g; s/[[:space:]]+/ /g; s/^ //; s/ $//'
+    $0 ~ "^  action " name "(: bool)? =" { found = 1; line = $0; sub(/^[^=]*=/, "", line); text = line; depth = depth_of(line) }
+    END { if (found) print norm(text) }
+  ' "$2"
 }
 
-# Print the top-level branches of a one-line "any { a, b, ... }", one per line.
+# Print the top-level branches of a one-line "any { a, b, ... }", one per line. Unbalanced
+# brackets, an unterminated string or an empty branch exit 2.
 any_branches() {
   awk '
-    function emit(b) { gsub(/^ +| +$/, "", b); if (b != "") print b }
     {
       s = $0
       if (s !~ /^any \{ .* \}$/) exit 2
       s = substr(s, 7, length(s) - 8)
       depth = 0
+      q = 0
       cur = ""
+      n = 0
       for (i = 1; i <= length(s); i++) {
         ch = substr(s, i, 1)
-        if (ch == "{" || ch == "(") depth++
-        else if (ch == "}" || ch == ")") depth--
-        if (ch == "," && depth == 0) { emit(cur); cur = "" } else cur = cur ch
+        if (ch == "\"") q = !q
+        else if (!q && (ch == "{" || ch == "(" || ch == "[")) depth++
+        else if (!q && (ch == "}" || ch == ")" || ch == "]") && --depth < 0) exit 2
+        if (ch == "," && depth == 0 && !q) {
+          b[++n] = cur
+          cur = ""
+        } else cur = cur ch
       }
-      emit(cur)
+      if (depth != 0 || q) exit 2
+      b[++n] = cur
+      for (i = 1; i <= n; i++) {
+        gsub(/^ +| +$/, "", b[i])
+        if (b[i] == "") exit 2
+        print b[i]
+      }
     }
   '
 }
 
 # The log model's branch for protocol fault action $1: the action's name when the log model
 # wraps it under the same name, else the protocol action's body, which the log model inlines.
+# An action defined in neither place stands for itself, so a missing branch reports a mismatch.
 fault_branch() {
   local text
   if grep -Eq "^  action $1(: bool)? =" "$2"; then
@@ -100,11 +158,7 @@ fault_branch() {
     return
   fi
   text=$(action_text "$1" "$file")
-  [ -n "$text" ] || {
-    echo "steps-agree.sh: no definition of $1 in $file or $2" >&2
-    return 2
-  }
-  printf '%s\n' "$text"
+  printf '%s\n' "${text:-$1}"
 }
 
 fault=$(read_list fault) || exit 2
@@ -146,9 +200,10 @@ if (( $# >= 4 )); then
     echo 'steps-agree.sh: protocol and log model weight their steps differently' >&2
     exit 1
   fi
-  text=$(action_text fault "$4")
+  log_names=$(awk '/^  (pure )?(action|def|val) [A-Za-z_]/ { sub(/^  (pure )?(action|def|val) /, ""); sub(/[^A-Za-z0-9_].*/, ""); printf "%s ", $0 }' "$4")
+  text=$(action_text fault "$4" "$log_names")
   oracle=$(any_branches <<<"$text") || {
-    echo "steps-agree.sh: $4 has no 'action fault = any { ... }'" >&2
+    echo "steps-agree.sh: cannot read $4's 'action fault = any { ... }': missing, unbalanced or with an empty branch" >&2
     exit 2
   }
   [ -n "$oracle" ] || {
