@@ -666,8 +666,6 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		return strings.Join(shown, ", ")
 	}
 	l.say(programSession,
-		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"bash","title":"Sleep","status":"pending","rawInput":{}}`,
-		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"[backgrounded as sleep-1]"}],"details":{"async":{"state":"running","jobId":"sleep-1","type":"bash"}}}}`,
 		told("n1", "Background job Echo finished after 33.5s: Echo\nBackground job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false"),
 		person("d1", "Background job Read finished after 1.0s: Read"),
 		told("n2", "Background job Read finished after 1.0s: Read\nSo says the note."),
@@ -676,7 +674,6 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		told("n4", "Background job Nap finished after 2.0s: nap"),
 		told("n4", "More."),
 		person("n4", "Go on."),
-		told("n5", "Background job build-1 finished after 3d2h: make"),
 		said("m1", "Done."),
 	)
 	v.waitFor("the reply after the lines", page, func() bool { return strings.Contains(page.text(), "Done.") })
@@ -687,8 +684,8 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		`user (event)
   text: Oh My Pi background result:
   text: Background job Echo finished after 33.5s: Echo⏎Background job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false
-  job task Echo completed 33500ms
-  job bash sleep-1 failed 62000ms`,
+  job Echo completed 33500ms
+  job sleep-1 failed 62000ms`,
 		`user (message d1) (user ana@example.com)
   text: Background job Read finished after 1.0s: Read`,
 		`user (system Unknown writer)
@@ -696,11 +693,7 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		`user (event)
   text: Oh My Pi background result:
   text: Background job Lint-2 was cancelled: Lint
-  job task Lint-2 cancelled 0ms`,
-		`user (event)
-  text: Oh My Pi background result:
-  text: Background job build-1 finished after 3d2h: make
-  job ? build-1 completed 266400000ms`,
+  job Lint-2 cancelled 0ms`,
 	} {
 		if !strings.Contains(page.text(), want) {
 			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())

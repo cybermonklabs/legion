@@ -69,10 +69,9 @@ type fold struct {
 
 	placed int
 
-	state    map[string]stateFrame
-	kids     []*subagent
-	names    map[string]string
-	jobTools map[string]string
+	state map[string]stateFrame
+	kids  []*subagent
+	names map[string]string
 }
 
 type logID struct {
@@ -547,7 +546,6 @@ func (f *fold) toolCall(l line, begins bool) {
 		c.row.touch(l)
 	}
 	output := c.take(l, ends || c.ended != 0)
-	f.jobStarted(output)
 	f.taskProgress(l, output)
 	if ends {
 		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0

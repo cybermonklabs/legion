@@ -1,5 +1,0 @@
-kind: Fixed
-body: "In the live view of an agent that Legion's launcher runs, the end of a background job of Oh My Pi names the tool that started the job. A job that ran for a day or more is such an event too. Before, its line stood as a message of an unknown writer."
-time: 2027-01-02T09:29:00Z
-custom:
-  Issue: INFRA-8609
