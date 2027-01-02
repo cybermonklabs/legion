@@ -12,7 +12,7 @@
 
 The rules are in `packages/proof-editor/src/quoted-list-spacing.ts`. `markdown-writer.ts` only lists them. The root step wraps the footnote handler that the writer holds, because a join is asked only between two blocks, and a list can end a footnote that ends its quote.
 
-**Proven by:** `tests/written-lists.test.ts` writes each form with the headless engine, reads it back as an equal document, and gets the same text from a live editor. I broke an earlier form of the code in 43 ways, one at a time, and 11 of them failed no test. The rows added since are there to catch those.
+**Proven by:** `tests/written-lists.test.ts` writes each form with the headless engine, reads it back as an equal document, and gets the same text from a live editor. Broken on purpose in 60 ways, one at a time, the code fails a test in 57 of them. The other three are conditions for an item that opens with a footnote. They change a text only once #22544 is merged too, where they keep right texts as they are.
 
 The change was also compared with the writer below it (#22303 and #22261 without this change) on generated texts, each written and read back:
 
@@ -23,7 +23,7 @@ The change was also compared with the writer below it (#22303 and #22261 without
 | The dense texts, with #22544 on both sides | 73,252 | 54, all still right | 88,571 | 20,091 |
 | Other random nests, with #22544 on both sides | 255,621 | 10, all still right | 38,769 | 4,755 |
 
-What stays wrong is, in the samples that I read, almost all of the causes under "Not proven". On the 113,638 stored and generated texts of the issue's comparison, 68,881 read alike on `main`'s base, and an earlier form of this change (`cca167f248`) changed no byte of them.
+What stays wrong is, in the samples that I read, almost all of the causes under "Not proven". On the 113,638 stored and generated texts of the issue's comparison, at `7169611a33`, the 68,881 that read alike on `main`'s base keep their bytes, and 1,300 that had lost only their spacing read back right in the page and in Go.
 
 Very large documents take about as long as before: nine shapes of 24,000 to 312,000 characters took 0.2 to 0.9 s before and 0.2 to 1.0 s now, at most 0.17 s more, and time grows in line with size (both writers in turns, in the pod).
 
@@ -33,11 +33,12 @@ Very large documents take about as long as before: nine shapes of 24,000 to 312,
 - An item that opens with a block is cause 43, which a later pull request of the plan carries. An empty item, and an item that opens with a rule or a list, are of #22544. With #22544 merged too, 64 generated texts that read back right get one more blank line and still read back right.
 - A few lists still lose their spacing where only blank lines just before a panel's closing line showed it (about 20 of 7,500 random nests).
 - The branch also carries #22261. With its reader, four of the 113,638 texts that hold a link definition in an item that opens with a block read back differently. This change writes them byte for byte as the writer without it does. They are cause 43 of the plan.
-- Three runs are still going, and their counts follow as a comment: all 113,638 texts at `7169611a33` (the headless engine's 49 modules and Go's parser have the same bytes there as at the head), and the five test labels and the lint at the head. A run that breaks the final form in 62 ways follows too.
+- One of the 113,638 texts is now refused by Go: a tight list that ends a footnote in a quote, with a quote right below. The page writes it right, and Go's own writer then spreads the list and refuses the result. Before, the page spread that list itself. The repair belongs to Go's writer.
+- All texts run once more after the next merge of #22303, and the counts follow as a comment.
 
 ## Read it from here
 
-The branch stands on #22303 (`09c88348a1`), which is not on `main` yet, with #22261 (`4c3451c7b9`, which holds `main`) merged in. This pull request's own change is six files: `git diff 09c88348a1 9a8a649e66f8ebc079d9790887d0804a49d6498d -- packages/proof-editor/ARCHITECTURE.md packages/proof-editor/src/markdown-writer.ts packages/proof-editor/src/quoted-list-spacing.ts packages/proof-editor/tests/written-lists.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml`. It must not merge before #22303.
+The branch stands on #22303 (`09c88348a1`), which is not on `main` yet, with #22261 (`4c3451c7b9`, which holds `main`) merged in. This pull request's own change is these six files and three lines that its checks needed after the merge (`route-budgets.json`, `hard-break-before-html.test.ts`, `page-writer.test.ts`): `git diff 09c88348a1 93c38d591a09671b915f5ea45745d3a31017443c -- packages/proof-editor/ARCHITECTURE.md packages/proof-editor/src/markdown-writer.ts packages/proof-editor/src/quoted-list-spacing.ts packages/proof-editor/tests/written-lists.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml`. It must not merge before #22303.
 
 Chain: #22303 at `09c88348a1e8e3584b39704109bad8b2d096ab1d`, then #22261 at `4c3451c7b9dc16bbf74c87e907655b6a755eea9a`.
 
@@ -53,10 +54,10 @@ The changed contract is the Markdown that the editor and the headless engine wri
 
 ## Verification
 
-- On the tree of `7169611a33`, before the merge with #22261's newest head, written lists: `bun test tests/written-lists.test.ts` in `packages/proof-editor`: 88 pass, 0 fail.
-- On the same tree, `bun run gen` in `pmdoc/gen` leaves `fixtures.json` as committed.
-- Going at `9a8a649e66f8ebc079d9790887d0804a49d6498d`: `//packages/proof-editor:bun_test`, `//packages/proof-editor:typecheck`, `//packages/envoy/internal/dispatch/pmdoc/gen:check`, `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test`, `//packages/dispatch:bun_test_web_main`, and `bunx biome check --diagnostic-level=warn --max-diagnostics=none packages/proof-editor/`.
+- At `93c38d591a09671b915f5ea45745d3a31017443c`: `bun test tests/written-lists.test.ts tests/hard-break-before-html.test.ts` in `packages/proof-editor`: 250 pass, 0 fail. `tsgo --noEmit` and `biome format` of the changed files: clean.
+- At `9a8a649e66f8ebc079d9790887d0804a49d6498d`, before the last repair: `//packages/proof-editor:bun_test`, `//packages/proof-editor:typecheck`, `//packages/envoy/internal/dispatch/pmdoc/gen:check`, `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` and `//packages/dispatch:bun_test_web_main`: 171 of 171 tests pass.
+- The repair since then changes no byte of 10,685 generated texts.
 
 No `before_merge` check of the issue is bound to this branch.
 
-Checks: `dispatch results --issue INFRA-10563`, at 9a8a649e66f8ebc079d9790887d0804a49d6498d.
+Checks: `dispatch results --issue INFRA-10563`, at 93c38d591a09671b915f5ea45745d3a31017443c.

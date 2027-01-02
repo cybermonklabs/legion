@@ -98,7 +98,7 @@ function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
 }
 
 function holdNothing(blocks: readonly Block[] = []): boolean {
-  return blocks.length < 2 && blocks.every(isWrittenAsNothing);
+  return blocks.every(isWrittenAsNothing);
 }
 
 function isWrittenAsNothing(block: Block): boolean {
@@ -119,7 +119,6 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
   const ending = innermostListEnding(block, stack);
   const item = ending && lastItemOf(ending.list);
   if (ending === undefined || item === undefined) return undefined;
-  if (!place.quoted && !place.inFootnote) return undefined;
   const { stack: within } = ending;
   const last = item.children?.at(-1);
   const endsInAFootnote = last?.type === "footnoteDefinition";
@@ -154,7 +153,8 @@ function markingBetween(above: Block, block: Block, parent: Parents, stack: Stac
   const below = CONTAINERS.has(block.type) ? "container" : "block";
   const marking = markingBelow(above, below, stack);
   if (marking || parent.type !== "listItem" || above.type !== "footnoteDefinition") return marking;
-  if (below === "container" || !placeOf(stack).quoted || holdNothing(above.children)) return undefined;
+  if (below === "container" || !placeOf(stack).quoted || holdNothing(above.children))
+    return undefined;
   return { marked: parent, blanks: 2, stack };
 }
 
@@ -194,7 +194,7 @@ function keepingItsSpacing(write: Handle): Handle {
       parent?.type !== "listItem" &&
       parent?.type !== "footnoteDefinition" &&
       parent?.children.at(-1) === block;
-    if (!endsItsContainer || !placeOf(state.stack).quoted) return written;
+    if (!endsItsContainer) return written;
     const marking = markingBelow(block, "end", state.stack);
     if (marking === undefined || !needsMarking(marking)) return written;
     return written + "\n".repeat(marking.blanks);

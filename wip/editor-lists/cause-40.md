@@ -23,3 +23,7 @@ Two lists then stand beside each other, so the library gives the second another 
 An item whose first paragraph is empty then writes its next block on the bullet's line.
 Keep the empty paragraph of an item with a checkbox, and one that stands alone. To test: an item with an empty paragraph and then a list (`- `, next line `  - b`, agreed with implementer-5).
 Corpus texts: mine are two lists with an empty paragraph between them, outside a quote and in an item (42). Implementer-5 adds those of 44, 43 and 39.
+The head of #23184 is `93c38d591a`; the next push there only merges #22303's new head (implementer-2 names it) and runs all texts once more.
+Cause 40's `- a` over `  - > b` is built by INFRA-8402 in `writeItem` (#22544's next commit, from its implementer-8); do not build it. Start the rest from implementer-3's commit that joins it.
+With #22544's head `341e448ba8`, a spaced item whose first two paragraphs are empty and that then has a heading still falls apart once the second is left out (`src-je` against `src-jf`): check it on `writeItem`.
+`forgo.ts`, `gosrc.py` and `gosum.py` ask Go which of the changed texts it refuses to store.

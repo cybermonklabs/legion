@@ -2,11 +2,12 @@
 import subprocess,sys,re
 E=sys.argv[1]; L=f'{E}/src/quoted-list-spacing.ts'
 M=[
+ ('a tag split over two lines opens an HTML block', '!OPENS_AN_HTML_BLOCK.test(first.value)', 'false'),
+ ('a tag counts as words', '!OPENS_AN_HTML_BLOCK.test(first.value)', 'true'),
  ('a typed block is not seen', 'inTypedBlock: outermost >= 0 &&', 'inTypedBlock: false &&'),
  ('a footnote is not seen', 'inFootnote: footnote >= 0,', 'inFootnote: false,'),
  ('a quote in a footnote is not seen', 'quotedInFootnote: footnote >= 0 &&', 'quotedInFootnote: false &&'),
  ('every block runs in', 'if (OPENS_BELOW_WORDS.has(block.type)) return false;', ''),
- ('a tag counts as words', '!OPENS_AN_HTML_BLOCK.test(first.value)', 'false'),
  ('an underlined heading is not seen', 'if (block.type === "heading" && !isUnderlined(block)) return false;', 'if (block.type === "heading") return false;'),
  ('every heading runs in', 'if (block.type === "heading" && !isUnderlined(block)) return false;', ''),
  ('a table below a table', '(block.type === "table" && lastLeafOf(above)?.type === "table")', 'false'),
@@ -34,7 +35,6 @@ M=[
  ('the end of a list in an item', 'parent?.type !== "listItem" &&', ''),
  ('the end of a list in a footnote', 'parent?.type !== "footnoteDefinition" &&', ''),
  ('a list that does not end its container', 'parent?.children.at(-1) === block', 'true'),
- ('a list at the end, outside quotes', 'if (!endsItsContainer || !placeOf(state.stack).quoted) return written;', 'if (!endsItsContainer) return written;'),
  ('nothing at the end', 'return written + "\\n".repeat(marking.blanks);', 'return written;'),
  ('the footnote keeps the plain handler', 'if (footnoteDefinition !== undefined) {', 'if (false) {'),
  ('a panel does not show the spread', 'if (block.type !== "footnoteDefinition" && block.type !== "containerDirective") return false;\n    if', 'if (block.type !== "footnoteDefinition") return false;\n    if'),
@@ -52,7 +52,6 @@ M=[
  ('two blanks below a footnote outside quotes', '!placeOf(stack).quoted || holdNothing(above.children)', 'holdNothing(above.children)'),
  ('two blanks below an empty footnote', '!placeOf(stack).quoted || holdNothing(above.children)', '!placeOf(stack).quoted'),
  ('a blank between an empty footnote and a container', 'if (endsInNothing && below === "container") return { marked: item, blanks: 0, stack: within };', ''),
- ('an empty footnote outside quotes and footnotes', 'if (!place.quoted && !place.inFootnote) return undefined;', ''),
  ('a list always shows its spread', 'return !markingBelowItem(item, stack);\n  });', 'return true;\n  });'),
  ('a list never shows its spread', 'return !markingBelowItem(item, stack);\n  });', 'return false;\n  });'),
  ('one blank below a quote in a panel shows the spread', 'if (inTypedBlock && item.children?.at(-1)?.type === "blockquote") return false;', ''),
@@ -63,7 +62,6 @@ M=[
  ('the blocks of a panel or a footnote stand in neither', 'holdsABlankLine(block, [...stack, block.type])', 'holdsABlankLine(block, stack)'),
  ('one empty paragraph is a block', 'return block.type === "paragraph" && !block.children?.length;', 'return false;'),
  ('an empty footnote in a footnote is a block', 'if (block.type === "footnoteDefinition") return holdNothing(block.children);', ''),
- ('two empty paragraphs are nothing', 'return blocks.length < 2 && blocks.every', 'return blocks.every'),
 ]
 only=sys.argv[2:] 
 missed=0
