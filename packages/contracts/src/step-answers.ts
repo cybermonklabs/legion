@@ -1,14 +1,7 @@
 import type { StepRecord } from "./dispatch-api";
 
 export type StepRecordModels = Pick<StepRecord, "ended_at"> &
-  Partial<Pick<StepRecord, "answers" | "result" | "set_model">>;
-
-export function isActiveRun({
-  ended_at,
-  result,
-}: Pick<StepRecordModels, "ended_at" | "result">): boolean {
-  return ended_at === null && result === "";
-}
+  Partial<Pick<StepRecord, "answers" | "set_model">>;
 
 export function setModelText(record: StepRecordModels): string | null {
   const setModel = record.set_model ?? "";
@@ -16,7 +9,7 @@ export function setModelText(record: StepRecordModels): string | null {
 }
 
 export function answeredText(record: StepRecordModels): string {
-  if (isActiveRun(record)) return "running";
+  if (record.ended_at === null) return "running";
   const answers = record.answers ?? null;
   if (answers === null) return "unknown";
   if (answers.length === 0) return "none";

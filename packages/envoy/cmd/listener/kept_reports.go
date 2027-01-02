@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -296,9 +297,12 @@ func (k *reportKeeper) pass() (more bool) {
 		if k.lifetime.Err() != nil {
 			return false
 		}
-		if !down[report.core] {
-			down[report.core] = k.try(k.lifetime, report)
+		if down[report.core] {
+			continue
 		}
+		// A wake that waits for the list of private projects says nothing of NATS, which ends the pass.
+		err := report.send(k.lifetime)
+		down[report.core] = k.settle(report, 1, err) && !errors.Is(err, errPrivateProjectsUnknown)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
