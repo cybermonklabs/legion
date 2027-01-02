@@ -20,6 +20,20 @@ rests() {
   while [ "$SECONDS" -lt "$end" ]; do sleep $((end - SECONDS < 5 ? end - SECONDS : 5)); done
 }
 
+# With role_service, the daemon sends its notices over NATS, past the door at which the readings see them.
+sees_notices() {
+  staging read "$issue" setting >"$dir/setting.json" || unknown "the daemon's setting cannot be read"
+  jq -e '.role_service != true' "$dir/setting.json" >/dev/null || unknown "role_service is true, so nobody sees the daemon's notices"
+}
+self_test_notices() {
+  local issue=TEST-1 dir=$1 set want got
+  for set in '{"role_service":true}:2' '{"role_service":false}:0' '{}:0' ':2'; do
+    want=${set##*:} got=0
+    (staging() { printf '%s' "${set%:*}"; }; sees_notices) 2>/dev/null || got=$?
+    [ "$got" = "$want" ] || { printf 'with the setting %s the run ends %s, want %s\n' "${set%:*}" "$got" "$want" >&2; return 1; }
+  done
+}
+
 agents_in() {
   jq -r '[.attempts[] | select(.definition.role == "implementer") | .launches[].agent_key // empty] | unique | join(" ")' "$1"
 }

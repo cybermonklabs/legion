@@ -29,6 +29,7 @@ A shorter time is for a first try: the launcher needs about six minutes for its 
 
 The run exits 2 when it did not show the case, for example because the turn ended before the daemon was away, or because the launcher had the answer already.
 `hour-report` also exits 2 when nobody saw any message of the daemon, because then nobody can say that the architect got none.
+Each case exits 2 where the project has `role_service: true`: there the daemon sends its notices over NATS, where nobody sees them.
 
 ## The control
 

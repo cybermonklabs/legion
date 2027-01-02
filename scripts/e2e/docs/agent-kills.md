@@ -44,6 +44,7 @@ The run holds when:
 - its architect got no message that it stopped, stalled, or is not started again
 
 It exits 2 when one of the six writes did not come within 30 minutes, when no process was there to kill at a write, or when nobody saw any message of the daemon.
+It also exits 2 where the project has `role_service: true`: there the daemon sends its notices over NATS, where nobody sees them.
 
 ## The control
 

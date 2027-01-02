@@ -127,6 +127,7 @@ self_test() {
     expect agent "the architect got 1 messages" published "[${finished/phase-finished/$kind}]"
   done
   expect agent "UNKNOWN nobody saw a message of the daemon" published '[]'
+  self_test_notices "$work" || faults=$((faults + 1))
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -173,6 +174,7 @@ settled() {
 
 read_program='' agents=''
 begin_run "agent-kills-$program-$case"
+sees_notices
 within 3600 "Dispatch has the start of an implementer" works_now || unknown "no implementer started"
 within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
 within 1800 "the implementer runs its first command" working || unknown "the implementer ran no command"

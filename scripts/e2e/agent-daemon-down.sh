@@ -179,6 +179,7 @@ self_test() {
     expect hour-report "its architect got 1 messages" published "[${finished/phase-finished/$kind}]"
     expect hour-silent "the architect got 2 messages" published "[$silent,${finished/phase-finished/$kind}]"
   done
+  self_test_notices "$work" || faults=$((faults + 1))
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -233,6 +234,7 @@ ended_away() { keep turns-down turns && keep saved-down saved; }
 
 read_program='' agents=''
 begin_run "agent-daemon-down-$program-$case"
+sees_notices
 within 3600 "Dispatch has the start of an implementer" works_now || unknown "no implementer started"
 within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
 echo '{"reports":[]}' >"$dir/saved-down.json"
