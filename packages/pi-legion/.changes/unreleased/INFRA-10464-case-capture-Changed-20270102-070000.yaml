@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `rebuild.ts stage` of the skill scenarios asks Dispatch for each document at `/api/v2`, as it stood at the case's time, and stores the answer under its `/api/v1` address in the form that it had. The recordings that exist, the cases and the replay stay as they are. Until now a stage asked at the old document addresses, which Dispatch removes.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-10464
