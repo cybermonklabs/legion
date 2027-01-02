@@ -5,6 +5,17 @@ agent	DELETE /api/v1/messages/{id}	write_recipients.items[].id
 agent	DELETE /api/v2/messages/{id}	target
 agent	DELETE /api/v2/messages/{id}	write_recipients.items[].attempts[].target
 agent	DELETE /api/v2/messages/{id}	write_recipients.items[].id
+agent	GET /api/internal/issues/{key}/workflow	asks[].answer.act.session
+agent	GET /api/internal/issues/{key}/workflow	asks[].answered.actor.act.session
+agent	GET /api/internal/issues/{key}/workflow	asks[].author.id
+agent	GET /api/internal/issues/{key}/workflow	asks[].opened.actor.id
+agent	GET /api/internal/issues/{key}/workflow	asks[].resolution.actor.id
+agent	GET /api/internal/issues/{key}/workflow	people.asks[].answer.act.session
+agent	GET /api/internal/issues/{key}/workflow	people.asks[].answered.actor.act.session
+agent	GET /api/internal/issues/{key}/workflow	people.asks[].author.id
+agent	GET /api/internal/issues/{key}/workflow	people.asks[].opened.actor.id
+agent	GET /api/internal/issues/{key}/workflow	people.asks[].resolution.actor.id
+agent	GET /api/internal/issues/{key}/workflow	people.status.changed.actor.id
 agent	GET /api/v1/artifacts/{id}	versions[].authors[].id
 agent	GET /api/v1/asks/open	asks[].last_reply.author.id
 agent	GET /api/v1/asks/{id}	answers[].act.session
