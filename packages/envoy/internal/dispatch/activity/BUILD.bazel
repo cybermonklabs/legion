@@ -6,6 +6,7 @@ go_library(
         "activity.go",
         "claim.go",
         "cut.go",
+        "hours.go",
         "open.go",
         "rows.go",
         "scope.go",

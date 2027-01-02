@@ -6,10 +6,10 @@ import (
 )
 
 // MaxWindow is the longest window GET /api/v2/activity reads.
-const MaxWindow = 7 * 24 * time.Hour
+const MaxWindow = 8 * 24 * time.Hour
 
 // MaxWindowText is MaxWindow in the words of a refusal.
-const MaxWindowText = "7 days"
+const MaxWindowText = "8 days"
 
 // Window is the half-open window [From, To) of a read, in UTC and exact to a nanosecond. An
 // instant t is in it when From <= t and t < To. A span [start, end) touches it when start < To and
