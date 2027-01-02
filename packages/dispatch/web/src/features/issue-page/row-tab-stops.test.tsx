@@ -277,9 +277,12 @@ async function drawWideBlocks(tabStops: boolean) {
   try {
     const blocks = () => {
       const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
-      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
-      if (pre === null || table === null) throw new Error("the words draw no code block or table");
-      return [pre, table];
+      const scroller = view.container.querySelector<HTMLElement>(
+        "[data-node-words] [data-markdown-table-scroll]"
+      );
+      if (pre === null || scroller === null)
+        throw new Error("the words draw no code block or table scroll box");
+      return [pre, scroller];
     };
     await waitFor(() => {
       expect(blocks().map((block) => getComputedStyle(block).overflowX)).toEqual(["auto", "auto"]);

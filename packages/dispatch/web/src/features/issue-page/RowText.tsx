@@ -10,7 +10,7 @@ import {
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useReferenceNames } from "../refs/plain-text";
@@ -32,6 +32,7 @@ import {
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
+  textNodesUnder,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -39,6 +40,7 @@ export function RowText({
   focused,
   markdown,
   onRedrawn,
+  row,
   source,
   tabStops = false,
   tree,
@@ -46,6 +48,7 @@ export function RowText({
   focused?: boolean;
   markdown: string;
   onRedrawn?: () => void;
+  row?: string;
   source?: TextSource;
   tabStops?: boolean;
   tree?: DisplayTree;
@@ -64,10 +67,15 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
+      tableKey={row === undefined ? undefined : rowTableKey(row, source)}
       taskComments={blockTextScope(tree)}
       tree={reading}
     />
   );
+}
+
+export function rowTableKey(row: string, source: TextSource | undefined): string {
+  return `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
 }
 
 interface RowNames extends RowReferenceNaming {
@@ -174,17 +182,10 @@ export function withoutDirectiveLines(text: string): string {
 }
 
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodesUnder(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;
@@ -238,6 +239,7 @@ function DrawnText({
   markdown,
   onRedrawn,
   source,
+  tableKey,
   tabStops,
   taskComments,
   tree,
@@ -246,6 +248,7 @@ function DrawnText({
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
+  tableKey: string | undefined;
   tabStops: boolean;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
@@ -302,6 +305,7 @@ function DrawnText({
             referenceText=""
             source={source}
             surface="node-row-words"
+            tableKey={tableKey}
             tree={tree}
           />
         </WordedLinksMarked.Provider>

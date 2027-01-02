@@ -786,7 +786,13 @@ function Statement({
           tabStops
           whole={false}
         >
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          <RowText
+            markdown={node.text}
+            row={node.id}
+            source={node.source}
+            tabStops
+            tree={node.tree}
+          />
         </CutWords>
         {node.parentLine === undefined ? null : (
           <NodeParentLine line={node.parentLine} spaced tabStops />
@@ -898,7 +904,13 @@ function Check({
             className={`block size-[7px] shrink-0 rounded-full ${pageKindBullet.check}`}
           />
           <div className="min-w-0 break-words" data-node-words="">
-            <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+            <RowText
+              markdown={node.text}
+              row={row}
+              source={node.source}
+              tabStops
+              tree={node.tree}
+            />
           </div>
         </div>
         {surface === "" ? null : (
@@ -1044,7 +1056,7 @@ function LatestResult({
       </p>
       {result.text === "" ? null : (
         <div className={`mt-1 min-w-0 text-sm break-words ${pageWordsText}`} data-node-words="">
-          <RowText markdown={result.text} tabStops tree={result.tree} />
+          <RowText markdown={result.text} row={result.id} tabStops tree={result.tree} />
         </div>
       )}
       {opened ? (
@@ -1141,7 +1153,13 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       </p>
       <div className={`min-w-0 text-sm leading-prose ${pageWordsText}`} data-node-words="">
         {deleted === null ? (
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          <RowText
+            markdown={node.text}
+            row={node.id}
+            source={node.source}
+            tabStops
+            tree={node.tree}
+          />
         ) : (
           <p className="break-words" {...authorText}>
             <DeletedLine deleted={deleted} />

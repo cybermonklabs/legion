@@ -6,14 +6,14 @@ import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { codeHighlightsSettled } from "../__tests__/code-highlights";
 import { displayTree } from "../__tests__/display-trees";
-import { installResizeObserver } from "../__tests__/scroll-box";
+import { installResizeObserver, layOutScrollBox } from "../__tests__/scroll-box";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
 import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
-import { type RowFocus, useNamedScrollers } from "./scroll-box-names";
+import { type RowFocus, updateRowTableOverflow, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
 beforeAll(async () => {
@@ -125,6 +125,139 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
   }
 });
 
+test("the Markdown frame's scroll box is named once and its inner table never becomes a Tab stop", async () => {
+  function FramedTable(): ReactNode {
+    const box = useRef<HTMLDivElement>(null);
+    useOutOfTabOrder(box, true, { rowFocus: "held" });
+    return (
+      <div ref={box}>
+        <div data-markdown-table-scroll="">
+          <table style={{ overflowX: "auto" }}>
+            <tbody>
+              <tr>
+                <td>wide cell</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+  const sheet = document.createElement("style");
+  sheet.textContent = "[data-markdown-table-scroll] { overflow-x: auto }";
+  document.head.append(sheet);
+  const restore = overflowing("[data-markdown-table-scroll], [data-markdown-table-scroll] table");
+  const view = render(<FramedTable />);
+  try {
+    const scroller = view.container.querySelector<HTMLElement>("[data-markdown-table-scroll]");
+    if (scroller === null) throw new Error("the row draws no table scroll box");
+    expect(readScroller(scroller)).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: "-1",
+    });
+    expect(updateRowTableOverflow(scroller, true)).toBe(true);
+    expect(readScroller(scroller)).toEqual({
+      kept: true,
+      label: "Table, scrolls sideways",
+      role: "region",
+      tabIndex: "0",
+    });
+    expect(view.container.querySelector("table")?.hasAttribute("data-kept-scroller")).toBe(false);
+    expect(view.container.querySelector("table")?.hasAttribute("aria-label")).toBe(false);
+    expect(view.container.querySelector("table")?.hasAttribute("tabindex")).toBe(false);
+    expect(updateRowTableOverflow(scroller, false)).toBe(true);
+    expect(readScroller(scroller)).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: "-1",
+    });
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
+  }
+});
+
+test("the name-only observer leaves a Markdown frame's scroll box to the frame", async () => {
+  function FramedTable(): ReactNode {
+    const box = useRef<HTMLDivElement>(null);
+    useNamedScrollers(box);
+    return (
+      <div ref={box}>
+        <div data-markdown-table-scroll="" style={{ overflowX: "auto" }}>
+          <table>
+            <tbody>
+              <tr>
+                <td>wide cell</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+  const restore = overflowing("[data-markdown-table-scroll]");
+  const view = render(<FramedTable />);
+  try {
+    await act(async () => {});
+    expect(readScroller(view.container.querySelector("[data-markdown-table-scroll]"))).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: null,
+    });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a post table names one scroll stop only after its observed layout overflows", async () => {
+  const sizes = installResizeObserver();
+  const markdown = "| Check | Words |\n| - | - |\n| cache | A long note |";
+  const view = render(
+    wrap(
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={displayTree(markdown)} />
+    )
+  );
+  try {
+    const table = await waitFor(() => {
+      const one = view.container.querySelector("table");
+      if (one === null) throw new Error("the post has no table");
+      return one;
+    });
+    const scroller = table.closest<HTMLElement>("[data-markdown-table-scroll]");
+    if (scroller === null) throw new Error("the post has no table scroll box");
+    const fitting = { kept: false, label: null, role: null, tabIndex: null };
+    expect(readScroller(scroller)).toEqual(fitting);
+    expect(sizes.observed()).toContain(scroller);
+    expect(sizes.observed()).toContain(table);
+
+    const box = { client: 150, scroll: 210 };
+    layOutScrollBox(scroller, box);
+    sizes.resize(table);
+    expect(readScroller(scroller)).toEqual({
+      kept: false,
+      label: SCROLLER_LABELS.table,
+      role: "region",
+      tabIndex: "0",
+    });
+    expect(table.hasAttribute("tabindex")).toBe(false);
+
+    box.scroll = box.client;
+    sizes.resize(scroller);
+    expect(readScroller(scroller)).toEqual(fitting);
+    view.unmount();
+    expect(sizes.live()).toBe(0);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
 test("useNamedScrollers gives a selfOnly box the name it is handed, in place of the shared rule's", async () => {
   const restore = overflowing("[data-box]");
   function SelfBox(): ReactNode {
@@ -199,7 +332,10 @@ test("useOutOfTabOrder with out=false names overflowing scrollers without moving
 test("RowText keeps a focused row's scrollers as named Tab stops and takes an unfocused row's out of the tab order", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const sizes = installResizeObserver();
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
   const tree = displayTree(markdown);
   const view = render(
@@ -215,7 +351,9 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     });
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] table");
+    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
+    if (table === null) throw new Error("the row draws no table scroll box");
+    sizes.resize(table);
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
 
@@ -235,7 +373,7 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     expect(readScroller(table)).toEqual({
       kept: true,
       label: SCROLLER_LABELS.table,
-      role: null,
+      role: "region",
       tabIndex: "0",
     });
 
@@ -250,6 +388,7 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
   } finally {
     view.unmount();
+    sizes.restore();
     restore();
     sheet.remove();
   }
@@ -281,7 +420,10 @@ function ManagedBody({
 test("a MarkdownBody that names its own scrollers yields them to the useOutOfTabOrder around it, whether its row holds the focus or not", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const sizes = installResizeObserver();
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
   const tree = displayTree(markdown);
   const draw = (rowFocus: RowFocus): ReactNode =>
@@ -293,7 +435,9 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     });
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] table");
+    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
+    if (table === null) throw new Error("the row draws no table scroll box");
+    sizes.resize(table);
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
 
@@ -308,7 +452,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     expect(readScroller(table)).toEqual({
       kept: true,
       label: SCROLLER_LABELS.table,
-      role: null,
+      role: "region",
       tabIndex: "0",
     });
 
@@ -318,6 +462,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
   } finally {
     view.unmount();
+    sizes.restore();
     restore();
     sheet.remove();
   }

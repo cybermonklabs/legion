@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
-import { type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { isEditableTarget, type KeyBinding, LIST_TRIGGER, useKeymap } from "../../hooks/keymap";
 import { focusOnDocument } from "../../lib/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
@@ -62,6 +62,8 @@ const KEYED_CONTROLS = [
   '[data-row-act="reply"]',
   '[data-row-act="answer"]',
 ].join(", ");
+
+const ROW_FIELDS = "[data-markdown-table-bar] input";
 
 function pressedByAKey(control: HTMLElement): boolean {
   if (control.matches(KEYED_CONTROLS)) return true;
@@ -185,7 +187,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         (control === document.activeElement || !control.matches(HELD)) &&
         !pressedByAKey(control)
     );
-    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
+    const fields = [...row.querySelectorAll<HTMLInputElement>(ROW_FIELDS)].filter(
+      (field) => field.tabIndex < 0 && !field.disabled
+    );
+    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls, ...fields];
   };
   const moveTo = (index: number, atTheEnd?: string): void => {
     const { elements } = drawn();
@@ -363,6 +368,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     {
       effect: "moves the reader",
       id: "tree-link",
+      inEditable: true,
       keys: "f",
       label: "Move to the next link or control on the focused row",
       palette: false,
@@ -373,7 +379,13 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const on = stops.indexOf(document.activeElement as HTMLElement);
         stops[(on + 1) % stops.length]?.focus();
       },
-      when: () => rowStops().length > 0,
+      when: () => {
+        const active = document.activeElement;
+        return (
+          (!isEditableTarget(active) || active?.matches(LIST_TRIGGER) === true) &&
+          rowStops().length > 0
+        );
+      },
     },
     {
       effect: "moves the reader",
@@ -546,6 +558,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     {
       effect: "moves the reader",
       id: "tree-leave",
+      inEditable: true,
       keys: "Escape",
       label: "Leave the control, then the tree",
       palette: false,
@@ -557,6 +570,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         } else item?.focus();
       },
       when: () => {
+        const active = document.activeElement;
+        if (isEditableTarget(active) && active?.matches(`${ROW_FIELDS}, ${LIST_TRIGGER}`) !== true)
+          return false;
         const item = focusedItem();
         if (item === null) return false;
         if (item !== document.activeElement) return true;

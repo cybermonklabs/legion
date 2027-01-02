@@ -17,7 +17,10 @@ export function wordsScrollSheet(): HTMLStyleElement {
       block.prelude.startsWith("@") ? rulesOf(block.body) : [block]
     );
   const rules = rulesOf(css).flatMap(({ body, prelude }) => {
-    const inWords = prelude.includes("[data-node-words]") || prelude.includes(".dispatch-markdown");
+    const inWords =
+      prelude.includes("[data-node-words]") ||
+      prelude.includes(".dispatch-markdown") ||
+      prelude.includes("[data-markdown-table-scroll]");
     const scrolls = ruleDeclarations(body).some(
       ({ property, value }) => property === "overflow-x" && value === "auto"
     );

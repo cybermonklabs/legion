@@ -25,6 +25,7 @@ import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
@@ -1655,7 +1656,7 @@ test("a table and a code block in a row's words each scroll sideways on their ow
       node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
     );
     try {
-      for (const block of ["table", "pre"]) {
+      for (const block of ["[data-markdown-table-scroll]", "pre"]) {
         const drawn = view.container.querySelector(`[data-node-words] ${block}`);
         if (drawn === null) throw new Error(`the row's words draw no ${block}`);
         const style = getComputedStyle(drawn);
@@ -1676,14 +1677,18 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const sizes = installResizeObserver();
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const drawn = (focused: boolean) => {
     const view = renderRow(
       node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" }),
       { body: false, focused }
     );
     try {
-      return ["pre", "table"].map((block) => {
+      sizes.resize();
+      return ["pre", "[data-markdown-table-scroll]"].map((block) => {
         const scroller = view.container.querySelector(`[data-node-words] ${block}`);
         if (scroller === null) throw new Error(`the row's words draw no ${block}`);
         return {
@@ -1699,13 +1704,14 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   try {
     expect(drawn(true)).toEqual([
       { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
-      { label: SCROLLER_LABELS.table, role: null, tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: "region", tabIndex: "0" },
     ]);
     expect(drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },
       { label: null, role: null, tabIndex: "-1" },
     ]);
   } finally {
+    sizes.restore();
     restore();
     sheet.remove();
   }

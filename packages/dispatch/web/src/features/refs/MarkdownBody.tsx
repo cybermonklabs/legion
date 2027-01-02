@@ -280,6 +280,7 @@ type MarkdownBodyProps = {
   source?: TextSource;
   standaloneParagraphs?: boolean;
   surface?: DispatchReadingSurface;
+  tableKey?: string | undefined;
   taskComments: TaskCommentScope;
   tree?: DisplayTree;
   wholeText?: boolean;
@@ -294,6 +295,10 @@ type MarkdownBodyProps = {
     }
   | { variant?: "block" | "inline"; editor?: never }
 );
+
+export function sourceTableKey(source: TextSource): string {
+  return `${source.kind}:${source.id}`;
+}
 
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();

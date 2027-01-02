@@ -217,6 +217,7 @@ const PriorityShown = memo(function PriorityShown({
                   describe(id, next, from, on, textWriteLabel("description", title, next))
                 }
                 references={item.priority.description_references}
+                tableKey={`priority:${id}`}
               />
             </div>
           ) : null}

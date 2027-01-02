@@ -3740,7 +3740,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     const row = nodeRow(page, seeded.wide).first();
     for (const [block, what] of [
       ["pre", "code block"],
-      ["table", "table"],
+      ["[data-markdown-table-scroll]", "table"],
     ] as const) {
       await expect
         .poll(

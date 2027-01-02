@@ -152,6 +152,7 @@ export function DecisionsRow({
               <RowText
                 focused={focused}
                 markdown={node.text}
+                row={node.id}
                 source={node.source}
                 tree={node.tree}
               />
@@ -188,7 +189,12 @@ export function DecisionsRow({
             />
           )}
           {entry.kind !== "ask" || entry.declined === undefined ? null : (
-            <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
+            <Declined
+              by={person(entry.declined.by)}
+              declined={entry.declined}
+              focused={focused}
+              row={node.id}
+            />
           )}
           {entry.kind !== "decision" || entry.change === undefined ? null : (
             <Changed by={person(entry.change.by)} change={entry.change} focused={focused} />
@@ -318,10 +324,12 @@ function Declined({
   by,
   declined,
   focused,
+  row,
 }: {
   by: RowPerson;
   declined: AskDeclined;
   focused: boolean;
+  row: string;
 }): ReactNode {
   const { note } = declined;
   const own = by.reader && note !== undefined;
@@ -350,6 +358,7 @@ function Declined({
           <RowText
             focused={focused}
             markdown={note}
+            row={`${row}:declined`}
             source={declined.source}
             tree={declined.tree}
           />
@@ -425,6 +434,7 @@ function Changed({
         <RowText
           focused={focused}
           markdown={change.body}
+          row={change.id}
           source={change.source}
           tree={change.tree}
         />

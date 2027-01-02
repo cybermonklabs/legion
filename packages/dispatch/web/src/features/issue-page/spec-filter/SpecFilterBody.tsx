@@ -978,6 +978,7 @@ function DecisionCell({
                   <RowText
                     focused={holdsFocus}
                     markdown={decision.words.markdown}
+                    row={decision.node ?? decision.id}
                     source={decision.words.source}
                     tree={decision.words.tree}
                   />
@@ -1141,6 +1142,7 @@ function Statement({
               <RowText
                 focused={focused}
                 markdown={node.text}
+                row={node.id}
                 source={node.source}
                 tree={node.tree}
               />
@@ -1235,7 +1237,13 @@ function OtherRow({
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
         <div className={`text-sm leading-prose ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
+          <RowText
+            focused={focused}
+            markdown={node.text}
+            row={node.id}
+            source={node.source}
+            tree={node.tree}
+          />
         </div>
       )}
       <RowReport line={report} />

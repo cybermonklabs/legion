@@ -27,10 +27,12 @@ import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences } from "../doc/document-references";
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
+import { EditorTableControls, useEditorTableFrames } from "../doc/editor-table-frames";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
 import { useLinkOpener } from "../refs/link-open";
-import { MarkdownBody, markFirstTextBlock } from "../refs/MarkdownBody";
+import { finishBlock, MarkdownBody, markFirstTextBlock } from "../refs/MarkdownBody";
+import { loadedTablePart } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { drawnTree, WHOLE_TEXT } from "../refs/task-comments";
@@ -60,8 +62,19 @@ function EditorBoxes({ children }: { children: ReactNode }): ReactNode {
 }
 
 function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
-  return (element, parsed, { renderSpec, serializer }, taskComments, beforeAttach) => {
+  return (
+    element,
+    parsed,
+    { renderSpec, serializer: unmarked },
+    taskComments,
+    beforeAttach,
+    tableKey
+  ) => {
     const tree = drawnTree(parsed, taskComments);
+    const serializer =
+      tableKey === undefined
+        ? unmarked
+        : (loadedTablePart()?.serializerMarkingTables(unmarked, tree) ?? unmarked);
     let bodyFragment: DocumentFragment;
     if (titles === undefined) {
       bodyFragment = document.createDocumentFragment();
@@ -87,6 +100,7 @@ function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
       }
     }
     element.replaceChildren(bodyFragment);
+    finishBlock(element);
     markFirstTextBlock(element, element.getAttribute("elementtiming"));
   };
 }
@@ -194,6 +208,7 @@ export function PriorityDescription({
   onKeptChange,
   onSave,
   references,
+  tableKey,
 }: {
   boxed?: boolean;
   canWrite: boolean;
@@ -206,6 +221,7 @@ export function PriorityDescription({
   onKeptChange?: (kept: readonly string[]) => void;
   onSave: (next: string, from: string, on: string) => Promise<WriteAnswer>;
   references?: readonly ReferenceTarget[] | undefined;
+  tableKey: string;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const held = useRef<Held | undefined>(undefined);
@@ -233,6 +249,11 @@ export function PriorityDescription({
   const queryClient = useQueryClient();
   const openLink = useLinkOpener();
   const why = useId();
+  const { indexedTableKey, openTableFrames, tables } = useEditorTableFrames(
+    tableKey,
+    undefined,
+    false
+  );
 
   const none = description.trim() === "";
   const seed = useMemo(() => referenceSeed(references), [references]);
@@ -278,6 +299,7 @@ export function PriorityDescription({
         onAskBlockHosts: () => {},
         openLink,
         proofMarks: false,
+        tableFrames: openTableFrames(),
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -324,7 +346,7 @@ export function PriorityDescription({
       ydoc?.destroy();
       setEditor(undefined);
     };
-  }, [createEditor, drawn, login, openLink, queryClient]);
+  }, [createEditor, drawn, login, openLink, openTableFrames, queryClient]);
 
   useLayoutEffect(() => {
     editor?.reveal();
@@ -425,6 +447,7 @@ export function PriorityDescription({
               markdown={description}
               resolveReferences={false}
               surface="priority-description"
+              tableKey={indexedTableKey}
               taskComments={WHOLE_TEXT}
               tree={descriptionTree}
               variant="editor"
@@ -432,6 +455,7 @@ export function PriorityDescription({
           )}
           <ReadTogether waiting={!unreadable}>
             <DocumentReferences editor={editor} seed={seed} source={undefined} />
+            <EditorTableControls tables={tables} />
           </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>

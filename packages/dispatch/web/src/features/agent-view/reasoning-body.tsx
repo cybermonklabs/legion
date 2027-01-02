@@ -91,7 +91,15 @@ function holdsTheReader(element: Element): boolean {
   );
 }
 
-export function ReasoningBody({ id, text }: { id?: string; text: string }): ReactNode {
+export function ReasoningBody({
+  id,
+  tableKey,
+  text,
+}: {
+  id?: string;
+  tableKey?: string | undefined;
+  text: string;
+}): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
   const { holdLine, turns, width } = useContext(ReasoningThread);
   const holding = useRef<(() => void) | undefined>(undefined);
@@ -193,6 +201,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
         resolveReferences={!running}
         softBreaks="line"
         surface="agent-turn-reasoning"
+        tableKey={tableKey}
         wholeText
       />
     </div>

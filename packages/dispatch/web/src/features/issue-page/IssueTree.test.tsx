@@ -51,6 +51,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -1269,6 +1270,36 @@ test("f steps through a row's chips, links and then the controls no key presses"
   }
 });
 
+test("the row shortcut steps past a table filter and reaches table search without taking its typing", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const root = node({
+    children: [node({ id: "comment-1", text: "Release checks", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const { container } = renderPageTree(root, "alice").view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  const row = rowsFor(container, "comment-1")[0];
+  if (row === undefined) throw new Error("the issue did not draw its comment");
+  const controls = document.createElement("div");
+  controls.innerHTML = `
+    <div data-markdown-table-bar><input type="search" tabindex="-1"></div>
+    <button type="button" aria-haspopup="listbox" tabindex="-1">Filter status</button>
+  `;
+  row.append(controls);
+  const filter = controls.querySelector("button");
+  const search = controls.querySelector("input");
+  if (filter === null || search === null) throw new Error("the table controls were not drawn");
+  act(() => filter.focus());
+  await user.keyboard("f");
+  expect(document.activeElement).toBe(search);
+  await user.keyboard("f");
+  expect(search.value).toBe("f");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(row);
+});
+
 test("an open question's option is reached by f and picked by Enter", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -1401,10 +1432,11 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     id: KEY,
     type: "issue",
   });
-  const scrollers = "[data-node-words] pre, [data-node-words] table";
+  const scrollers = "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]";
   const sheet = document.createElement("style");
   sheet.textContent = `${scrollers} { overflow-x: auto; }`;
   document.head.append(sheet);
+  const sizes = installResizeObserver();
   const restoreOverflow = overflowing(scrollers);
   try {
     const { container } = renderTree(root);
@@ -1422,6 +1454,9 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     await waitFor(() => kept(SCROLLER_LABELS.code));
     await codeHighlightsSettled(row);
     const code = await waitFor(() => kept(SCROLLER_LABELS.code));
+    const scroller = row.querySelector("[data-markdown-table-scroll]");
+    if (scroller === null) throw new Error("the row draws no table scroll box");
+    sizes.resize(scroller);
     const link = kept(SCROLLER_LABELS.table).querySelector<HTMLElement>("a[href]");
     if (link === null) throw new Error("the table draws no link");
     const drawn = (): string[] =>
@@ -1471,6 +1506,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
       "comment-2"
     );
   } finally {
+    sizes.restore();
     sheet.remove();
     restoreOverflow();
   }
