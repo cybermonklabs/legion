@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -132,15 +133,15 @@ func TestDistinctBlockIDsFollowTheEditsOfATree(t *testing.T) {
 					t.Errorf("%s: block %d keeps its ids and is a copy", at, place)
 				}
 			}
-			was := read.DistinctBlockIDs().ListForTest()
+			was := read.DistinctBlockIDs().joined()
 			after := ValidDocument{doc: edited, ids: read.HeldBlockIDs().movedTo(edited)}
 			if (after.ids != nil) != (given == 0) {
 				t.Fatalf("%s: the ids follow the edit: %t, and %d blocks have no id of their own", at, after.ids != nil, given)
 			}
-			if !slices.Equal(read.HeldBlockIDs().ListForTest(), was) {
+			if !maps.Equal(read.HeldBlockIDs().joined(), was) {
 				t.Fatalf("%s: the ids of the tree before the edit changed with the edit", at)
 			}
-			if fresh := (ValidDocument{doc: edited}).DistinctBlockIDs(); after.ids != nil && !slices.Equal(after.ids.ListForTest(), fresh.ListForTest()) {
+			if fresh := (ValidDocument{doc: edited}).DistinctBlockIDs(); after.ids != nil && !maps.Equal(after.ids.joined(), fresh.joined()) {
 				t.Fatalf("%s: the ids that followed the edit are not those of the tree", at)
 			}
 			switch written := len(blockIDSet(edited)); {

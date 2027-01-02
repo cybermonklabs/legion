@@ -749,6 +749,7 @@ go_test(
         "live_read_bench_test.go",
         "live_read_race_hooks_test.go",
         "live_read_race_test.go",
+        "live_step_hooks_test.go",
         "livewrite_hooks_test.go",
         "livewrite_test.go",
         "load_fold_hooks_test.go",

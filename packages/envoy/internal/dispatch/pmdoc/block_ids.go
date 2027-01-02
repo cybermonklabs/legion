@@ -372,7 +372,7 @@ func (ids *DistinctBlockIDs) movedTo(tree *Node) *DistinctBlockIDs {
 		}
 	}
 	if len(next.moved) > movedIDsBeside+len(next.held)/8 {
-		next.join()
+		next.held, next.moved = next.joined(), nil
 	}
 	return next
 }
@@ -388,7 +388,7 @@ func (ids *DistinctBlockIDs) move(id string, held bool) {
 	ids.moved[id] = held
 }
 
-func (ids *DistinctBlockIDs) join() {
+func (ids *DistinctBlockIDs) joined() map[string]struct{} {
 	joined := maps.Clone(ids.held)
 	for id, held := range ids.moved {
 		if held {
@@ -397,7 +397,7 @@ func (ids *DistinctBlockIDs) join() {
 			delete(joined, id)
 		}
 	}
-	ids.held, ids.moved = joined, nil
+	return joined
 }
 
 // WithBlockIDs answers what the function WithBlockIDs does for tree, an edit of the tree of ids that holds each
