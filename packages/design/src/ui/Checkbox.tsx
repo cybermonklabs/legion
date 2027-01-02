@@ -38,7 +38,7 @@ export function Checkbox({
       aria-label={labelHidden ? label : props["aria-label"]}
       className={`${CHOICE_LOOK.checkbox} ${pressSquare ? CONTROL_TARGET : "relative"} inline-flex size-4 items-center justify-center text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:opacity-60 data-[indeterminate]:border-primary data-[indeterminate]:bg-primary`}
       data-checkbox-alone={labelHidden ? "" : undefined}
-      data-design-checkbox=""
+      data-design-choice=""
       data-design-focus=""
       id={controlId}
       nativeButton

@@ -15,8 +15,9 @@ import (
 const EditorWriter = 1001
 
 // The errors of a Codec's method. The method then answers for no piece and no run, so a caller stores
-// nothing and passes the error on. ErrNoAnswer holds for both others. A call that ends in ErrLimit
-// ends in it again. A call that ends in ErrUnavailable can be made again later.
+// nothing and passes the error on. ErrNoAnswer holds for both others. ErrLimit says that the call
+// passed its limit of time or memory: the same call can pass it again, and a busy machine can also be
+// the cause. A call that ends in ErrUnavailable can be made again later.
 var (
 	ErrNoAnswer    = errors.New("the code that reads and writes Markdown gave no answer")
 	ErrLimit       = fmt.Errorf("%w: the call passed its limit of time or memory", ErrNoAnswer)
@@ -88,13 +89,14 @@ type Piece struct {
 // for a block that no byte stands for. Open says that a code block, a typed block or front matter at
 // the end of the piece is not closed in it, so that the caller hands over more. It is never set for a
 // whole document. Links says that the piece held a link definition. Source lists each block of the
-// piece, nested ones too, and where each typed block stands, with its attributes as written.
+// piece, nested ones too, with its place, and a typed block's attributes as written. Broken lists each
+// typed block whose content breaks the rule of its type, such as a question with text after its
+// options. A copy can read such a block as paragraphs and refuse nothing, so look here before you look
+// for the block in Blocks: each path that takes a Sent text refuses it, and no Stored text is refused
+// for it.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
 // has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
-//
-// Broken lists each typed block whose content breaks the rule of its type, such as a question with text
-// after its options. A Stored piece is never refused for it.
 //
 // A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
 // refused blocks.
@@ -110,9 +112,9 @@ type Reading struct {
 	Broken  []BrokenBlock
 }
 
-// BrokenBlock is a typed block whose content breaks the rule of its type. Line counts from 1 and is
-// where the block opens in Piece.Markdown. Rule is what the type may hold, and Broke what stands there
-// instead.
+// BrokenBlock is a typed block of a wrong shape. Line is the line of Piece.Markdown that it opens on,
+// from 1. Rule is what its type may hold, and Broke what stands there instead, in the words of the
+// refusal.
 type BrokenBlock struct {
 	Type, ID    string
 	Line        int
@@ -126,8 +128,8 @@ type Counts struct{ Elements, Nodes, Cells int }
 // Run is blocks to write that stand one after the other. Before holds the lists right before Blocks,
 // which decide the marker of a list that Blocks starts with. They are not written.
 //
-// How a rule at the start of a document is written depends on all that follows it, so a document that
-// starts with one is written as a Whole run.
+// A rule that an Opening run starts with is written as ***. What follows the run can hold a ---, and
+// the text up to there would read as front matter.
 type Run struct {
 	Blocks    []*pmdoc.Node
 	Place     Place
