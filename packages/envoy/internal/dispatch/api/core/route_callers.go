@@ -216,7 +216,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			LateGate: (*Server).gateTaskCustodyWriter}
 	case routing.CallerIssueCloser:
 		return CallerKindFacts{Name: "callerIssueCloser", Auth: "any", code: apicode.CloseCallerForbidden, Path: "key",
-			Message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
+			Message:  "only the issue's proven project daemon, a proven architect session of its Legion tree or a person can close an issue on Dispatch's verified basis",
 			LateGate: (*Server).gateIssueCloser}
 	case routing.CallerResultSupersession:
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,

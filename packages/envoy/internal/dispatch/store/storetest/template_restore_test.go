@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound builds Open's template as
-// migrateWithThisTree does, on a database whose first restore of the session settings after a
-// non-transactional migration is held past pgmigrate's one-second cleanup bound of wall time.
+// TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound applies a non-transactional migration
+// under the bounds of a template's build, on a database whose first restore of the session settings
+// after it is held past pgmigrate's one-second cleanup bound of wall time.
 // The store takes the Deadline that the build gives a template (templateLocking), so the runner
 // arms its guarded restore bound and the build succeeds after the delayed restore.
+// The migration is the test's own, because a baseline can cover each one that the store ships.
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
 	config, err := pgxpool.ParseConfig(Empty(t))
@@ -47,7 +49,10 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		result <- migrateTemplate(ctx, database)
+		result <- MigrateSet(ctx, database, fstest.MapFS{
+			"migrations/0001_restored.up.sql":       {Data: []byte("create table restored (id int);")},
+			"migrations/0002_restored_build.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists restored_id on restored (id);")},
+		})
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)
