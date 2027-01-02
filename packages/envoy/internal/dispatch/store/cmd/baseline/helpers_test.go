@@ -57,7 +57,19 @@ func runBaselineTests(m *testing.M) int {
 			return 1
 		}
 	}
-	return testwait.Run(m)
+	log, err := timeBaselineClients(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	code := testwait.Run(m)
+	clientPhases, err := os.ReadFile(log)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Print(string(clientPhases))
+	return code
 }
 
 func useBaselineHistory(history, scratch string) error {
@@ -361,4 +373,56 @@ func indexesWithCheckXmin(t *testing.T, databaseURL string) []string {
 		t.Fatal(err)
 	}
 	return names
+}
+
+func timeBaselineClients(dir string) (string, error) {
+	wrappers := filepath.Join(dir, "wrappers")
+	if err := os.Mkdir(wrappers, 0700); err != nil {
+		return "", err
+	}
+	log := filepath.Join(dir, "client-phases")
+	env := map[string]string{
+		"BASELINE_TRACE_LOG": log,
+		"PATH":               wrappers + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+	for _, name := range []string{"pg_dump", "psql"} {
+		tool, err := exec.LookPath(name)
+		if err != nil {
+			return "", err
+		}
+		tool, err = filepath.Abs(tool)
+		if err != nil {
+			return "", err
+		}
+		env["BASELINE_TRACE_"+strings.ToUpper(name)] = tool
+		if err := os.WriteFile(filepath.Join(wrappers, name), []byte(`#!/bin/sh
+tool=${0##*/}
+phase=load
+original=$BASELINE_TRACE_PSQL
+if [ "$tool" = pg_dump ]; then
+    original=$BASELINE_TRACE_PG_DUMP
+    phase=canonical-schema
+    for arg do
+        if [ "$arg" = --no-owner ]; then
+            phase=restore-input
+            break
+        fi
+    done
+fi
+start=$(/bin/date +%s%N)
+"$original" "$@"
+status=$?
+end=$(/bin/date +%s%N)
+printf 'BASELINE_CLIENT %s %s %s %s %s\n' "$tool" "$phase" "$start" "$end" "$status" >> "$BASELINE_TRACE_LOG"
+exit "$status"
+`), 0700); err != nil {
+			return "", err
+		}
+	}
+	for name, value := range env {
+		if err := os.Setenv(name, value); err != nil {
+			return "", err
+		}
+	}
+	return log, nil
 }
