@@ -84,3 +84,9 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - Trial merge: `2dcb0b0425aa0555d71ddc436de1570713861472` (`scratch/INFRA-8524-lanes-on-main-3`). `52029afcb` before it holds conflict markers: do not use it. The real merge takes `packages/envoy/ARCHITECTURE.md` (the login's sentence of #22220, then my two) and the worker row of `daemonGrantCalls` ("by a plain JetStream publish") from there. `main` changed `packages/envoy/ARCHITECTURE.md` and `docs/.../dispatch/envoy.md` after the trial's base, so settle those two again.
 - Left for #22571: `alertLane` holds a lane for up to 5 s for each message while the alert topic hangs (`retryUntilApplied` in `workflow_boot.go` is the pattern).
 - Jobs: `large-red` (1f38036e4), `id-red` (7745f856b, has to fail), `large-green` (9973397b8), `lanes-green` and `rest-green` (2dcb0b042). If the pod was replaced before their results, start them again: `pick.sh` and `run.sh`.
+
+## 14:12Z
+- Reviewer: no open finding on #22269 at f3e9b1961. For the submission they need: the difference of the real merge from 2dcb0b042, each new test red without its fix and green with it, the two tests that wait for #22220 green, the vets and the changed packages' tests green at that head.
+- Jobs, all as they should be: red `legion-rt-dm8zs`, `legion-rt-sq98m`; green at 2dcb0b042 `legion-rt-lpd7l` (lanes), `legion-rt-x6k8w` (the rest, 21 of 21).
+- #22220 was still open at 14:12Z; the controller is asked. The real merge: `real-merge.sh <main>`. It carries the trial's change and had no conflict on main b8100733a with #22220.
+- #22472's head 44a1431c2 is a merge of main alone: nothing to change in #22571.
