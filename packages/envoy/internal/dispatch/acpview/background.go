@@ -43,7 +43,8 @@ func (f *fold) jobSaid(l line, c *call, output toolOutput) {
 		return
 	}
 	known := job{tool: said.Type}
-	if said.State == "completed" || said.State == "failed" || said.State == "cancelled" {
+	ended := said.State == "completed" || said.State == "failed" || said.State == "cancelled"
+	if ended && said.Type != subagentTool {
 		known.ended, known.output, known.took = l.number, c.output, int64(math.Round(output.Details.WallTimeMs))
 	}
 	if f.jobs == nil {

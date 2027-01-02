@@ -662,7 +662,13 @@ func TestWhatABackgroundJobReturnedStandsInTheRowOfItsEnd(t *testing.T) {
 		returned("lint", "failed", "no such file", `"exitCode":2,"async":{"state":"failed","jobId":"lint-1","type":"bash"}`),
 		turnEnded("t2", "end_turn"), turnStarted("t3"),
 		text("user_message_chunk", "n2", "Background job lint-1 failed (exit code 2) after 3.0s: Lint\nBackground job serve-1 was cancelled: Serve"),
+		asked("look"),
+		returned("look", "completed", "Spawned Alpha and Beta.", `"async":{"state":"running","jobId":"Alpha","type":"task"}`),
 		said("m3", "Lint failed."), turnEnded("t3", "end_turn"),
+		returned("look", "completed", "Background task Beta failed.", `"wallTimeMs":40000,"async":{"state":"completed","jobId":"Alpha","type":"task"}`),
+		turnStarted("t4"),
+		text("user_message_chunk", "n3", "Background job Alpha finished after 30.0s: Alpha\nBackground job Beta failed after 40.0s: Beta"),
+		said("m4", "Alpha has it."), turnEnded("t4", "end_turn"),
 	)
 	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
 	for _, want := range []string{
@@ -675,6 +681,10 @@ func TestWhatABackgroundJobReturnedStandsInTheRowOfItsEnd(t *testing.T) {
   text: Background job lint-1 failed (exit code 2) after 3.0s: Lint⏎no such file⏎Background job serve-1 was cancelled: Serve
   job bash lint-1 failed 3000ms
   job bash serve-1 cancelled 0ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Alpha finished after 30.0s: Alpha⏎Background job Beta failed after 40.0s: Beta
+  job task Alpha completed 30000ms`,
 	} {
 		if !strings.Contains(page.text(), want) {
 			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
