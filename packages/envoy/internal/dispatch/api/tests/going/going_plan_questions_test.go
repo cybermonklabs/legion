@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -183,7 +184,8 @@ func requireClaimHolder(t *testing.T, database *store.Store, issue, want string)
 // transaction open, and answers by what the listener says: a live holder keeps the issue, a
 // person who takes the issue while it is asked keeps it and the row waits with that holder, a
 // holder that moves twice while it is asked is contended, and a gone holder, a release or a move to
-// the caller lets the claim land.
+// the caller lets the claim land. The claim takes the issue from no holder the row did not show: one
+// that took it while the listener was asked keeps it, gone or not, and the row waits with it.
 func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	alice := "user:" + apitest.CommandWitnessAlice
@@ -197,7 +199,10 @@ func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 		{"a live holder keeps the issue", "s-live", nil, []string{"s-live"}, []string{issueClaimed}, "session:s-live"},
 		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, []string{"200"}, alice},
 		{"a holder that releases while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, []string{"200"}, alice},
-		{"a holder that moves once is judged again", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"}, []string{"200"}, alice},
+		{"a holder that moves once is judged again, and the row waits with it", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"},
+			[]string{apicode.AgentRowWaits.FrameName()}, "session:s-gone"},
+		{"a gone holder that another gone holder replaces leaves the row waiting", "s-gone", []string{"session:s-gone-2"}, []string{"s-gone", "s-gone-2"},
+			[]string{apicode.AgentRowWaits.FrameName()}, "session:s-gone-2"},
 		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"},
 			[]string{contended}, "session:s-live-3"},
 		{"a holder that moves to a person waits for the person", "s-live", []string{"user:carol"}, []string{"s-live"}, []string{apicode.AgentRowWaits.FrameName()}, "user:carol"},
@@ -218,6 +223,77 @@ func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 			}
 			listener.requireAsked(t, tc.asked...)
 			requireClaimHolder(t, w.Db, issue, tc.held)
+			if tc.outcomes[0] != apicode.AgentRowWaits.FrameName() {
+				return
+			}
+			shown := w.ReadPlan(t, apitest.CommandBarRuns+"/"+run.ID)
+			if shown.State != "waiting" || shown.Rows[0].Claim == nil || shown.Rows[0].Claim.Kind+":"+shown.Rows[0].Claim.ID != tc.held {
+				t.Errorf("the plan is %s with the claim %+v, want it waiting with the holder %s", shown.State, shown.Rows[0].Claim, tc.held)
+			}
+		})
+	}
+}
+
+// TestALaterClaimRowReleasesWhatThePlansEarlierRowClaimed: what a plan's own earlier row wrote is no
+// other holder, so a release after the plan's own claim lands.
+func TestALaterClaimRowReleasesWhatThePlansEarlierRowClaimed(t *testing.T) {
+	t.Parallel()
+	listener := newClaimQuestionListener(t)
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Claimed and released by one plan")
+	apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
+	run, step, client := approvedClaimRows(t, w, listener, e4Claim(t, issue),
+		apitest.CommandCall(t, http.MethodDelete, "/api/v2/issues/"+issue+"/claim", map[string]any{}))
+	listener.watch(t, w.Db, run.ID, issue, nil)
+	for index := range 2 {
+		if got := runClaimRow(t, client, run, step, index); got != "200" {
+			t.Errorf("claim row %d answered %q, want 200", index, got)
+		}
+	}
+	listener.requireAsked(t, "s-gone")
+	requireClaimHolder(t, w.Db, issue, ":")
+}
+
+// TestAClaimRowPromisesAnUndoOnlyWhereUndoCanGiveTheClaimBack: Undo releases a claim or takes it
+// again for the person who undoes, and never claims an issue for another. A claim row, and the run
+// that made it, promise an Undo only where that reaches the claim the issue had before the change.
+func TestAClaimRowPromisesAnUndoOnlyWhereUndoCanGiveTheClaimBack(t *testing.T) {
+	t.Parallel()
+	alice := "user:" + apitest.CommandWitnessAlice
+	for _, tc := range []struct {
+		name, method, holder string
+		undoes               bool
+		undone               string
+	}{
+		{"a claim of an issue a gone session held", http.MethodPut, "session:s-gone", false, alice},
+		{"a claim of a free issue", http.MethodPut, "", true, ":"},
+		{"a release of the person's own claim", http.MethodDelete, alice, true, alice},
+		{"a release of another person's claim", http.MethodDelete, "user:carol", false, ":"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newClaimQuestionListener(t)
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Claimed before the change")
+			apitest.SeedExec(t, w.Db, "give the issue's claim to its holder before the change", questionClaimSQL, issue, tc.holder)
+			path, _ := w.Propose(t, "Change the claim",
+				apitest.CommandCall(t, tc.method, "/api/v2/issues/"+issue+"/claim", map[string]any{}))
+			plan := w.ReadPlan(t, path)
+			if plan.Rows[0].Undoable != tc.undoes {
+				t.Errorf("the row says it can be undone: %t, want %t", plan.Rows[0].Undoable, tc.undoes)
+			}
+			apitest.RequireCommandStatus(t, "approve the change", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			w.PlannerCarriesOut(t, time.Hour)
+			run := w.Reaches(t, path, "done")
+			w.RequireRowsDone(t, run, 1)
+			if run.Undoable != tc.undoes {
+				t.Errorf("the run offers an Undo: %t, want %t", run.Undoable, tc.undoes)
+			}
+			undone := w.Undo(t, path, http.StatusOK)
+			if len(undone.Lines) != 1 || len(undone.Lines[0].Fields) != 1 || undone.Lines[0].Fields[0].OK != tc.undoes {
+				t.Errorf("the Undo answered %+v, want the claim taken back: %t", undone.Lines, tc.undoes)
+			}
+			requireClaimHolder(t, w.Db, issue, tc.undone)
 		})
 	}
 }
