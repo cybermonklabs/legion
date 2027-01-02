@@ -197,7 +197,8 @@ tool_harness_test(
         timeout = "short",
         src = "docker/codegraph/base/test/run.sh",
         args = [test.removeprefix("docker/codegraph/base/test/")],
-        data = glob(["docker/codegraph/base/**"]),
+        # package.json is the image's CodeGraph pin, which the engine test reads.
+        data = glob(["docker/codegraph/base/**"]) + ["docker/codegraph/package.json"],
         tags = ["block-network"],
         tools = [
             "git",
