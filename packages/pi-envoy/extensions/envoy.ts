@@ -547,6 +547,11 @@ import {
   type TaskHandle,
 } from "../src/registration-state";
 import {
+  REPLACED_SESSIONS_ENTRY,
+  type ReplacedSessions,
+  replacedSessionsIn,
+} from "../src/replaced-sessions";
+import {
   createRoleTopicFollows,
   ROLE_TOPICS_VAR,
   type RoleTopicFollows,
@@ -7846,11 +7851,12 @@ function installAgentStream(
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({
-    publish: (plan, subagents) => {
+    publish: (plan, subagents, children = []) => {
       const session = vars.sessionID;
       if (session === "") return;
       const ring = agentStreamOf(session);
       ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.noteSubagents(children);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
@@ -7858,7 +7864,7 @@ function installAgentStream(
     failed: (action, error) =>
       logger.warn(
         action === "read"
-          ? "envoy: could not read the session's to-do list for the agent stream"
+          ? "envoy: could not read the session's to-do list and subagents for the agent stream"
           : "envoy: could not publish the agent stream's to-do list and subagents",
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
@@ -7867,6 +7873,7 @@ function installAgentStream(
       agentStreamChildren.clear();
       subagentTranscripts.clear();
     },
+    agents: () => hostAgentRoster().filter(({ kind }) => kind === "sub"),
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
@@ -7885,10 +7892,13 @@ function installAgentStream(
     );
   };
   later.rereadPlanSoon = rereadPlanSoon;
-  const subagentEvents = [
-    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
-    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
-  ];
+  const subagentEvents = [SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS].map((channel) =>
+    pi.events?.on(channel, (data) => {
+      const parent = vars.subagentID === "" ? undefined : vars.parentTopicRelay;
+      if (parent?.subagentEvent === undefined) agentStreamWork.heard(channel, data);
+      else parent.subagentEvent(channel, data);
+    })
+  );
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
     for (const off of subagentEvents) off?.();
@@ -9858,6 +9868,7 @@ function installSessionWays(
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
       recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
         : {
@@ -11665,6 +11676,7 @@ function installSubagentRelays(
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
     directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
@@ -12123,6 +12135,7 @@ function installSessionLifecycle(
     askNudgeEnvironmentError,
     active,
     lacksRelay,
+    brokerServers,
     leaveWay,
     closeWays,
     recordOwner,
@@ -12381,9 +12394,26 @@ function installSessionLifecycle(
     }
     await rebind(reason, context, subagent);
   };
+  let replacing: readonly string[] = [];
+  const noteReplaced = ({ sessionManager }: SessionContext): void => {
+    const note = { session_id: sessionManager.getSessionId(), replaced: [...replacing] };
+    replacing = [];
+    if (note.replaced.length === 0) return;
+    try {
+      pi.appendEntry(REPLACED_SESSIONS_ENTRY, note satisfies ReplacedSessions);
+    } catch (error) {
+      logger.warn("envoy: the new session does not name the one that it replaces", {
+        error: messageFor(error),
+        sessionID: note.session_id,
+      });
+    }
+  };
   pi.on("session_switch", (event, context) => {
     later.admission.switched(context);
-    if (event.reason === "new") transcriptSources.began(context.sessionManager);
+    if (event.reason === "new") {
+      transcriptSources.began(context.sessionManager);
+      noteReplaced(context);
+    }
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
@@ -12415,6 +12445,12 @@ function installSessionLifecycle(
   }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
     settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
   pi.on("session_before_switch", async (event, context) => {
+    const { sessionManager } = context;
+    const from = sessionManager.getSessionId();
+    replacing =
+      event.reason === "new" && brokerServers !== undefined && from !== ""
+        ? [from, ...replacedSessionsIn(sessionManager.getEntries(), from)]
+        : [];
     const saved = lastFollowsSaved(later.pendingFollowSubjects());
     announce(event.reason, context);
     await Promise.all([saved, leaveWay()]);

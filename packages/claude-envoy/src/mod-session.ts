@@ -465,9 +465,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   const waitForRow = (message: OpenMessage, row: string): void => {
     message.row = row
     const end = endedRows.get(row)
-    if (end === undefined) return
-    endedRows.delete(row)
-    endRow(message, end)
+    if (end !== undefined) endRow(message, end)
   }
 
   const observeEnds = (event: ModEvent): void => {
@@ -484,9 +482,8 @@ export function modSession(options: ModSessionOptions): ModSession {
     const rowEnd = rowEndOf(event)
     if (rowEnd !== undefined && "uuids" in event) {
       for (const uuid of event.uuids) {
-        const ended = [...open].find(({ row }) => row === uuid)
-        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
-        else endRow(ended, rowEnd)
+        rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
+        for (const message of open) if (message.row === uuid) endRow(message, rowEnd)
       }
     }
     if (event.kind === "rows-waiting") {
