@@ -21,11 +21,13 @@ import (
 // Pool.NoteHold and of a stop with Pool.NoteStopped, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"block-index", "check-states", "ci-head-records", "deleted-room", "delivery-sweep", "deploy-fan-out",
-	"deployed-event", "edit-notices", "event-cursor", "graph-repair", "graph-store-copy", "issue-ask-repair",
-	"item-blocks", "item-windows", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell",
-	"moved-texts", "moved-windows", "parent-pull-request-move", "parent-statuses", "project-order", "pull-request-close",
-	"pull-request-heads", "reference-excerpts", "references", "repository-branch", "role-copies", "search-windows", "settlement",
+	"architecture-sync", "block-index", "check-states", "ci-head-records", "deleted-room", "delivery-sweep",
+	"deploy-fan-out", "deployed-event", "edit-notices", "event-cursor", "graph-backfill", "graph-repair",
+	"graph-store-copy", "issue-ask-repair", "item-blocks", "item-windows", "link-read-parking",
+	"meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "merge-groups", "moved-texts",
+	"moved-windows", "parent-pull-request-move", "parent-statuses", "private-projects", "production-deploys",
+	"project-order", "project-owners", "pull-request-close", "pull-request-heads", "reference-excerpts", "references",
+	"references-rebuild", "repository-branch", "role-copies", "search-windows", "settlement", "stack-lending",
 	"staging-half-retirement", "stale-excerpts", "stored-attribution", "tester-wait-notices",
 }
 

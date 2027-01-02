@@ -12,6 +12,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func writeUnderOwners[Row any](ctx context.Context, database *store.Store, what string, batch []Row,
+	lock, write func(ctx context.Context, tx pgx.Tx, part []Row) error,
+) error {
+	for len(batch) > 0 {
+		var part []Row
+		if err := database.Pool.InBackground(ctx, store.BackgroundStep{
+			Name: "graph-backfill", Subject: what, Hold: -1, OutsidePlaces: true,
+			Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+				part = batch
+				if most > 0 {
+					part = batch[:min(most, len(batch))]
+				}
+				return lock(ctx, tx, part)
+			},
+			Work: func(ctx context.Context, tx pgx.Tx) error { return write(ctx, tx, part) },
+		}); err != nil {
+			return fmt.Errorf("backfill a batch of %s: %w", what, err)
+		}
+		batch = batch[len(part):]
+	}
+	return nil
+}
+
 func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) error {
 	if err := lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, documents); err != nil {
 		return err
@@ -20,8 +43,7 @@ func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) erro
 }
 
 func lockBlockIndexRows(ctx context.Context, tx pgx.Tx, documents []string) error {
-	slices.Sort(documents)
-	for _, document := range slices.Compact(documents) {
+	for _, document := range slices.Compact(slices.Sorted(slices.Values(documents))) {
 		if err := lockBlockIndexRow(ctx, tx, document); err != nil {
 			return err
 		}
