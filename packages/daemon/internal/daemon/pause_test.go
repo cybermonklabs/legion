@@ -187,7 +187,7 @@ func TestThePauseResumeAndListenerWakesOfAnotherProjectsClaimTouchNoOutboxRowOfT
 			r.runLegacyPauseStop(pause.ID, token)
 			r.runLegacyPauseStop(pause.ID, tasked)
 			if c := r.claim(tasked); c.Locator != nil {
-				t.Fatalf("the foreign spawn with a task is stopped with process %+v and delivery, want no process and its task still unconfirmed", c.Locator)
+				t.Fatalf("the foreign spawn with a task is stopped with process %+v, want none", c.Locator)
 			}
 			testwait.Eventually(t, "the foreign spawns' pause stops to finish", func() bool {
 				return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = any($2) and ended_as = 'stopped'`,

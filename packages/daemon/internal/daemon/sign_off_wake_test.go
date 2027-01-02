@@ -156,22 +156,6 @@ func (r *priorityWakeRig) mergerAfterSignOff() claim.Token {
 	return r.runQueuedStart(r.signedOffIntoMerging(), claim.RoleMerger, phase.Merging)
 }
 
-func (r *priorityWakeRig) retiredMerger(key string) claim.Token {
-	r.t.Helper()
-	token := mustClaimToken(r.t, key, claim.RoleMerger)
-	c := liveClaim(r.issue, token)
-	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", key, key, claim.RoleMerger
-	c.State, c.ServingGeneration, c.Locator = supervise.StateQueued, 1, nil
-	m, created, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c)
-	if err != nil {
-		r.t.Fatalf("record the retired merger of %s: %v", key, err)
-	}
-	if got := m.Claim(); !created || got.Token != token || got.State != supervise.StateQueued {
-		r.t.Fatalf("the supervisor holds %s as %s (created %t), want the retired merger %s", got.Token, got.State, created, token)
-	}
-	return token
-}
-
 func (r *priorityWakeRig) displacedRelaunches(n int) []claim.Token {
 	r.t.Helper()
 	tokens := make([]claim.Token, 0, n)

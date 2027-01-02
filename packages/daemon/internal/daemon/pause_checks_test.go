@@ -519,7 +519,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		})
 		notice := r.envoy.publishedTo(token)[0]
 		if notice.at.Before(launchedAt[token]) || !strings.HasPrefix(notice.Message, "Legion hook ") {
-			t.Fatalf("role %d's notice %q was delivered at %s, want the hook's prompt delivered after its launch at %s",
+			t.Fatalf("role %d's notice %q was delivered at %s, want the hook's text delivered after its launch at %s",
 				n, notice.Message, notice.at, launchedAt[token])
 		}
 		delivered++
@@ -598,7 +598,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	G, H := r.token(issues[0], claim.RoleImplementer), r.token(issues[1], claim.RoleArchitect)
 	S, T, R := r.token(issues[2], claim.RoleImplementer), r.token(issues[3], claim.RoleImplementer), r.token(issues[4], claim.RoleImplementer)
 	controller := r.controller()
-	_ = r.clock.Now().UTC()
 	g := r.running(issues[0], claim.RoleImplementer, supervise.StateWorking)
 	r.seed(r.root(issues[0], phase.Implementing), g)
 	r.seed(r.root(issues[1], phase.Implementing), r.running(issues[1], claim.RoleArchitect, supervise.StateIdle))
@@ -710,8 +709,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
 	if c := r.claim(G); c.State != supervise.StateIdle {
-		t.Fatalf("G after its turn's end = %s, want idle holding outbox:201 until its result comes",
-			c.State)
+		t.Fatalf("G after its turn's end = %s, want idle", c.State)
 	}
 
 	before := map[claim.Token]int{}

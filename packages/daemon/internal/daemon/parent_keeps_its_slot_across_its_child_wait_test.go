@@ -331,18 +331,6 @@ func (r *parentWaitRig) verification(issue, check string) {
 	}
 }
 
-func (r *parentWaitRig) passCheck(issue, check string) {
-	r.t.Helper()
-	status, answer := dispatchAnswerAs(r.t, r.board.base, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
-		"check": check, "verdict": "pass", "commit": parentWaitHead,
-		"observed":         "The parent's own work is on the default branch head.",
-		"negative_control": "The same read before the parent's work found none of it.",
-	}, asPerson)
-	if status != http.StatusCreated {
-		r.t.Fatalf("publish the pass of %s on %s = %d %s", check, issue, status, answer)
-	}
-}
-
 type parentWaitArchitect struct {
 	token      claim.Token
 	session    string
@@ -483,33 +471,6 @@ func (r *parentWaitRig) othersHoldNothing(when string, issues ...string) {
 			r.t.Fatalf("%s %s holds slot %+v (held %t), admission grants %v, admission.active %v: want no slot and no grant while P1 waits",
 				when, issue, slot, found, r.grants.distinct(issue), state.Admission.Active)
 		}
-	}
-}
-
-// onlyChildHolds waits for the published pass of the issue's check to stand, so that nothing but
-// its open child holds its verified close.
-func (r *parentWaitRig) onlyChildHolds(issue, child string) {
-	r.t.Helper()
-	var last string
-	if !testwait.Holds(2*time.Minute, 200*time.Millisecond, func() bool {
-		status, answer := dispatchAnswerWith(r.t, r.board.base, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, signedInAsThePerson)
-		last = fmt.Sprintf("%d %s", status, answer)
-		var state struct {
-			State    string `json:"state"`
-			Blockers []struct {
-				Rule string   `json:"rule"`
-				Keys []string `json:"keys"`
-			} `json:"blockers"`
-		}
-		return status == http.StatusOK && json.Unmarshal(answer, &state) == nil && state.State == "open" &&
-			!slices.ContainsFunc(state.Blockers, func(blocker struct {
-				Rule string   `json:"rule"`
-				Keys []string `json:"keys"`
-			}) bool {
-				return blocker.Rule != "CLOSE_CHILD_OPEN" || !slices.Equal(blocker.Keys, []string{child})
-			})
-	}) {
-		r.t.Fatalf("the close of %s reads %s, want it open with no blocker but its child %s once its check's pass stands", issue, last, child)
 	}
 }
 

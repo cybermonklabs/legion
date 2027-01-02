@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -255,12 +254,6 @@ func (c *retroLaunchAuthority) EndTaskWait(_ context.Context, issue, id string, 
 		return *wait, nil
 	}
 	return report.TaskWait{}, &dispatch.Error{Status: http.StatusNotFound}
-}
-
-func (c *retroLaunchAuthority) waitWrites() ([]report.TaskWaitDeclaration, []report.TaskWaitEnd) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.declared), slices.Clone(c.ended)
 }
 
 type retroLaunchPause struct {

@@ -204,14 +204,6 @@ type sweepHold struct {
 	gone    chan struct{}
 }
 
-func (r *waveRuntime) gateSweeps() *sweepGate {
-	gate := &sweepGate{waiting: make(chan *sweepHold), opened: make(chan struct{})}
-	r.mu.Lock()
-	r.sweeps = gate
-	r.mu.Unlock()
-	return gate
-}
-
 func (g *sweepGate) hold(ctx context.Context) {
 	if g == nil {
 		return
@@ -238,31 +230,7 @@ func (g *sweepGate) awaitSweep(t *testing.T, what string) {
 	g.held = testwait.Receive(t, what, g.waiting)
 }
 
-func (g *sweepGate) letOne(t *testing.T) {
-	t.Helper()
-	held := g.held
-	g.held = nil
-	if held == nil {
-		t.Fatal("no sweep waits at the gate: awaitSweep reads the sweep that letOne lets through")
-	}
-	close(held.through)
-	select {
-	case <-held.gone:
-		t.Fatal("the sweep that waited at the gate left it before the test let it through, so no refresh pass ran for it: its daemon's context ended, or the gate was opened")
-	default:
-	}
-}
-
 func (g *sweepGate) open() { g.once.Do(func() { close(g.opened) }) }
-
-func (r *waveRuntime) holdLaunches() (release func()) {
-	held := make(chan struct{})
-	r.mu.Lock()
-	r.held = held
-	r.mu.Unlock()
-	var once sync.Once
-	return func() { once.Do(func() { close(held) }) }
-}
 
 func (r *waveRuntime) await(ctx context.Context) {
 	r.mu.Lock()
@@ -1208,63 +1176,6 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 			t.Fatalf("an unpaced relaunch is at %s, want the one instant %s", launch.at, origin)
 		}
 	}
-}
-
-func staleController(t *testing.T, cfg config.Config) claim.Token {
-	t.Helper()
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := claim.ControllerToken(project)
-	c := liveClaim(0, token)
-	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
-	c.LaunchProfile = runtime.RebuiltRoleProfile
-	putClaim(t, cfg, c)
-	return token
-}
-
-func gateFullLines(t *testing.T, logged *syncBuffer) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for line := range strings.Lines(logged.String()) {
-		entry := map[string]any{}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		if entry["msg"] == "supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep" {
-			lines = append(lines, entry)
-		}
-	}
-	return lines
-}
-
-func bootRefusal(t *testing.T, logged *syncBuffer) map[string]any {
-	t.Helper()
-	for _, line := range gateFullLines(t, logged) {
-		if line["trigger"] == "boot" {
-			return line
-		}
-	}
-	return nil
-}
-
-func claimsOfWakes(waiting []api.WakeWaiting) map[claim.Token]bool {
-	claims := map[claim.Token]bool{}
-	for _, wake := range waiting {
-		claims[wake.Claim] = true
-	}
-	return claims
-}
-
-const staleRelaunchHeldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
-
-func claimsOfTokens(tokens []claim.Token) map[claim.Token]bool {
-	set := make(map[claim.Token]bool, len(tokens))
-	for _, token := range tokens {
-		set[token] = true
-	}
-	return set
 }
 
 func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {

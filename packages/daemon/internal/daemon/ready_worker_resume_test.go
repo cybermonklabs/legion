@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const taskWithinOfReady = 2 * time.Minute
-
 const (
 	readyWorkerTask           = "test"
 	readyWorkerAttempt        = "5d1f7c52-8a43-4f0e-9b61-2c7e3a9d4b10"

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -50,12 +49,9 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) 
 		t.Fatalf("compute the news of the reviewer's start: %v", err)
 	}
 	if len(started.news) == 0 {
-		t.Fatalf("the reviewer's start carries %+v, want news, and its task marked as naming its round", started)
+		t.Fatalf("the reviewer's start carries %+v, want news", started)
 	}
 	wantRoundLast(t, "the reviewer's start task", started.task, own, round)
-
-	_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
-		dispatchProject: "LEGION", log: quietLogger()}
 }
 
 const reviewStepRole claim.Role = "critic"
@@ -148,12 +144,9 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 		t.Fatalf("compute the news of the review step's start: %v", err)
 	}
 	if len(started.news) == 0 {
-		t.Fatalf("the review step's start carries %+v, want news, and its task marked as named", started)
+		t.Fatalf("the review step's start carries %+v, want news", started)
 	}
 	wantCommitSentenceLast(t, "the review step's start task", started.task, own, sentence)
-
-	_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
-		dispatchProject: "LEGION", log: quietLogger()}
 }
 
 func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
@@ -176,19 +169,28 @@ func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 				t.Fatalf("the news-only starts = %v, want the critic's", got)
 			}
 
-			_, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot,
+			if _, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot,
 				Issue: reconcileRoot, Role: reviewStepRole, State: supervise.StateIdle, Generation: 1,
-				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1})
-			if err != nil {
+				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1}); err != nil {
 				t.Fatalf("create the critic's named claim: %v", err)
 			}
-			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-				t.Fatalf("run the news-only start: %v", err)
+			text, _ := saysAtStart(t, r.runner, starts[0].row.ID)
+			for _, line := range strings.Split(text, "\n") {
+				if strings.HasPrefix(line, " "+reviewround.CommitLabel) {
+					t.Fatalf("the critic's news-only message = %q has the line %q, want the step's sentence after the news, on no line of its own", text, line)
+				}
 			}
 			const news = "The approved design of " + reconcileRoot + " changed for " + reconcileRoot + ", which you hold in step:"
+			if !strings.HasPrefix(text, news) {
+				t.Fatalf("the critic's news-only message = %q, want it to begin with the news, %q", text, news)
+			}
 			if tc.reviewed == "" {
+				if strings.Contains(text, reviewround.CommitLabel) {
+					t.Fatalf("the critic's news-only message = %q, want the news alone: its row holds no commit", text)
+				}
 				return
 			}
+			wantCommitSentenceLast(t, "the critic's news-only message", text, "", reviewround.CommitSentence(tc.reviewed))
 		})
 	}
 }

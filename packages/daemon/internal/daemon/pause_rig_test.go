@@ -41,10 +41,9 @@ const (
 )
 
 const (
-	pausePausedLine     = "pause: the project is paused"
-	pauseStoppedLine    = "outbox pause stop ended its stop row"
-	pauseOwedLaunchLine = "supervise: the launch owed by the pause was recorded with the claim's end"
-	pauseReleasedLine   = pause.HeldRowReleasedMessage
+	pausePausedLine   = "pause: the project is paused"
+	pauseStoppedLine  = "outbox pause stop ended its stop row"
+	pauseReleasedLine = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -213,17 +212,6 @@ func newPauseRuntime(clock *waveClock) *pauseRuntime {
 	rt.InPod = true
 	rt.Now = clock.Now
 	return rt
-}
-
-func (r *pauseRuntime) gateStop(t *testing.T, token claim.Token) (entered <-chan struct{}, release func()) {
-	t.Helper()
-	gate := &stopGate{entered: make(chan struct{}), release: make(chan struct{})}
-	r.mu.Lock()
-	r.stopGates[token] = gate
-	r.mu.Unlock()
-	release = func() { gate.once.Do(func() { close(gate.release) }) }
-	t.Cleanup(release)
-	return gate.entered, release
 }
 
 func (r *pauseRuntime) Stop(ctx context.Context, loc runtime.Locator) error {

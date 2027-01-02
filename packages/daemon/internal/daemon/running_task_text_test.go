@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -21,19 +19,6 @@ func textPlan(id, steps, text string) string {
 	return ":::plan_task{#" + id + " steps=\"" + steps + "\"}\n" + text + "\n:::\n"
 }
 
-func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
-	r.t.Helper()
-	var edited struct {
-		Version *struct {
-			Number int `json:"number"`
-		} `json:"version"`
-	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{"ops": []map[string]any{op}}, http.StatusOK, &edited)
-	if edited.Version == nil || edited.Version.Number != want {
-		r.t.Fatalf("the edit of %s stored version %+v, want version %d", artifact, edited.Version, want)
-	}
-}
-
 func holdsText(t *testing.T, who, task, want, was string) {
 	t.Helper()
 	if !strings.Contains(task, "\n"+want+"\n") || strings.Contains(task, was) {
@@ -45,30 +30,6 @@ type runningAct struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`
 	Role  string `json:"role"`
-}
-
-func (r *ownerStepsRig) registeredRunning(artifact string, version int) map[string][]runningAct {
-	r.t.Helper()
-	status, body := r.registerPlan(artifact, version)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_plan of %s's version %d = %d %s, want 200", r.key, version, status, body)
-	}
-	var taken struct {
-		Plan struct {
-			Tasks []struct {
-				ID      string       `json:"id"`
-				Running []runningAct `json:"running"`
-			} `json:"tasks"`
-		} `json:"plan"`
-	}
-	if err := json.Unmarshal([]byte(body), &taken); err != nil {
-		r.t.Fatalf("decode register_plan's answer %s: %v", body, err)
-	}
-	running := map[string][]runningAct{}
-	for _, task := range taken.Plan.Tasks {
-		running[task.ID] = task.Running
-	}
-	return running
 }
 
 func (r *ownerStepsRig) taskRow(task string) string {

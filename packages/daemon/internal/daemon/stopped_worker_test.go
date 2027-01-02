@@ -159,7 +159,6 @@ func TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart(t *testing.T
 		t.Fatal(err)
 	}
 	sessionFile := filepath.Join(cfg.StateDir, "implementer.jsonl")
-	_ = time.Now().UTC()
 	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", HandedOver: true, Rank: "U"},

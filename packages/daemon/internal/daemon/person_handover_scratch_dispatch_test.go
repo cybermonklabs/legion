@@ -694,65 +694,6 @@ func (r *personHandoverRig) record(key string) record.Issue {
 	return recordOf(r.t, r.pool, record.NewStore(), key)
 }
 
-func (r *personHandoverRig) blockAsk(key, blockID string) string {
-	r.t.Helper()
-	var found string
-	testwait.Eventually(r.t, "Dispatch to index the ask block "+blockID+" of "+key, func() bool {
-		var asks []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-			State   string  `json:"state"`
-		}
-		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
-		for _, ask := range asks {
-			if ask.BlockID != nil && *ask.BlockID == blockID && ask.State == "open" {
-				found = ask.ID
-				return true
-			}
-		}
-		return false
-	})
-	return found
-}
-
-func (r *personHandoverRig) answerBlock(askID, selected string) {
-	r.t.Helper()
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
-		map[string]any{"selected": []string{selected}, "expected_edited_at": nil}, nil)
-}
-
-func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string) int {
-	r.t.Helper()
-	var text struct {
-		Markdown string `json:"markdown"`
-		Token    string `json:"token"`
-	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, &text, asPerson)
-	opening := ":::ask{#" + blockID + " "
-	start := strings.Index(text.Markdown, opening)
-	end := -1
-	if start >= 0 {
-		end = strings.Index(text.Markdown[start:], "\n:::\n")
-	}
-	if start < 0 || end < 0 || text.Token == "" {
-		r.t.Fatalf("%s's document holds no ask block %s to write a reading in, or its read names no token (%q):\n%s", key, blockID, text.Token, text.Markdown)
-	}
-	end += start
-	markdown := text.Markdown[:start] + ":" + text.Markdown[start:end] +
-		"\n\n:::reading{#" + blockID + "-reading}\n" + reading + "\n:::\n::::\n" + text.Markdown[end+len("\n:::\n"):]
-	var uploaded struct {
-		Version struct {
-			Number int `json:"number"`
-		} `json:"version"`
-	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
-		map[string]any{"name": "spec.md", "content": markdown, "precondition": map[string]string{"document": text.Token}}, &uploaded, asPerson)
-	if uploaded.Version.Number == 0 {
-		r.t.Fatalf("the upload of %s's document with its reading wrote no version", key)
-	}
-	return uploaded.Version.Number
-}
-
 func (r *personHandoverRig) approvedLatest(artifactID string) int {
 	r.t.Helper()
 	approval, err := dispatch.New(r.baseURL, dispatch.BearerTransport(scratchAgentToken, nil)).Approval(r.t.Context(), artifactID)
@@ -760,24 +701,6 @@ func (r *personHandoverRig) approvedLatest(artifactID string) int {
 		r.t.Fatalf("read the approval of %s as the daemon's design gate reads it: %v", artifactID, err)
 	}
 	return approval.ApprovedLatest()
-}
-
-func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchReview {
-	r.t.Helper()
-	var newest scratchReview
-	testwait.Eventually(r.t, fmt.Sprintf("Dispatch to carry the approval of version %d of %s forward", from, artifactID), func() bool {
-		reviews := r.reviews(artifactID)
-		if len(reviews) == 0 {
-			return false
-		}
-		newest = reviews[0]
-		return newest.Version > from && newest.CarriesVersion != nil
-	})
-	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || *newest.CarriesVersion != from {
-		r.t.Fatalf("the carried review of %s = %+v (carries_version %d); want approved in the person's name, carrying version %d", artifactID, newest,
-			*newest.CarriesVersion, from)
-	}
-	return newest
 }
 
 func (r *personHandoverRig) issueEvents(key string) []scratchEvent {
@@ -892,11 +815,6 @@ func (r *personHandoverRig) controllerNotices(key string) int {
 		r.t.Fatalf("count the controller notices queued on %s: %v", key, err)
 	}
 	return count
-}
-
-func (r *personHandoverRig) designApprovedNotices(key string) int {
-	r.t.Helper()
-	return r.outboxRows(key, record.OutboxKindNotice, "design-approved")
 }
 
 func (r *personHandoverRig) personHandoverLogLines(key, source string) int {

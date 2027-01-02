@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -204,7 +205,10 @@ func (w *pauseTaskWork) awaitGiven(role claim.Role, issues ...string) {
 	r := w.r
 	r.t.Helper()
 	for _, issue := range issues {
-		_ = r.token(issue, role)
+		token := r.token(issue, role)
+		testwait.WithinPolling(r.t, time.Minute, 100*time.Millisecond, "the boot to give "+string(token)+" its task's launch", func() bool {
+			return w.bound(issue, r.claim(token).Session)
+		})
 	}
 }
 

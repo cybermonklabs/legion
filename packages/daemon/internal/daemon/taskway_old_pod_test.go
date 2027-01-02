@@ -288,10 +288,6 @@ func (r *oldPodRig) dies() {
 	r.handle(supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
 }
 
-func (r *oldPodRig) takesTheTask() {
-	r.t.Helper()
-}
-
 func (r *oldPodRig) wantStarts(programs ...string) {
 	r.t.Helper()
 	var got []string

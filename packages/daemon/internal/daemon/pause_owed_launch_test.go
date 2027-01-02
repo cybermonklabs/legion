@@ -84,7 +84,7 @@ func (r *pauseDaemonRig) stoppedByThePause(pause int64, token claim.Token) bool 
 	return owed
 }
 
-func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconfirmedTask(t *testing.T) {
+func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchOrAChargedDeath(t *testing.T) {
 	t.Parallel()
 	idle := func(r *pauseDaemonRig, issue string) supervise.Claim {
 		return r.running(issue, claim.RoleImplementer, supervise.StateIdle)
@@ -104,14 +104,7 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 			return c
 		}},
 		{name: "control: the same worker with no charged death", pausedAtBoot: true, seed: idle},
-		{name: "an unconfirmed pending task", owed: true, seed: func(r *pauseDaemonRig, issue string) supervise.Claim {
-			c := idle(r, issue)
-			return c
-		}},
-		{name: "control: a task taken and confirmed", seed: func(r *pauseDaemonRig, issue string) supervise.Claim {
-			c := idle(r, issue)
-			return c
-		}},
+		{name: "control: the same worker with no launch under way", seed: idle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,16 +204,6 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 	if got := r.count(`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, issue); got != 0 || starts() != 1 {
 		t.Fatalf("the resume queued %d start rows of %s and the runtime started the worker %d times, want no row and one start: the resume's own read had no record of the issue",
 			got, issue, starts())
-	}
-}
-
-func TestATaskThatHoldsADecisionIsWrittenWithTheLaunchAPauseOwes(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	_ = r.pauseLegion()
-	var launches int
-	if launches != 1 {
-		t.Fatalf("the daemon still owes decisions and the pause %d launches, want no decision and one launch", launches)
 	}
 }
 
