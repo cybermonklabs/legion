@@ -38,7 +38,9 @@ type Config struct {
 }
 
 // Engine takes the frames of one session's deliver subject in order, gives each message to the Sink
-// once, and confirms a frame only when the Sink has shown its message and the Store holds it.
+// once, and confirms a frame only when the Sink has shown its message and the Store holds it. One
+// delivery worker calls the Sink, in the order in which the engine took the messages, so a slow Sink
+// never holds the replies to later frames.
 type Engine struct {
 	cfg    Config
 	ledger *ledger
@@ -46,24 +48,26 @@ type Engine struct {
 
 	store sync.Mutex
 
-	mu        sync.Mutex
-	ctx       context.Context
-	loaded    bool
-	held      []heldFrame
-	heldGaps  []heldGap
-	epoch     string
-	stream    string
-	written   *uint64
-	open      map[string]*frame
-	flights   map[string]*frame
-	person    chan struct{}
-	gaps      map[string]bool
-	shown     map[string]bool
-	follows   []string
-	confirmed []listenerwire.GapKey
-	sentGap   *listenerwire.GapKey
-	recent    []*abi.Message
-	unsaved   []*frame
+	mu         sync.Mutex
+	ctx        context.Context
+	loaded     bool
+	held       []heldFrame
+	heldGaps   []heldGap
+	epoch      string
+	stream     string
+	written    *uint64
+	open       map[string]*frame
+	flights    map[string]*frame
+	person     chan struct{}
+	gaps       map[string]bool
+	shown      map[string]bool
+	follows    []string
+	confirmed  []listenerwire.GapKey
+	sentGap    *listenerwire.GapKey
+	recent     []*abi.Message
+	unsaved    []*frame
+	queue      []func()
+	delivering bool
 }
 
 type heldFrame struct {
@@ -169,19 +173,18 @@ func (e *Engine) Receive(f abi.Frame) {
 }
 
 func (e *Engine) receive(d *frame, gap *listenerwire.GapKey, data []byte) []func() {
-	var work []func()
 	if gap != nil {
-		work = append(work, e.tellGap(*gap, gap.StreamID != d.stream || gap.Sequence != d.seq)...)
+		e.tellGap(*gap, gap.StreamID != d.stream || gap.Sequence != d.seq)
 	}
 	if d.stream != e.stream {
 		e.stream, e.written = d.stream, nil
 	}
 	if first := e.open[d.key]; first != nil {
 		first.replies = append(first.replies, d.replies...)
-		return work
+		return nil
 	}
 	e.open[d.key] = d
-	return append(work, e.take(d, data)...)
+	return e.take(d, data)
 }
 
 func readFrame(f abi.Frame) (*frame, *listenerwire.GapKey, error) {
@@ -218,7 +221,8 @@ func header(h map[string][]string, name string) string {
 
 func (e *Engine) take(d *frame, data []byte) []func() {
 	if err := json.Unmarshal(data, &d.envelope); err != nil {
-		return e.put(d, abi.Message{ID: d.key, Text: fmt.Sprintf("Envoy sent a message that cannot be read (%v). It says:\n\n%s", err, data)}, "")
+		e.put(d, abi.Message{ID: d.key, Text: fmt.Sprintf("Envoy sent a message that cannot be read (%v). It says:\n\n%s", err, data)}, "")
+		return nil
 	}
 	env := d.envelope
 	var work []func()
@@ -245,7 +249,8 @@ func (e *Engine) take(d *frame, data []byte) []func() {
 		writer = "agent:" + env.SourceSession
 	}
 	message := abi.Message{ID: e.names.id(env, firstOf(env.EventID, d.key), e.cfg.Now()), Text: cardText(env, d.topic), Quiet: d.event.Type == "subscription.removed"}
-	return append(work, e.put(d, message, writer)...)
+	e.put(d, message, writer)
+	return work
 }
 
 func (e *Engine) fromPerson(d *frame) {
@@ -272,16 +277,15 @@ func (e *Engine) fromPerson(d *frame) {
 		}
 		<-before
 		e.mu.Lock()
+		defer e.mu.Unlock()
 		d.pictures = pictures.pictures
-		work := e.put(d, message, writer)
-		e.mu.Unlock()
-		run(work)
+		e.put(d, message, writer)
 	}()
 }
 
-func (e *Engine) put(d *frame, message abi.Message, writer string) []func() {
+func (e *Engine) put(d *frame, message abi.Message, writer string) {
 	if e.open[d.key] != d {
-		return nil
+		return
 	}
 	message.At = time.UnixMilli(d.envelope.IssuedAt).UTC().Format(time.RFC3339)
 	message.From = firstOf(writer, d.envelope.Source)
@@ -291,22 +295,50 @@ func (e *Engine) put(d *frame, message abi.Message, writer string) []func() {
 	d.id = identityOf(d.envelope)
 	if !d.id.empty() && e.ledger.has(d.id, e.cfg.Now()) {
 		e.close(d)
-		return nil
+		return
 	}
 	if lead := e.flightOf(d.id); lead != nil {
 		lead.follow = append(lead.follow, d)
-		return nil
+		return
 	}
-	return e.lead(d)
+	e.lead(d, false)
 }
 
-func (e *Engine) lead(d *frame) []func() {
+func (e *Engine) lead(d *frame, inPlace bool) {
 	d.lead = true
 	for _, key := range flightKeys(d.id) {
 		e.flights[key] = d
 	}
 	e.received(d.message)
-	return []func(){func() { e.deliver(d) }}
+	e.enqueue(func() { e.deliver(d) }, inPlace)
+}
+
+func (e *Engine) enqueue(work func(), first bool) {
+	if first {
+		e.queue = slices.Insert(e.queue, 0, work)
+	} else {
+		e.queue = append(e.queue, work)
+	}
+	if !e.delivering {
+		e.delivering = true
+		go e.drain()
+	}
+}
+
+func (e *Engine) drain() {
+	for {
+		e.mu.Lock()
+		if len(e.queue) == 0 {
+			e.delivering = false
+			e.mu.Unlock()
+			return
+		}
+		next := e.queue[0]
+		e.queue[0] = nil
+		e.queue = e.queue[1:]
+		e.mu.Unlock()
+		next()
+	}
 }
 
 func flightKeys(id identity) []string {
@@ -355,8 +387,8 @@ func (e *Engine) deliver(d *frame) {
 
 func (e *Engine) failed(d *frame, err error) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if d.done {
-		e.mu.Unlock()
 		return
 	}
 	e.cfg.Log.Warn("the host did not take a message; the listener sends it again", "message", d.message.ID, "error", err)
@@ -369,14 +401,11 @@ func (e *Engine) failed(d *frame, err error) {
 	for _, reply := range d.replies {
 		e.reply(reply, ReplyNak)
 	}
-	var work []func()
 	if len(d.follow) > 0 {
 		next := d.follow[0]
 		next.follow = append(next.follow, d.follow[1:]...)
-		work = e.lead(next)
+		e.lead(next, true)
 	}
-	e.mu.Unlock()
-	run(work)
 }
 
 func (e *Engine) settled(d *frame, evidence abi.Evidence) {
@@ -569,7 +598,7 @@ func (e *Engine) load(ctx context.Context) {
 	e.held, e.heldGaps = nil, nil
 	var work []func()
 	for _, h := range gaps {
-		work = append(work, e.tellGap(h.gap, h.named)...)
+		e.tellGap(h.gap, h.named)
 	}
 	for _, h := range held {
 		work = append(work, e.receive(h.frame, h.gap, h.data)...)
@@ -589,20 +618,20 @@ func (e *Engine) load(ctx context.Context) {
 
 const compactAfter = 1_000
 
-func (e *Engine) tellGap(gap listenerwire.GapKey, named bool) []func() {
+func (e *Engine) tellGap(gap listenerwire.GapKey, named bool) {
 	if !e.loaded {
 		e.heldGaps = append(e.heldGaps, heldGap{gap: gap, named: named})
-		return nil
+		return
 	}
 	id := fmt.Sprint("envoy-gap:", gap.StreamID, ":", gap.Sequence)
 	if e.shown[id] {
 		if named && !slices.Contains(e.confirmed, gap) {
 			e.confirmed = append(e.confirmed, gap)
 		}
-		return nil
+		return
 	}
 	if e.gaps[id] {
-		return nil
+		return
 	}
 	e.gaps[id] = true
 	text := GapText
@@ -611,7 +640,7 @@ func (e *Engine) tellGap(gap listenerwire.GapKey, named bool) []func() {
 	}
 	message := abi.Message{ID: id, At: e.cfg.Now().UTC().Format(time.RFC3339), From: "envoy", Text: text, State: "waiting", Quiet: true}
 	ctx := e.ctx
-	return []func(){func() {
+	e.enqueue(func() {
 		err := e.cfg.Sink.Deliver(ctx, message, func(evidence abi.Evidence) {
 			if evidence.Status != abi.Applied && evidence.Status != abi.AlreadyApplied {
 				return
@@ -638,7 +667,7 @@ func (e *Engine) tellGap(gap listenerwire.GapKey, named bool) []func() {
 			delete(e.gaps, id)
 			e.mu.Unlock()
 		}
-	}}
+	}, false)
 }
 
 // Reconnected makes the next registration ask the listener for every open message at once, and not
@@ -682,12 +711,11 @@ func (e *Engine) Registration() *listenerwire.SubscribeDelivery {
 
 // Registered takes the listener's answer to the registration that Registration described.
 func (e *Engine) Registered(answer abi.Answer) {
-	var work []func()
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.follows = slices.DeleteFunc(slices.Clone(answer.Interest.Topics), func(topic string) bool { return strings.HasPrefix(topic, "notifications.agent.") })
 	delivery := answer.Delivery
 	if delivery == nil {
-		e.mu.Unlock()
 		return
 	}
 	if sent := e.sentGap; sent != nil && (delivery.GapKey == nil || *delivery.GapKey != *sent) {
@@ -704,12 +732,10 @@ func (e *Engine) Registered(answer abi.Answer) {
 	}
 	switch {
 	case delivery.GapKey != nil:
-		work = e.tellGap(*delivery.GapKey, true)
+		e.tellGap(*delivery.GapKey, true)
 	case gap:
-		work = e.tellGap(listenerwire.GapKey{StreamID: delivery.StreamID, Sequence: delivery.ConsumerStart}, false)
+		e.tellGap(listenerwire.GapKey{StreamID: delivery.StreamID, Sequence: delivery.ConsumerStart}, false)
 	}
-	e.mu.Unlock()
-	run(work)
 }
 
 // Recent is the inbox: the newest messages of this process, the newest first, at most limit and at

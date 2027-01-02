@@ -17,7 +17,7 @@ func TestOneFrameIsShownOnceAndDoneOnlyWhenItIsSaved(t *testing.T) {
 	store := &memStore{}
 	r := newRig(t, store).start()
 	r.sink.answer = ""
-	r.engine.Receive(frameOf("stream-1", 7, "reply-1", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 7, "reply-1", agentMail("event-1")))
 	shown := r.sink.messages()
 	if len(shown) != 1 || shown[0].From != "agent:sender-1" || shown[0].Topic != "notifications.agent."+session || !strings.Contains(shown[0].Text, "hello event-1") {
 		t.Fatalf("shown = %+v", shown)
@@ -38,11 +38,11 @@ func TestADuplicateInFlightIsShownOnce(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
 	r.sink.answer = ""
 	mail := agentMail("event-1")
-	r.engine.Receive(frameOf("stream-1", 7, "reply-1", mail))
-	r.engine.Receive(frameOf("stream-1", 7, "reply-2", mail))
+	r.receive(frameOf("stream-1", 7, "reply-1", mail))
+	r.receive(frameOf("stream-1", 7, "reply-2", mail))
 	other := mail
 	other.Topic = "notifications.role.reviewer"
-	r.engine.Receive(frameOf("stream-1", 8, "reply-3", other))
+	r.receive(frameOf("stream-1", 8, "reply-3", other))
 	if shown := r.sink.messages(); len(shown) != 1 {
 		t.Fatalf("a copy in flight showed again: %d displays", len(shown))
 	}
@@ -64,12 +64,12 @@ func displaysOfADuplicateAfterTheLedgerReopens(t *testing.T, kept time.Duration)
 	first := newRig(t, diskStore(t, dir))
 	first.engine.ledger = newLedger(kept, LedgerLimit)
 	first.start()
-	first.engine.Receive(frameOf("stream-1", 7, "reply-1", agentMail("event-1")))
+	first.receive(frameOf("stream-1", 7, "reply-1", agentMail("event-1")))
 	second := newRig(t, diskStore(t, dir))
 	second.engine.ledger = newLedger(kept, LedgerLimit)
 	second.now = first.now.Add(time.Hour)
 	second.start()
-	second.engine.Receive(frameOf("stream-2", 1, "reply-2", agentMail("event-1")))
+	second.receive(frameOf("stream-2", 1, "reply-2", agentMail("event-1")))
 	if got := second.inbound.words("reply-2"); !equal(got, []string{ReplyReceived, ReplyDone}) {
 		t.Errorf("the repeat's replies = %v", got)
 	}
@@ -121,14 +121,14 @@ func TestOpenFramesSayTheyAreHeldEvery20Seconds(t *testing.T) {
 
 func TestTheLedgerForgetsAMessageAfter72Hours(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
-	r.engine.Receive(frameOf("stream-1", 1, "reply-1", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 1, "reply-1", agentMail("event-1")))
 	r.now = r.now.Add(LedgerKept - time.Millisecond)
-	r.engine.Receive(frameOf("stream-1", 2, "reply-2", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 2, "reply-2", agentMail("event-1")))
 	if shown := r.sink.messages(); len(shown) != 1 {
 		t.Fatalf("a repeat inside 72 h showed: %d displays", len(shown))
 	}
 	r.now = r.now.Add(time.Millisecond)
-	r.engine.Receive(frameOf("stream-1", 3, "reply-3", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 3, "reply-3", agentMail("event-1")))
 	if shown := r.sink.messages(); len(shown) != 2 {
 		t.Fatalf("a message 72 h after its display is still a repeat: %d displays", len(shown))
 	}
@@ -155,12 +155,12 @@ func TestARestartShowsWhatWasNotSavedAndNotWhatWas(t *testing.T) {
 	dir := t.TempDir()
 	first := newRig(t, diskStore(t, dir)).start()
 	first.sink.answer = ""
-	first.engine.Receive(frameOf("stream-1", 1, "r1", agentMail("saved")))
-	first.engine.Receive(frameOf("stream-1", 2, "r2", agentMail("unsaved")))
+	first.receive(frameOf("stream-1", 1, "r1", agentMail("saved")))
+	first.receive(frameOf("stream-1", 2, "r2", agentMail("unsaved")))
 	first.sink.settle(0, abi.Applied)
 	second := newRig(t, diskStore(t, dir)).start()
-	second.engine.Receive(frameOf("stream-1", 1, "r1b", agentMail("saved")))
-	second.engine.Receive(frameOf("stream-1", 2, "r2b", agentMail("unsaved")))
+	second.receive(frameOf("stream-1", 1, "r1b", agentMail("saved")))
+	second.receive(frameOf("stream-1", 2, "r2b", agentMail("unsaved")))
 	shown := second.sink.messages()
 	if len(shown) != 1 || !strings.Contains(shown[0].Text, "hello unsaved") {
 		t.Fatalf("after the restart the host was shown %+v; want the unsaved message alone", shown)
@@ -170,19 +170,19 @@ func TestARestartShowsWhatWasNotSavedAndNotWhatWas(t *testing.T) {
 func TestAFailureBetweenAppendAndFlushKeepsTheFrameOpen(t *testing.T) {
 	store := &memStore{flushFails: 1}
 	r := newRig(t, store).start()
-	r.engine.Receive(frameOf("stream-1", 1, "reply-1", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 1, "reply-1", agentMail("event-1")))
 	if got := r.inbound.words("reply-1"); !equal(got, []string{ReplyReceived}) {
 		t.Fatalf("a message that is not durable was done: %v", got)
 	}
-	r.engine.Receive(frameOf("stream-1", 1, "reply-2", agentMail("event-1")))
-	r.engine.Receive(frameOf("stream-1", 5, "reply-3", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 1, "reply-2", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 5, "reply-3", agentMail("event-1")))
 	if shown := r.sink.messages(); len(shown) != 1 {
 		t.Fatalf("a shown message that is not durable showed again: %d displays", len(shown))
 	}
 	if got := r.inbound.words("reply-3"); !equal(got, []string{ReplyReceived, ReplyDone}) {
 		t.Fatalf("a repeat of a shown message = %v; the host has it already", got)
 	}
-	r.engine.holding(t.Context())
+	r.hold()
 	if got := r.inbound.words("reply-1"); !equal(got, []string{ReplyReceived, ReplyProgress, ReplyDone}) {
 		t.Fatalf("after the flush succeeds: %v", got)
 	}
@@ -197,7 +197,7 @@ func TestAFailureBetweenAppendAndFlushKeepsTheFrameOpen(t *testing.T) {
 func TestAnUnreadableStoreIsNeverAnEmptyLedger(t *testing.T) {
 	dir := t.TempDir()
 	first := newRig(t, diskStore(t, dir)).start()
-	first.engine.Receive(frameOf("stream-1", 1, "r1", agentMail("event-1")))
+	first.receive(frameOf("stream-1", 1, "r1", agentMail("event-1")))
 	store := &memStore{loadErr: errors.New("the disk is away")}
 	loaded, err := diskStore(t, dir).Load(t.Context())
 	if err != nil {
@@ -205,22 +205,22 @@ func TestAnUnreadableStoreIsNeverAnEmptyLedger(t *testing.T) {
 	}
 	store.kept = loaded
 	second := newRig(t, store).start()
-	second.engine.Receive(frameOf("stream-1", 1, "r2", agentMail("event-1")))
-	second.engine.Receive(frameOf("stream-1", 2, "r3", agentMail("event-2")))
+	second.receive(frameOf("stream-1", 1, "r2", agentMail("event-1")))
+	second.receive(frameOf("stream-1", 2, "r3", agentMail("event-2")))
 	if shown := second.sink.messages(); len(shown) != 0 {
 		t.Fatalf("with unreadable records the host was shown %d messages", len(shown))
 	}
 	if got := second.inbound.words("r2"); !equal(got, []string{ReplyReceived}) {
 		t.Fatalf("a held frame = %v", got)
 	}
-	second.engine.holding(t.Context())
+	second.hold()
 	if got := second.inbound.words("r2"); !equal(got, []string{ReplyReceived, ReplyProgress}) {
 		t.Fatalf("a held frame after 20 s = %v", got)
 	}
 	store.mu.Lock()
 	store.loadErr = nil
 	store.mu.Unlock()
-	second.engine.holding(t.Context())
+	second.hold()
 	shown := second.sink.messages()
 	if len(shown) != 1 || !strings.Contains(shown[0].Text, "hello event-2") {
 		t.Fatalf("once the records load, the host was shown %+v; want event-2 alone", shown)
@@ -237,8 +237,8 @@ func TestAGapIsShownOnceAcrossARestartAndConfirmed(t *testing.T) {
 	gapped.Header[HeaderGap] = []string{"true"}
 	gapped.Header[HeaderGapStreamID] = []string{"stream-1"}
 	gapped.Header[HeaderGapStreamSeq] = []string{"4"}
-	first.engine.Receive(gapped)
-	first.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &listenerwire.GapKey{StreamID: "stream-1", Sequence: 4}}})
+	first.receive(gapped)
+	first.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &listenerwire.GapKey{StreamID: "stream-1", Sequence: 4}}})
 	gaps := 0
 	for _, m := range first.sink.messages() {
 		if m.ID == "envoy-gap:stream-1:4" {
@@ -255,7 +255,7 @@ func TestAGapIsShownOnceAcrossARestartAndConfirmed(t *testing.T) {
 		t.Fatalf("the registration does not confirm the gap: %+v", asked)
 	}
 	second := newRig(t, diskStore(t, dir))
-	second.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &listenerwire.GapKey{StreamID: "stream-1", Sequence: 4}}})
+	second.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &listenerwire.GapKey{StreamID: "stream-1", Sequence: 4}}})
 	second.start()
 	if shown := second.sink.messages(); len(shown) != 0 {
 		t.Fatalf("after a restart the gap showed again: %+v", shown)
@@ -268,15 +268,15 @@ func TestAGapIsShownOnceAcrossARestartAndConfirmed(t *testing.T) {
 func TestAGapRetiresWhenTheAnswerNoLongerEchoesIt(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
 	key := listenerwire.GapKey{StreamID: "stream-1", Sequence: 4}
-	r.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &key}})
+	r.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &key}})
 	if asked := r.engine.Registration(); asked.ConfirmedGap == nil {
 		t.Fatal("the gap is not queued for confirmation")
 	}
-	r.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &key}})
+	r.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", GapKey: &key}})
 	if asked := r.engine.Registration(); asked.ConfirmedGap == nil {
 		t.Fatal("a gap the answer still echoes was retired")
 	}
-	r.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1"}})
+	r.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1"}})
 	if asked := r.engine.Registration(); asked.ConfirmedGap != nil {
 		t.Fatalf("a gap the answer no longer echoes is still confirmed: %+v", asked.ConfirmedGap)
 	}
@@ -287,16 +287,16 @@ func TestAGapRetiresWhenTheAnswerNoLongerEchoesIt(t *testing.T) {
 
 func TestTheResumePointAfterAReconnect(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
-	r.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", ConsumerStart: 5}})
+	r.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-1", ConsumerStart: 5}})
 	asked := r.engine.Registration()
 	if asked.Resume == nil || *asked.Resume.Seq != 4 || asked.Resume.StreamID != "stream-1" || !asked.Consumer {
 		t.Fatalf("the floor is ConsumerStart-1: %+v", asked.Resume)
 	}
-	r.engine.Receive(frameOf("stream-1", 10, "r10", agentMail("e10")))
+	r.receive(frameOf("stream-1", 10, "r10", agentMail("e10")))
 	r.sink.answer = ""
-	r.engine.Receive(frameOf("stream-1", 12, "r12", agentMail("e12")))
+	r.receive(frameOf("stream-1", 12, "r12", agentMail("e12")))
 	r.sink.answer = abi.Applied
-	r.engine.Receive(frameOf("stream-1", 14, "r14", agentMail("e14")))
+	r.receive(frameOf("stream-1", 14, "r14", agentMail("e14")))
 	if asked := r.engine.Registration(); *asked.Resume.Seq != 11 {
 		t.Fatalf("resume = %d; want one before the earliest open seq, 11", *asked.Resume.Seq)
 	}
@@ -309,13 +309,13 @@ func TestTheResumePointAfterAReconnect(t *testing.T) {
 	if again := r.engine.Registration().Epoch; again == epoch || again == "" {
 		t.Fatalf("a reconnect kept the epoch %q", epoch)
 	}
-	r.engine.Registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-2"}})
+	r.registered(abi.Answer{Delivery: &listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: "stream-2"}})
 	if asked := r.engine.Registration(); asked.Resume != nil {
 		t.Fatalf("a new stream kept the old cursor: %+v", asked.Resume)
 	}
 	fresh := newRig(t, &memStore{}).start()
 	fresh.sink.answer = ""
-	fresh.engine.Receive(frameOf("stream-3", 0, "r0", agentMail("e0")))
+	fresh.receive(frameOf("stream-3", 0, "r0", agentMail("e0")))
 	if asked := fresh.engine.Registration(); asked.Resume != nil {
 		t.Fatalf("an open frame at seq 0 gave resume %d", *asked.Resume.Seq)
 	}
@@ -325,7 +325,7 @@ func TestTheInboxKeepsTheNewest50NewestFirst(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
 	r.sink.answer = ""
 	for n := range 60 {
-		r.engine.Receive(frameOf("stream-1", uint64(n+1), fmt.Sprint("r", n), agentMail(fmt.Sprintf("event-%02d", n))))
+		r.receive(frameOf("stream-1", uint64(n+1), fmt.Sprint("r", n), agentMail(fmt.Sprintf("event-%02d", n))))
 	}
 	inbox := r.engine.Recent(100)
 	if len(inbox) != RecentMost || !strings.Contains(inbox[0].Text, "event-59") || !strings.Contains(inbox[49].Text, "event-10") {
@@ -345,9 +345,9 @@ func TestTheInboxKeepsTheNewest50NewestFirst(t *testing.T) {
 
 func TestAProbeAndAFrameThatCannotBeReadAreDone(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
-	r.engine.Receive(abi.Frame{Reply: "probe", Header: map[string][]string{HeaderProbe: {"1"}}})
-	r.engine.Receive(abi.Frame{Reply: "bad", Header: map[string][]string{HeaderSubject: {"t"}, HeaderStreamID: {"s"}, HeaderStreamSeq: {"x"}}})
-	r.engine.Receive(abi.Frame{Reply: "bare", Header: map[string][]string{HeaderStreamSeq: {"3"}}})
+	r.receive(abi.Frame{Reply: "probe", Header: map[string][]string{HeaderProbe: {"1"}}})
+	r.receive(abi.Frame{Reply: "bad", Header: map[string][]string{HeaderSubject: {"t"}, HeaderStreamID: {"s"}, HeaderStreamSeq: {"x"}}})
+	r.receive(abi.Frame{Reply: "bare", Header: map[string][]string{HeaderStreamSeq: {"3"}}})
 	for _, reply := range []string{"probe", "bad", "bare"} {
 		if got := r.inbound.words(reply); !equal(got, []string{ReplyDone}) {
 			t.Fatalf("%s = %v", reply, got)
@@ -362,7 +362,7 @@ func TestMalformedJSONShowsAnErrorCard(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
 	f := frameOf("stream-1", 3, "r", agentMail("x"))
 	f.Data = []byte("{not json")
-	r.engine.Receive(f)
+	r.receive(f)
 	shown := r.sink.messages()
 	if len(shown) != 1 || !strings.HasPrefix(shown[0].Text, "Envoy sent a message that cannot be read (") || !strings.HasSuffix(shown[0].Text, "It says:\n\n{not json") {
 		t.Fatalf("shown = %+v", shown)
@@ -375,7 +375,7 @@ func TestMalformedJSONShowsAnErrorCard(t *testing.T) {
 func TestAWaitingResultSendsNoDone(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
 	r.sink.answer = abi.Waiting
-	r.engine.Receive(frameOf("stream-1", 1, "r", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 1, "r", agentMail("event-1")))
 	if got := r.inbound.words("r"); !equal(got, []string{ReplyReceived}) {
 		t.Fatalf("a waiting result = %v", got)
 	}
@@ -391,7 +391,7 @@ func TestAWaitingResultSendsNoDone(t *testing.T) {
 func TestAHostRefusalAsksForRedelivery(t *testing.T) {
 	r := newRig(t, &memStore{}).start()
 	r.sink.refuse = errors.New("the host is closing")
-	r.engine.Receive(frameOf("stream-1", 1, "r", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 1, "r", agentMail("event-1")))
 	if got := r.inbound.words("r"); !equal(got, []string{ReplyReceived, ReplyNak}) {
 		t.Fatalf("a refused message = %v", got)
 	}
@@ -399,7 +399,7 @@ func TestAHostRefusalAsksForRedelivery(t *testing.T) {
 		t.Fatalf("a refused message stays in the inbox: %+v", rows)
 	}
 	r.sink.refuse = nil
-	r.engine.Receive(frameOf("stream-1", 1, "r2", agentMail("event-1")))
+	r.receive(frameOf("stream-1", 1, "r2", agentMail("event-1")))
 	if n := len(r.sink.messages()); n != 1 {
 		t.Fatalf("the redelivered frame showed %d times", n)
 	}
@@ -414,13 +414,13 @@ func TestOneEventByTwoRoutesKeepsItsNameAfterARestart(t *testing.T) {
 	dir := t.TempDir()
 	first := newRig(t, diskStore(t, dir)).start()
 	first.sink.answer = ""
-	first.engine.Receive(frameOf("stream-1", 1, "r1", dispatchMail("event-a", "dispatch.delivery-1")))
+	first.receive(frameOf("stream-1", 1, "r1", dispatchMail("event-a", "dispatch.delivery-1")))
 	if id := first.sink.messages()[0].ID; id != "event-a" {
 		t.Fatalf("the first name is the event id, got %q", id)
 	}
 	second := newRig(t, diskStore(t, dir)).start()
 	second.sink.answer = ""
-	second.engine.Receive(frameOf("stream-1", 2, "r2", dispatchMail("event-b", "dispatch.delivery-1")))
+	second.receive(frameOf("stream-1", 2, "r2", dispatchMail("event-b", "dispatch.delivery-1")))
 	if got := second.sink.messages()[0].ID; got != "event-a" {
 		t.Fatalf("after a restart the second route of the event is named %q, not event-a", got)
 	}
@@ -428,7 +428,7 @@ func TestOneEventByTwoRoutesKeepsItsNameAfterARestart(t *testing.T) {
 	old.now = first.now.Add(NamesKept + time.Hour)
 	old.start()
 	old.sink.answer = ""
-	old.engine.Receive(frameOf("stream-1", 3, "r3", dispatchMail("event-c", "dispatch.delivery-1")))
+	old.receive(frameOf("stream-1", 3, "r3", dispatchMail("event-c", "dispatch.delivery-1")))
 	if got := old.sink.messages()[0].ID; got != "event-c" {
 		t.Fatalf("a name older than 7 days came back: %q", got)
 	}

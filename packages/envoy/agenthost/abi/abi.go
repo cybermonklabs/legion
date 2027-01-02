@@ -33,6 +33,15 @@ type Registrar interface {
 	Describe(ctx context.Context) (SessionView, error)
 }
 
+// Sink shows the messages of a session to its agent. Deliver returns once the message is queued for
+// display and never waits for the display itself. The delivery engine calls it from one worker, in
+// the order of the messages and never on the goroutine that reads the frames, so a slow Deliver holds
+// up only the messages behind it. An error from Deliver means that the host did not take the message,
+// and the listener sends it again. settled may be called from any goroutine, also before Deliver
+// returns, and the engine confirms the frame only
+// on Applied or AlreadyApplied. Withdraw asks the host to take back a delivered message that it has
+// not settled yet, and says why; it comes after the Deliver of that message. A host that has shown
+// the message, or that cannot take it back, still settles it.
 type Sink interface {
 	Deliver(ctx context.Context, m Message, settled func(Evidence)) error
 	Withdraw(id string, why string)

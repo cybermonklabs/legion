@@ -175,17 +175,43 @@ func newRig(t *testing.T, store abi.Store) *rig {
 
 func (r *rig) start() *rig {
 	r.engine.load(r.t.Context())
+	r.idle()
 	return r
 }
 
 func (r *rig) receive(f abi.Frame) {
 	r.t.Helper()
 	r.engine.Receive(f)
+	r.idle()
 }
 
 func (r *rig) registered(answer abi.Answer) {
 	r.t.Helper()
 	r.engine.Registered(answer)
+	r.idle()
+}
+
+func (r *rig) hold() {
+	r.t.Helper()
+	r.engine.holding(r.t.Context())
+	r.idle()
+}
+
+func (r *rig) idle() {
+	r.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r.engine.mu.Lock()
+		busy := r.engine.delivering
+		r.engine.mu.Unlock()
+		if !busy {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatal("the delivery worker still runs after 10 s")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func diskStore(t *testing.T, dir string) *records.Store {
