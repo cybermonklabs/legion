@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/sjawhar/envoy/internal/fixturesession"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
 )
 
@@ -42,6 +43,8 @@ const (
 	// lossAfterRefusal keeps the refused requests of three people under ciphertoken.DefaultAddressLimit,
 	// five a second: past it a server answers 429 to every token from the probe's address.
 	lossAfterRefusal = time.Second
+	// lossSession is a session without a project, so the listener shows it to each caller.
+	lossSession = "revocation-loss-shown"
 	// lossWatched is how long after its loss a token is still sent.
 	lossWatched = revocationBound + 3*time.Second
 )
@@ -51,7 +54,7 @@ var (
 	// lossRoutes are a read of each server that names no project and that a limited member may use.
 	// Dispatch refuses any other request by its own lists at once, so such a request does not show how long
 	// the token itself is taken.
-	lossRoutes = map[string]string{"dispatch": "/api/v1/whoami", "listener": "/v1/sessions"}
+	lossRoutes = map[string]string{"dispatch": "/api/v1/whoami", "listener": "/v1/registry/" + lossSession + "?view=registration"}
 )
 
 func lossRows() []string {
@@ -121,6 +124,9 @@ func (w *lossWorld) start(ctx context.Context, a, b *broker) error {
 	if err != nil {
 		return err
 	}
+	if err := holdSession(ctx, natsURL); err != nil {
+		return err
+	}
 	dispatchToken, err := writeSecret(w.o.dir, "dispatch-token", w.iss.mint(apiAccount, brokerAudience, ""))
 	if err != nil {
 		return err
@@ -182,11 +188,26 @@ func startNATS(dir string) (string, error) {
 	if err := bustest.Provision(conn, 1); err != nil {
 		return "", err
 	}
-	js, err := conn.JetStream()
+	return server.ClientURL(), bustest.ProvisionNative(context.Background(), conn)
+}
+
+// holdSession keeps lossSession on the server until ctx ends.
+func holdSession(ctx context.Context, url string) error {
+	conn, err := nats.Connect(url)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("reach the NATS server: %w", err)
 	}
-	return server.ClientURL(), errors.Join(bustest.ProvisionPrivateProjects(js, 1), bustest.ProvisionCIEvidence(js, 1))
+	standTB{}.Cleanup(conn.Close)
+	session := fixturesession.New(lossSession)
+	if err := errors.Join(session.List(ctx, conn), session.Beat(ctx, conn)); err != nil {
+		return err
+	}
+	go func() {
+		for pause(ctx, fixturesession.BeatEvery) {
+			_ = session.Beat(ctx, conn)
+		}
+	}()
+	return nil
 }
 
 // serve runs a server on the port that is held for it, until the probe's end, and waits until it answers
@@ -319,8 +340,9 @@ func (s *lossSample) signIn(ctx context.Context, b *broker, apiToken string) err
 
 // routeProbe is a prober of a server's route: a pass is 200, and any other answer is its status in words.
 func routeProbe(url string, key *ecdsa.PrivateKey, token string) *prober {
+	proven, _, _ := strings.Cut(url, "?")
 	return &prober{afterRefusal: lossAfterRefusal, decide: func(ctx context.Context) (bool, string) {
-		signed, err := dpopproof.Sign(key, http.MethodGet, url, "", dpopproof.TokenHash(token))
+		signed, err := dpopproof.Sign(key, http.MethodGet, proven, "", dpopproof.TokenHash(token))
 		if err != nil {
 			return false, err.Error()
 		}

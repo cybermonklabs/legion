@@ -39,7 +39,6 @@ import (
 const (
 	pathHubAudience = "envoy-nats"
 	pathOperator    = "system:serviceaccount:envoy-operator:envoy-operator"
-	pathMover       = "system:serviceaccount:example-ns:example-session-move"
 	pathInstall     = "example-host 1.2.3"
 	offersNative    = "BROKER_NATS_SESSION_PROFILES=legacy,native"
 	startsOnNative  = "BROKER_NATS_NEW_SESSION_PATH=native"
@@ -104,7 +103,7 @@ func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, key
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
 		giveUpLine(t), "BROKER_NATS_URLS="+s.hub, "BROKER_NATS_K8S_AUDIENCE="+pathHubAudience,
-		"BROKER_NATS_SERVICES=operator/-/*="+pathOperator+" session-move/-/*="+pathMover, "BROKER_NATS_NATIVE_INSTALL="+pathInstall)
+		"BROKER_NATS_SERVICES=operator/-/*="+pathOperator, "BROKER_NATS_NATIVE_INSTALL="+pathInstall)
 	return s
 }
 
@@ -191,14 +190,9 @@ func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 
 func (s *pathStand) move(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
-	s.moveAs(t, s.operatorToken(t), session, asked)
-}
-
-func (s *pathStand) moveAs(t *testing.T, bearer, session string, asked pathAsked) {
-	t.Helper()
 	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (map[string]any, bool) {
-		status, answer := s.askAs(t, s.brokers[0], bearer, session, asked)
+		status, answer := s.ask(t, session, asked)
 		if status == http.StatusConflict && answer["error"] == "change_open" {
 			return answer, false
 		}

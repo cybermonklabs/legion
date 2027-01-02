@@ -46,10 +46,14 @@ const (
 	openAdmittedMessage             = "listener: request admitted with no credential"
 	unverifiedBrokerAdmittedMessage = "listener: request admitted with a broker token this listener does not verify"
 	refusedWithoutBrokerMessage     = "listener: request refused without a broker token"
+	refusedCredentialMessage        = "listener: request refused, because it has no credential that this listener admits"
 	admissionWarnEvery              = time.Minute
 )
 
-const refusedWithoutBroker = "refused_without_broker_token"
+const (
+	refusedWithoutBroker = "refused_without_broker_token"
+	refusedCredential    = "refused_credential"
+)
 
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
@@ -294,8 +298,8 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 	w.warn(logger, credential, admissionLine{message: message, credential: credential, path: path}, r)
 }
 
-func (w *admissionWarnings) refused(logger *logging.Logger, path string, r *http.Request) {
-	w.warn(logger, refusedWithoutBroker, admissionLine{message: refusedWithoutBrokerMessage, path: path, presented: presentedClass(r)}, r)
+func (w *admissionWarnings) refused(logger *logging.Logger, kind, message, path string, r *http.Request) {
+	w.warn(logger, kind, admissionLine{message: message, path: path, presented: presentedClass(r)}, r)
 }
 
 func (w *admissionWarnings) warn(logger *logging.Logger, kind string, line admissionLine, r *http.Request) {
@@ -460,12 +464,12 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 
+		path := routeOf(r)
 		if auth.brokerRequired {
-			path := routeOf(r)
 			auth.directRefusals.Inc([2]string{"path", path})
-			warnings.refused(auth.logger, path, r)
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-			return
+			warnings.refused(auth.logger, refusedWithoutBroker, refusedWithoutBrokerMessage, path, r)
+		} else {
+			warnings.refused(auth.logger, refusedCredential, refusedCredentialMessage, path, r)
 		}
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 	})

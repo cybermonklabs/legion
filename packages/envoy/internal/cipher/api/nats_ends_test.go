@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -103,91 +102,78 @@ func TestWhatRefusesAnEnd(t *testing.T) {
 func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
-	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: inCluster(pathMoverAccount)}}
-	rig.restart()
 	rig.bootstrap()
-	of := func(account, pod string) string {
-		claims := rig.issuer.Claims(account, holdNATSAudience)
+	of := func(pod string) string {
+		claims := rig.issuer.Claims(holdOperatorAccount, holdNATSAudience)
 		claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
 		return rig.issuer.Mint(t, rig.signer, claims)
 	}
 	end := func(pod string) map[string]any { return map[string]any{"pod_uid": pod, "reason": "its token leaked"} }
 	const good = "0f7c1c0e-1111-4222-8333-000000000001"
-	callers := map[string]struct {
-		pod   string
-		calls map[string]func(token string) holdAnswer
-	}{
-		holdOperatorAccount: {"0f7c1c0e-1111-4222-8333-00000000000a", map[string]func(string) holdAnswer{
-			"the hold row":     func(token string) holdAnswer { return rig.do(http.MethodGet, "/v1/nats-hold", token, nil) },
-			"the end of a pod": func(token string) holdAnswer { return rig.do(http.MethodPost, natsEndsRoute, token, end(endedPodUID)) },
-			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
-		}},
-		pathMoverAccount: {"0f7c1c0e-1111-4222-8333-00000000000b", map[string]func(string) holdAnswer{
-			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
-		}},
+	const ended = "0f7c1c0e-1111-4222-8333-00000000000a"
+	calls := map[string]func(token string) holdAnswer{
+		"the hold row":     func(token string) holdAnswer { return rig.do(http.MethodGet, "/v1/nats-hold", token, nil) },
+		"the end of a pod": func(token string) holdAnswer { return rig.do(http.MethodPost, natsEndsRoute, token, end(endedPodUID)) },
+		"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
 	}
-	for account, caller := range callers {
-		rig.do(http.MethodPost, natsEndsRoute, of(holdOperatorAccount, good), end(caller.pod)).require(t, "the end of a pod of "+account, http.StatusOK, "")
+	rig.do(http.MethodPost, natsEndsRoute, of(good), end(ended)).require(t, "the end of a pod of the operator", http.StatusOK, "")
+	stored := rig.count(`select count(*) from nats_ended`)
+	for what, call := range calls {
+		call(of(ended)).require(t, what+" from the ended pod", http.StatusForbidden, "service_ended")
 	}
-	ended := rig.count(`select count(*) from nats_ended`)
-	each := func(t *testing.T, check func(t *testing.T, what, account, pod string, call func(string) holdAnswer)) {
-		t.Helper()
-		for account, caller := range callers {
-			for what, call := range caller.calls {
-				check(t, what+" by "+account, account, caller.pod, call)
-			}
-		}
+	if after := rig.count(`select count(*) from nats_ended`); after != stored {
+		t.Errorf("%d ends are stored after the refusals, want the %d from before", after, stored)
 	}
-	each(t, func(t *testing.T, what, account, pod string, call func(string) holdAnswer) {
-		call(of(account, pod)).require(t, what+" from the ended pod", http.StatusForbidden, "service_ended")
-	})
-	if after := rig.count(`select count(*) from nats_ended`); after != ended {
-		t.Errorf("%d ends are stored after the refusals, want the %d from before", after, ended)
+	for what, call := range calls {
+		call(of(good)).require(t, what+" from another pod", http.StatusOK, "")
 	}
-	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
-		call(of(account, good)).require(t, what+" from another pod", http.StatusOK, "")
-	})
 	if _, err := rig.pool.Exec(t.Context(), `alter table nats_ended rename to away_nats_ended`); err != nil {
 		t.Fatal(err)
 	}
-	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
-		got, field, word, again := call(of(account, good)), "code", "DATABASE_UNAVAILABLE", ""
-		if strings.HasPrefix(what, "a session's path") {
+	for what, call := range calls {
+		got, field, word, again := call(of(good)), "code", "DATABASE_UNAVAILABLE", ""
+		if what == "a session's path" {
 			field, word, again = "error", "try_again", "5"
 		}
 		if got.status != http.StatusServiceUnavailable || got.str(field) != word || got.header.Get("Retry-After") != again {
 			t.Errorf("%s while the ends cannot be read = %d %s with Retry-After %q, want 503 %s and %q", what, got.status, got.body, got.header.Get("Retry-After"), word, again)
 		}
-	})
+	}
 }
 
-func TestAMoversEndedAccountNeedsATokenMadeSince(t *testing.T) {
+func TestAnOperatorsEndedAccountNeedsATokenMadeSince(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
-	mover, _, err := parseEndedAccount("google:" + endedMachine)
+	operator, _, err := parseEndedAccount("google:" + endedMachine)
 	if err != nil {
 		t.Fatal(err)
 	}
 	made := map[string]time.Time{}
-	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: mover}}
 	rig.deps.SessionPaths.Token = func(_ context.Context, raw string) (identity.Caller, error) {
 		at, known := made[raw]
 		if !known {
 			return identity.Caller{}, errors.New("the token does not verify")
 		}
-		return identity.Caller{Account: mover, IssuedAt: at, Expiry: time.Now().Add(10 * time.Minute)}, nil
+		return identity.Caller{Account: operator, IssuedAt: at, Expiry: time.Now().Add(10 * time.Minute)}, nil
 	}
-	rig.restart()
+	admit := func(account identity.Account) {
+		rig.deps.NATSHold.OperatorAccount = account
+		rig.restart()
+	}
 	path := func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) }
+	another := rig.deps.NATSHold.OperatorAccount
+	admit(operator)
 	made["before"] = time.Now().Add(-time.Minute)
 	path("before").require(t, "the account's token", http.StatusOK, "")
+	admit(another)
 	ended := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"account": "google:" + endedMachine, "reason": "its token leaked"}).
 		require(t, "the end of the account", http.StatusOK, "")
 	at, err := time.Parse(time.RFC3339Nano, ended.str("ended_at"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	admit(operator)
 	made["at-the-end"], made["since"] = at, at.Add(time.Second)
 	path("before").require(t, "the token from before the end", http.StatusForbidden, "service_ended")
 	path("at-the-end").require(t, "the token from the time of the end", http.StatusForbidden, "service_ended")

@@ -91,12 +91,7 @@ func TestTheWebhookListenerMakesNoStoreOnTheStartHub(t *testing.T) {
 }
 
 func TestTheListenerBesideDispatchMakesNoStore(t *testing.T) {
-	onAHubOfItsOwn(t, "full", 2, func(t testing.TB, accounts []*cluster) {
-		for i, name := range []string{dispatchListener, dispatchListenerConsumerCalls} {
-			p := processNamed(t, name)
-			printOutcomes(t, p, []outcome{accounts[i].fullRun(t, p)})
-		}
-	})
+	makesNoStoreOnTheFullHub(t, dispatchListener)
 	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) {
 		startHubRuns(t, processNamed(t, dispatchListener), accounts)
 	})

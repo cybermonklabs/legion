@@ -123,7 +123,7 @@ var listenerSignals = []struct {
 }{
 	{
 		alarm: "publish-failure", metric: "PublishFailures",
-		filters: []string{"publish-failure-filter", "webhook-publish-failure-filter"},
+		filters: []string{"webhook-publish-failure-filter"},
 	},
 	{
 		alarm: "webhook-refused", metric: "WebhookRefusals",
@@ -138,24 +138,8 @@ var listenerSignals = []struct {
 		filters: []string{"stream-subject-dropped-filter"},
 	},
 	{
-		alarm: "durable-refused", metric: "DurableRefusals",
-		filters: []string{"durable-refused-filter"},
-	},
-	{
-		alarm: "subscribe-exhausted", metric: "SubscribesExhausted",
-		filters: []string{"subscribe-exhausted-filter"},
-	},
-	{
 		alarm: "bucket-missing", metric: "BucketsMissing",
 		filters: []string{"bucket-missing-filter"},
-	},
-	{
-		alarm: "interest-row-held", metric: "InterestRowsHeld",
-		filters: []string{"interest-row-held-filter"},
-	},
-	{
-		alarm: "handover-pending", metric: "HandoversPending",
-		filters: []string{"handover-pending-filter"},
 	},
 }
 
@@ -370,7 +354,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 9, alarms)
+	require.Equal(t, 5, alarms)
 }
 
 var regexTerm = regexp.MustCompile(`%[^%]+%`)
@@ -418,10 +402,8 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		match      bool
 	}{
 		{"P1 ci record refused", "2026/12/09 18:00:00 github ci record refused: nats: maximum payload exceeded", true},
-		{"P2 ci head record refused", "2026/12/09 18:00:00 github ci head record refused: nats: maximum payload exceeded", true},
 		{"P3 ci suite record refused", "2026/12/09 18:00:00 github ci suite record refused: nats: maximum payload exceeded", true},
 		{"P4 ci record refused, no reason", "2026/12/09 18:00:00 github ci record refused", true},
-		{"P5 ci head record refused, no reason", "2026/12/09 18:00:00 github ci head record refused", true},
 		{"P6 ci suite record refused, no reason", "2026/12/09 18:00:00 github ci suite record refused", true},
 		{"P7 ci record refused*, longer word", "2026/12/09 18:00:00 github ci record refusedX: y", true},
 		{"P8 ci suite record refused, no space after colon", "2026/12/09 18:00:00 github ci suite record refused:x", true},
@@ -433,13 +415,10 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"N1 INFO slog JSON quoting ci record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"github ci record refused: quoted"}`, false},
 		{"N2 INFO slog JSON quoting ci suite record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"forwarded","text":"2026/12/09 18:00:00 github ci suite record refused: x"}`, false},
 		{"N3 plain INFO quoting ci record refused", "2026/12/09 18:00:00 INFO github ci record refused: quoted", false},
-		{"N4 plain INFO quoting ci head record refused", `2026/12/09 18:00:00 INFO quoted "github ci head record refused: x"`, false},
 		{"N5 wrong word: ci other record refused", "2026/12/09 18:00:00 github ci other record refused: x", false},
 		{"N6 wrong word: ci records refused", "2026/12/09 18:00:00 github ci records refused: x", false},
 		{"N7 wrong word: ci suite records refused", "2026/12/09 18:00:00 github ci suite records refused: x", false},
-		{"N8 crossed shape: ci head refused", "2026/12/09 18:00:00 github ci head refused: x", false},
 		{"N9 crossed shape: ci record record refused", "2026/12/09 18:00:00 github ci record record refused: x", false},
-		{"N10 crossed shape: ci head suite record refused", "2026/12/09 18:00:00 github ci head suite record refused: x", false},
 		{"N11 crossed shape: ci suite refused", "2026/12/09 18:00:00 github ci suite refused: x", false},
 		{"N12 failed, not refused: ci record failed", "2026/12/09 18:00:00 github ci record failed: x", false},
 		{"N13 failed, not refused: ci suite record failed", "2026/12/09 18:00:00 github ci suite record failed: x", false},
@@ -476,7 +455,7 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"E9 leading tab", "\t2026/12/09 18:00:00 github ci record refused: x", true},
 		{"E10 newline between time and source", "2026/12/09 18:00:00\ngithub ci record refused: x", true},
 		{"E11 newline after refused", "2026/12/09 18:00:00 github ci suite record refused\nmore", true},
-		{"E12 leading newline", "\n2026/12/09 18:00:00 github ci head record refused: x", true},
+		{"E12 leading newline", "\n2026/12/09 18:00:00 github ci record refused: x", true},
 		{"E13 carriage return between ci and record", "2026/12/09 18:00:00 github ci\rrecord refused: x", true},
 		{"E14 tab before refused, suite shape", "2026/12/09 18:00:00 github ci suite record\trefused: x", true},
 	} {

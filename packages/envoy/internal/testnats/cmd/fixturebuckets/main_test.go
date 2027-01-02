@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func noFixtureEnv(string) string { return "" }
@@ -124,6 +126,49 @@ func TestFixturebucketsFinishesThePrivateProjectsListOnlyWhenAsked(t *testing.T)
 				t.Fatalf("the listener reads the list as finished: %t, want %t", finished, row.finished)
 			}
 		})
+	}
+}
+
+func TestFixturebucketsMakesTheNativePathsStores(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri, "-native-stores", "-ci-evidence", "-private-projects-synced", "-role-stores"}, io.Discard, noFixtureEnv); err != nil {
+		t.Fatal(err)
+	}
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range topology.Declared() {
+		info, err := js.StreamInfo(store.Name())
+		if store.Name() == "KV_"+topology.WebhookHandledBucket {
+			if !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Errorf("%s: %v, want it left out", store.Name(), err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", store.Name(), err)
+			continue
+		}
+		if info.Config.Replicas != 1 || store.CarriesStreamID() && info.Config.Metadata[bus.StreamIDMetadataKey] == "" {
+			t.Errorf("%s has %d copies and the metadata %v, want one copy and its identity", store.Name(), info.Config.Replicas, info.Config.Metadata)
+		}
+	}
+	log, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !log.Config.DenyDelete || !log.Config.DenyPurge || log.Config.Metadata[bus.StreamIDMetadataKey] == "" {
+		t.Errorf("the log's configuration is %+v, want no delete, no purge and an identity", log.Config)
+	}
+	for _, reader := range append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()}) {
+		durable := reader.Consumer.Config.Durable
+		if info, err := js.ConsumerInfo(reader.Stream, durable); err != nil || info.Config.MemoryStorage {
+			t.Errorf("the reader %s of %s: %v, want it on disk", durable, reader.Stream, err)
+		}
 	}
 }
 

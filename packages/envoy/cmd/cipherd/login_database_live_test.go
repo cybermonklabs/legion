@@ -453,7 +453,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		settings := func(loginURL string) []string {
 			return []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
 				"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic,
-				"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " connection-cut/-/*=" + cutBroker,
+				"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " connection-cut/-/*=" + cutBroker,
 				"BROKER_NATS_SERVER_NAMES=example-hub-0", natscred.ServiceTokenFileEnvVar + "=" + cutToken}
 		}
 		s.start(t, settings(loginURL))

@@ -58,8 +58,7 @@ type NATSHold struct {
 	RowFloor *signedrecord.Floor
 }
 
-// longestOperatorToken is the longest life the operator's or the move tool's token may have from its
-// issue, the bound the auth service holds every service's platform token to (natscallout's
+// longestOperatorToken is the longest life the operator's token may have from its issue, the bound the auth service holds every service's platform token to (natscallout's
 // longestServiceToken): a token login's, beside the proof clock skew. The operator's commands mint
 // ten minutes.
 const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew

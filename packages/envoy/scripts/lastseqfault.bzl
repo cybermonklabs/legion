@@ -16,15 +16,8 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 
-FAULT_CASE_PACKAGES = [
-    "./cmd/listener/",
-    "./internal/lastseqfault/",
-]
-
-SECOND_BUILD_PACKAGES = [
-    "./cmd/listener/",
-    "./internal/lastseqfault/",
-]
+FAULT_CASE_PACKAGES = []
+SECOND_BUILD_PACKAGES = []
 
 _SERVER_SRCS_ENV = "LASTSEQFAULT_NATS_SERVER_SRCS"
 _SECOND_BUILD = "//packages/envoy/internal/lastseqfault/window/cmd/secondbuild"

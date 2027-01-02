@@ -2,68 +2,46 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"slices"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wake/waketest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-type receiptListener struct {
-	env   []string
-	mu    sync.Mutex
-	sends []listenerwire.SendRequest
-}
-
-func newReceiptListener(t *testing.T) *receiptListener {
+// storedReceipts is what the hub's stream holds on the broker's wake lane, in the order it was stored.
+func storedReceipts(t *testing.T, hub *waketest.Hub) (sessions []string, receipts []listenerwire.Envelope) {
 	t.Helper()
-	const bearer = "wake-listener-test-account"
-	r := &receiptListener{}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Header.Get("Authorization") != "Bearer "+bearer {
-			t.Errorf("unauthenticated wake listener call: %s %s", req.Method, req.URL.Path)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
+	ctx := testwait.Context(t)
+	for next := uint64(1); ; {
+		stored, err := hub.Client.NextStoredMessage(ctx, native.BrokerWakePrefix+">", next)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return sessions, receipts
 		}
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
-			t.Errorf("unexpected wake listener call: %s %s", req.Method, req.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
+		if err != nil {
+			t.Fatalf("read the broker's wake lane: %v", err)
 		}
-		var send listenerwire.SendRequest
-		if err := json.NewDecoder(req.Body).Decode(&send); err != nil {
-			t.Errorf("decode wake: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
+		session, ok := native.ParseBrokerWakeSubject(stored.Subject)
+		if !ok {
+			t.Fatalf("the lane holds a message on %s, which names no session", stored.Subject)
 		}
-		r.mu.Lock()
-		r.sends = append(r.sends, send)
-		r.mu.Unlock()
-		_, _ = w.Write([]byte(`{"event_id":"event-of-the-listener"}`))
-	}))
-	t.Cleanup(listener.Close)
-	file := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(file, []byte(bearer), 0o600); err != nil {
-		t.Fatal(err)
+		receipt, err := listenerwire.DecodeEnvelope(stored.Data)
+		if err != nil {
+			t.Fatalf("decode the wake on %s: %v", stored.Subject, err)
+		}
+		sessions, receipts = append(sessions, session), append(receipts, receipt)
+		next = stored.Sequence + 1
 	}
-	r.env = []string{"BROKER_ENVOY_URL=" + listener.URL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE=" + file}
-	return r
-}
-
-func (r *receiptListener) received() []listenerwire.SendRequest {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.sends)
 }
 
 func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, base, runtimeID, enrolledSession, claim, target string) string {
@@ -104,8 +82,6 @@ func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, ba
 	return reply.RequestID
 }
 
-// A broker that loses a listener's answer sends the wake again, so the test compares the distinct
-// pairs of session and request it was sent, not the count of sends.
 func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *testing.T) {
 	t.Parallel()
 	const (
@@ -116,12 +92,14 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		revoked          = "revoked-reviewer"
 		revokedNamed     = "revoked-target-session"
 	)
-	receipts := newReceiptListener(t)
+	hub := waketest.StartHub(t)
+	hub.StoreLane(t)
 	f := newApprovalFixture(t)
 	f.secrets = signInOffSecrets(t)
 	public := newFront(t)
 	databaseURL := storetest.URL(t)
-	broker := f.start(t, databaseURL, public.URL, append(append(f.signInEnv(), receipts.env...), "BROKER_SWEEP_SECONDS=1")...)
+	broker := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SWEEP_SECONDS=1",
+		"BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+hub.TokenFile, "BROKER_ENVOY_WAKE_NATS_URLS="+hub.URL)...)
 	public.route(t, broker)
 	pods := f.pods(t, public.URL)
 	launcher := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
@@ -161,27 +139,22 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		}
 		return owed, owed == 0
 	})
-	seen := receipts.received()
-
 	wants := map[string]string{
 		controller:       controllersOwn,
 		otherController:  controllerNamesWorker,
 		sessionlessNamed: sessionless,
 	}
-	var targets []string
-	for _, send := range seen {
-		targets = append(targets, send.TargetSession)
-	}
+	targets, receipts := storedReceipts(t, hub)
 	got := map[string]string{}
-	for _, send := range seen {
-		id, ok := wants[send.TargetSession]
+	for i, receipt := range receipts {
+		id, ok := wants[targets[i]]
 		want := `{"type":"secret-request","request_id":"` + id + `","state":"expired"}`
-		if !ok || send.Source != "envoy" || send.Message != "secret request expired" || send.Payload == nil || *send.Payload != want {
-			t.Fatalf("receipt = %+v among %v, want only Envoy expiry notices, each for a session in %v with its request", send, targets, wants)
+		if !ok || receipt.Source != "envoy" || receipt.PayloadSummary != "secret request expired" || receipt.Payload != want {
+			t.Fatalf("the receipt for %s is %+v among %v, want only Envoy expiry notices, each for a session in %v with its request", targets[i], receipt, targets, wants)
 		}
-		got[send.TargetSession] = id
+		got[targets[i]] = id
 	}
-	if !maps.Equal(got, wants) {
+	if !maps.Equal(got, wants) || len(targets) != len(wants) {
 		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own) and %s (not %s, which its request named); one to %s, which the request of the enrollment that records no session named; and none for the revoked enrollment's %s or the %s its request named",
 			targets, controller, otherController, namedWorker, sessionlessNamed, revoked, revokedNamed)
 	}

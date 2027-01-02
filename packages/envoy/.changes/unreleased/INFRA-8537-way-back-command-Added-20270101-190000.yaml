@@ -12,7 +12,6 @@ body: |-
   Before you use it on a stack, every listener there must run this release, and every copy of the read
   service must be 98.0.0 or later and answer `move_end`. The service that admits logins at the hub needs this
   release too. NATS servers with `accountLayout: native` need one restart, which brings the tool's account.
-  `packages/envoy/deploy/session-move.md` has the steps.
 time: 2027-01-01T19:00:00Z
 custom:
     Issue: INFRA-8537

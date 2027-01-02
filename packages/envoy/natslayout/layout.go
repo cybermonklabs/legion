@@ -26,7 +26,6 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
-	MoveToolAccount       = "MOVETOOL"
 	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
@@ -230,18 +229,17 @@ type Reader struct{ Stream, Durable string }
 
 // CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
 // including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts. On the
-// records of session moves (native.TransfersBucket) Call is a read, since the move tool's account
-// alone writes them.
+// records of session moves (native.TransfersBucket) Call is a read, since no login but the held
+// operator's writes one.
 type CatchupStorageCall struct {
 	Call, Target string
 	Response     ResponseType
 }
 
-// Inputs supplies edge-machine inboxes, fan-out readers, and catch-up storage calls. TopologyInputs
+// Inputs supplies fan-out readers and catch-up storage calls. TopologyInputs
 // derives production values from topology and the storage grant. CatchupStreamSubjects supplies
 // additional capture-validation facts, not stream provisioning.
 type Inputs struct {
-	EdgeMachines          []string
 	FanoutReaders         []Reader
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string

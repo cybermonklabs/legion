@@ -29,7 +29,6 @@
   { "step": "first-hold", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
   { "step": "first-hold", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
-  { "step": "first-hold", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "first-hold", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
   { "step": "first-hold", "kind": "daemon", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "measure", "user": "service", "account": "CLIENTS" },
@@ -39,7 +38,6 @@
   { "step": "first-hold", "kind": "ossv-find", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "ossv-find-consumers", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "topology", "user": "service", "account": "CLIENTS" },
-  { "step": "first-hold", "kind": "edge-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "audit-read", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "audit-drill", "user": "audit-drill", "account": "CLIENTS" },
   {
@@ -123,7 +121,6 @@
   { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
   { "step": "containment", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
-  { "step": "containment", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "containment", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
   { "step": "containment", "kind": "daemon", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "measure", "user": "service", "account": "CLIENTS" },
@@ -133,7 +130,6 @@
   { "step": "containment", "kind": "ossv-find", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "ossv-find-consumers", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "topology", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "edge-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "audit-read", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "audit-drill", "user": "audit-drill", "account": "CLIENTS" },
   {
@@ -201,7 +197,6 @@
   { "step": "native", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "native", "kind": "topology", "user": "service", "account": "TOPOLOGY" },
   { "step": "native", "kind": "stepdown", "user": "stepdown", "account": "STEPDOWN" },
-  { "step": "native", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "native", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "native", "kind": "static", "user": "", "account": "$G" }
 ]

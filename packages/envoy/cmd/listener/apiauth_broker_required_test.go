@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
@@ -138,6 +139,51 @@ func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
 		if record["msg"] != openAdmittedMessage || record["user_agent"] != row.want {
 			t.Errorf("a credential %s: the listener logs %q with the user agent %q, want %q", name, record["msg"], record["user_agent"], row.want)
 		}
+	}
+}
+
+func TestARefusedCredentialIsRecordedOnceForEachCallerAndMinute(t *testing.T) {
+	t.Parallel()
+	const wrong = "a-wrong-shared-token"
+	for _, row := range []struct {
+		name, message string
+		auth          listenerAPIAuth
+	}{
+		{"a listener with a shared token", refusedCredentialMessage, listenerAPIAuth{token: "the-shared-token"}},
+		{"a listener that requires a broker token", refusedWithoutBrokerMessage, listenerAPIAuth{brokerRequired: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := clocktest.New(time.Unix(0, 0))
+			var logged logtest.Buffer
+			row.auth.clock, row.auth.logger = now, logging.NewWithWriter("test-machine", &logged)
+			handler := apiAuth(row.auth, served)
+			refused := func() {
+				t.Helper()
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, bearerRequest("/v1/sessions", "Bearer "+wrong))
+				if answer.Code != http.StatusUnauthorized {
+					t.Fatalf("a wrong token answered %d %s, want 401", answer.Code, answer.Body)
+				}
+			}
+			refused()
+			refused()
+			lines := logRecordsOf(logged.String(), row.message)
+			if len(lines) != 1 {
+				t.Fatalf("two refusals of one caller within a minute wrote %d lines %q, want 1:\n%s", len(lines), row.message, logged.String())
+			}
+			assertRecordFields(t, lines[0], map[string]any{"level": "WARN", "presented": "bearer", "remote": "192.0.2.1:1234", "held": float64(0)})
+			now.Set(time.Unix(0, 0).Add(admissionWarnEvery))
+			refused()
+			lines = logRecordsOf(logged.String(), row.message)
+			if len(lines) != 2 {
+				t.Fatalf("a refusal a minute later made %d lines %q, want 2:\n%s", len(lines), row.message, logged.String())
+			}
+			assertRecordFields(t, lines[1], map[string]any{"held": float64(1)})
+			if strings.Contains(logged.String(), wrong) {
+				t.Fatalf("the log holds the refused token:\n%s", logged.String())
+			}
+		})
 	}
 }
 

@@ -1,44 +1,32 @@
-// Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
-// and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
-// /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
-// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
-// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
-// /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
-// /v1/legion/agents and DELETE /v1/sessions/<session_id>, the refusals those routes share (the
-// starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, the
-// subscribe answer's uncaptured-topic warning, the hand-off the listener publishes for a stopped
-// Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
-// the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
-// and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
-// (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
-// the listener through listenerclient: Dispatch (internal/dispatch/envoy) and the load-test harness
-// (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
-// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
-// Legion daemon's publisher, controller probe and agent registry writer, which are another module
-// and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
-// listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
-// DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
-// no daemon acts on either yet. The bodies of the listener's endpoints for Dispatch
-// (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
+// Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send and
+// read: those of POST /v1/messages/send, POST /v1/messages/publish, GET /v1/roles/<role>, GET
+// /v1/registry/<session_id>, GET /v1/sessions, the wait on checks (CheckWaitPath), the PUT routes of
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the refusals that those routes share
+// (the starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, and the
+// envelope and the states that they carry.
+//
+// The listener (cmd/listener, internal/programcalls) writes and reads these types, and so does each of its
+// Go clients. Dispatch (internal/dispatch/envoy) and the load-test harness (loadtest) call the listener
+// through listenerclient. The broker's wake (internal/cipher/wake), the delivery probe
+// (cmd/envoy-probe/probe) and the Legion daemon make requests of their own, and the daemon is another
+// module, so it needs this package public. The program beside an agent (internal/beside) answers the
+// agent's plugin on the agent's own machine with the same bodies, and the bodies of a registration, of its
+// topics and of a claim of a role are that program's alone: the listener serves none of them.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
 // standard library alone, so a client links nothing of the server by reading its bodies. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //
-// A request's fields are omitempty but where the listener reads an absent field differently from
-// an empty one: the listener only decodes a request, so each client sends the fields it sets. A
-// field whose absence the listener reads differently is a pointer, written whenever the client
-// sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
-// SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
-// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
-// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
-// carries no omitempty, so an empty value arrives as the empty value it is
-// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
-// always written them with.
-// LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
-// it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
-// every answer it gives (recorded_at).
+// A request's fields are omitempty but where its reader reads an absent field differently from an
+// empty one: the reader only decodes a request, so each client sends the fields it sets. A field
+// whose absence is read differently is a pointer, written whenever the client sets it
+// (MessageBody.Payload, PublishRequest.Keep and LegionProjectRequest.Answering), raw JSON that is nil
+// when the client sets nothing, where an explicit null differs from an absent field, or carries no
+// omitempty, so an empty value arrives as the empty value it is. An answer's fields carry the tags
+// the listener has always written them with. LegionAgentEntry is both: the daemon's registry writes
+// send it and the listener answers them with it, so its fields the daemon leaves out are omitempty,
+// and the listener writes each of them on every answer it gives (recorded_at).
 //
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and

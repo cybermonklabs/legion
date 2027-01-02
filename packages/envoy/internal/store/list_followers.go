@@ -39,9 +39,9 @@ var ErrListsBehind = errors.New("the session lists in the log are not all read y
 // single pull requests; WithAllListTopics also keeps the other topics for HTTP callers.
 // Like fan-out it takes topics only from an entry that is a list: an end and a handover name none.
 type ListFollowers struct {
-	client *bus.Client
-	clock  clock.Clock
-	logger *slog.Logger
+	client    *bus.Client
+	clock     clock.Clock
+	logger    *slog.Logger
 	allTopics bool
 
 	mu      sync.Mutex
@@ -69,6 +69,7 @@ type logIdentity struct {
 	id      string
 	created int64
 }
+
 // ListFollowersOption configures which topics the index keeps.
 type ListFollowersOption func(*ListFollowers)
 
@@ -76,7 +77,6 @@ type ListFollowersOption func(*ListFollowers)
 func WithAllListTopics() ListFollowersOption {
 	return func(f *ListFollowers) { f.allTopics = true }
 }
-
 
 // OpenListFollowers reads the newest list of each session and then each new one, until ctx ends. It returns
 // at once, so the first answers can wait for that reading. After a break, and where the log was replaced or went

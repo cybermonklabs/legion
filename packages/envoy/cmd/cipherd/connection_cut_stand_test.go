@@ -360,7 +360,7 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 	s.mailSeed = mailSeed
 	s.sendFrom(t, hubs[0])
 
-	services := "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " jsread/-/*=" + cutReader + " connection-cut/-/*=" + cutBroker
+	services := "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " jsread/-/*=" + cutReader + " connection-cut/-/*=" + cutBroker
 	for _, name := range machines {
 		services += " measure/-/*=google:" + cutMachine(name)
 	}

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -78,12 +80,14 @@ func writeFailure(w http.ResponseWriter, err error) int {
 	if status, ok := writeRoleRefused(w, err, false); ok {
 		return status
 	}
-	return writeBusFailure(w, err)
+	return writeBusFailure(w, err, false)
 }
 
-func writeBusFailure(w http.ResponseWriter, err error) int {
-	inProcess, lookupFailed := errors.Is(err, errEarlierAttemptInProcess), errors.Is(err, errKeyedLookupFailed)
-	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
+// writeBusFailure answers a failure of the hub. unsent says that it came before the message went out, so the
+// sender can hear that nothing was stored.
+func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
+	inProcess := errors.Is(err, errEarlierAttemptInProcess)
+	stored, full := mayHaveStored(err) && !unsent, errors.Is(err, bus.ErrStreamFull)
 	if errors.Is(err, errStoredCopyUnread) {
 		code := listenerwire.CodeStoredCopyUnread
 		if stored || inProcess {
@@ -113,9 +117,10 @@ func writeBusFailure(w http.ResponseWriter, err error) int {
 		prefix, code = streamFullPrefix, listenerwire.CodeStreamFull
 	case inProcess:
 		prefix = earlierAttemptInProcessPrefix
-	case lookupFailed, notSent(err):
+	case unsent:
 		prefix, code = contracts.MessageNotSentPrefix, listenerwire.CodeNotSent
-	case errors.Is(err, errMalformedList):
+	}
+	if errors.Is(err, errMalformedList) {
 		code = listenerwire.CodeMalformedRecord
 	}
 	if stored || inProcess {
@@ -126,8 +131,14 @@ func writeBusFailure(w http.ResponseWriter, err error) int {
 
 func mayHaveStored(err error) bool { return errors.Is(err, bus.ErrUnacknowledged) }
 
-func notSent(err error) bool {
-	return errors.Is(err, bus.ErrSubjectNotDeployed) && !mayHaveStored(err)
+// neverLeft says that a failed publish sent nothing. A stream that gave no answer is not such a failure, and
+// neither is a message that went out and was not confirmed.
+func neverLeft(err error) bool {
+	switch {
+	case mayHaveStored(err), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, bus.ErrPublishUnconfirmed), errors.Is(err, nats.ErrNoStreamResponse):
+		return false
+	}
+	return errors.Is(err, bus.ErrSubjectNotDeployed) || bus.PublishUnanswered(err)
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, into any) error {

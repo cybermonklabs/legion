@@ -127,8 +127,8 @@ type Declaration struct {
 	Ask                                         string
 }
 
-// The writers of a row: Envoy's listener, which writes A1 to A4 today, and the three services that
-// serve only behind the hub check (bus.HubGate), each by the name the hub's rule holds it under.
+// The writers of a row: Envoy's listener and the three services that serve only behind the hub check
+// (bus.HubGate), each by the name the hub's rule holds it under.
 const (
 	WriterListener    = "listener"
 	WriterCatchUp     = string(natsversion.ServiceCatchUp)
@@ -138,8 +138,4 @@ const (
 
 // Declared is every harm of Envoy's code that a fault case declares. A trial of Envoy's code that
 // shows harm passes only as one of these, against an answered record that names each harm's kind.
-var Declared = []Declaration{
-	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
-	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
-	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
-}
+var Declared []Declaration

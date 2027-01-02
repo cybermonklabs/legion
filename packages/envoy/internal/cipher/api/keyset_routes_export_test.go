@@ -6,18 +6,16 @@ import (
 )
 
 const (
-	KeySetAccount      = "account"
-	KeySetService      = "service"
-	KeySetEdgeListener = "edge listener"
-	KeySetOperator     = "operator"
-	KeySetHoldRead     = "hold read"
+	KeySetAccount  = "account"
+	KeySetService  = "service"
+	KeySetOperator = "operator"
+	KeySetHoldRead = "hold read"
 )
 
 var keySetClasses = map[routeAuth]string{
 	authAccount:           KeySetAccount,
 	authAccountOrOperator: KeySetAccount,
 	authService:           KeySetService,
-	authEdgeListener:      KeySetEdgeListener,
 	authOperator:          KeySetOperator,
 	authSessionMove:       KeySetOperator,
 	authHoldRead:          KeySetHoldRead,

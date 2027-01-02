@@ -45,18 +45,20 @@ const (
 
 var listenerCloudWatchDescriptions = map[string]string{
 	"publish-failure": "Envoy listener could not publish to JetStream (`<webhook> publish failed`, " +
-		"e.g. `nats: no response from stream`) — a delivery from the " +
-		"Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is " +
-		"retried by Slack three times with backoff and lost only if every attempt fails, and any other " +
-		"GitHub sender's delivery answered 503 is lost. A GitHub " +
+		"e.g. `nats: no response from stream`). With webhook intake, the delivery stays in its queue and " +
+		"the listener tries it again, until the retry limit moves it to the failed queue. Without intake, " +
+		"a delivery from the Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a " +
+		"Slack event is retried by Slack three times with backoff and lost only if every attempt fails, " +
+		"and any other GitHub sender's delivery answered 503 is lost. A GitHub " +
 		"delivery is counted at its first failure in each listener task; a later failure of it is logged " +
 		"`redelivery <delivery>: github publish failed` and not counted. Read %s for the nats error.",
-	"webhook-refused": "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
+	"webhook-refused": "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422: " +
 		"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event` " +
 		"or `status` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
 		"A CI record past its bound once packed overflows, never settles and is answered 200. " +
 		"A GitHub delivery is counted at its first refusal in each listener task; " +
-		"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
+		"with webhook intake a 422 goes to the failed queue, otherwise Dispatch's redelivery " +
+		"sweep asks again for 72 hours, each later refusal logged " +
 		"`redelivery <delivery>: <action> refused` and not counted. Read " +
 		"%s for the reason. An envelope past what NATS takes needs a cap in legion's normalizer, not larger " +
 		"NATS limits. `X-GitHub-Delivery is no GUID` means a signed body was replayed under a forged header: " +

@@ -311,8 +311,6 @@ func everyProgram() string {
 			continue
 		case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener:
 			head = "example-hub/*"
-		case config.NATSEdgeListener:
-			head = "fixture-listener/EXAMPLE"
 		case config.NATSProofFrontier:
 			head = "-/EXAMPLE"
 		}

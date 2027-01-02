@@ -104,8 +104,8 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	}
 }
 
-// ProvisionOn makes, on one server whose groups have no record yet, each store of Configs that is missing,
-// and gives both groups to the role service.
+// ProvisionOn makes, on one server, each store of Configs that is missing, and gives each group that has no
+// record yet to the role service.
 func ProvisionOn(js nats.JetStreamContext) error {
 	for name, config := range Configs() {
 		switch _, err := js.StreamInfo(name); {
@@ -125,10 +125,11 @@ func ProvisionOn(js nats.JetStreamContext) error {
 			return err
 		}
 		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
-			if _, err := js.PublishMsg(&nats.Msg{
+			_, err := js.PublishMsg(&nats.Msg{
 				Subject: "$KV." + bucket + "." + key, Data: value,
 				Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
-			}); err != nil {
+			})
+			if err != nil && !bus.IsCASConflict(err) {
 				return fmt.Errorf("write role group %s into bucket %s: %w", key, bucket, err)
 			}
 		}

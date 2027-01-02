@@ -3382,7 +3382,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   What a person writes into it by hand counts as a switch to private, except an empty value or a JSON object: those, an entry with the NATS server's headers, and one whose header block has any other form than JetStream's own, are entries that Dispatch did not write (`bus.ForeignEntry`).
-  A listener reads such an entry, a deletion with those headers too, as a private project until Dispatch's next pass, which changes nothing in the database for it and puts what the database says in its place, with one WARN that names the key.
+  A listener takes such an entry for a private project, and the list for incomplete where it holds such a deletion, until Dispatch's next pass, which changes nothing in the database for it and puts what the database says in its place, with one WARN that names the key.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   The listener holds HTTP requests to the private projects their broker token names.
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists and sends.
@@ -3403,14 +3403,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
   No command writes an `envoy_recovery.` key yet.
 
-- A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
+- Dispatch's listing of the private projects reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
   Another copy counts only once it delivered the leader's last sequence: a copy that is behind can hold a deletion from before the project's newest private switch.
   It counts only where nothing was written to the stream during its watch: a write removes the entry that it replaces, and a copy that catches up can lose a private switch before the watch comes to it.
   NATS puts each watch on a copy at random, and a watch on a copy that cannot open the block of an entry never reaches the last sequence, so a listing makes up to three watches of a second each.
-  The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
+  The reads of the listed keys end after 6 seconds.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
-  A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   theorem-session's watch, in another repository, also reads the bucket, by its stream info and stream message get alone (`natsgrant.SessionWatch`, `cmd/cipherd/README.md`), and makes no consumer of it.
   When its list is complete, and how it reads a key, is in `cmd/cipherd/README.md`.
 

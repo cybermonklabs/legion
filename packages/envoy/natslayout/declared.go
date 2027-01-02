@@ -1,7 +1,6 @@
 package natslayout
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	intakestores "github.com/sjawhar/envoy/internal/intake/stores"
@@ -36,28 +34,6 @@ var (
 	readResponse     = Response{Type: ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
-type perStackCrossing struct {
-	step             Step
-	exporter, suffix string
-}
-
-type perStackRowKind struct {
-	prefix, importer string
-	crossings        []perStackCrossing
-}
-
-var perStackRowKinds = [...]perStackRowKind{{
-	prefix:   natsgrant.EdgeInboxPrefix(""),
-	importer: ClientsAccount,
-	crossings: []perStackCrossing{
-		{StepFirstHold, JetStreamAccount, ".>"},
-		{StepContainment, JetStreamAccount, ".notifications.>"},
-		{StepContainment, LegacyAccount, ".legacy.>"},
-		{StepContainment, RoleClaimsAccount, ".roleclaims.>"},
-		{StepContainment, CIStateAccount, ".cistate.>"},
-	},
-}}
-
 type clientCalls bool
 
 const (
@@ -81,9 +57,7 @@ func stores() []store {
 	bucket := func(name, account string, clients clientCalls) {
 		rows = append(rows, store{kvStream + name, account, clients})
 	}
-	bucket(bus.InterestBucket, LegacyAccount, todaysCalls)
 	bucket(bus.SessionBucket, LegacyAccount, todaysCalls)
-	bucket(bus.KnownSessionBucket, LegacyAccount, todaysCalls)
 	bucket(bus.LegionAgentBucket, LegacyAccount, todaysCalls)
 	bucket(bus.DPoPProofBucket, LegacyAccount, todaysCalls)
 	bucket(bus.RoleClaimBucket, RoleClaimsAccount, todaysCalls)
@@ -97,10 +71,6 @@ func stores() []store {
 	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, noCalls)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
-	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
-	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
-	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
-	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
@@ -163,16 +133,14 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session calls from CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
-	MoveToolAccount: "The tool that moves a session between message paths alone, the only account the records of moves cross from: " +
-		"a record says which path serves its session, so no other identity writes one.",
 	BrokerWakeAccount:     "The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.",
 	MailboxesAccount:      "The session and role mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
-	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
-	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
-	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
+	LegacyAccount:         "The session, Legion agent and spent-proof buckets, on which the listeners and Dispatch make consumers, apart from each store that neither of them may write.",
+	RoleClaimsAccount:     "The role claims alone, which Dispatch reads and no login writes, so no consumer creator of another store reaches a subject they capture.",
+	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the session and Legion agent buckets, so a consumer created on one of those reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
-	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads at its leader, and which no other store's consumer creator reaches.",
+	PresenceAccount:       "The sessions' presence alone, which the read service writes, which the listeners, Dispatch and fan-out read at its leader, and which no other store's consumer creator reaches.",
 	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 }
@@ -193,9 +161,8 @@ func why(step Step, account string) string {
 }
 
 // Declared is step's declaration with in: StepNone's is the empty layout and StepNative's the same one,
-// whatever in holds. An
-// unknown step, an edge machine id whose inbox prefix is no one subject token, a malformed input
-// row and a layout its own check refuses (validate) are refused, naming what is wrong.
+// whatever in holds. An unknown step, a malformed input row and a layout its own check refuses (validate)
+// are refused, naming what is wrong.
 func Declared(step Step, in Inputs) (Layout, error) {
 	switch step {
 	case StepNone:
@@ -225,11 +192,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, st := range table {
 		holders[st.stream] = st.holderAt(step)
 	}
-	// A listener's grant names the streams that role mail is to lie in, and the table still has the one before
-	// them. Its account has to answer that they do not exist: no answer would leave the listener in doubt.
-	for n := range topology.RoleMailStreams {
-		holders[n.Name()] = holders[native.RoleMailboxStream]
-	}
 	holder := func(stream string) string { return holders[stream] }
 	storeAccounts := storeAccountsOf(step)
 
@@ -243,7 +205,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
 	}
-	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, BrokerWakeAccount, MoveToolAccount} {
+	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, BrokerWakeAccount} {
 		b.add(Account{Name: account, Why: why(step, account)})
 	}
 	if step == StepContainment {
@@ -253,7 +215,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	info := jsAPI + "INFO"
-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
@@ -267,9 +229,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
-		for _, read := range natsgrant.RoleListenerReads() {
-			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
-		}
 		for _, st := range table {
 			if st.clients == todaysCalls {
 				for _, call := range clientsStreamCalls(st) {
@@ -281,9 +240,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
 		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
-		for _, read := range natsgrant.TransferReads() {
-			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
-		}
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
@@ -313,11 +269,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
 	b.stream(holder(native.MailboxStream), ClientsAccount, native.SessionLivePrefix+">")
 
-	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}
-	for _, machine := range in.EdgeMachines {
-		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
-	}
-	for _, root := range roots {
+	for _, root := range []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot} {
 		if step == StepFirstHold {
 			b.stream(JetStreamAccount, ClientsAccount, root+".>")
 		} else {
@@ -339,20 +291,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 			response = readResponse
 		}
 		b.service(holder(calledStream(call)), ClientsAccount, call, response)
-	}
-	if step == StepContainment {
-		edgeStreams := []string{bus.Stream}
-		for _, bucket := range bus.ListenerBuckets() {
-			edgeStreams = append(edgeStreams, kvStream+bucket)
-		}
-		for _, account := range storeAccounts {
-			if account == JetStreamAccount || !slices.ContainsFunc(edgeStreams, func(s string) bool { return holder(s) == account }) {
-				continue
-			}
-			for _, machine := range in.EdgeMachines {
-				b.stream(account, ClientsAccount, natsgrant.EdgeInboxPrefix(machine)+"."+AccountWord(account)+".>")
-			}
-		}
 	}
 	if step == StepContainment {
 		var watched []string
@@ -383,12 +321,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(deliveries), IntakeAccount, call, Response{})
 		default:
 			b.fail(fmt.Errorf("natslayout: the intake receiver's grant allows %s, which names neither of its stores", call))
-		}
-	}
-
-	for _, call := range natsgrant.SessionMove().Publish {
-		if stream := calledStream(call); stream != "" {
-			b.service(holder(stream), MoveToolAccount, call, Response{})
 		}
 	}
 
@@ -488,13 +420,7 @@ func clientsStreamCalls(st store) []call {
 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 		call{jsAck + stream + ".>", Response{}},
 	)
-	if stream == bus.Stream {
-		calls = append(calls,
-			call{jsAPI + "CONSUMER.PAUSE." + stream + ".*", Response{}},
-			call{jsAPI + "CONSUMER.RESET." + stream + ".*", Response{}},
-		)
-	}
-	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
+	if stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
 	return calls
@@ -517,7 +443,7 @@ func clientsFamilies() []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
-		case bus.PrivateLegionWakeSubjects():
+		case bus.PrivateLegionWakeSubjects(), bus.SessionResumeSubjectPrefix + ">":
 		case bus.KeptTopicPrefix + ">":
 			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
@@ -554,7 +480,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {
@@ -581,7 +507,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
-		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
 		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
@@ -596,7 +521,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
-		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
+		natsgrant.KindTopology, natsgrant.KindProbe, natsgrant.KindConsumerAge,
 		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
@@ -663,42 +588,7 @@ func (b *builder) stream(from, to, subject string) {
 	importer.StreamImports = append(importer.StreamImports, StreamImport{Subject: subject, From: from, Local: SameName()})
 }
 
-// EdgeMachineError is CheckEdgeMachines' refusal of the edge machine id ID, the one at Index of the
-// ids it checked, and Err why.
-type EdgeMachineError struct {
-	Index int
-	ID    string
-	Err   error
-}
-
-func (e *EdgeMachineError) Error() string {
-	return fmt.Sprintf("natslayout: the edge machine id %q %v", e.ID, e.Err)
-}
-
-func (e *EdgeMachineError) Unwrap() error { return e.Err }
-
-// CheckEdgeMachines refuses the first of ids that the edge refuses, since its inbox prefix would be
-// no one subject token or could spell another machine's, or that is named twice, at its second
-// mention. Its error is an *EdgeMachineError.
-func CheckEdgeMachines(ids []string) error {
-	for i, id := range ids {
-		if !natsgrant.MachineIDToken(id) {
-			return &EdgeMachineError{Index: i, ID: id, Err: errors.New("is empty or holds a wildcard, a space or a control character, so its inbox prefix is no one subject token")}
-		}
-		if err := bus.CheckListenerMachineID(id); err != nil {
-			return &EdgeMachineError{Index: i, ID: id, Err: err}
-		}
-		if slices.Contains(ids[:i], id) {
-			return &EdgeMachineError{Index: i, ID: id, Err: errors.New("is named twice")}
-		}
-	}
-	return nil
-}
-
 func checkInputs(in Inputs) error {
-	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
-		return err
-	}
 	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
 		if !slices.Contains(streams, reader.Stream) {
@@ -820,23 +710,22 @@ func validate(l Layout) error {
 	return nil
 }
 
-// TopologyInputs derives the declaration's inputs from fan-out's readers (topology.FanoutReaders),
-// catch-up's storage grant, and the edge machines whose inbox prefixes the delivery exports name.
+// TopologyInputs derives the declaration's inputs from fan-out's readers (topology.FanoutReaders) and
+// catch-up's storage grant.
 // Each entry of the grant takes its response type from its call and its target from the stream the
 // call names or, for a publish, from the stream whose capture holds it; a notification subject
 // that no capture holds is added to the notification stream's. A JetStream call whose response
 // type is not known, a publish that a capture holds only in part and a publish that finds no store
 // of catch-up's are refused.
-func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.FanoutReaders(), edgeMachines)
+func TopologyInputs() (Inputs, error) {
+	return topologyInputs(topology.FanoutReaders())
 }
 
-func topologyInputs(readers []topology.FixedReader, edgeMachines []string) (Inputs, error) {
+func topologyInputs(readers []topology.FixedReader) (Inputs, error) {
 	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
 	if err != nil {
 		return Inputs{}, err
 	}
-	in.EdgeMachines = slices.Clone(edgeMachines)
 	for _, r := range readers {
 		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}
 		if err := checkReader(reader); err != nil {

@@ -70,6 +70,7 @@ type record struct {
 	item                        *contracts.Envelope
 	held                        string
 	holder                      string
+	wrote                       bool
 	charge                      *senderCharge
 	legionKeyVerdict            string
 	roleSend                    *eventline.RoleSend
@@ -132,8 +133,8 @@ func (rec *record) fail(err error) {
 			outcome = outcomeInvalidRequest
 		}
 	} else {
-		status = writeBusFailure(rec.w, err)
-		outcome = busOutcome(err, status)
+		status = writeBusFailure(rec.w, err, !rec.wrote)
+		outcome = rec.busOutcome(err, status)
 	}
 	var details []slog.Attr
 	if outcome == outcomeStoredCopyUnreadable {
@@ -145,7 +146,7 @@ func (rec *record) fail(err error) {
 	rec.write(status, outcome, details...)
 }
 
-func busOutcome(err error, status int) requestOutcome {
+func (rec *record) busOutcome(err error, status int) requestOutcome {
 	switch {
 	case errors.Is(err, errStoredCopyUnread):
 		return outcomeStoredCopyUnreadable
@@ -159,7 +160,7 @@ func busOutcome(err error, status int) requestOutcome {
 		return outcomeEarlierAttemptInProcess
 	case status == http.StatusForbidden:
 		return outcomePublishDenied
-	case notSent(err):
+	case errors.Is(err, bus.ErrSubjectNotDeployed) && !rec.wrote:
 		return outcomeSubjectNotDeployed
 	}
 	return outcomeBusUnavailable

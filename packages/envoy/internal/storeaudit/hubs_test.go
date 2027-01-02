@@ -131,27 +131,26 @@ func (c *cluster) runMakers(t testing.TB) {
 	c.bucketsCreate(t)
 	c.applyTable(t)
 	c.runSessionListener(t)
+	c.makeRoleStores(t)
 }
 
-func (c *cluster) makeLastSeen(t testing.TB) {
+func (c *cluster) makeRoleStores(t testing.TB) {
 	t.Helper()
 	conn, js := c.connect(t, 0), c.jetStream(t)
-	ask(t, c, "make the "+bus.LastSeenBucket+" bucket", func(ctx context.Context) (bus.KeyValue, error) {
-		return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
-			Bucket:   bus.LastSeenBucket,
-			History:  1,
-			TTL:      4*time.Hour + 15*time.Minute,
-			Storage:  nats.FileStorage,
-			Replicas: 3,
+	for _, config := range []nats.KeyValueConfig{
+		{Bucket: bus.RoleClaimBucket, Storage: nats.FileStorage, Replicas: 3},
+		{Bucket: bus.SessionBucket, TTL: bus.SessionBucketMaxAge, Storage: nats.FileStorage, Replicas: 3},
+	} {
+		ask(t, c, "make the "+config.Bucket+" bucket", func(ctx context.Context) (bus.KeyValue, error) {
+			return bus.EnsureKeyValue(ctx, conn, js, &config)
 		})
-	})
-	c.did("the admin made %s, as the hub's deploy does", bus.LastSeenBucket)
+	}
+	c.did("the admin made %s and %s, which Dispatch reads and no program makes", bus.RoleClaimBucket, bus.SessionBucket)
 }
 
 func (c *cluster) fillFull(t testing.TB, p process) {
 	t.Helper()
 	c.runMakers(t)
-	c.makeLastSeen(t)
 	c.lowerSettings(t)
 	if p.binary == listenerBinary {
 		c.markPrivateProjectsSynced(t)
@@ -201,7 +200,7 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 	t.Helper()
 	path := grantSource(p)
 	if path == treesGrant {
-		grant, err := natsgrant.ListenerEntry(p.kind, p.machineID, natslayout.StoreAccountWords(), true, nil)
+		grant, err := natsgrant.ListenerEntry(p.kind, p.machineID, natslayout.StoreAccountWords(), true)
 		if err != nil {
 			t.Fatalf("build the grant of %s: %v", p.name, err)
 		}
@@ -273,7 +272,7 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 	admits := func(subjects []string, subject string) bool {
 		return slices.ContainsFunc(subjects, func(allowed string) bool { return server.SubjectsCollide(allowed, subject) })
 	}
-	lost := []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "KV_envoy_known_sessions", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents", "OBJ_storeaudit"}
+	lost := []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents", "OBJ_storeaudit"}
 	for _, p := range processes() {
 		grant := grantOf(t, p)
 		grant.Publish = slices.Concat(grant.Publish, calls("OBJ_storeaudit"))

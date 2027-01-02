@@ -2,45 +2,31 @@
 
 ## e2e-local.sh
 
-Runs the local listener against a throwaway NATS server it builds and runs
-itself by default (`internal/testnats/cmd/natsd`), so it needs no container runtime. It
-posts signed public GitHub fixtures and a three-paragraph direct message,
-checks the one-warning response for a never-seen GitHub repository, reads the
-registered session back by id from `/v1/registry/<session_id>` and an id that
-never registered as `404 {"error":"no live session <id>; this listener does
-not know when it last registered","state":"gone"}` — dispatch://INFRA-392 puts
-the state the refusal was decided on beside the kept `no live session <id>`
-prefix, with a `last_seen` only when this listener still remembers a
-registration, and, when it remembers none, those words in its place rather
-than a missing field, so a sender can tell a session this listener watched
-reach the gone horizon from one it has never heard of — rejects an unheld
-role publish before claiming it for a stand-in session that takes every
-delivery from its own NATS consumer, refuses a registration naming a port,
-captures the raw notification envelopes, and proves that the shared TypeScript
-renderer prints the full direct message once, with no separate summary line
-repeating its first line.
+Runs the local listener against a throwaway NATS server that it builds and runs itself by default (`internal/testnats/cmd/natsd`), so it needs no container runtime.
+One session stands on that server that no agent runs: `internal/testnats/cmd/fixturesessions` keeps its list and its presence.
+
+The script posts signed public GitHub fixtures and three direct messages to the session.
+It captures what the listener publishes, and checks the topics, the payloads and the settlements of checks.
+It proves that the shared TypeScript renderer prints the full direct message once, with no separate summary line that repeats its first line.
+It also checks these refusals:
+
+- A send to a session that never stood, and the registry read of one, answer 404 with `no live session <id>; this listener does not know when it last registered` and the state `gone`.
+- A publish to the wake subject of a project answers 400 and names the subject.
+- A send while the bus is down answers 503, and the real client says that the message was not sent.
 
 ```bash
 packages/envoy/scripts/e2e-local.sh
 ```
 
-The run writes its reusable evidence to `packages/envoy/out/e2e/`:
+The run writes its evidence to `packages/envoy/out/e2e/`:
 
-- `envelopes.jsonl` — raw NATS envelope frames
-- `session-frames.jsonl` — the envelopes the session took from its own consumer
-- `rendered-ts.txt` — `renderInbound` output for every envelope
-- `listener.log` — the listener's own log, including one record per send and publish
-- `absent-session-response.json` — the 404 body naming the session nothing registered
-- `wake-stream.jsonl` — each stored-wake poll, with the stream info, subject
-  counts, raw stored-message replies and decoded envelopes, labelled by step
-- `wake-http.jsonl` — the stored-wake section requests and their HTTP statuses
-  and response bodies
-- `wake-metrics-start.txt`, `wake-metrics-unknown.txt` — `/metrics` at the
-  start and after the unknown-project wake
-- `bus-down-send-response.json`, `bus-down-send-headers.txt`,
-  `bus-down-send-result.txt` — the bus-down 503 body, its headers, and its
-  status and `time_total`
-- `bus-down-client-error.json` — the `EnvoyApiError` the real client raised for it, which says that the message was not sent
+- `envelopes.jsonl`: each envelope that the listener published
+- `rendered-ts.txt`: the `renderInbound` output for every envelope
+- `listener.log`: the listener's own log, with one record for each send and publish
+- `absent-session-response.json`: the 404 body that names the unknown session
+- `wake-publish-response.json`: the 400 body of the publish to a project's wake subject
+- `bus-down-send-response.json`, `bus-down-send-headers.txt` and `bus-down-send-result.txt`: the 503 body, its headers, and its status and `time_total`
+- `bus-down-client-error.json`: the `EnvoyApiError` that the real client raised for it
 
 ## database-skips.sh
 

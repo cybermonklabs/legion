@@ -22,7 +22,6 @@ const inProcessPause = 50 * time.Millisecond
 var (
 	errStoredCopyUnread        = errors.New("no stored copy read")
 	errStoredCopyRefused       = fmt.Errorf("%w: the listener refuses the copy", errStoredCopyUnread)
-	errKeyedLookupFailed       = errors.New("the keyed send lookup failed")
 	errEarlierAttemptInProcess = errors.New("the request ended while an earlier publish under its message id was still in process")
 )
 
@@ -94,6 +93,7 @@ func (c *call) store(ctx context.Context, rec *record, sender requestSender, ite
 	publish func() (bus.StoredAck, error), copyAt func(seq uint64) (contracts.Envelope, error)) (duplicate bool, err error) {
 	ack, err := c.pastInProcess(ctx, publish)
 	rec.charge.published(ack, err)
+	rec.wrote = !neverLeft(err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
@@ -267,7 +267,7 @@ func (c *call) repeatOf(ctx context.Context, item contracts.Envelope, session, m
 		return bus.StoredAck{Sequence: seq, Duplicate: found}, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
+		return nil, fmt.Errorf("the keyed send lookup failed: %w", err)
 	}
 	if !ack.Duplicate {
 		return nil, nil

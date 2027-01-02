@@ -462,12 +462,15 @@ static_binaries(
 )
 
 _CALLOUT_SESSION_BINARIES = {
+    "//packages/envoy/cmd/catchup": "catchup",
     "//packages/envoy/cmd/cipher": "agent-secrets",
     "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
     "//packages/envoy/cmd/cipherd": "broker",
     "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+    "//packages/envoy/cmd/fanout": "fanout",
     "//packages/envoy/cmd/listener": "listener",
     "//packages/envoy/cmd/natsprobe": "natsprobe",
+    "//packages/envoy/cmd/role-service": "role-service",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
     "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
 }

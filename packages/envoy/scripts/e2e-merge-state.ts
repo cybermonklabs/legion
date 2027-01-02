@@ -5,7 +5,7 @@ import type * as JetStream from "@nats-io/jetstream";
 import type * as Nats from "@nats-io/transport-node";
 
 const load = createRequire(new URL("../../../scripts/package.json", import.meta.url));
-const { jetstreamManager }: typeof JetStream = load("@nats-io/jetstream");
+const { DeliverPolicy, jetstream }: typeof JetStream = load("@nats-io/jetstream");
 const { connect }: typeof Nats = load("@nats-io/transport-node");
 
 function refuse(message: string): never {
@@ -369,92 +369,31 @@ function github(): void {
   process.stdout.write(`github stand-in listening on 127.0.0.1:${server.port}\n`);
 }
 
-const relayHeaders = ["Envoy-Subject", "Envoy-Stream-Seq", "Envoy-Stream-Id", "Envoy-Delivered"];
-
-async function session(): Promise<void> {
+async function mail(): Promise<void> {
   const sessionID = setting("E2E_SESSION_ID");
-  const frames = setting("E2E_SESSION_FRAMES_FILE");
-  const offers = setting("E2E_SESSION_OFFERS_FILE");
+  const file = setting("E2E_SESSION_MAIL_FILE");
   const connection = await connect({
     servers: setting("E2E_NATS_URL"),
     name: `envoy-e2e-merge-state-${sessionID}`,
   });
-  const subscription = connection.subscribe(`notifications.envoy.deliver.${sessionID}`);
-  await connection.flush();
-  process.stdout.write("ready\n");
-  const written = new Map<string, number>();
-  for await (const message of subscription) {
-    if (message.headers?.get("Envoy-Probe") === "1") {
-      if (message.reply) message.respond("done");
-      continue;
-    }
-    if (!message.reply) throw new Error("a relay frame carries no reply subject");
-    for (const header of relayHeaders) {
-      if (!message.headers?.get(header)) {
-        throw new Error(`a relay frame carries no ${header} header`);
-      }
-    }
-    message.respond("received");
-    const streamID = message.headers?.get("Envoy-Stream-Id") ?? "";
-    const seq = Number(message.headers?.get("Envoy-Stream-Seq"));
-    const at = Date.now();
-    appendFileSync(offers, `${JSON.stringify({ at_ms: at, stream_id: streamID, seq })}\n`);
-    const highest = written.get(streamID);
-    if (highest === undefined || seq > highest) {
-      const frame = {
-        at_ms: at,
-        subject: message.headers?.get("Envoy-Subject"),
-        stream_id: streamID,
-        seq,
-        envelope: message.json(),
-      };
-      appendFileSync(frames, `${JSON.stringify(frame)}\n`);
-      written.set(streamID, seq);
-    }
-    message.respond("done");
-  }
-}
-
-async function stream(): Promise<void> {
-  const sessionID = setting("E2E_SESSION_ID");
-  const seqs = (process.env.E2E_SEQS ?? "").split(",").filter((seq) => seq !== "");
-  const connection = await connect({
-    servers: setting("E2E_NATS_URL"),
-    name: "envoy-e2e-merge-state-stream",
+  const consumer = await jetstream(connection).consumers.get("ENVOY_NOTIFICATIONS", {
+    filter_subjects: `notifications.agent.${sessionID}`,
+    deliver_policy: DeliverPolicy.All,
   });
-  try {
-    const jsm = await jetstreamManager(connection);
-    const consumer = await jsm.consumers.info("ENVOY_NOTIFICATIONS", `s-${sessionID}`);
-    const messages = [];
-    for (const seq of seqs) {
-      const stored = await jsm.streams.getMessage("ENVOY_NOTIFICATIONS", { seq: Number(seq) });
-      if (stored === null)
-        throw new Error(`ENVOY_NOTIFICATIONS holds no message at sequence ${seq}`);
-      messages.push({
-        seq: stored.seq,
-        subject: stored.subject,
-        msg_id: stored.header?.get("Nats-Msg-Id") || null,
-        envelope: stored.json(),
-      });
-    }
-    const shown = {
-      consumer: {
-        name: consumer.name,
-        durable_name: consumer.config.durable_name ?? null,
-        ack_floor: consumer.ack_floor.stream_seq,
-        delivered: consumer.delivered.stream_seq,
-        num_ack_pending: consumer.num_ack_pending,
-      },
-      messages,
+  const messages = await consumer.consume();
+  process.stdout.write("ready\n");
+  for await (const message of messages) {
+    const stored = {
+      at_ms: Date.now(),
+      subject: message.subject,
+      seq: message.seq,
+      envelope: message.json(),
     };
-    process.stdout.write(`${JSON.stringify(shown)}\n`);
-  } finally {
-    await connection.close();
+    appendFileSync(file, `${JSON.stringify(stored)}\n`);
   }
 }
 
 const command = process.argv[2];
 if (command === "github") github();
-else if (command === "session") await session();
-else if (command === "stream") await stream();
-else refuse(`usage: bun e2e-merge-state.ts github|session|stream, not ${command ?? "nothing"}`);
+else if (command === "mail") await mail();
+else refuse(`usage: bun e2e-merge-state.ts github|mail, not ${command ?? "nothing"}`);

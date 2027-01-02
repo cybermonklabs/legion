@@ -1,6 +1,9 @@
 # shellcheck shell=bash disable=SC2034 # dev-stack.sh reads what this file sets
 # shellcheck disable=SC2153 # CALLOUT, WORK_DIR and the other capitals read here are dev-stack.sh's
 
+# shellcheck source-path=SCRIPTDIR source=native-stack.sh
+. "$SCRIPT_DIR/lib/native-stack.sh"
+
 LISTENER_MACHINE_ID="dev-stack-$RUN_SUFFIX"
 DISPATCH_MACHINE_ID=dev-stack-dispatch
 
@@ -17,8 +20,10 @@ callout_dispatch_token="$WORK_DIR/dispatch-nats-token"
 callout_dir="$WORK_DIR/nats-callout"
 
 if [ "$CALLOUT" = true ]; then
+  native_stack_setup "$callout_audience" "$WORK_DIR"
   callout_issuer_args=(--token "$callout_audience=$LISTENER_ACCOUNT=$callout_listener_token"
-    --token "$callout_audience=$API_ACCOUNT=$callout_dispatch_token")
+    --token "$callout_audience=$API_ACCOUNT=$callout_dispatch_token"
+    "${native_issuer_args[@]}")
   callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token")
   callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token")
   callout_natsd_args=(-callout-keys "$callout_dir")
@@ -41,10 +46,11 @@ callout_after_natsd() {
     BROKER_NATS_SEED_FILE="$callout_dir/service.seed"
     BROKER_NATS_ISSUER_SEED_FILE="$callout_dir/issuer.seed"
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
-    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/$DISPATCH_MACHINE_ID/*=$API_ACCOUNT"
+    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/$DISPATCH_MACHINE_ID/*=$API_ACCOUNT $native_services"
     BROKER_NATS_LEGION_PROJECTS="$EXCHANGE_PROJECT $PRIV_PROJECT"
     BROKER_NATS_LISTENER_MACHINE_IDS="$LISTENER_MACHINE_ID $DISPATCH_MACHINE_ID"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
+    "${native_broker_env[@]}"
   )
 }
 
@@ -63,6 +69,7 @@ callout_after_first_broker() {
   callout_exports="
   export DEV_STACK_CALLOUT=1
   export NATS_AUTH=broker
+  export ENVOY_NATIVE_NATS_URL=$NATS_URL
   export DEV_STACK_NATS_SERVICE_TOKEN_FILE=$(printf %q "$callout_listener_token")
   export DEV_STACK_EXCHANGE_SESSION=$EXCHANGE_SESSION
   export DEV_STACK_BROKER_PIDS=\"$BROKER_PID $BROKER2_PID\"

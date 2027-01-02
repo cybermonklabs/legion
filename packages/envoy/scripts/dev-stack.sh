@@ -44,8 +44,9 @@ machine to read, and its environment is not.
 
 With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, agent-secrets,
 agent-secrets-helper, natsd, natsprobe and fixturebuckets in <dir> in place of building them, and
-dev-airlock-stands too under --project-access; a directory short of any of them, or holding one
-that is not an executable file, is refused, naming each, before anything is created or started.
+dev-airlock-stands too under --project-access, and catchup, fanout and role-service under --callout;
+a directory short of any of them, or holding one that is not an executable file, is refused, naming
+each, before anything is created or started.
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
 passes it at the first start, then -a and -p at each restart.
 
@@ -54,6 +55,8 @@ With --build-only, build those binaries into <dir> and stop. It needs no Postgre
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
 over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts.
+This alone runs the read service, fan-out and the role service too. Without --callout no agent
+session receives a message from this stack, and no role is served.
 
 With --callout --without-dispatch, run only the services the session callout tests use.
 The stack leaves out the Dispatch process, its database and its machine sign-in route.
@@ -61,6 +64,7 @@ The fixture starts with a complete list of private projects, which is empty for 
 
 With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
 cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
+--callout refuses this option, since its services read the bucket.
 
 With --project-access, the broker asks this run's Dispatch whether a project is private and who
 may see it (BROKER_PROJECT_ACCESS_URL, with a token of its own account for Dispatch's audience),
@@ -194,6 +198,10 @@ if [ "$CALLOUT" = true ] && [ "$PROJECT_ACCESS" = true ]; then
   echo "dev-stack: --callout and --project-access cannot run together: the airlock proxy's front points at the first broker's proxy alone, and --callout starts two" >&2
   exit 2
 fi
+if [ "$CALLOUT" = true ] && [ "$PRIVATE_PROJECTS_BUCKET" = false ]; then
+  echo "dev-stack: --callout and --no-private-projects-bucket cannot run together: the read service and fan-out read the bucket" >&2
+  exit 2
+fi
 if [ "$APPROVE" = true ] && { [ "$CALLOUT" = true ] || [ "$PROJECT_ACCESS" = true ]; }; then
   echo "dev-stack: --approve runs alone of --callout and --project-access: each takes the broker's proxy port" >&2
   exit 2
@@ -228,6 +236,9 @@ fi
 STACK_ENTRIES+=(listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
   natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
   fixturebuckets=./internal/testnats/cmd/fixturebuckets)
+if [ "$CALLOUT" = true ]; then
+  STACK_ENTRIES+=(catchup=./cmd/catchup fanout=./cmd/fanout role-service=./cmd/role-service)
+fi
 if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
 fi
@@ -466,6 +477,9 @@ cleanup() {
   set +e
   stop_bounded dispatch "$DISPATCH_PID"
   stop_bounded listener "$LISTENER_PID"
+  for program in "${!native_pids[@]}"; do
+    stop_bounded "$program" "${native_pids[$program]}"
+  done
   stop_bounded 'the listener port keeper' "$LISTENER_KEEPER_PID"
   stop_bounded 'the second broker' "$BROKER2_PID"
   stop_bounded broker "$BROKER_PID"
@@ -498,6 +512,9 @@ trap 'RESTARTS="$RESTARTS natsd"' USR1
 trap 'RESTARTS="$RESTARTS listener"' USR2
 
 echo "dev-stack: workdir $WORK_DIR" >&2
+if [ "$CALLOUT" = false ]; then
+  echo "dev-stack: no agent session receives a message from this stack, and no role is served: give --callout for that" >&2
+fi
 
 admin_psql -c "create database ${BROKER_DB};"
 BROKER_DB_CREATED=true
@@ -631,7 +648,8 @@ start_natsd() {
   NATS_PORT="${awaited##*:}"
 }
 provision_buckets() {
-  local -a private_args=()
+  local -a private_args=() native_args=()
+  [ "$CALLOUT" = false ] || native_args=(-native-stores -role-stores)
   if [ "$PRIVATE_PROJECTS_BUCKET" = true ]; then
     if [ "$WITH_DISPATCH" = true ]; then
       private_args=(-private-projects)
@@ -639,7 +657,7 @@ provision_buckets() {
       private_args=(-private-projects-synced)
     fi
   fi
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" "${native_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -751,9 +769,7 @@ start_listener() {
     ENVOY_API_TOKEN="$LISTENER_API_TOKEN"
     ENVOY_OIDC_ISSUER="$ISSUER_URL"
     ENVOY_OIDC_AUDIENCE="$LISTENER_AUDIENCE"
-    ENVOY_DISPATCH_PRINCIPAL="$API_ACCOUNT"
     ENVOY_MACHINE_ID="$LISTENER_MACHINE_ID"
-    ENVOY_HOST_BRIDGE=127.0.0.1
     ENVOY_AGENT_SECRETS_URL="$BROKER_URL"
     ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$LISTENER_TOKEN_FILE"
     NATS_URLS="$NATS_URL"
@@ -820,6 +836,11 @@ if [ "$WITH_DISPATCH" = true ]; then
   export AGENT_SECRETS_APPROVE_URL=$DISPATCH_URL
   export DISPATCH_URL=$DISPATCH_URL
   export DISPATCH_TOKEN=$DISPATCH_TOKEN_VALUE"
+fi
+
+if [ "$CALLOUT" = true ]; then
+  echo "dev-stack: starting the read service, fan-out and the role service..." >&2
+  native_stack_start "$BIN_DIR" "$NATS_URL" "$LOG_DIR"
 fi
 
 cat >"$METADATA_SCRIPT" <<PY
@@ -1137,7 +1158,7 @@ while :; do
   ticker=$!
   status=0
   wait -n -p stopped "$ticker" ${KEEPER_PID:+"$KEEPER_PID"} "$LISTENER_KEEPER_PID" "$ISSUER_PID" "$NATS_PID" \
-    "$BROKER_PID" "$LISTENER_PID" ${DISPATCH_PID:+"$DISPATCH_PID"} || status=$?
+    "$BROKER_PID" "$LISTENER_PID" ${DISPATCH_PID:+"$DISPATCH_PID"} "${native_pids[@]}" || status=$?
   case "${stopped:-}" in
     "" | "$ticker") ;;
     *) break ;;

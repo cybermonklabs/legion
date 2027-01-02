@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	proxiedProject = "PRIV"
+	proxiedProject  = "PRIV"
 	balancerAddress = "34.120.0.1"
-	proxiedToken   = "access-token-of-the-collaborator"
+	proxiedToken    = "access-token-of-the-collaborator"
 )
 
 func forwardedFor(address string) string { return address + ", " + balancerAddress }

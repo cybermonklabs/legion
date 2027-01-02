@@ -6,15 +6,15 @@
 # must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -149,6 +149,7 @@
- // Edge, not to the base shared by Host and Dispatch.
+@@ -107,6 +107,7 @@
+ // stores and the presence records that earlier listeners wrote.
  func Listener(machineID string, storeWords []string) Permissions {
- 	grant := listenerGrant(machineID)
+ 	grant := listenerGrant(machineID, storeWords)
 +	grant.Publish = append(grant.Publish, roleServiceStoreDeletes()...)
- 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
- 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
- 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
-@@ -1254,7 +1255,7 @@
+ 	for _, bucket := range bus.ListenerBuckets() {
+ 		grant.Publish = append(grant.Publish, KVWrite(bucket)...)
+ 	}
+@@ -891,7 +892,7 @@
  	}
  	deny := slices.Clone(p.PublishDeny)
  	for _, entry := range p.Publish {

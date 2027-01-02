@@ -119,12 +119,9 @@ From then on the topology Job still makes the redelivery bucket, but no program'
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
-`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role. Set it to `service`: each then goes through Envoy's role service.
-At `listener`, the default, no message to a role goes out: the Envoy listener answers `503` to each request of Dispatch about a role, and Dispatch tries again.
-At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
-Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
-Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
-While nobody serves, messages to roles wait, and they go out once the role service answers.
+Dispatch sends each comment, message and event for a role to Envoy's role service, and to nobody else.
+So it needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
+While the role service does not answer, messages to roles wait, and they go out once it answers.
 A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, and the agent reads the item in Dispatch.
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
@@ -139,6 +136,10 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 
 Dispatch writes each of these lines once a minute at most.
 `count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+
+Set `DISPATCH_ROLE_DELIVERY=service` in each process of the server, those with the `api` role too.
+At its default, `listener`, no message to a role goes out.
+At `service`, the server, `config check` and `migrate` stop and name the setting where `ENVOY_MACHINE_ID` is unset or holds a dot, or where `DISPATCH_NATS_DISABLED=1` is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -661,8 +662,8 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path and, at `DISPATCH_ROLE_DELIVERY=service`,
-through the role service's answers (below). The reply path is the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path and through the role service's answers
+(below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -696,7 +697,7 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
-At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+`/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
@@ -1026,8 +1027,7 @@ No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
-`unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
-whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
+`unanswered` a publish NATS took whose stored copy the stream did not acknowledge, `role_service` a copy that the role service
 did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
 `send_window` a post whose send limit passed before its request started, which logs at INFO (`dispatch outbox: event waits for its post's send window`), and `failed` any other failure.
 A denied publish also logs at ERROR, naming the subject:
@@ -1035,7 +1035,9 @@ A denied publish also logs at ERROR, naming the subject:
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram of the seconds from each acknowledged send of the outbox to its answer, by the label `destination`: `owner_topic`, `session`, `task_dependency`, `role_forward`, `role_kept` or `delivery_intent`.
-The stream answers every kind but the last by storing the message, a role forward among them, whose answer is not the holder's; a `delivery_intent` is answered by the listener, or by the stream where Dispatch queues the message itself.
+The stream answers `owner_topic`, `session` and `task_dependency` by storing the message.
+The role service answers `role_forward`, a message that it stored for a live holder, and `role_kept`, one that it keeps for a role without a live holder.
+A `delivery_intent` is answered by the listener, or by the stream where Dispatch queues the message itself.
 A one-at-a-time send counts once, and a fast batch counts twice, its first message and its commit.
 Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so the median of `owner_topic` reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
@@ -1051,10 +1053,10 @@ After a take of the publisher hold, the events up to that last one go one publis
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARNING once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
-rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
-holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
-session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
+rather than sent, labelled `holder_state`. `unresolved` is a read of the role's holder or its
+session that did not answer. The other states count only events of the controller feed, which wait for a
+running controller: `unresponsive` for a holder that stopped answering, `undated` for one nothing
+dates, and `unclaimed-controller` while no live session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
 and the event is retried - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is

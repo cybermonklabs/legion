@@ -24,7 +24,6 @@ const (
 	authRenewProof
 	authAccount
 	authService
-	authEdgeListener
 	authSignIn
 	authOperator
 	authSessionMove
@@ -67,12 +66,6 @@ type caller struct {
 	// BROKER_NATS_SERVICES whose platform token authenticated the request.
 	operator   string
 	holdReader string
-	// path is the operator or the move tool, whose platform token authenticated a request for a
-	// session's mail path.
-	path pathCaller
-	// edge is the edge-listener entry of BROKER_NATS_SERVICES whose account the identity token
-	// that authenticated the request names: the projects it may ask about.
-	edge EdgeListener
 }
 
 // power is one authority over the broker a caller of an accountAuth route may hold: one bit, so
@@ -385,19 +378,6 @@ func serviceAuth(h func(*server, http.ResponseWriter, *http.Request, machine.Ser
 	}}
 }
 
-// edgeListenerAuth is a route for an edge listener: an Envoy listener that serves the sessions of
-// the projects its entry names to agents outside the deployment's network. It calls with its own
-// identity token, the one a listed caller presents (a projected ServiceAccount token for the
-// broker's audience, or a Google identity token), verified the same way, and is known by the
-// edge-listener entry of BROKER_NATS_SERVICES that names that token's account and, for a
-// Kubernetes token, its issuer, not by BROKER_API_ACCOUNTS. The handler is given that entry, whose
-// projects are the only ones it may ask about.
-func edgeListenerAuth(h func(*server, http.ResponseWriter, *http.Request, EdgeListener)) routeHandler {
-	return routeHandler{auth: authEdgeListener, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.edge)
-	}}
-}
-
 // signInAuth is a route of the broker's own approval page, for a person in a browser signed in to
 // the broker itself (OpenID Connect with the broker's own client, BROKER_SIGNIN_*). The handler is
 // given the session the request's __Host-broker-session cookie names, or the zero session when it
@@ -440,20 +420,19 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 	}}
 }
 
-// sessionMoveAuth is a route of a session's mail path, for its two callers: the operator entry of
-// BROKER_NATS_SERVICES and each session-move entry, the move tool's, presenting its own platform
-// token (Authorization: Bearer) for the NATS audience, checked as operatorAuth's is, with no
-// signature of the request. Any other token, a session's own among them, is 403 not_operator, before
-// the address, the query or the body of the request is judged, so its caller learns nothing of them.
-// A token whose check reached no verdict because its issuer could not be read is no refusal: 503
-// issuer_unavailable with Retry-After. Where the broker cuts connections, a token of a pod or an
-// account that the operator has ended is 403 service_ended, and 503 try_again with Retry-After while
-// that cannot be read. Every route of the class spends its source address's
-// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
-// the change it makes is recorded under, and whether it is the operator.
-func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
+// sessionMoveAuth is a route of a session's mail path, for its one caller: the operator entry of
+// BROKER_NATS_SERVICES, presenting its own platform token (Authorization: Bearer) for the NATS
+// audience, checked as operatorAuth's is, with no signature of the request. Any other token, a
+// session's own among them, is 403 not_operator, before the address, the query or the body of the
+// request is judged, so its caller learns nothing of them. A token whose check reached no verdict
+// because its issuer could not be read is no refusal: 503 issuer_unavailable with Retry-After. Where
+// the broker cuts connections, a token of a pod or an account that the operator has ended is 403
+// service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the
+// class spends its source address's DefaultAccountLimit bucket first (authenticate). The handler is
+// given the operator's account, which the change it makes is recorded under.
+func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.path)
+		h(s, w, r, who.operator)
 	}}
 }
 
@@ -914,20 +893,6 @@ func routes() []apiRoute {
 		// does not declare is 400 APP_OPERATION_INVALID, and every failure of the broker's own
 		// carries its code and no Cipher-Upstream.
 		{http.MethodPost, "/v1/github/app-operations", accountScopedAuth(githubAppOperations, (*server).appOperation)},
-		// Answer an edge listener the repositories the issues of one project resolve to,
-		// ?project=<KEY>, as Dispatch answers them (GET /api/v2/access/projects/{key}/repositories
-		// at BROKER_PROJECT_REPOSITORIES_URL), read from Dispatch on every call and never kept:
-		// {"project", "repositories": ["owner/name", …]}, [] when none. Only an edge listener
-		// whose BROKER_NATS_SERVICES entry lists the project is answered; a project the entry does
-		// not list is 403 PROJECT_NOT_LISTED and Dispatch is not asked. Whenever the broker cannot
-		// get Dispatch's whole answer within 2 seconds (Dispatch's 503 or any other refusal, a
-		// stall, a body it cannot read, or no BROKER_PROJECT_REPOSITORIES_URL at all) it is 503
-		// REPOSITORIES_UNKNOWN, never a list; and past 16 calls of one edge listener waiting on
-		// Dispatch at once on one broker process, 503 REPOSITORIES_BUSY. That bound is each
-		// process's, so N replicas let one edge listener hold 16 × N calls on Dispatch: a guard on
-		// Dispatch's load, not a security bound. The edge-listener entries are read whether or not
-		// the broker runs the NATS auth service.
-		{http.MethodGet, "/v1/project-repositories", edgeListenerAuth((*server).projectRepositories)},
 		// List the calling credential's operator's own logins, their machines' logins and the token
 		// logins of the accounts BROKER_POD_OPERATORS maps to them and of their pods of a role
 		// namespace, as Dispatch's machine-logins page lists them, without the service logins that
@@ -1152,16 +1117,15 @@ func routes() []apiRoute {
 		// before any refusal is considered; so a caller without an answer sends it again until it has
 		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
 		// these that fits is the answer:
-		// 403 not_operator for the move tool's from any, 400 invalid for a field that is missing,
-		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
+		// 400 invalid for a field that is missing, unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
 		// not_offered, each with the session's path and its newest change. not_offered refuses no
 		// change to native under the transfer that made the session's change to legacy. from none with
 		// to legacy and no transfer stores a path only where the session has none and its newest change
-		// is not to native, records no change, and answers the path the session then has. from any is
-		// the operator's alone. With an after and the present path as to it gives the path a new link,
+		// is not to native, records no change, and answers the path the session then has. from any
+		// with an after and the present path as to gives the path a new link,
 		// which the answer brings, so that each request that is under way for the session is late, and the
 		// connections by the old link are cut where the broker cuts connections; it is 409 other_path, which is not kept, where the path or its link is
-		// another one by now. Without an after it is for the time after a restore of the database that
+		// another one by now. from any without an after is for the time after a restore of the database that
 		// holds the paths, and is taken only while the broker's setting says that the restore is not
 		// finished: it stores the path whatever was stored, and a transfer with a place above the
 		// session's newest one records it as that move's change. Over a stored word that this release

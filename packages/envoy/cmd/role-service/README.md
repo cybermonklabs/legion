@@ -2,7 +2,8 @@
 
 `envoy-role-service` answers role sends and the calls of a role's holder over NATS, also those that a listener passes on for its own callers.
 It serves the roles of each group whose record names it ("Which side serves a role"), and keeps their holders and their messages in stores of their own on NATS.
-A send for any other role, and a question who holds one, it passes on to one Envoy listener.
+A send for any other role, and a question who holds one, it passes on to one Envoy listener of an earlier release.
+A listener of this release serves no role, so it takes none of them.
 `packages/envoy/ARCHITECTURE.md` says what it is for and what crosses its boundary.
 `--help` prints its settings.
 
@@ -35,16 +36,10 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
 
 - **A Legion daemon** needs a row in `ENVOY_ROLE_TRUSTED_SCOPES`.
   It is named by its project's token (`listenerwire.LegionProjectToken`), such as `infra` for the project `INFRA`, and a row with another name is refused.
-  Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
+  Its scope is `named` and names that one project, and a row with another scope is refused.
   The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
   The same entry lets a daemon ask who holds a role of its project, and the service answers it ([Calls of a role's holder](#calls-of-a-roles-holder)).
-  Where a listener serves the role, a daemon's hand-over stores no new copy of its message.
-  If nobody holds that role live, the answer is `refused` unless the listener already keeps that message from a try by its own route.
-  That repeat is answered `stored` with the kept copy's event id.
-  The listener knows it by its key and its words, where the copy names the daemon's own session or none.
-  While the listener cannot read the role's kept messages, the answer is `unavailable`, and the daemon tries again.
-  A hand-over also asks for no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
 
@@ -68,8 +63,13 @@ The bytes of the answer are no text to copy: its JSON writer can escape a charac
 ## Move to the role service, and back
 
 The service runs only on a NATS server whose auth callout the auth service (`envoy-broker`) answers.
-A hub with no auth callout gets no role service: there each client could speak for another, so no listener takes a hand-over.
+A hub with no auth callout gets no role service: there each client could speak for another.
 A static user whose rules somebody writes by hand could do the same on any hub: keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
+
+Until a group of roles has moved, listeners of an earlier release serve its roles.
+A listener of this release serves no role, reads no group's record and takes no hand-over.
+So make the move with the auth service and the listeners of an earlier release, and bring them to this one only after it.
+The copy of this page in that release has the settings, the metrics, the alerts and the log lines of its listener.
 
 `BROKER_NATS_SERVICES` of the auth service needs these entries, each `<kind>/<machine id or ->/<scope>=<account>`:
 
@@ -79,19 +79,18 @@ A static user whose rules somebody writes by hand could do the same on any hub: 
 | The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, pushes to a holder, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
-| A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs, and passes calls of its own callers on. |
+| A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It passes sends of its own callers on, and asks who holds a role. From an auth service of an earlier release it also takes hand-overs, reads who serves a role, and passes claims and releases on. |
 | The listener beside Dispatch | `dispatch-listener/<machine id>/*=<account>`, in place of the `dispatch` entry that it had (`packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity") | It passes calls of its own callers on. It takes no hand-overs. |
-| An edge listener | `edge-listener/<machine id>/<projects>=<account>`, the entry that it has already | It passes calls of its own callers on, about the roles of its projects alone. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.
 
 Move in this order, so that each program finds what it uses:
 
-1. The auth service, first with the new release and then with the new entries.
+1. The auth service, first with a release that lets a listener read who serves a role, and then with the new entries.
 
    It comes before the listeners because it gives them the right to read who serves a role.
-   Behind an auth service that does not give that right, a listener of this release ends at its start and names what is missing.
-   So bring the new listener up before the old one ends, and before a replacement under hold look first which release the auth service runs.
+   Behind an auth service that does not give that right, a listener that reads it ends at its start and names what is missing.
+   So bring a new listener up before the old one ends, and before a replacement under hold look first which release the auth service runs.
 
    Only from login level 2 on is every other login denied the role service's stores (`packages/envoy/natslevel/records/2.json`): below it, an auth service of an older release can still answer a sign-in, without those denies.
    The bucket `envoy_role_groups_copy` is denied to every other login only from the login level of the writer families on, the first whose record in `packages/envoy/natslevel/records` names it.
@@ -101,29 +100,29 @@ Move in this order, so that each program finds what it uses:
 2. Where the hub is at the layout step `containment` (`accountLayout`, [The account layout](../../infra/docs/nats-hub.md#the-account-layout)): the hub's accounts, on every server.
 
    There the auth service gives a listener the right to read who serves a role, and the hub's own file gives it the way to those stores, one import for each read.
-   With the new auth service and the old file, a listener of this release starts, stays ready and answers "try again" for every role, also before any group has moved.
-   So deploy the hub with the render of this release, which restarts the servers one after another, and wait until each of them reports the new file ([The file that each server runs](../../infra/docs/nats-hub.md#the-file-that-each-server-runs)).
+   With the new auth service and the old file, a listener that reads the groups' records starts, stays ready and answers "try again" for every role, also before any group has moved.
+   So deploy the hub with the render of the listener's release, which restarts the servers one after another, and wait until each of them reports the new file ([The file that each server runs](../../infra/docs/nats-hub.md#the-file-that-each-server-runs)).
    At the step `first-hold`, and on a hub without a layout step, the listeners reach those stores already.
 
-3. The listeners.
+3. The listeners of the earlier release.
    Wait until one has `envoy_listener_role_pass_subscribed` and `envoy_listener_role_question_subscribed` at 1: it then takes this service's sends and answers its questions who holds a role.
    A listener that ran before the auth service's upgrade gets there when it signs in to NATS again, within 15 minutes, or at once after a restart.
-   An edge listener never gets there, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`): the auth service gives them no such right.
-   Without that setting, the listener beside Dispatch asks its hub for the role service's sends all the same, and the hub and the listener each log the refusal at ERROR.
-   So the setting stays on that listener: Dispatch's NATS user is not to take hand-overs, and no grant is widened for it.
-   The listeners write the presence records by which this service judges whether a role's holder is alive.
+   An edge listener never gets there, and neither does the listener beside Dispatch: the auth service gives them no such right.
+   These listeners write the presence records of the sessions that register at them, by which this service judges whether a role's holder is alive.
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
    `envoy_listener_presence_writes_total` counts them under the `outcome` `failed`, and a holder with no record counts as gone here.
-   The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that promises too little: `0` takes hand-overs, `1` also reads who serves a role and passes the calls about a role of this service on, and an image with no label does neither.
+   The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that promises too little.
+   `0` takes hand-overs, `1` passes a send and a question about a role of this service on, and an image with no label promises neither.
+   The image of this release says `1` too, and its listener takes no hand-overs, so the label does not tell it from the image that the move needs.
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
-   A listener that runs says the same in the name of its connection to NATS, `envoy-listener <instance> role-rules=<value> role-keys=<yes or no>`: `no` is one that signs in with no service credential, and it serves every role whatever the records say.
+   A listener of an earlier release says the same in the name of its connection to NATS, `envoy-listener <instance> role-rules=<value> role-keys=<yes or no>`: `no` is one that signs in with no service credential, and it serves every role whatever the records say.
    Move no group while a listener of the stack says less than the program that moves the group asks for.
 
 4. The role service.
    Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
    The service is not ready before it has opened each store.
-   From that moment the listeners need the two buckets of the groups' records too, also while both groups are still theirs ("What a listener does with a role").
+   From that moment the listeners need the two buckets of the groups' records too, also while both groups are still theirs.
    Write the records into the bucket `envoy_role_groups` alone, each with the present time in seconds since 1970 (`date +%s`) as its `number`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    `envoy_role_service_group_stores_differ` stays 1 with this release, because no program writes into `envoy_role_groups_copy` yet, and an empty bucket counts like a lost one.
@@ -131,7 +130,17 @@ Move in this order, so that each program finds what it uses:
 
 5. The programs that send to it.
 
-Go back in the other order:
+6. The groups, each to the side `service` ("Which side serves a role").
+
+7. This release of the listeners, once both groups are on `service`.
+   Before that, each publish to a role of a group that is not there hears "try again" at such a listener.
+
+8. This release of the auth service, once no listener of an earlier release is left.
+   It lets no listener take a hand-over, read the groups' records, or pass a claim or a release on, and it refuses to start on an `edge-listener` entry.
+
+To go back, bring the auth service and then the listeners to the earlier release first, and move the groups to the side `listener`.
+That works only while the stores of that release's listeners stand.
+Then go back in the other order:
 
 1. The programs that send to it.
 
@@ -140,7 +149,7 @@ Go back in the other order:
    Leave its stores where they are.
 
 3. The listeners.
-   Delete the stores only once every listener of the stack runs a release that reads no record of the groups: one that has read a record answers "try again" for every role once both buckets are gone.
+   Delete the stores only once every listener of the stack runs a release from before this service: one that has read a record answers "try again" for every role once both buckets are gone, and one of this release has nobody else to ask.
 
 4. Where the hub is at `containment`: its accounts, once no listener of the stack runs a release that reads the records of the groups.
    One that does answers "try again" for every role, at the latest 10 seconds after it has lost those imports.
@@ -182,8 +191,9 @@ It hands no send to a listener then: only the stores say which side serves a rol
 The roles are in two groups, the small one, whose record lists its roles, and the rest.
 Each group's record (`roles.Group`) names a side:
 
-- `listener`: this service passes a send and a `read` on to a listener, and every other call about a role hears `unavailable`.
+- `listener`: this service passes a send and a `read` on to a listener of an earlier release, and every other call about a role hears `unavailable`.
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
+  Where every listener is of this release, nobody serves the group, and each send and each call about a role hears `unavailable`.
 
 - `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
 
@@ -216,72 +226,29 @@ Note the time of a deleted lease as `leases_lost_at` in the record of the role's
 
 ### What a listener does with a role
 
-A listener that signs in to NATS as a service reads the same two records, each every 2 seconds, and every 200 milliseconds while a group moves.
-A record serves for 10 seconds from the moment its read was sent.
+A listener passes each publish to a role on to this service once, with the rights of its caller.
+It asks this service too for `GET /v1/roles/<role>`, and for the roles in its list of sessions.
+It answers `503` with `Retry-After` where this service does not answer, or answers `unavailable`, and its caller tries again.
+A sender that is past the limit of this service hears `429`.
 
-| The record of the role's group | What the listener does with a claim, a release, a send and a lookup |
-| --- | --- |
-| names the listener, or the hub has no stores of the role service, also while it is silent afterwards | It serves them itself. |
-| names the service | It passes each on once, with the rights of its caller. It writes nothing for the role on its own side, and its answer has the form of its own answers. |
-| is `moving`, or nothing that counts was read for 10 seconds | It writes nothing and answers `503` with `Retry-After`: the caller tries again. |
-
-- That the hub has no such stores is the one answer that silence does not end, as long as the listener has read neither record and still looks.
-  Only NATS's meta leader can say it, so without that leader each role of a stack that runs no role service goes on.
-  Silence is a question to which no word of the hub came, whatever ended the wait, or the hub's word that JetStream has no leader.
-  Everything else is a sign and ends it for both records, also where silence follows it: no responder, a refused right, a store that is there without a leader, the other stores of the service, and a listener without any connection.
-  A sign stands for its own record until that record is read again as having no such stores.
-  The 10 seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
-  Each of the two buckets is judged by itself, so silence from one hides no sign from the other.
-  An installation that is not finished keeps the 10 seconds too.
-  A listener that goes by that answer has no sample of `envoy_listener_role_group_number`, so move no group while a listener of the stack has none.
-
-- A listener that starts while NATS's meta leader is silent has never heard that there are no such stores, so it answers "try again" for every role until that leader is back.
-  Restart no listener then.
-
-- A listener that was away when a group's move was checked, such as one on a machine that slept, can act by its old answer until its next look, some seconds.
-
-- Once the stores are there, a listener needs one of the two buckets to answer.
-  More than 10 seconds without a leader for both stop every role of the stack, also before any group has moved.
-
-- While both buckets are gone and a group is on the service, start no listener again and roll none out: a listener that starts then finds a hub without a role service, and serves every role itself.
-
-- A Dispatch has to ask this service itself before a group moves.
+- A Dispatch has to ask this service itself.
   `DISPATCH_ROLE_DELIVERY=service` makes it send its comments, messages and events for a role here.
-  Its question who holds a role still goes to a listener.
-  At a listener it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
-  The listener's list of all sessions answers Dispatch as before, with the roles that the listener serves.
+  A listener answers its publish to a role and its question who holds one with that `503`, under the cause `dispatch_through_listener`.
+  Its list of sessions answers Dispatch without their roles.
 
-- `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
+- `keep_for`, and `keep: false` from a session, have no meaning here: the listener refuses them with `400` and names the field.
   It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
 
-- The list of a session's roles at a listener holds the roles of both sides.
-  It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
-  It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
-
-- The stamp of a message that the listener delivers itself names its sender's roles of both sides.
-  Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.
+- The stamp of a message that the listener stores itself names its sender's roles, as the last list that the listener has read says, however old.
   No send waits for a list.
-  A message to a role of this service goes out from here, and its stamp is the sender's session id alone.
+  A message to a role goes out from here, and its stamp is the sender's session id alone.
 
-The listener's `/metrics` say how it reads:
+The listener's `/metrics` say what its callers hear:
 
 | Metric | What it says |
 | --- | --- |
-| `envoy_listener_role_group_number` | The `number` of the record that it goes by, by `group` and `side`. The alert `envoy_role_group_listeners_differ` fires where listeners of a stack go by different ones. |
-| `envoy_listener_role_group_read_age_seconds` | How long ago that read was sent. From 10 on, the roles of the group hear "try again". |
-| `envoy_listener_role_group_stopped` | 1 while no record of a `group` counts for the listener, so that the group's roles hear "try again", and 0 while one does, also in a move, and where the hub has said that it has no role service and has only been silent since. With a fixed key of the hub the listener has no sample. The alert `envoy_role_group_stopped` fires after a minute of 1. |
-| `envoy_listener_role_group_store` | What each of the two buckets last said, by `group`, `store` and `said`. `spoiled` says that its newest value is no record. Where an earlier good one counts, the roles go on. |
-| `envoy_listener_role_try_again_total` | The answers "try again", by `cause`. A few of `moving` in a move are normal. Every other cause says what is missing. |
-| `envoy_listener_role_lane_messages_elsewhere_total` | The messages that a program wrote straight into the stream for a role that the listener does not serve, by `side`. The listener keeps each for its hour and hands it to nobody. For one on `service` it also logs a line at ERROR. |
-| `envoy_listener_role_sends_too_large_for_service_total` | The sends that this service refuses for their size, by `caller_kind` and `side`. With `side` `listener` they are still delivered, and would not be once the group moves: look at it before a move. |
-
-One line in the listener's log names each change of a side, and one at ERROR says that no record counts.
-That line is at WARN while the listener goes on by the answer that the hub has no such stores.
-
-A listener can wait although both buckets hold a good record: it has read a higher `number` before, or another record under that one.
-Its `envoy_listener_role_group_number` stays at the highest number that it has read, and `said` is `older` for a bucket with a lower one.
-A listener that started later follows the record that is there.
-A record under a higher `number` ends that for both.
+| `envoy_listener_role_try_again_total` | The answers "try again", by `cause`: `service_silent` where this service gave no answer or took nothing now, and `dispatch_through_listener` for a request of Dispatch's. |
+| `envoy_listener_role_sends_too_large_for_service_total` | The sends that are too large for this service, each refused with `413`, by `caller_kind`. `side` is always `service`. |
 
 ### The two buckets of the groups' records
 
@@ -364,14 +331,14 @@ The caller's inbox beside that prefix is refused too, because what reads it may 
 
 Where this service serves the role, it stores the message and answers `delivered`, with the holder, if an agent that runs holds the role and may see it, and else `stored`.
 Four sends are kept only for a holder that runs: a `connected_only` one, a daemon's, an operator's that names no session to tell of its end, and an unnamed sender's.
-To anyone else they are `refused`, as a listener refuses them, but a daemon's is `stored` for an agent that is suspended.
+To anyone else they are `refused`, but a daemon's is `stored` for an agent that is suspended.
 
 A message can ask in its payload to be given to the agent in one mode (`delivery.mode`: `aside`, `btw` or `steer`).
 Where the role's holder does not take that mode, or the mode cannot be read, the send is `refused` with `forbidden_mode` and nothing is stored.
 What the holder takes stands in its presence record (`capabilities`), so this holds for a silent holder too, as long as its record is there.
 Where nobody holds the role, or no record says what its holder takes, the mode decides nothing here, and the agent that reads the message decides.
 
-Where a listener serves the role, its answer becomes the send's answer:
+Where a listener of an earlier release serves the role, its answer becomes the send's answer:
 
 | Listener | Send answer |
 | --- | --- |
@@ -390,44 +357,9 @@ Where a listener serves the role, its answer becomes the send's answer:
 | An acceptance that names no message, or that a send answer cannot carry, and a refusal whose body cannot be read | `unavailable`, `maybe_stored` |
 | Any other refusal | an error with the listener's status and text |
 
-Two messages of sessions under one id that name no source session count as one, whoever sent them, where their text, payload, `in_reply_to`, `supersedes`, `urgency` and `expects_reply` are the same, because nothing in the stored message tells the senders apart.
-So the second is answered as a repeat of the first, and not with `key_taken`.
-`expires_at` does not count, because a sender may compute it anew for each try.
-The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
-A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
-The daemon itself is known by its words under that key, on this way and on the listener's own route, where the stored copy names the daemon's own session or none.
-A session that names itself as the source is known by its name and by the same fields, so other words under an id that it used before get `key_taken`, and nothing of them is stored.
-On the listener's own route it hears `duplicate: true` with its first message instead.
-A message of Dispatch is known by its source event, and not by these fields.
-A kept copy can later meet another message under a caller-chosen key whose minted-looking form the host deduplicates by key.
-The listener ends that copy with a `key_conflict` letter, identifying it and telling its sender to use a new key, rather than letting the host discard it without a word.
-
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
-
-A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
-A session's message to a project's controller has such a time: the listener keeps it for 3 hours where that session is proven and named as its source.
-So a later message of Dispatch can reach a controller that comes back before it.
-A stack whose Legion daemon says that it answers for its stopped agents is an exception, and no daemon says so today.
-There the daemon takes a comment or a message for a stopped agent at once, so the agent can have it before an older event.
-Everywhere else it is kept behind the older one, and the listener reports a wake for the role.
-Where an older message still waits when the role's holder is back, the listener hands that one over first.
-If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
-If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
-The answer is `maybe_stored` instead where the listener cannot settle within 2 seconds whether a new holder has the message, or where an earlier forward of it may be stored already.
-A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to 90 seconds: its claim stands for 60 seconds, and a listener that meets the claim looks again after pauses that grow from 1 second to 30.
-A kept message that NATS can read and no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
-That listener ends it, with a notice to its sender.
-A message that Dispatch sends again does not wait for its own kept copy, not even while the claim of a listener that died stands on it.
-Where that copy lies far behind the last one that was handed over, the listener first reads the kept messages of all roles up to it.
-If the 4 seconds of the send end before that, the answer is `unavailable`, and a repeat goes on from what the listener has read.
-A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
-The same holds for another role's kept message that lies before this role's next one, because the listener finds that one by reading the kept messages of all roles in turn.
-It is forwarded, or kept and answered `stored` where the role has no live holder.
-That answer is also given where NATS cannot read that record and another hand-over lost the answer to its forward of the message, because only the record says so.
-A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-For a message that it forwards, the listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
 
 ## Calls of a role's holder
 
@@ -446,13 +378,14 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 | A request or a header that it cannot read, or a scope that is not the session's or the listener's | `unavailable` with a wait of 60 seconds, and an error in the log. The caller keeps its role |
 | A daemon whose scope is not its row in `ENVOY_ROLE_TRUSTED_SCOPES`, or a Dispatch that states another scope than its one | `not_allowed` to a `read`, and an error in the log |
 | No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
-| A role that a listener serves | The listener's own answer to a `read`, for which the service waits `native.RolePassWait`. `unavailable` with a wait of 5 seconds to every other call, and to a `read` that no listener answers, which writes a warning to the log |
+| A role of a group that is on `listener` | The listener's own answer to a `read`, for which the service waits `native.RolePassWait`. `unavailable` with a wait of 5 seconds to every other call, and to a `read` that no listener answers, which writes a warning to the log |
 | A role that moves | `unavailable` with a wait of 5 seconds |
 
 ### Calls that a listener passes on
 
-A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
-Its authority holds its own scope, the `ceiling`, and the caller for whom it calls, `delegated`.
+A listener passes on a send and a `read` for a caller of its own, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
+This service also takes a `claim` and a `release` there, and the calls of a listener of some projects: only a listener of an earlier release makes them, and an auth service of this release lets no listener make them.
+The listener's authority holds its own scope, the `ceiling`, and the caller for whom it calls, `delegated`.
 Such a caller is served as when it calls itself, but for these points:
 
 - A listener of some projects reaches the roles of those projects alone, whatever its caller may see, and no role without a project.
@@ -476,9 +409,9 @@ Such a caller is served as when it calls itself, but for these points:
 
 - A send for a caller that names no session has the kind `unnamed`.
   Nobody hears that such a message ended unread.
-  Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
-  This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state, as for a role of its own.
-  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder, as it does for a role of the listener.
+  Without a holder that runs it is refused with `no_source_session`.
+  This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state.
+  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder.
   A holder that lives by then is named as unresponsive: a repeat under the same id hears the same refusal, and one under a new id reaches the holder.
   The service knows a repeat by the sender and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
   So a second text under the same id hears the first one's answer, `delivered` for example, and is not stored.
@@ -510,29 +443,28 @@ Each kind reads 0 for every pair below from the start, and there is no other pai
 A send whose subject names no caller counts as `caller_kind="unknown"`, `error`, `foreign_reply`.
 `delivered` and `stored` have an empty reason.
 The service sets the reason where it decides the send, so it says more than the `reason` in the caller's answer.
-The log line of a send has the same `caller_kind`, `outcome` and `reason`, and the listener's log line has the same `publication_id`.
-One line has none: a listener that answers `role_pass_unavailable` has not proven who sent the hand-over, so it repeats nothing from it.
+The log line of a send has the same `caller_kind`, `outcome` and `reason`.
 
 | `outcome`, `reason` | Meaning | What an operator does |
 | --- | --- | --- |
-| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, read `role pass not subscribed`, `role pass refused`, `role pass stopped` for an unguarded server, `role pass not confirmed` for an unanswered subscription, or `role pass interrupted` for an ended connection. A reconnect hook or an independent confirmation retry can confirm a new subscription on a guarded hub. A stopping listener also shows 0. |
+| `unavailable`, `no_listener` | The record of the role's group names the listener, and no listener takes hand-overs. A listener of this release takes none. | Where the listeners are of this release, move the group to `service`. Else look for one whose `envoy_listener_role_pass_subscribed` is 1. |
 | `unavailable`, `no_answer` | No answer came in `native.RolePassWait`, or the connection was lost meanwhile. | Find the `publication_id` in the listeners' logs. Check the listener that took it, and NATS. |
 | `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
 | `unavailable`, `stores_unavailable` | The service could not read or write what the send needs, the role moves, or its clock and the stores' are more than 10 seconds apart. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
-| `unavailable`, `listener_serves` | A listener passed the send on, and the record of the role's group names the listener. | A few in the seconds after a group has moved are normal. Else that listener reads another record than this service: find `through_listener` in the log, and compare `envoy_role_service_group_side`. |
+| `unavailable`, `listener_serves` | A listener passed the send on, and the record of the role's group names the listener. | Where the listener is of this release, move the group to `service`. A few in the seconds after a group has moved are normal. Else that listener reads another record than this service: find `through_listener` in the log, and compare `envoy_role_service_group_side`. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
-| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, it takes no role send now because its NATS connection was replaced or asks for no credential, NATS did not answer it, the stream does not store the role's kept lane, or it is full and refused to keep a message of Dispatch. | Read which in the listener's log line: its `outcome` is `role_pass_busy`, `listener_stopping`, `role_pass_unavailable`, `bus_unavailable`, `subject_not_deployed` or `stream_full`. A `role_pass_unavailable` line has no `publication_id`: find it by its time. A few at a listener's restart are normal. |
-| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, the listener kept the message and could not tell whether the role's new holder has it, or the stream knows the message and no copy of it can be read. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
-| `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. `listener role send ended behind an older message that is kept for its role` names the event that is in the way (`older_event_id`, `older_sequence`) and its age: read the listeners' `kept role drain` lines for that role. `listener role send ended because it could not read its role's kept messages` says why in its `error`. With an error of NATS's, check JetStream. With `the listener's walk has yet to find it`, the listener was still looking for the role's next kept message, and the caller's repeat goes on from there. |
+| `unavailable`, `listener_unavailable` | The listener answered `503`. | Find the `publication_id` in the listener's log, which says why. A few at a listener's restart are normal. |
+| `unavailable`, `listener_maybe_stored` | The listener cannot say whether the message is stored. | Check JetStream. The callers repeat the send under the same id. |
+| `unavailable`, `listener_failed` | The listener answered another `5xx`. | Find the `publication_id` in the listener's log. With an error of NATS's, check JetStream. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
 | `ended`, `expired` or `recipient_refused` | A repeat of a send whose message has ended since: nobody confirmed it for 72 hours, or its holder refused it. | Nothing here. |
 | `error`, `invalid_request` | The request, its envelope or its id is wrong, or its source is not the caller's own. | Correct the caller's program. The log's `error` says what is wrong. |
 | `error`, `foreign_reply` | The reply subject is not the caller's own, so nothing was answered. | Find the subject in the log, and look at that caller: a wrong program, or an attempt to make this service publish elsewhere. |
 | `error`, `listener_refused` | The listener refused with a status that the send answer has no reason for. | Read `listener_status` and `error` in the log. |
 | `refused`, `unclaimed`, `holder_lapsed` or `session_stopped` | The role has no live holder, and nothing was kept. | Nothing here. Start the agent if the role should have one. |
-| `refused`, `no_source_session` | The role has no live holder, and the listener kept nothing, because the message names no session that could hear that it expired. | Nothing here. The caller may name its session. |
+| `refused`, `no_source_session` | The role has no live holder, and nothing was kept, because the message names no session that could hear that it expired. | Nothing here. The caller may name its session. |
 | `refused`, `forbidden_caller` | The caller's `authority` is at fault, the caller has no right to send at all, as with a read-only or an approve-only scope, or a listener sent for nobody or for a caller for which it may not send, such as Dispatch. The log's `error`, where there is one, names the member at fault, says that the authority is not this caller's, or says `a listener does not make this call for such a caller`. | Without an `error`: give the caller the right to send, if it should have it. With `a listener does not make this call for such a caller`: look at the program of the listener that `caller` names. No right is missing. With another `error`: correct the row of a daemon in `ENVOY_ROLE_TRUSTED_SCOPES`, or bring the caller's program and this service to releases that know the same members. |
 | `refused`, `topic_not_in_project` | The caller may send, but not to this project. | Name this project in the caller's token or entry, if it should send there. |
 | `refused`, `sender_mismatch` | A session named another session as the source. | Look at that session's program. |

@@ -15,8 +15,7 @@ body: >-
   first, or the listener creates it at new messages and skips what the old one had not
   acknowledged. Where the machine has two such consumers, its record in `envoy_session_consumers`
   names the one to copy. Stop the old listener before the first one of this build starts: beside an
-  old build without the delivery lease both deliver each message (`packages/envoy/deploy/README.md`,
-  "Moving a listener off a fresh durable name").
+  old build without the delivery lease both deliver each message.
   The old consumer ends after 7 idle days, or is deleted by hand once the new one is bound.
 time: 2026-12-29T08:00:00Z
 custom:

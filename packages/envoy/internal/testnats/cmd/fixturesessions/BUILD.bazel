@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "fixturesessions_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/fixturesessions",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fixturesession",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "fixturesessions",
+    embed = [":fixturesessions_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

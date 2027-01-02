@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestTheMoveToolMovesASessionThereAndBackWithItsOwnToken(t *testing.T) {
+func TestTheOperatorAloneMovesASessionThereAndBack(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative}, []string{offersNative})
@@ -32,7 +32,7 @@ func TestTheMoveToolMovesASessionThereAndBackWithItsOwnToken(t *testing.T) {
 		t.Errorf("a move by an account that no entry names = %d %v, want 403 not_operator", status, answer)
 	}
 	for _, asked := range []pathAsked{there, {Transfer: moveID(2), From: "native", To: "legacy"}} {
-		s.moveAs(t, s.platformToken(t, pathMover), p.name, asked)
+		s.move(t, p.name, asked)
 		p.requireAdmittedOn(t, asked.To)
 	}
 }
@@ -85,7 +85,7 @@ func TestDispatchTakesTheTokenOfAProgramThatNamesNoPath(t *testing.T) {
 func TestADaemonIsHeldToItsProjectsAtTheHub(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
-	s.start(t, []string{offersNative, "BROKER_NATS_SERVICES=daemon/-/-=" + podAccount + " operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover})
+	s.start(t, []string{offersNative, "BROKER_NATS_SERVICES=daemon/-/-=" + podAccount + " operator/-/*=" + pathOperator})
 	conn, err := nats.Connect(s.hub, nats.UserInfo(natscred.ServiceUser, s.platformToken(t, podAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err != nil {
 		t.Fatalf("the hub refused a daemon whose account the exchange gives a project: %v", err)
