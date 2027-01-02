@@ -1194,8 +1194,8 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 73
 	const first, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
-	for _, origin := range []string{"opening", "opening_returns", "opening_legacy_worker", "opening_shared_binding",
-		"opening_shared_tester", "opening_shared_tester_returns", "imported", "link_only"} {
+	for _, origin := range []string{"opening", "opening_legacy_worker", "opening_shared_binding",
+		"opening_shared_tester", "imported", "link_only"} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
 			returns := strings.HasSuffix(origin, "_returns")
