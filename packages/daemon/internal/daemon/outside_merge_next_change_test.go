@@ -22,10 +22,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -38,37 +40,18 @@ import (
 // the fake runtime, a GitHub stand-in, an Envoy listener and a scratch Dispatch (R22). Task k has one
 // implementer and no merge task; task f has one implementer and one merge task; f's tester needs and
 // attests both. k passes and merges outside the plan on the protected base through the repository's
-// webhook, and Dispatch delivers it. f's tester then fails and names only k. The architect's session
-// must receive the defect through Envoy, and the architect selects the next change with the defect
-// reference it received, through its own grant and session. The daemon must hold the fix while f's
-// merge task runs and start it on the same issue only after f's protected merge, with the selected
-// plan and the started attempt both naming f's failed report, k's attempt and launches unchanged.
+// webhook, and Dispatch qualifies that merge before f's tester starts. f's tester then fails and names
+// only k. The architect's session must receive the defect through Envoy, and the architect selects the
+// next change with the defect reference it received, through its own grant and session. f's merge
+// task must make the protected write of f's head through the repository stand-in. The daemon must
+// hold the fix before and during that merge and start it once on the same issue only after Dispatch
+// finalizes f's protected merge, with the selected plan and the started attempt both naming f's failed
+// report, k's attempt and launches unchanged.
 func TestTheArchitectStartsTheNextChangeWithAnOutsideMergesDefectOnceThePlanIsDone(t *testing.T) {
 	t.Parallel()
-	socket, port := heldSocket(t)
-	issuer, identity := outsideMergeDispatchIdentity(t)
-	bearer := uuid.NewString()
-	bearerFile := filepath.Join(t.TempDir(), "envoy-token")
-	if err := os.WriteFile(bearerFile, []byte(bearer), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var listener *idleRigListener
-	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		listener = startIdleRigListenerOn(t, r.cfg.NatsURLs[0], "outside-merge", socket, port, "ENVOY_WEBHOOKS=github",
-			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1", "ENVOY_API_TOKEN="+bearer,
-			"ENVOY_OIDC_ISSUER="+issuer, "ENVOY_OIDC_AUDIENCE="+outsideMergeAudience,
-			"ENVOY_OIDC_ACCOUNTS="+outsideMergeDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL="+outsideMergeDispatchPrincipal)
-		listener.bearer = bearer
-		r.cfg.EnvoyURL, r.cfg.EnvoyTokenFile = listener.url, bearerFile
-	}, fmt.Sprintf("ENVOY_URL=http://127.0.0.1:%d", port), "ENVOY_ACCOUNT_TOKEN_FILE="+identity)
-	bus, err := nats.Connect(r.cfg.NatsURLs[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(bus.Close)
+	r, client, listener, inbox, writes := newOutsideMergeRig(t)
 	issue := r.key
 	architect := r.worker(claim.RoleArchitect)
-	inbox := architectDeliveryInbox(t, listener, bus, architect)
 
 	base := r.repo.Head(t, "main")
 	kBranch, fBranch := claim.IssueBranch(issue)+".k", claim.IssueBranch(issue)+".f"
@@ -103,31 +86,44 @@ Test F with K integrated. If the test fails, name only the failed task.
 
 	k := takeAttestationTask(r, client, "k", claim.RoleImplementer, base, 0)
 	f := takeAttestationTask(r, client, "f", claim.RoleImplementer, base, 0)
-	fReport := f.submit(t, client, report.Facts{Summary: "Implemented F.", Commit: fHead, Body: "{}",
-		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: fPull}})
-	f.worker.endTurn()
-	requireTaskNotStarted(r, readTypedPlan(t, client, issue), "f-test")
 	kReport := k.submit(t, client, report.Facts{Summary: "Implemented K.", Commit: kHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: kPull}})
 	k.worker.endTurn()
 	requireAttestationResult(t, readTypedPlan(t, client, issue), "k", kReport)
+	requireTaskNotStarted(r, readTypedPlan(t, client, issue), "f-test")
 
-	kMerge, _ := mergeThroughRepositoryWebhook(r, listener, kBranch, kHead, kPull)
+	kMerge, kFinalized := mergeThroughRepositoryWebhook(r, listener, kBranch, kHead, kPull)
 	var integrated dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to confirm K's integration on its protected base", func() bool {
 		integrated = readTypedPlan(t, client, issue)
 		return attestationAttempt(t, integrated, k.start.Run).Delivered
 	})
 	requireAttestationResult(t, integrated, "k", kReport)
+	requireProtectedPull(t, integrated, kPull, kHead, kMerge, "K's outside merge")
+	requireTaskNotStarted(r, integrated, "f-test")
+	if testers := taskRoleRuntimeStarts(r, claim.RoleTester); testers != 0 {
+		t.Fatalf("the daemon started %d testers before Dispatch qualified K's protected merge and F reported", testers)
+	}
 	kStarts := launchesOfToken(r.rt, k.worker.token)
 	kLaunches := attestationAttempt(t, integrated, k.start.Run).Launches
 	t.Logf("K attempt %s merged outside the plan at %s of #%d; %d runtime starts, Dispatch launches %+v",
 		k.start.Run, kMerge, kPull, kStarts, kLaunches)
 
+	fReport := f.submit(t, client, report.Facts{Summary: "Implemented F.", Commit: fHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: fPull}})
+	f.worker.endTurn()
 	tester := takeAttestationTask(r, client, "f-test", claim.RoleTester, fHead, fPull)
-	requireAttestationInputs(t, readTypedPlan(t, client, issue), tester.start.Run, []dispatch.WorkflowInput{
+	bound := readTypedPlan(t, client, issue)
+	requireAttestationInputs(t, bound, tester.start.Run, []dispatch.WorkflowInput{
 		{Attempt: k.start.Run, Attests: true}, {Attempt: f.start.Run, Attests: true},
 	})
+	if tester.placement.Revision != fHead || tester.placement.PullRequest != fPull || taskRoleRuntimeStarts(r, claim.RoleTester) != 1 {
+		t.Fatalf("F's tester was bound to %+v with %d tester starts, want one start at F's head %s of #%d",
+			tester.placement, taskRoleRuntimeStarts(r, claim.RoleTester), fHead, fPull)
+	}
+	if testerSeq := grantSequence(t, provider, issue, tester.start.Run); testerSeq <= kFinalized {
+		t.Fatalf("F's tester was granted at issue sequence %d, not after Dispatch finalized K's protected merge at %d", testerSeq, kFinalized)
+	}
 	failed := report.Facts{Summary: "K's integrated work fails F's tests.", Verdict: "fail", Commit: fHead,
 		FailedTasks: []string{"k"}, Body: "{}"}
 	failure := tester.submit(t, client, failed)
@@ -136,9 +132,10 @@ Test F with K integrated. If the test fails, name only the failed task.
 	awaitAttestationCheck(r, client, fHead, "no", "fail")
 	defect := dispatch.WorkflowDefect{Attempt: k.start.Run, Receipt: failure.ID}
 	var recorded dispatch.WorkflowSnapshot
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to decide F's failed test report", func() bool {
+	testwait.Holds(outsideMergeSettle, testwait.Poll, func() bool {
 		recorded = readTypedPlan(t, client, issue)
-		return len(recorded.Defects) > 0 || attestationAttempt(t, recorded, tester.start.Run).Decision == "fail"
+		decision := attestationAttempt(t, recorded, tester.start.Run).Decision
+		return len(recorded.Defects) > 0 || decision == "pass" || decision == "fail"
 	})
 	if !slices.Equal(recorded.Defects, []dispatch.WorkflowDefect{defect}) {
 		t.Fatalf("the failure against integrated K recorded defects %+v, want only %+v", recorded.Defects, defect)
@@ -151,27 +148,9 @@ Test F with K integrated. If the test fails, name only the failed task.
 	requireOutsideMergeKStays(r, recorded, k, kStarts, kLaunches, "after F's tester failed")
 
 	notice := receiveDefectNotice(t, inbox, failure.ID)
-	var relayed struct {
-		Event struct {
-			Type     string `json:"type"`
-			IssueKey string `json:"issue_key"`
-			Payload  struct {
-				Body string `json:"body"`
-			} `json:"payload"`
-		} `json:"event"`
-		Delivery struct {
-			Mode   string `json:"mode"`
-			Target string `json:"target"`
-		} `json:"delivery"`
-	}
-	if err := json.Unmarshal([]byte(notice.text()), &relayed); err != nil || relayed.Event.Type != "comment.created" ||
-		relayed.Event.IssueKey != issue || relayed.Delivery.Mode != "aside" || relayed.Delivery.Target != "session:"+architect.session {
-		t.Fatalf("the architect's session received %q, want an aside delivery of a comment on %s to %s (%v)",
-			notice.text(), issue, architect.session, err)
-	}
-	body := relayed.Event.Payload.Body
-	if !strings.Contains(body, k.start.Run) || !strings.Contains(body, kMerge) {
-		t.Fatalf("the defect the architect's session received does not name both K's attempt %s and its merge %s: %q", k.start.Run, kMerge, body)
+	body := relayedBody(t, notice, issue, architect.session)
+	if !strings.Contains(body, "`k`") || !strings.Contains(body, k.start.Run) || !strings.Contains(body, kMerge) {
+		t.Fatalf("the defect the architect's session received does not name task k, K's attempt %s and its merge %s: %q", k.start.Run, kMerge, body)
 	}
 	if held := r.d.claim(architect.token); held.Session != architect.session || held.Locator == nil {
 		t.Fatalf("the relay named session %s but the daemon has no running architect there: %+v", architect.session, held)
@@ -185,22 +164,24 @@ Test F with K integrated. If the test fails, name only the failed task.
 	fKey := typedPlanSlot(t, recorded, "f").Key
 	retroID := fmt.Sprintf("generated/retro/%d/%s", recorded.Plan.Generation, fKey)
 	mergerID := fmt.Sprintf("generated/merger/%d/%s", recorded.Plan.Generation, fKey)
-	retro := takeAttestationTask(r, client, retroID, claim.RoleRetro, fHead, fPull)
-	retro.submit(t, client, report.Facts{Summary: "Reviewed how F's plan ran.", Rating: new(4),
-		RatingReason: new("The tester traced the failure to K's integrated work.")})
-	retro.worker.endTurn()
 	var mergeable dispatch.WorkflowSnapshot
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	testwait.Holds(outsideMergeSettle, testwait.Poll, func() bool {
 		mergeable = readTypedPlan(t, client, issue)
-		i := slices.IndexFunc(mergeable.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == mergerID })
-		if i < 0 {
-			return false
-		}
-		slot := mergeable.Tasks[i]
-		return slot.Ready || slot.Attempt != ""
-	}) {
-		t.Fatalf("F's merge task %s neither became ready nor was taken after F's retro and the failure against integrated K: checks %+v, tasks %+v",
-			mergerID, mergeable.Checks, mergeable.Tasks)
+		return slotGranted(mergeable, retroID) || slotGranted(mergeable, mergerID)
+	})
+	if slotGranted(mergeable, retroID) {
+		retro := takeAttestationTask(r, client, retroID, claim.RoleRetro, fHead, fPull)
+		retro.submit(t, client, report.Facts{Summary: "Reviewed how F's plan ran.", Rating: new(4),
+			RatingReason: new("The tester traced the failure to K's integrated work.")})
+		retro.worker.endTurn()
+		testwait.Holds(outsideMergeSettle, testwait.Poll, func() bool {
+			mergeable = readTypedPlan(t, client, issue)
+			return slotGranted(mergeable, mergerID)
+		})
+	}
+	if !slotGranted(mergeable, mergerID) {
+		t.Fatalf("F's merge task %s made no protected write of F's head %s: Dispatch did not grant it after the failure against integrated K (writes %+v): checks %+v, tasks %+v",
+			mergerID, fHead, writes.of(fHead, fBranch), mergeable.Checks, mergeable.Tasks)
 	}
 	requireOneMergeTaskForF(t, mergeable)
 	takeRefusalPlanGrant(r, client)
@@ -224,7 +205,9 @@ Review the fix for the defect in K.
 
 	merger := takeAttestationTask(r, client, mergerID, claim.RoleMerger, fHead, fPull)
 	requireFixHeld(r, client, implementers, defect, "while F's merge task runs")
-	fMerge, finalized := mergeThroughRepositoryWebhook(r, listener, fBranch, fHead, fPull)
+	fOpen, fMerge := protectedWriteOfMergeTask(r, writes, merger, fBranch, fHead, fPull)
+	requireFixHeld(r, client, implementers, defect, "after F's merge task wrote F's protected merge")
+	finalized := finalizeMergedPull(r, listener, fOpen, fHead, fPull, fMerge)
 	merged := merger.submit(t, client, report.Facts{Summary: "Merged F.", Commit: fHead,
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: fPull, MergeCommit: fMerge}})
 	merger.worker.endTurn()
@@ -232,6 +215,7 @@ Review the fix for the defect in K.
 	if !attestationAttempt(t, done, f.start.Run).Delivered {
 		t.Fatalf("F's merge task did not deliver F at its protected merge %s: %+v", fMerge, attestationAttempt(t, done, f.start.Run))
 	}
+	requireProtectedPull(t, done, fPull, fHead, fMerge, "F's merge task's write")
 	requireAttestationResult(t, done, mergerID, merged)
 	requireAttestationResult(t, done, "f", fReport)
 	var closeState struct {
@@ -252,7 +236,7 @@ Review the fix for the defect in K.
 		t.Fatalf("verified Close does not wait for K's defect %s after F's protected merge: %+v", failure.ID, closeState.Blockers)
 	}
 
-	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+	if !testwait.Holds(outsideMergeSettle, testwait.Poll, func() bool {
 		return typedPlanSlot(t, readTypedPlan(t, client, issue), "fix").Attempt != ""
 	}) {
 		slot := typedPlanSlot(t, readTypedPlan(t, client, issue), "fix")
@@ -269,11 +253,10 @@ Review the fix for the defect in K.
 		len(attempt.Launches) != 1 || attempt.Launches[0].Session != fix.saved.Session {
 		t.Errorf("the fix did not start on %s from the selected plan version 2 with one launch in session %s: %+v", issue, fix.saved.Session, attempt)
 	}
-	var grantSeq int64
-	if err := provider.QueryRow(t.Context(), `select (task->>'team_seq')::bigint from workflow_task_attempts
-		where issue_key = $1 and id = $2::uuid`, issue, fix.start.Run).Scan(&grantSeq); err != nil {
-		t.Fatalf("read the stored grant sequence of fix attempt %s: %v", fix.start.Run, err)
+	if fixes := taskAttempts(started, "fix"); len(fixes) != 1 {
+		t.Errorf("the next change started %d attempts of the fix, want one: %+v", len(fixes), fixes)
 	}
+	grantSeq := grantSequence(t, provider, issue, fix.start.Run)
 	if finalized <= 0 || grantSeq < finalized {
 		t.Errorf("the fix was granted at issue sequence %d, before F's protected finalization at sequence %d", grantSeq, finalized)
 	}
@@ -285,6 +268,291 @@ Review the fix for the defect in K.
 	requireOneMergeTaskForF(t, started)
 	t.Logf("fix attempt %s started in session %s at grant sequence %d after F's finalization at %d",
 		fix.start.Run, fix.saved.Session, grantSeq, finalized)
+}
+
+// TestAFailureNamingTwoMergedInputsAndOneUnmergedKeepsTwoDefectsAndReturnsOnlyTheUnmerged runs the
+// daemon with the fake runtime, a GitHub stand-in, an Envoy listener and a scratch Dispatch. A tester
+// needs and attests implementation tasks a, b and c. a and b merge on the protected base at distinct
+// commits through the repository's webhook; c's reported work stays unmerged. One failed tester report
+// names a, b and c and gives no commit. Dispatch must record exactly two defects, one for a and one for
+// b, each told to the architect's session with its own merge commit, and must return c alone to its
+// implementer.
+func TestAFailureNamingTwoMergedInputsAndOneUnmergedKeepsTwoDefectsAndReturnsOnlyTheUnmerged(t *testing.T) {
+	t.Parallel()
+	r, client, listener, inbox, _ := newOutsideMergeRig(t)
+	issue := r.key
+	base := r.repo.Head(t, "main")
+	type input struct {
+		id, branch, head, merge string
+		pull                    int
+		task                    attestationTask
+		report                  report.Receipt
+	}
+	inputs := []*input{{id: "a"}, {id: "b"}, {id: "c"}}
+	var provider *pgx.Conn
+	for _, in := range inputs {
+		in.branch = claim.IssueBranch(issue) + "." + in.id
+		in.head = r.repo.Commit(t, in.branch, map[string]string{in.id + ".txt": in.id + "\n"}, "Implement "+in.id)
+		provider, in.pull = attestationPull(r, in.branch, in.head, base)
+	}
+	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, liveRepo, base); err != nil {
+		t.Fatal(err)
+	}
+	approveAttestationCheck(r)
+	block := "dispatch://" + issue + "/artifact/plan-md#b-"
+	form := fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+Implement A.
+:::
+
+:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
+Implement B.
+:::
+
+:::plan_task{#c role="implementer" merges="false" workspace="worktree"}
+Implement C.
+:::
+
+:::plan_task{#test role="tester" needs=%[1]q attests=%[1]q pull_request=%[2]q}
+Test A, B and C together. If the test fails, name each failed task.
+:::
+`, block+"a "+block+"b "+block+"c", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, inputs[2].pull))
+	artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, form)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("the architect's registration of the plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+	for _, in := range inputs {
+		in.task = takeAttestationTask(r, client, in.id, claim.RoleImplementer, base, 0)
+	}
+	for _, in := range inputs {
+		in.report = in.task.submit(t, client, report.Facts{Summary: "Implemented " + in.id + ".", Commit: in.head, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: in.pull}})
+		in.task.worker.endTurn()
+	}
+	for _, in := range inputs[:2] {
+		in.merge, _ = mergeThroughRepositoryWebhook(r, listener, in.branch, in.head, in.pull)
+	}
+	if inputs[0].merge == inputs[1].merge {
+		t.Fatalf("a and b merged at the same commit %s, want distinct merge commits", inputs[0].merge)
+	}
+	a, b, c := inputs[0], inputs[1], inputs[2]
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to deliver a and b at their protected merges", func() bool {
+		view := readTypedPlan(t, client, issue)
+		return attestationAttempt(t, view, a.task.start.Run).Delivered && attestationAttempt(t, view, b.task.start.Run).Delivered
+	})
+	merged := readTypedPlan(t, client, issue)
+	for _, in := range inputs[:2] {
+		requireProtectedPull(t, merged, in.pull, in.head, in.merge, in.id+"'s merge")
+	}
+	if attestationAttempt(t, merged, c.task.start.Run).Delivered {
+		t.Fatalf("c's unmerged work %s counts as delivered", c.task.start.Run)
+	}
+	if i := slices.IndexFunc(merged.PullRequests, func(p dispatch.WorkflowPull) bool { return p.Number == c.pull }); i < 0 ||
+		merged.PullRequests[i].State != "open" || merged.PullRequests[i].Merge != "" {
+		t.Fatalf("c's pull request #%d is not open and unmerged: %+v", c.pull, merged.PullRequests)
+	}
+
+	tester := takeAttestationTask(r, client, "test", claim.RoleTester, c.head, c.pull)
+	requireAttestationInputs(t, readTypedPlan(t, client, issue), tester.start.Run, []dispatch.WorkflowInput{
+		{Attempt: a.task.start.Run, Attests: true}, {Attempt: b.task.start.Run, Attests: true}, {Attempt: c.task.start.Run, Attests: true},
+	})
+	launched := dispatchLaunches(readTypedPlan(t, client, issue))
+	failed := report.Facts{Summary: "The tests fail on A, B and C.", Verdict: "fail", FailedTasks: []string{"a", "b", "c"}, Body: "{}"}
+	failure := tester.submit(t, client, failed)
+	tester.worker.endTurn()
+	recordAttestationCheck(r, c.head, "fail")
+	awaitAttestationCheck(r, client, c.head, "no", "fail")
+	var after dispatch.WorkflowSnapshot
+	testwait.Holds(outsideMergeSettle, testwait.Poll, func() bool {
+		after = readTypedPlan(t, client, issue)
+		decision := attestationAttempt(t, after, tester.start.Run).Decision
+		return len(after.Defects) > 0 || decision == "pass" || decision == "fail"
+	})
+	want := []dispatch.WorkflowDefect{{Attempt: a.task.start.Run, Receipt: failure.ID}, {Attempt: b.task.start.Run, Receipt: failure.ID}}
+	slices.SortFunc(want, func(x, y dispatch.WorkflowDefect) int { return strings.Compare(x.Attempt, y.Attempt) })
+	got := slices.Clone(after.Defects)
+	slices.SortFunc(got, func(x, y dispatch.WorkflowDefect) int { return strings.Compare(x.Attempt, y.Attempt) })
+	if !slices.Equal(got, want) {
+		t.Fatalf("the failure naming a, b and c recorded defects %+v, want exactly one for a and one for b: %+v", after.Defects, want)
+	}
+	for _, in := range inputs[:2] {
+		i := slices.IndexFunc(after.PullRequests, func(p dispatch.WorkflowPull) bool { return p.Number == in.pull })
+		if i < 0 || after.PullRequests[i].Merge != in.merge || !attestationAttempt(t, after, in.task.start.Run).Delivered ||
+			typedPlanSlot(t, after, in.id).Attempt != in.task.start.Run {
+			t.Fatalf("merged input %s must keep its delivery at merge %s and its attempt %s: %+v", in.id, in.merge, in.task.start.Run, after)
+		}
+	}
+	notices := map[string]string{}
+	for len(notices) < 2 {
+		body := relayedBody(t, receiveDefectNotice(t, inbox, failure.ID), issue, r.worker(claim.RoleArchitect).session)
+		for _, in := range inputs[:2] {
+			if strings.Contains(body, in.task.start.Run) {
+				if !strings.Contains(body, "`"+in.id+"`") || !strings.Contains(body, in.merge) || notices[in.id] != "" {
+					t.Fatalf("the architect's session received %q for %s, want one defect naming its merge %s", body, in.id, in.merge)
+				}
+				notices[in.id] = body
+			}
+		}
+		if strings.Contains(body, c.task.start.Run) {
+			t.Fatalf("the architect's session received a defect of unmerged c: %q", body)
+		}
+	}
+
+	returned := awaitTaskReturn(r, client, "c", failure)
+	fixer := takeAttestationTask(r, client, "c", claim.RoleImplementer, "", 0, c.pull)
+	view := readTypedPlan(t, client, issue)
+	again := attestationAttempt(t, view, returned)
+	if fixer.start.Run != returned || again.Previous != c.task.start.Run || again.Definition.Role != string(claim.RoleImplementer) {
+		t.Fatalf("c did not return to its implementer as attempt %s after %s: started %s, attempt %+v", returned, c.task.start.Run, fixer.start.Run, again)
+	}
+	for _, id := range []string{"a", "b", "test"} {
+		if attempts := taskAttempts(view, id); len(attempts) != 1 {
+			t.Fatalf("the failure also returned %s: attempts %+v", id, attempts)
+		}
+	}
+	if got := dispatchLaunches(view); len(again.Launches) != 1 || got != launched+1 {
+		t.Fatalf("the failure resulted in %d launches and returned c with launches %+v, want only c's one launch", got-launched, again.Launches)
+	}
+	if !slices.Equal(view.Defects, after.Defects) {
+		t.Fatalf("the return of c changed the defects from %+v to %+v", after.Defects, view.Defects)
+	}
+}
+
+func newOutsideMergeRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient, *idleRigListener, <-chan idleRigEnvelope, *standInWrites) {
+	t.Helper()
+	socket, port := heldSocket(t)
+	issuer, identity := outsideMergeDispatchIdentity(t)
+	bearer := uuid.NewString()
+	bearerFile := filepath.Join(t.TempDir(), "envoy-token")
+	if err := os.WriteFile(bearerFile, []byte(bearer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var listener *idleRigListener
+	writes := &standInWrites{}
+	r, client := newAttestationRigOn(t, workflowNATS(t), func(r *tasksRig) {
+		listener = startIdleRigListenerOn(t, r.cfg.NatsURLs[0], "outside-merge", socket, port, "ENVOY_WEBHOOKS=github",
+			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1", "ENVOY_API_TOKEN="+bearer,
+			"ENVOY_OIDC_ISSUER="+issuer, "ENVOY_OIDC_AUDIENCE="+outsideMergeAudience,
+			"ENVOY_OIDC_ACCOUNTS="+outsideMergeDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL="+outsideMergeDispatchPrincipal)
+		listener.bearer = bearer
+		r.cfg.EnvoyURL, r.cfg.EnvoyTokenFile = listener.url, bearerFile
+	}, writes.observe, fmt.Sprintf("ENVOY_URL=http://127.0.0.1:%d", port), "ENVOY_ACCOUNT_TOKEN_FILE="+identity)
+	bus, err := nats.Connect(r.cfg.NatsURLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bus.Close)
+	return r, client, listener, architectDeliveryInbox(t, listener, bus, r.worker(claim.RoleArchitect)), writes
+}
+
+type standInWrite struct {
+	Authorization string
+	Base          string `json:"base"`
+	Head          string `json:"head"`
+}
+
+type standInWrites struct {
+	mu     sync.Mutex
+	merges []standInWrite
+}
+
+func (s *standInWrites) observe(req *http.Request) {
+	if req.Method != http.MethodPost || req.URL.Path != "/repos/"+liveRepo+"/merges" {
+		return
+	}
+	data, err := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(bytes.NewReader(data))
+	write := standInWrite{Authorization: req.Header.Get("Authorization")}
+	if err != nil || json.Unmarshal(data, &write) != nil {
+		write.Head = "unreadable: " + string(data)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.merges = append(s.merges, write)
+}
+
+func (s *standInWrites) of(heads ...string) []standInWrite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(s.merges), func(write standInWrite) bool { return !slices.Contains(heads, write.Head) })
+}
+
+func protectedWriteOfMergeTask(r *tasksRig, writes *standInWrites, merger attestationTask, branch, head string, number int) (map[string]any, string) {
+	t := r.t
+	t.Helper()
+	agent := string(merger.worker.token)
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number)
+	var open map[string]any
+	r.hub(agent, http.MethodGet, pullPath, nil, http.StatusOK, &open)
+	current, _ := open["head"].(map[string]any)
+	target, _ := open["base"].(map[string]any)
+	if open["state"] != "open" || current["sha"] != head || target["ref"] != "main" ||
+		merger.placement.Revision != head || merger.placement.PullRequest != number {
+		t.Fatalf("F's merge task was granted %+v, but #%d reads state %v at head %v into %v, want open at F's head %s into main",
+			merger.placement, number, open["state"], current["sha"], target["ref"], head)
+	}
+	if earlier := writes.of(head, branch); len(earlier) != 0 {
+		t.Fatalf("F's head %s was written to the protected base before its merge task wrote it: %+v", head, earlier)
+	}
+	before := r.repo.Head(t, "main")
+	var written struct {
+		SHA     string `json:"sha"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	r.hub(agent, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{
+		"base": "main", "head": head, "commit_message": fmt.Sprintf("Merge pull request #%d", number),
+	}, http.StatusCreated, &written)
+	var protected struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	r.hub(agent, http.MethodGet, "/repos/"+liveRepo+"/git/ref/heads/main", nil, http.StatusOK, &protected)
+	requests := writes.of(head, branch)
+	want := standInWrite{Authorization: "Bearer agent-of-" + agent, Base: "main", Head: head}
+	if written.SHA == "" || protected.Object.SHA != written.SHA || len(written.Parents) != 2 ||
+		written.Parents[0].SHA != before || written.Parents[1].SHA != head || len(requests) != 1 || requests[0] != want {
+		t.Fatalf("F's merge task's protected write of %s does not form one trace: answer %+v over %s, protected main reads %s, requests %+v, want %+v",
+			head, written, before, protected.Object.SHA, requests, want)
+	}
+	return open, written.SHA
+}
+
+func slotGranted(view dispatch.WorkflowSnapshot, id string) bool {
+	i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
+	return i >= 0 && (view.Tasks[i].Ready || view.Tasks[i].Attempt != "")
+}
+
+func dispatchLaunches(view dispatch.WorkflowSnapshot) int {
+	n := 0
+	for _, attempt := range view.Attempts {
+		n += len(attempt.Launches)
+	}
+	return n
+}
+
+func requireProtectedPull(t *testing.T, view dispatch.WorkflowSnapshot, number int, head, merge, who string) {
+	t.Helper()
+	i := slices.IndexFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
+		return p.Number == number && strings.EqualFold(p.Repository, liveRepo)
+	})
+	if i < 0 || view.PullRequests[i].Head != head || view.PullRequests[i].Merge != merge || view.PullRequests[i].State != "merged" ||
+		view.PullRequests[i].Base != "main" || !view.PullRequests[i].Protected {
+		t.Fatalf("Dispatch did not qualify %s as the protected merge of #%d at head %s into main at %s: %+v", who, number, head, merge, view.PullRequests)
+	}
+}
+
+func grantSequence(t *testing.T, provider *pgx.Conn, issue, attempt string) int64 {
+	t.Helper()
+	var seq int64
+	if err := provider.QueryRow(t.Context(), `select (task->>'team_seq')::bigint from workflow_task_attempts
+		where issue_key = $1 and id = $2::uuid`, issue, attempt).Scan(&seq); err != nil {
+		t.Fatalf("read the stored grant sequence of attempt %s: %v", attempt, err)
+	}
+	return seq
 }
 
 var receivedFixesDefect = regexp.MustCompile("fixes_defect is `([0-9a-fA-F-]{36})`")
@@ -334,6 +602,29 @@ func architectDeliveryInbox(t *testing.T, listener *idleRigListener, bus *nats.C
 		}
 	}
 	return messages
+}
+
+func relayedBody(t *testing.T, notice idleRigEnvelope, issue, session string) string {
+	t.Helper()
+	var relayed struct {
+		Event struct {
+			Type     string `json:"type"`
+			IssueKey string `json:"issue_key"`
+			Payload  struct {
+				Body string `json:"body"`
+			} `json:"payload"`
+		} `json:"event"`
+		Delivery struct {
+			Mode   string `json:"mode"`
+			Target string `json:"target"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(notice.text()), &relayed); err != nil || relayed.Event.Type != "comment.created" ||
+		relayed.Event.IssueKey != issue || relayed.Delivery.Mode != "aside" || relayed.Delivery.Target != "session:"+session {
+		t.Fatalf("the architect's session received %q, want an aside delivery of a comment on %s to %s (%v)",
+			notice.text(), issue, session, err)
+	}
+	return relayed.Event.Payload.Body
 }
 
 func receiveDefectNotice(t *testing.T, inbox <-chan idleRigEnvelope, receipt string) idleRigEnvelope {
@@ -430,16 +721,27 @@ func requireFixHeld(r *tasksRig, client *dispatch.HTTPClient, implementers int, 
 }
 
 func mergeThroughRepositoryWebhook(r *tasksRig, listener *idleRigListener, branch, head string, number int) (string, int64) {
+	r.t.Helper()
+	var pull map[string]any
+	r.hub("merge", http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), nil, http.StatusOK, &pull)
+	merged := mergeAttestationInput(r, "main", branch)
+	return merged, finalizeMergedPull(r, listener, pull, head, number, merged)
+}
+
+func finalizeMergedPull(r *tasksRig, listener *idleRigListener, pull map[string]any, head string, number int, merged string) int64 {
 	t := r.t
 	t.Helper()
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number)
-	var pull map[string]any
-	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
-	merged := mergeAttestationInput(r, "main", branch)
 	r.hub("merge", http.MethodPatch, pullPath, map[string]string{"state": "closed"}, http.StatusOK, nil)
 	r.githubMu.Lock()
 	r.merged[number] = merged
 	r.githubMu.Unlock()
+	var readback map[string]any
+	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &readback)
+	if current, _ := readback["head"].(map[string]any); readback["state"] != "closed" || readback["merged"] != true ||
+		readback["merge_commit_sha"] != merged || current["sha"] != head {
+		t.Fatalf("the repository reads #%d back as %+v, want closed and merged at %s from head %s", number, readback, merged, head)
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, merged
 	pull["merged_at"], pull["closed_at"], pull["updated_at"] = now, now, now
@@ -499,12 +801,13 @@ func mergeThroughRepositoryWebhook(r *tasksRig, listener *idleRigListener, branc
 		}
 		return false
 	})
-	return merged, finalized
+	return finalized
 }
 
 const (
 	outsideMergeDispatchPrincipal = "system:serviceaccount:dispatch:outside-merge"
 	outsideMergeAudience          = "outside-merge-listener"
+	outsideMergeSettle            = 10 * time.Second
 )
 
 func outsideMergeDispatchIdentity(t *testing.T) (string, string) {

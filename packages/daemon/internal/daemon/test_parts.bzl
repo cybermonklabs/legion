@@ -107,6 +107,11 @@ _RETURNED_IMPLEMENTER = [
     "TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull",
 ]
 
+_OUTSIDE_MERGE = [
+    "TestAFailureNamingTwoMergedInputsAndOneUnmergedKeepsTwoDefectsAndReturnsOnlyTheUnmerged",
+    "TestTheArchitectStartsTheNextChangeWithAnOutsideMergesDefectOnceThePlanIsDone",
+]
+
 _RETRO_WAIT = [
     "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
 ]
@@ -169,6 +174,7 @@ PART_TESTS = (
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
+    + _OUTSIDE_MERGE
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _SESSION_PARK_STOP
