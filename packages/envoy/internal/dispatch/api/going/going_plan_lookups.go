@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -38,6 +39,19 @@ type PlanBackend struct {
 	issues     map[string]model.Issue
 	Holders    map[string]PlanHolder `json:"-" dispatch:"private"`
 	Unjudged   []PlanClaim           `json:"-" dispatch:"private"`
+	previews   map[previewed]preview
+	unmade     []func(context.Context)
+}
+
+// previewed names the change that a preview shows, and the state of the document that it starts from.
+type previewed struct {
+	artifact, tool, arguments string
+	head                      docs.StoredHead
+}
+
+type preview struct {
+	before, after, token string
+	err                  error
 }
 
 type PlanHolder struct {
@@ -52,11 +66,12 @@ type PlanClaim struct {
 }
 
 type PlanClaimsUnjudged struct {
-	Claims []PlanClaim `json:"-" dispatch:"private"`
+	Claims   []PlanClaim `json:"-" dispatch:"private"`
+	previews []func(context.Context)
 }
 
 func (PlanClaimsUnjudged) Error() string {
-	return "the plan's claims have holders the call has not read"
+	return "the plan names claims whose holders the call has not read, or documents that it has not previewed"
 }
 
 func (b *PlanBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
@@ -120,8 +135,10 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				return err
 			}
 			if parent != "" {
-				_, err = issuekit.RefuseNewChildP0WithoutScope(ctx, b.Q, b.writer, project, parent)
-				return goingPlanPermission(err)
+				return goingPlanPermission(store.AsOwnerIn(ctx, b.Q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+					_, err := issuekit.RefuseNewChildP0WithoutScope(ctx, q, b.writer, project, parent)
+					return err
+				}))
 			}
 		}
 	case "dispatch_follow", "dispatch_unfollow":
@@ -176,8 +193,11 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				}
 			}
 			if core.IsPriorityZero(write.Priority) || write.MovesOrClears() {
-				move, err := issuekit.ReadPriorityMove(ctx, b.Q, issue.Key, write)
-				if err != nil {
+				var move issuekit.PriorityMove
+				if err := store.AsOwnerIn(ctx, b.Q, store.OwnerWalksIssueTree, func(q store.Queryer) (err error) {
+					move, err = issuekit.ReadPriorityMove(ctx, q, issue.Key, write)
+					return err
+				}); err != nil {
 					return err
 				}
 				_, err = issuekit.DecidePatchP0(ctx, b.Q, b.writer, issue.Project, issue.Key, write, issue.Priority, move)
@@ -329,12 +349,18 @@ func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	if base.Version == 0 {
 		return shown, goingplan.Refusal{Reason: "the document has no version to review"}
 	}
-	var before, after string
 	summary := args.Summary
 	descriptor := "Edit " + artifact.Name + " directly"
+	render := func(ctx context.Context) (made preview) {
+		made.before, made.after, made.token, made.err = b.server.Deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
+		return made
+	}
 	if change.Tool == "dispatch_suggest" {
 		descriptor, summary = "Suggest an edit of "+artifact.Name, args.Body
-		before, after, base.Token, err = b.server.Deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
+		render = func(ctx context.Context) (made preview) {
+			made.before, made.after, made.token, made.err = b.server.Deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
+			return made
+		}
 	} else {
 		if args.Precondition == nil {
 			return shown, goingplan.Refusal{Reason: "a direct document edit needs a precondition"}
@@ -342,15 +368,19 @@ func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.Plan
 		if err := documentkit.ReplaceFieldsRefusal(args.Ops, change.Arguments); err != nil {
 			return shown, goingPlanPermission(err)
 		}
-		before, after, base.Token, err = b.server.Deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
 	}
-	if err != nil {
-		if docs.IsProposalRefusal(err) {
-			return shown, goingplan.Refusal{Reason: err.Error()}
-		}
+	made, ready, err := b.preview(ctx, artifact.ID, change, render)
+	if err != nil || !ready {
 		return shown, err
 	}
-	if before == after {
+	if made.err != nil {
+		if docs.IsProposalRefusal(made.err) {
+			return shown, goingplan.Refusal{Reason: made.err.Error()}
+		}
+		return shown, made.err
+	}
+	base.Token = made.token
+	if made.before == made.after {
 		return shown, goingplan.Refusal{Reason: "the operation does not change the document"}
 	}
 	shown.Item, shown.Issue = artifact.ID, issue.Key
@@ -363,8 +393,27 @@ func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.Plan
 		Title   string `json:"title"`
 		Summary string `json:"summary"`
 		Diff    string `json:"diff"`
-	}{descriptor, summary, text.UnifiedDiff(before, after)})
+	}{descriptor, summary, text.UnifiedDiff(made.before, made.after)})
 	return shown, nil
+}
+
+// preview renders a change of a document. A backend with previews works for a transaction on the request pool, which may not
+// stay open while a document loads. So it only looks the preview up, and where there is none for the document as it stands,
+// it leaves render to unmade and reports that the preview isn't ready.
+func (b *PlanBackend) preview(ctx context.Context, artifact string, change agentwire.PlanChange, render func(context.Context) preview) (made preview, ready bool, err error) {
+	if b.previews == nil {
+		return render(ctx), true, nil
+	}
+	head, err := docs.StoredHeadOn(ctx, b.Q, artifact)
+	if err != nil {
+		return preview{}, false, err
+	}
+	of := previewed{artifact: artifact, tool: change.Tool, arguments: string(change.Arguments), head: head}
+	made, ready = b.previews[of]
+	if !ready {
+		b.unmade = append(b.unmade, func(ctx context.Context) { b.previews[of] = render(ctx) })
+	}
+	return made, ready, nil
 }
 func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
@@ -528,10 +577,19 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
+	reading := ctx
+	if core.GoingMutation(ctx) != nil {
+		// A run checks its row again inside the route of its own write, which declares only what that route reads.
+		reading = store.WithOwnerRules(ctx, "check the row of a command run again", []store.OwnerRule{store.OwnerReadsIssueInheritance})
+	}
 	var issue model.Issue
 	for _, key := range keys {
 		var links []byte
-		next, _, err := issuekit.ScanIssueRow(b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
+		var next model.Issue
+		err := store.AsOwnerIn(reading, b.Q, store.OwnerReadsIssueInheritance, func(q store.Queryer) (err error) {
+			next, _, err = issuekit.ScanIssueRow(q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
+			return err
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}

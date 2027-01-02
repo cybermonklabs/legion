@@ -7,13 +7,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Caller: routing.Caller{Kind: routing.CallerSignInPerson}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOwn,
+		OwnerRules:  []ownerrule.Rule{store.OwnerReadsIssueInheritance},
 		Description: "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them.",
 		Handler:     (&Server{Server: s}).reverseGoingRun, Resource: "reversal", Kind: routing.KindSingleton,
 		Scope:                  routing.ScopeDeployment,

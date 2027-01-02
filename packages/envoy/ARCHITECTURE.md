@@ -2328,6 +2328,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Every such route admits `store.OwnerMaintainsRequestKeys` because a write with an `Idempotency-Key` claims, settles and releases its key in `request_keys` and `request_key_steps`, which no request may read or write.
   `everyRouteOwnerRules` holds the rules that any route can need, such as the one under which a text's references are written for a writer who does not see what it cites.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
+  The review of a plan previews the plan's documents before its transaction begins, so that no connection of the request pool waits while a document loads.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
   Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.

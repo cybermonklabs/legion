@@ -143,7 +143,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, ""},
 		{"a holder that releases while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, ""},
 		{"a holder that moves once is judged again", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"}, ""},
-		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"}, "the issue's claim changed while the plan was checked"},
+		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"}, "an issue's claim or a document changed while the plan was checked"},
 		{"a holder that moves to a person is refused", "s-live", []string{"user:carol"}, []string{"s-live"}, "the issue's claim is held by someone else"},
 		{"a holder that moves to the caller permits the claim", "s-live", []string{"user:bob"}, []string{"s-live"}, ""},
 		{"a failed read of a former holder does not refuse the next holder", "s-failing", []string{"session:s-gone"}, []string{"s-failing", "s-gone"}, ""},
@@ -207,7 +207,7 @@ func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 			review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
 			if tc.contended {
 				apitest.RequireCommandStatus(t, "refuse a twice-moved claim", review, http.StatusBadRequest)
-				if !strings.Contains(review.Body.String(), "the issue's claim changed while the plan was checked") {
+				if !strings.Contains(review.Body.String(), "an issue's claim or a document changed while the plan was checked") {
 					t.Errorf("refusal = %s, want the contended claim", review.Body)
 				}
 				stored := w.ReadPlan(t, path)

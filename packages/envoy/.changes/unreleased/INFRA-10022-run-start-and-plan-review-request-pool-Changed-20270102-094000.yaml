@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Five routes of the command bar run on the server's request pool (`OnRequestPool`), all under `/api/v2`: `POST /going-runs`, `GET /going-runs/{id}` with `/plan`, `PUT /going-runs/{id}/state` and `PUT /going-runs/{id}/plan-review`. Only what an item that the caller doesn't see has a part in is read as the tables' owner, under the routes' owner rules: the limits on a person's own runs, the run's credential, and the priority and the tree of an issue in the plan. The review of a plan previews its documents before its transaction begins, and begins again where a document has changed by then, three times at most. Then it answers 400 `GOING_PLAN_REVIEW_INPUT` and stores nothing. No other answer changes.
+time: 2027-01-02T09:40:00Z
+custom:
+  Issue: INFRA-10022

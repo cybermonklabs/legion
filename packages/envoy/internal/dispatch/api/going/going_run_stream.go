@@ -249,7 +249,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.StoreOf(ctx).Pool, id, caller, goingStoppedByPerson); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {

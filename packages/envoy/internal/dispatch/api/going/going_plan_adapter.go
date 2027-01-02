@@ -44,7 +44,8 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
+	ctx := r.Context()
+	pool := s.StoreOf(ctx).Pool
 	run, err := goingrun.Read(ctx, pool, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -87,7 +88,7 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }
 
-var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
+var ErrPlanClaimContended = goingplan.Refusal{Reason: "an issue's claim or a document changed while the plan was checked"}
 
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {

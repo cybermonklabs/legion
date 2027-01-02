@@ -204,7 +204,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	var plan *goingplan.Plan
 	err := s.WithinReviewLimit(r.Context(), GoingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.KeepGoingReview(ctx, GoingCallTime, id, person, signIn, input)
+		plan, err = s.KeepGoingReview(ctx, id, person, signIn, input)
 		return err
 	})
 	var refused goingplan.Refusal
@@ -239,21 +239,24 @@ func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, rev
 		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
 }
 
-func (s *Server) KeepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput) (*goingplan.Plan, error) {
-	return WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]PlanHolder) (*goingplan.Plan, error) {
-		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, holders)
+func (s *Server) KeepGoingReview(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput) (*goingplan.Plan, error) {
+	previews := map[previewed]preview{}
+	return WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]PlanHolder) (_ *goingplan.Plan, err error) {
+		if len(holders)+len(previews) != 0 {
+			if ctx, err = s.CallerAfterWait(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return s.keepGoingReviewOn(ctx, id, person, signIn, input, holders, previews)
 	}, ErrPlanClaimContended)
 }
 
-func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, holders map[string]PlanHolder) (*goingplan.Plan, error) {
+func (s *Server) keepGoingReviewOn(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, holders map[string]PlanHolder, previews map[previewed]preview) (*goingplan.Plan, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.AllowIdle(ctx, tx, limit); err != nil {
-		return nil, err
-	}
 	state, until, err := goingrun.LockOwned(ctx, tx, id, person)
 	if err != nil {
 		return nil, err
@@ -279,7 +282,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err != nil {
 		return nil, err
 	}
-	reader.Holders = holders
+	reader.Holders, reader.previews = holders, previews
 	if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 		return nil, err
 	}
@@ -295,8 +298,8 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	} else {
 		next, refreshed, err = goingplan.Review(ctx, *plan, input.Rows, reader)
 	}
-	if len(reader.Unjudged) != 0 {
-		return nil, PlanClaimsUnjudged{Claims: reader.Unjudged}
+	if len(reader.Unjudged)+len(reader.unmade) != 0 {
+		return nil, PlanClaimsUnjudged{Claims: reader.Unjudged, previews: reader.unmade}
 	}
 	if err != nil {
 		return nil, err

@@ -616,7 +616,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	hold := lockstep.HoldRow(t, w.Db, &lockstep.Hold{Name: "the run's row"}, `select 1 from going_runs where id = $1::uuid for update`, plan.Run)
 	const limit = 300 * time.Millisecond
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
-		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
+		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
 			going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
 		return err
 	})
@@ -663,7 +663,7 @@ func TestAPlanReviewWhoseCommitOutlastsItsLimitIsUnknown(t *testing.T) {
 	gate := lockstep.HoldRow(t, w.Db, &lockstep.Hold{Name: "the gate in a review's COMMIT"}, `select pg_advisory_xact_lock(hashtext('review-commit-gate'))`)
 	const limit = 3 * time.Second
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
-		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, person, signIn,
+		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, plan.Run, person, signIn,
 			going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
 		return err
 	})
@@ -724,7 +724,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 		}
 		gate.Arm(isCommit, atItsCommit)
 	})
-	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), time.Minute, plan.Run, person, signIn,
+	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), plan.Run, person, signIn,
 		going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
 	var unknown *documentkit.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {

@@ -23,7 +23,7 @@ import (
 const storedRunSQL = `select replace(replace(jsonb_agg(stored.fields order by stored.place, stored.fields)::text, $1::text, 'the run'), $2::text, 'the run before') from (
 	select 1 as place, to_jsonb(r) - '{created_at}'::text[] as fields from going_runs r where r.id = $1::text::uuid
 	union all
-	select 2, to_jsonb(g) from going_run_grants g where g.run_id = $1::text::uuid
+	select 2, to_jsonb(g) - '{granted_at}'::text[] from going_run_grants g where g.run_id = $1::text::uuid
 	union all
 	select 3, to_jsonb(n) - '{made_at,attributes}'::text[] from graph_nodes n where n.kind = 'interaction' and n.id = $1::text
 	union all

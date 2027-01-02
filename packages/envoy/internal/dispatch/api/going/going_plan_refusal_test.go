@@ -17,7 +17,7 @@ import (
 func TestAPlanCallsRefusalRepeatsOnlyThePlansOwnWords(t *testing.T) {
 	t.Parallel()
 	agent := &AgentListener{S: &core.Server{}}
-	own := goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
+	own := goingplan.Refusal{Reason: "an issue's claim or a document changed while the plan was checked"}
 	named := apirefusal.AgentError(apicode.AgentRowSkipped, "a required change did not land", "")
 	for _, row := range []struct {
 		name string

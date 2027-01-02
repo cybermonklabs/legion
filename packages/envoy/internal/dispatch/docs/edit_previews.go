@@ -5,7 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// StoredHead names one stored state of a document. Each edit moves it, one in the open document too, which no version holds yet.
+type StoredHead historyHead
+
+// StoredHeadOn reads the head of a document on q, so a caller can tell whether a preview still shows the document as it is.
+func StoredHeadOn(ctx context.Context, q store.Queryer, artifactID string) (StoredHead, error) {
+	head, _, err := currentHistoryHead(ctx, q, artifactID)
+	return StoredHead(head), err
+}
 
 // PreviewEdit runs the same structural operations and guard checks as ApplyOps
 // on a read-only tree. It returns the canonical before and proposed renderings.

@@ -348,8 +348,8 @@ var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, ar
 	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
 }
 
-var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
-	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 apimodel.Actor, arg3 apicore.GoingGrant, arg4 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
+	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4)
 }
 
 func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) {
