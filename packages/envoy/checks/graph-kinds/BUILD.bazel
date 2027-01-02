@@ -8,6 +8,7 @@ go_test(
         "undeclared_kinds_test.go",
         "work_record_links_test.go",
     ],
+    data = ["//packages/envoy/checks/gofiles:envoy_go_files"],  # keep
     deps = [
         "//packages/envoy/checks/gofiles",
         "//packages/envoy/internal/dispatch/graphstore",
