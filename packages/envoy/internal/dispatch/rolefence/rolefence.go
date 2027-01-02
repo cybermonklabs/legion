@@ -28,8 +28,7 @@ func Raise(ctx context.Context, tx pgx.Tx, role string, epoch uint64) error {
 	var stored uint64
 	err = tx.QueryRow(ctx, `
 		insert into role_epochs (role, holder_epoch) values ($1, $2)
-		on conflict (md5(role)) do update set holder_epoch = excluded.holder_epoch, raised_at = excluded.raised_at
-		where excluded.holder_epoch >= role_epochs.holder_epoch
+		on conflict (md5(role)) do update set holder_epoch = greatest(excluded.holder_epoch, role_epochs.holder_epoch), raised_at = excluded.raised_at
 		returning holder_epoch
 	`, claim.Key, epoch).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
