@@ -381,11 +381,13 @@ func TestTheRepeatOfASupersessionIsRefusedOnceItsCallerLostTheEarlierResult(t *t
 
 func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	t.Parallel()
-	results := newHiddenResults(t, testserver.TestServerOptions{})
+	ranges := apitest.NewCarryRanges(t)
+	results := newHiddenResults(t, testserver.CarryServerOptions(t, ranges, nil))
 	results.record(t, results.parent, "both", shownResultRun)
 	hidden := []string{results.record(t, results.child, "both", hiddenResultRun).ID, results.record(t, results.child, "hidden", hiddenResultRun).ID}
 	push := func(before, head string, at int) {
 		apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(before, head, at))
+		ranges.Confirm(t, results.Rig.Database, hiddenResultsRepo, 7, before, head)
 	}
 	carry := func(check, login, from, to string, status int, says string) string {
 		t.Helper()

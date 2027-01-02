@@ -46,6 +46,7 @@ func (w *sightWalk) verify() {
 	if _, err := w.tour.Database.Pool.Exec(w.t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('acme/visible', 70, $1, now())`, apitest.HeadCommit); err != nil {
 		w.t.Errorf("seed the former head of the visible issue's pull request: %v", err)
 	}
+	w.tour.ConfirmCarry(w.t, "acme/visible", 70, apitest.HeadCommit, apitest.FormerB)
 	recorded := w.send(w.hiddenAgent, sightWrite{step: "a result of the visible check on the hidden child",
 		method: http.MethodPost, path: "/api/v1/issues/" + below + "/results", body: apitest.ResultBody("vk", "pass", apitest.HeadCommit, map[string]any{"observed": "Seen in the run. Hidden words " + sightObserved})})
 	if recorded.Code != http.StatusCreated {

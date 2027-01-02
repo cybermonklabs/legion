@@ -42,7 +42,7 @@ func NewAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	return &AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
 }
 
-func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSource) (TestServerOptions, *apitest.AfterMergeGitHub) {
+func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSource, carries ...*apitest.CarryRanges) (TestServerOptions, *apitest.AfterMergeGitHub) {
 	t.Helper()
 	options := TestServerOptions{ResultsGitHubTokenSource: source}
 	if source == nil {
@@ -71,7 +71,7 @@ func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	serve := func(w http.ResponseWriter, r *http.Request) {
 		if source != nil && (r.Header.Get("Authorization") != "Bearer "+apitest.AfterMergeReadToken ||
 			r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, "/installation")) {
 			t.Errorf("results-only GitHub fixture received an unexpected %s %s", r.Method, r.URL.Path)
@@ -79,8 +79,12 @@ func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}})
-	options.GithubAPIBase = upstream
+	}
+	for _, ranges := range carries {
+		options.ConflictWorker = ranges.Worker
+		serve = ranges.GitHub(serve)
+	}
+	options.GithubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: serve})
 	return options, github
 }
 

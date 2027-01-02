@@ -86,10 +86,12 @@ func TestAHiddenFailRefusesACarryOnARequestPool(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			results := newHiddenResults(t, testserver.TestServerOptions{})
+			ranges := apitest.NewCarryRanges(t)
+			results := newHiddenResults(t, testserver.CarryServerOptions(t, ranges, nil))
 			results.record(t, results.parent, "both", shownResultRun)
 			failed := results.recordAt(t, results.child, "both", hiddenResultRun, apitest.FormerA, "fail")
 			apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+			ranges.Confirm(t, results.Rig.Database, hiddenResultsRepo, 7, apitest.FormerA, apitest.FormerB)
 			route := "POST /api/" + version + "/issues/{key}/result-carries"
 			handler := results.onRequests(t, route, route+"/dry-run")
 			carry := func(reader, path string) *httptest.ResponseRecorder {

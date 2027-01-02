@@ -187,19 +187,29 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	return scanAttributedHeads(rows, err, issueKey)
 }
 
-var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWriterRead + `)
-	select h.* from attributed h
+const sharedPullRequestSource = `select h.* from attributed h
 	where (h.head_sha = $2 or exists (
 		select from pull_request_former_heads f
 		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
 		  and f.number = h.number and f.head_sha = $2
-	)) and (h.head_sha = $3 or exists (
+	))`
+
+var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWriterRead + ")\n" + sharedPullRequestSource + `
+	and (h.head_sha = $3 or exists (
 		select from pull_request_former_heads f
 		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
 		  and f.number = h.number and f.head_sha = $3
 	))
 	order by repo, number
 	limit 1`
+
+var currentPullRequestsForCarryQuery = "with attributed as (" + headsAttributedWriterRead + ")\n" + sharedPullRequestSource + `
+	and h.head_sha = $3`
+
+func (a *Attributor) CurrentPullRequestsForCarry(ctx context.Context, q store.Queryer, issue, from, head string) ([]AttributedHead, error) {
+	rows, err := q.Query(ctx, currentPullRequestsForCarryQuery, issue, from, head)
+	return scanAttributedHeads(rows, err, issue)
+}
 
 var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
 	union all

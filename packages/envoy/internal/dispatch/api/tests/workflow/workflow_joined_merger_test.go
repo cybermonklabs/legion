@@ -477,6 +477,15 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						control.left, control.right, held, calls, err, control.contains)
 				}
 			}
+			recordCarry := func(check, from, head string) string {
+				t.Helper()
+				depsForWrite := api.ServerDepsForTest(f.Served)
+				depsForWrite.GitHub, depsForWrite.ConflictWorker = deps.GitHub, deps.ConflictWorker
+				h.Exec(`update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2 and head_sha = $4`, repo, joinPull, currentBase, head)
+				return carryJoinedVerification(t, f, check, from, head)
+			}
 
 			gate := apidelivery.NewGateReader(deps, deps.ConflictWorker)
 			settler := apidelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
@@ -1851,7 +1860,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						recordJoinedVerification(t, f, forwardManual, intermediate, "pass", "A new Verification run passed at the first forward merge.")
 						assertVerification("with a new pass at the first merge of main and no result at the second",
 							[]string{forwardManual}, forwardedReceipts, 1, false)
-						carried := carryJoinedVerification(t, f, forwardManual, intermediate, next)
+						carried := recordCarry(forwardManual, intermediate, next)
 						assertVerification("after the merger carries the pass from the first merge of main", nil, forwardedReceipts, 1, true)
 						assertStanding("after carrying the intermediate pass", next, currentWorkflow())
 						if got := reports(); got != originalReports {
@@ -1881,7 +1890,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						}
 						return
 					}
-					carried := carryJoinedVerification(t, f, forwardManual, joinHead, next)
+					carried := recordCarry(forwardManual, joinHead, next)
 					settle("the settler records the joined approval after the carry")
 					if n := joinedApprovals(next); n != 1 {
 						t.Fatalf("after the carry at %s the settler recorded %d joined approvals, want 1", next, n)
@@ -1964,7 +1973,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					assertVerification("with a failure after the carry was retracted", []string{forwardManual}, forwardedReceipts, 0, false)
 					retract(laterFailure)
 					assertVerification("after retracting that failure", []string{forwardManual}, forwardedReceipts, 1, false)
-					carryJoinedVerification(t, f, forwardManual, joinHead, next)
+					recordCarry(forwardManual, joinHead, next)
 					settle("the settler records the joined approval after the second carry")
 					assertVerification("after the merger carries the pass again", nil, forwardedReceipts, 1, true)
 					if n := liveApprovals(next); n != 1 {

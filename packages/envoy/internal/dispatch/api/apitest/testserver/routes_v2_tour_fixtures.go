@@ -56,6 +56,7 @@ type RouteTour struct {
 	MoveRegistrations           *sync.Map
 	AgentStream                 *agentstream.Memory
 	Github                      *apitest.TourGitHub
+	CarryRanges                 *apitest.CarryRanges
 	Secrets                     *apitest.TourSecretsBroker
 	BrokerTokens                *ciphertokentest.StubBroker
 	brokerAnswersMu             sync.Mutex
@@ -199,7 +200,8 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
-	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Counted(github.Serve)})
+	ranges := apitest.NewCarryRanges(t)
+	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Counted(ranges.GitHub(github.Serve))})
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := apitest.FixtureAppPEM(t)
@@ -236,6 +238,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		DuplicateBound:           apitest.NearCopyVerdictBound(t),
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
+		DeliveryTestOptions:      apitest.DeliveryTestOptions{ConflictWorker: ranges.Worker},
 		GithubAPIBase:            githubURL,
 		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
 		AgentSecretsURL:          secrets.Server.URL,
@@ -264,6 +267,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	tour := &RouteTour{
 		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, register: register, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		CarryRanges:    ranges,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
 		PersonToken:    PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson),

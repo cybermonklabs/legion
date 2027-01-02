@@ -49,6 +49,7 @@ var (
 	ResultOfCICheck                  = Condition{"result of a check CI proves"}
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
+	CarryWithoutConfirmedRange       = Condition{"carry range not confirmed as destination-only merges"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
 	// CarryByItsImplementer is a carry whose session filed the accepted report that delivered the
 	// earlier commit to its pull request: the implementer cannot authorize reuse for its own merge.

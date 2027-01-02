@@ -2,17 +2,23 @@ package results
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -20,11 +26,11 @@ import (
 
 const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
 	"Dispatch logs each refusal of a body that names role. " +
-	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
+	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). The target must be its current recorded head. " +
 	"The earlier commit must have a standing pass that the caller sees at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
 	"The session whose accepted report delivered the earlier commit to its pull request does not carry its pass (409 CARRY_BY_IMPLEMENTER): an implementer does not authorize reuse for its own merge. " +
-	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
+	"The conflict worker must confirm that the range from the earlier commit to the target contains only destination-branch merges (409 CARRY_RANGE_NOT_CONFIRMED). The carry copies the earlier pass's run, surface and negative control. " +
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
@@ -70,25 +76,139 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
+		{Condition: apicode.CarryWithoutConfirmedRange, Code: apicode.CarryRangeNotConfirmed},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
 		{Condition: apicode.CarryByItsImplementer, Code: apicode.CarryByImplementer},
 	}...), more...)
 }
 
-// PrepareResultCarry checks a carry recorded on issueKey by actor and fills the copied fields of
-// input from the earlier commit's standing pass.
-func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite) (*string, error) {
+type resultCarryRange struct {
+	pull       report.ResultPullRequest
+	resultRepo string
+	branch     string
+	base       string
+}
+
+func (s *Server) readResultCarryRange(ctx context.Context, q core.Queryer, issue, from, head string) (resultCarryRange, error) {
+	pulls, err := s.Deps.Attributor.CurrentPullRequestsForCarry(ctx, q, issue, from, head)
+	if err != nil {
+		return resultCarryRange{}, err
+	}
+	if len(pulls) == 0 {
+		repo, err := s.Deps.Attributor.SharedPullRequestHeadRepo(ctx, q, issue, from, head)
+		return resultCarryRange{resultRepo: repo}, err
+	}
+	pull := pulls[0]
+	for _, other := range pulls[1:] {
+		if other.RowRepo() != pull.RowRepo() || other.Number != pull.Number {
+			return resultCarryRange{}, core.Errorf(apicode.CarryRangeNotConfirmed,
+				"cannot carry %s to %s: the target is the head of multiple pull requests that held the source", from, head)
+		}
+	}
+	r := resultCarryRange{
+		pull:       report.ResultPullRequest{Repository: pull.RowRepo(), Number: pull.Number},
+		resultRepo: pull.Repo, branch: pull.BaseRef,
+	}
+	err = q.QueryRow(ctx, `
+		select case when not base_sha_unordered and base_sha_head = head_sha and base_sha_ref = base_ref
+		                   and base_sha_event_at is not distinct from event_at
+		            then coalesce(base_sha, '') else '' end,
+		       coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+		from pull_request_heads
+		where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4
+		  and state in ('open', 'merged')`,
+		r.pull.Repository, r.pull.Number, head, r.branch).Scan(&r.base, &r.pull.RepositoryID, &r.pull.PullID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return resultCarryRange{resultRepo: r.resultRepo}, nil
+	}
+	return r, err
+}
+
+func (s *Server) confirmResultCarry(ctx context.Context, q core.Queryer, issue string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite, recording bool) (resultCarryRange, error) {
+	if err := refuseUncarryableCheck(check, input.Commit); err != nil {
+		return resultCarryRange{}, err
+	}
+	from, head := *input.CarriedFrom, input.Commit
+	r, err := s.readResultCarryRange(ctx, q, check.IssueKey, from, head)
+	if err != nil {
+		return resultCarryRange{}, err
+	}
+	if _, err := s.prepareResultCarry(ctx, q, issue, actor, check, r.resultRepo, input); err != nil {
+		return resultCarryRange{}, err
+	}
+	if recording {
+		recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, q, issue, check.IssueKey)
+		if err != nil {
+			return resultCarryRange{}, err
+		}
+		if err := RefuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
+			return resultCarryRange{}, err
+		}
+	}
+	if err := RefuseMissingNegativeControl(check.BlockID, *input); err != nil {
+		return resultCarryRange{}, err
+	}
+	return r, s.confirmDestinationMerges(ctx, r, from, head)
+}
+
+func (s *Server) confirmDestinationMerges(ctx context.Context, r resultCarryRange, from, head string) error {
+	refuse := func(reason string) error {
+		return core.Errorf(apicode.CarryRangeNotConfirmed, "cannot carry %s to %s: %s", from, head, reason)
+	}
+	if r.pull.Number == 0 {
+		return refuse("the target is no longer the recorded head of the pull request")
+	}
+	if r.branch == "" || !commitid.Valid(r.base) || commitid.Zero(r.base) {
+		return refuse("the destination commit for this head is unknown")
+	}
+	if s.Deps.ConflictWorker == nil || s.Deps.GitHub == nil {
+		return refuse("the destination range cannot be checked")
+	}
+	owner, name, err := refs.SplitGitHubRepo(r.pull.Repository)
+	if err != nil {
+		return refuse("the pull request repository is unknown")
+	}
+	token, _, err := s.Deps.GitHub.RepositoryContentsToken(ctx, owner, name)
+	if err != nil {
+		return refuse("the pull request repository could not be read")
+	}
+	pairs := []conflicts.ForwardMergePair{{From: from, To: head}, {From: head, To: r.base}}
+	got, err := s.Deps.ConflictWorker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{
+		Repo: r.pull.Repository, FetchToken: token, Base: r.base, Pairs: pairs,
+	})
+	if err != nil || len(got.Answers) != len(pairs) {
+		return refuse("the conflict worker did not confirm the range")
+	}
+	for i, answer := range got.Answers {
+		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
+			return refuse("the conflict worker did not confirm the range")
+		}
+	}
+	rangeAnswer, destination := got.Answers[0], got.Answers[1]
+	if destination.ForwardMergeOnly || destination.BaseMergesOnly || !destination.DecidesBaseMergesOnly() {
+		return refuse("the worker could not establish that the head is outside the destination history")
+	}
+	if !rangeAnswer.ForwardMergeOnly && !rangeAnswer.BaseMergesOnly {
+		if !rangeAnswer.DecidesBaseMergesOnly() {
+			return refuse("the conflict worker did not confirm the range")
+		}
+		return refuse("the range includes ordinary work or omits the source commit; run the check at the target head")
+	}
+	return nil
+}
+
+func refuseUncarryableCheck(check ResolvedCheck, commit string) error {
 	if docs.CarriesCICheck(check.Attributes) {
-		return nil, core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
+		return core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, commit)
 	}
 	if check.Attributes.Subject == "production" || check.Attributes.Subject == "graph" {
-		return nil, core.Errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
+		return core.Errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
 	}
+	return nil
+}
+
+func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, repo string, input *checkkit.ResultWrite) (*string, error) {
 	from := *input.CarriedFrom
-	repo, err := s.Deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
-	if err != nil {
-		return nil, err
-	}
 	if repo == "" {
 		return nil, core.Errorf(apicode.CarrySourceNotInPullRequest,
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)

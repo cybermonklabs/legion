@@ -57,7 +57,9 @@ func namesOfUnseen(t *testing.T, body string) []string {
 
 func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
-	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	ranges := apitest.NewCarryRanges(t)
+	ranges.Allow(limitedRepo, apitest.FormerA, apitest.FormerB)
+	options, github := testserver.AfterMergeGitHubOptions(t, nil, ranges)
 	options.TestHooks = true
 	rig := testserver.NewPrivateProjectRig(t, options)
 	const seen, unseen, limited, full = apitest.BrokerTestProject, apitest.PrivateTestProject, apitest.AccessRestricted, "alice"
@@ -184,6 +186,7 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	})
 	t.Run("carry of an unseen pass", func(t *testing.T) {
 		apitest.WriteHeadOf(t, rig.Database, limitedRepo, 7, work, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		apitest.MarkCarryBase(t, rig.Database, limitedRepo, 7, apitest.FormerB)
 		carry := map[string]any{"check": "unseen", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "The push changes a comment alone."}
 		if body := send(t, limited, http.MethodPost, "/api/v1/issues/"+work+"/result-carries", carry, http.StatusConflict); !strings.Contains(body, "CARRY_SOURCE_HAS_NO_PASS") {
 			t.Errorf("the refusal: %s", body)

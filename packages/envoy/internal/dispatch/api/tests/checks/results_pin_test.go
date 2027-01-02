@@ -465,7 +465,14 @@ func TestAResultWaitsForItsOwedIndex(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			const blockBound = 20
 			clock := newResultRetryClock()
-			rig := testserver.NewWriteRig(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
+			options := testserver.TestServerOptions{}
+			var ranges *apitest.CarryRanges
+			if carry {
+				ranges = apitest.NewCarryRanges(t)
+				options = testserver.CarryServerOptions(t, ranges, nil)
+			}
+			options.Clock, options.DeferBlockIndexBlocks = clock, blockBound
+			rig := testserver.NewWriteRig(t, options)
 			caller := rig.Class(t, "browser")
 			owner := "/api/v1/issues/" + apitest.WriteIssueTitled
 			uploads := resultIndexUploadHandler(t, rig.BrokerTokenRig, caller)
@@ -477,6 +484,7 @@ func TestAResultWaitsForItsOwedIndex(t *testing.T) {
 					apitest.ResultBody("k1", "pass", apitest.FormerA, nil)))
 				apitest.RequireTaken(t, "record the carry's source pass", source, http.StatusCreated)
 				apitest.WriteHeadOf(t, rig.Database, "acme/result-index", 701, apitest.WriteIssueTitled, apitest.PushOf(apitest.FormerA, apitest.NewHeadCommit, 10))
+				ranges.Confirm(t, rig.Database, "acme/result-index", 701, apitest.FormerA, apitest.NewHeadCommit)
 			}
 			apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks)
 			apitest.RequireIndexedAt(t, rig.Database, document, 2)

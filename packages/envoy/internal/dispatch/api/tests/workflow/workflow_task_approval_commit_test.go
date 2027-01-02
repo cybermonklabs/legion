@@ -380,6 +380,8 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 				worker = f.Worker(t, "session-approval-merger-next")
 				r.launchNumber(t, attempt, 2, worker, r.forward, true)
 			}
+			r.useRangeWorkerForResultWrites()
+			r.setRangeBase(t, r.base)
 
 			carried := apitest.WantStatus(t, "the merger records proof's carry", f.Call(t, http.MethodPost, "/result-carries", worker, map[string]any{
 				"check": "proof", "commit": r.forward, "carried_from": r.reported,
@@ -744,6 +746,8 @@ func TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision(t *test
 			} else if !launchReady() {
 				t.Fatalf("the merger cannot launch at its merge %s to decide", merge)
 			}
+			r.useRangeWorkerForResultWrites()
+			r.setRangeBase(t, main)
 
 			apitest.WantStatus(t, "the decider records why proof's pass at "+r.reported+" still holds", f.Call(t, http.MethodPost, "/result-carries", decider, map[string]any{
 				"check": "proof", "commit": merge, "carried_from": r.reported,
@@ -887,6 +891,8 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 					t.Fatalf("proof's new run is %+v; want a pass at %s", recorded, moved)
 				}
 			} else {
+				r.useRangeWorkerForResultWrites()
+				r.setRangeBase(t, r.base)
 				carried := apitest.WantStatus(t, "the decider carries proof's pass", f.Call(t, http.MethodPost, "/result-carries", decider, map[string]any{
 					"check": "proof", "commit": moved, "carried_from": r.reported,
 					"reason": "The merge of main changed no file that proof exercises.",
@@ -1246,11 +1252,9 @@ func (r *approvalCommitRig) sendRangeCarry(t *testing.T, tester testserver.TourC
 func (r *approvalCommitRig) refuseRangeCarry(t *testing.T, tester testserver.TourCaller, from, head string) {
 	t.Helper()
 	const reason = "The check's inputs at the earlier head still apply."
-	if preview := r.sendRangeCarry(t, tester, "/dry-run", from, head, reason); preview.Code != http.StatusConflict {
-		t.Fatalf("preview of carry from %s to %s = %d, want 409", from, head, preview.Code)
-	}
-	if write := r.sendRangeCarry(t, tester, "", from, head, reason); write.Code != http.StatusConflict {
-		t.Fatalf("carry from %s to %s = %d, want 409", from, head, write.Code)
+	for _, endpoint := range []string{"/dry-run", ""} {
+		response := r.sendRangeCarry(t, tester, endpoint, from, head, reason)
+		apitest.RequireRefused(t, response, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED")
 	}
 	r.requireRangeResultCount(t, head, 0)
 }

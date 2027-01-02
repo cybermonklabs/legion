@@ -70,6 +70,7 @@ func issuesTourSteps() []TourStep {
 			insert into pull_request_former_heads (repo, number, head_sha, event_at)
 			values ($1, 70, $2, now())
 		`, repo, apitest.HeadCommit)
+		tour.ConfirmCarry(t, repo, 70, apitest.HeadCommit, apitest.FormerB)
 		return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice, Body: map[string]any{
 			"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.HeadCommit, "reason": "The pass still holds.",
 		}}

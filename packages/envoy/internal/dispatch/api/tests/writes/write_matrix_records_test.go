@@ -19,13 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -509,15 +507,21 @@ func TestAResultsMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
 	}
 }
 
-func matrixRecordsServers(t *testing.T, calls *atomic.Int64) testserver.TestServerOptions {
+func matrixRecordsServers(t *testing.T, calls *atomic.Int64, fixtures ...*apitest.CarryRanges) testserver.TestServerOptions {
 	t.Helper()
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	var ranges *apitest.CarryRanges
+	if len(fixtures) == 0 {
+		ranges = apitest.NewCarryRanges(t)
+		ranges.Allow(matrixCIRepo, apitest.FormerA, apitest.NewHeadCommit)
+	} else {
+		ranges = fixtures[0]
+	}
+	return testserver.CarryServerOptions(t, ranges, func(w http.ResponseWriter, r *http.Request) {
 		if calls != nil {
 			calls.Add(1)
 		}
 		http.NotFound(w, r)
-	}})
-	return testserver.TestServerOptions{App: &auth.AppConfig{ClientID: "Iv1.matrix-records", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: github}
+	})
 }
 
 func fillWriteMatrixRecords(t *testing.T, fill writeMatrixFill) error {
@@ -610,6 +614,7 @@ func fillWriteMatrixRecords(t *testing.T, fill writeMatrixFill) error {
 		apitest.WriteHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, apitest.PrEventOf("opened", apitest.FormerC, 0))
 		apitest.WriteHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, apitest.PushOf(apitest.FormerC, apitest.FormerA, 10))
 		apitest.WriteHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, apitest.PushOf(apitest.FormerA, apitest.NewHeadCommit, 20))
+		apitest.MarkCarryBase(t, fill.database, matrixCIRepo, 700+number, apitest.NewHeadCommit)
 	}
 	apitest.WriteHeadOf(t, fill.database, "acme/matrix-records", 710, matrixRecord(matrixCarryResults), apitest.PrEventOf("opened", apitest.StrayCommit, 0))
 	apitest.WriteHeadOf(t, fill.database, "acme/matrix-records", 711, matrixRecord(matrixCIChecks), apitest.PrEventOf("opened", apitest.NewHeadCommit, 0))

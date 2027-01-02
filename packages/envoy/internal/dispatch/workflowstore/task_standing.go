@@ -265,6 +265,11 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.TeamRun = held.TeamRun
 	slot.LaunchReady = w.LaunchAllowed(held)
 	slot.ReleaseRequired = w.RevokedByFold(held)
+	if held.Decision == report.TaskStale && w.boundPullCheckPlacement(held) != nil {
+		latest := held.LatestLaunch()
+		slot.ReleaseRequired = slot.ReleaseRequired ||
+			latest != nil && !latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil
+	}
 }
 
 // applyNextChangeHold holds the next change while a task of the current change is unfinished. It runs
@@ -500,6 +505,56 @@ func (task PlanTask) Testing() bool {
 
 func (task PlanTask) Checking() bool {
 	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
+}
+
+// ProducerFreePullCheck reports whether a saved attempt checked work with no producer in its merge inputs.
+func (w *TaskWorkflow) ProducerFreePullCheck(a *TaskAttempt) bool {
+	task := w.TaskForAttempt(a)
+	return (task.Checking() || task.ReviewsWork()) && !task.ProducesWork() && !task.Joins() &&
+		len(w.MergeContributors(a)) == 1
+}
+
+// BoundPullChecker returns the selected result only when its reporting launch holds the exact bound pull.
+func (w *TaskWorkflow) BoundPullChecker(key string, pull *TaskPull) *TaskAttempt {
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil {
+		return nil
+	}
+	p := w.boundPullCheckPlacement(a)
+	if p == nil || p.PullRequest != pull.Number || !strings.EqualFold(p.Repository, pull.Repository) ||
+		p.RepositoryID != pull.RepositoryID || p.PullID != pull.PullID {
+		return nil
+	}
+	identity := ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+	for i := range w.Attempts {
+		other := &w.Attempts[i]
+		if other != a && w.currentResultBindsPullIdentity(other, pull.Repository, pull.Number, identity) {
+			return nil
+		}
+	}
+	return a
+}
+
+func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement {
+	selected := w.Plan.TaskByKey(a.TaskKey)
+	if selected == nil || selected.PullRequest <= 0 || a.Report == nil || a.Report.PullRequest != nil ||
+		!w.ProducerFreePullCheck(a) {
+		return nil
+	}
+	task := selected.withRoleTypeFrom(a)
+	if !(task.Checking() || task.ReviewsWork()) || task.ProducesWork() || task.Joins() {
+		return nil
+	}
+	launch := reportingTaskLaunch(a)
+	if launch == nil || launch.Placement == nil {
+		return nil
+	}
+	p := launch.Placement
+	if p.RepositoryID <= 0 || p.PullID <= 0 || p.PullRequest != task.PullRequest ||
+		!strings.EqualFold(p.Repository, task.Repository) || p.Revision != a.Report.Commit {
+		return nil
+	}
+	return p
 }
 
 func (task PlanTask) Joins() bool {

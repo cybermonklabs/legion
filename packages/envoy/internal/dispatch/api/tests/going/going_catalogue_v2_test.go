@@ -81,6 +81,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	rig := testserver.NewCarryRig(t, apitest.TwoChecks)
 	rig.CarrySourceResult(t, apitest.FormerA, "pass")
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	rig.ConfirmCarry(t, apitest.MarksOwnRepo, 70, apitest.FormerA, apitest.FormerB)
 	screenshot := "dispatch://" + apitest.CarryIssue + "/artifact/" + apitest.UploadImage(t, rig.Handler, apitest.CarryIssue, "carry.png", "pixels").Artifact.Slug
 	catalogue := goingCatalogue(t)
 	sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", map[string]any{

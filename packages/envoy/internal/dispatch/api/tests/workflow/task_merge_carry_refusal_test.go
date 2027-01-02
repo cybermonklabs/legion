@@ -31,6 +31,8 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	r := newApprovalCommitRig(t)
 	f := r.f
 	r.readHead(t, r.forward, "main")
+	r.useRangeWorkerForResultWrites()
+	r.setRangeBase(t, r.base)
 	r.Settle(t)
 
 	carry := map[string]any{
@@ -61,6 +63,8 @@ func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
 	r := newApprovalCommitRig(t)
 	f := r.f
 	r.readHead(t, r.forward, "main")
+	r.useRangeWorkerForResultWrites()
+	r.setRangeBase(t, r.base)
 	r.Settle(t)
 	apitest.SeedExec(t, f.Database, "retain the converted definition and the older launch type", `
 		update workflow_task_attempts
