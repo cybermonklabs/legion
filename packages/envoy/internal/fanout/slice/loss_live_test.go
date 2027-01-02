@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,6 +164,38 @@ func (h heldNote) WriteSign(ctx context.Context, slice int, sign native.FanoutSi
 	return h.State.WriteSign(ctx, slice, sign, owner)
 }
 
+type refusedNote struct {
+	State
+	notes   atomic.Int32
+	did     chan string
+	release chan struct{}
+}
+
+func (r *refusedNote) WriteSign(ctx context.Context, slice int, sign native.FanoutSign, owner state.Owner) (state.Answer, error) {
+	if r.notes.Add(1) == 1 {
+		return state.Answer{Outcome: state.Refused}, nil
+	}
+	r.did <- "the note is written again"
+	return r.State.WriteSign(ctx, slice, sign, owner)
+}
+
+func (r *refusedNote) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner state.Owner) (state.Answer, error) {
+	r.did <- "a mark's write begins"
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return state.Answer{}, ctx.Err()
+	}
+	answer, err := r.State.WriteBehind(ctx, slice, session, mark, owner)
+	r.did <- "a mark's write ends"
+	return answer, err
+}
+
+func (r *refusedNote) ReadOwner(ctx context.Context, slice int) (state.Owner, error) {
+	r.did <- "the claim is read"
+	return r.State.ReadOwner(ctx, slice)
+}
+
 type signOnce struct {
 	Look
 	given atomic.Bool
@@ -221,6 +254,43 @@ func TestASignStopsTheSliceWhileItsNoteIsNotStoredYet(t *testing.T) {
 	testwait.Until(t, "the copy after the note", func() ([]uint64, bool) {
 		got := sourcesOf(rig.copies(other))
 		return got, slices.Equal(got, []uint64{during})
+	})
+}
+
+func TestARefusedNoteHasTheClaimReadOnlyAfterTheOpenWrite(t *testing.T) {
+	rig := newRig(t)
+	rig.begun()
+	session := rig.name(0)
+	calls := &refusedNote{State: rig.states, did: make(chan string, 16), release: make(chan struct{})}
+	run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
+		d.State, d.Writer = calls, heldWriter{d.Writer, func(route.Copy) bool { return true }, make(chan route.Copy, 4)}
+	})
+	run.begin()
+	rig.list(session)
+	run.reads(rig.mail(session, "waits for its copy"))
+	want := func(steps ...string) {
+		t.Helper()
+		for _, step := range steps {
+			if got := testwait.Receive(t, step, calls.did); got != step {
+				t.Fatalf("the slice's next step is %q, want %q", got, step)
+			}
+		}
+	}
+	run.inCore(func() { run.core.fallBehind(run.core.sessions[session], copyUnclear) })
+	want("a mark's write begins")
+	run.inCore(func() {
+		run.core.noteLoss(native.FanoutSign{Store: run.core.mailboxID, Seq: 1, PublicationDigest: fmt.Sprintf("%064d", 1), StoredAt: uint64(time.Now().UnixMilli())})
+	})
+	want("the note is written again")
+	close(calls.release)
+	want("a mark's write ends", "the claim is read")
+	testwait.Until(t, "the note", func() (error, bool) {
+		_, _, err := rig.states.ReadSign(rig.ctx, rig.slice)
+		return err, err == nil
+	})
+	testwait.Until(t, "the mark", func() (bool, bool) {
+		has := rig.hasMark(session)
+		return has, has
 	})
 }
 

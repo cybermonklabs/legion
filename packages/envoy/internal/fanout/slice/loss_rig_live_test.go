@@ -40,6 +40,16 @@ func (r *running) looksOn() {
 	})
 }
 
+func (r *running) inCore(event func()) {
+	r.r.t.Helper()
+	done := make(chan struct{})
+	r.queue.put(func() {
+		event()
+		close(done)
+	})
+	testwait.Receive(r.r.t, "the slice to take an event", done)
+}
+
 func (r *running) reads(seq uint64) {
 	r.r.t.Helper()
 	testwait.Until(r.r.t, fmt.Sprintf("the slice to read message %d", seq), func() (int64, bool) {
