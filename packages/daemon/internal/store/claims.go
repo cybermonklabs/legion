@@ -774,6 +774,7 @@ func claimInt4Columns(c supervise.Claim) []int4Column {
 		{"plugin_relaunch_for", c.PluginRelaunchFor},
 		{"provider_error_run", c.ProviderErrorRun},
 		{"serving_check_look", c.ServingCheckLook.Look},
+		{"update_round_withdrawals", c.UpdateRoundWithdrawals},
 	}
 }
 
