@@ -1,0 +1,32 @@
+Fault: after the Backlog move the launcher does not end the launch of the quiet agent: an end that reaches an agent idle between turns changes nothing, and neither the task release's stop nor the tree close ends an idle task agent
+Expect: after the Backlog move is (idle|ready) with process .* want its launch ended and its session .* kept
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..47cc94fecca7 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -98,2 +98,5 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
+ 	}
++	if m.claim.State == StateIdle || m.claim.State == StateReady {
++		return nil
++	}
+ 	if m.stoppedAStart() {
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 7108a7c67285..0de4527912a3 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1548,2 +1548,5 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error
+ 	}
++	if m.claim.State == StateIdle || m.claim.State == StateReady {
++		return nil
++	}
+ 	return m.stopTaskProcess(ctx, generation)
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index c8fd27c156e6..fcdbb0dedee0 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -2278,2 +2278,5 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
+ 	}
++	if (m.claim.State == StateIdle || m.claim.State == StateReady) && m.claim.Role != claim.RoleArchitect {
++		return nil
++	}
+ 	m.askEnd(askedEnd(ev))

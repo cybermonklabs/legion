@@ -57,9 +57,8 @@ Cluster round 2 (build cluster runs 20270102T125925Z-<ref>-<id>): check-cases ba
 - 8 (8.patch, census diff, Expect gains one alternative for the readmitted issue): red at the resume
   hold 587 (message built at 592), expect-match (20270102T125925Z-e37c8f773d4f-ef06). The faulty resume lifts
   the stop but launches nothing.
-- 4 and 5: not yet proven on the joined test. With each census patch the test stays green: the claims are
-  still released (a Release call of the exact original process) by another path after the Backlog end
-  request changes nothing. Their census rows stay until a plant on the path this story takes is proven.
+- 4 and 5: census 4.patch and 5.patch leave the joined test green (another launcher path still ends the
+  claims); their rows stay on the older test. The joined test has 4b and 5b for the same words (below).
 - 9 on the PR head (9.pr23348.patch opens the three guards of #23348): red at variant 160 in both subtests,
   expect-match (20270102T121647Z-e2db32305442-45e3); PR base PASSED 19.9 s (20270102T121647Z-d7aee7eba83f-09fd).
 Build run receipts. Artifact: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz; run, artifact sha256:
@@ -73,6 +72,30 @@ Build run receipts. Artifact: gs://theorem-build-io-us-central1/results/legion/<
 - control 8: 20270102T125925Z-e37c8f773d4f-ef06 ea46589c86e9f3016fc59ddb2cfc262b671525f553fee928272c69082a1d93c2
 - #23348 base: 20270102T121647Z-d7aee7eba83f-09fd 719d246cdacf043ec72f256add1356c06488a9f6cd3793521515b002329092ad
 - #23348 control 9: 20270102T121647Z-e2db32305442-45e3 8784faeac94b9e340695ca201329db36e9ff8fbd730d3b33e1e921e9f1a51f6e
+
+### Controls 4b and 5b (joined test)
+Why census 4 and 5 stay green: after the Backlog move three launcher paths end a task claim. The session end
+(daemon/outbox.go:4709 -> supervise endSession) ends it at once. The census guard skips that end, but the
+typed-plan reconcile's Release action (daemon/task_reconcile.go:3686 -> task_launch.go:1692, 1927, 2587 ->
+supervise StopTaskProcess, machine.go:1548) then stops the process and queues the claim with its locator
+kept, and the tree close after the linger (outbox.go:4769 or 5046 -> supervise treeClose, table.go:2280)
+releases it. q is idle at the Backlog move, and a and the review are in their turns (claim state logged
+at the move), so the story needs no change.
+- 4b.patch: the census 4 guard in endSession, plus the same guard in StopTaskProcess and in treeClose (idle
+  task agents). Red at the quiet agent's shutdown assertion (message built at 530), expect-match.
+- 5b.patch: the census 5 guard in endSession, plus the same guard in StopTaskProcess and in treeClose.
+  Red at the in-turn sibling's shutdown assertion for task a (message built at 535), expect-match.
+
+Cluster, test file unchanged (check-cases eff142a16868, main 32c139cd9a49):
+
+| case | run | result | artifacts sha256 |
+|---|---|---|---|
+| check-cases + 4b | 20270102T141727Z-cb19a7596bfb-a43b | FAILED 54.6 s, expect-match | 25a007a696fee0495e81861a48f29f76ce364323d12841ce52040928409f50ba |
+| check-cases + 5b | 20270102T141727Z-3571a809488b-221c | FAILED 55.8 s, expect-match | ddff09026d027932f69ddb2294a1fd4ab366c8bec915f269a34abbdd7e1c5e29 |
+| check-cases base | 20270102T141727Z-938ebbbee392-2245 | PASSED 44.6 s (test 42.7 s) | 2ffa133277029646db2b0671e6521eb7d8065b6270b18afbd1e3c746f7897e39 |
+| main base | 20270102T141727Z-05326c703aaf-6c61 | PASSED 34.3 s (test 32.8 s) | 758be6322df317a571ffbb19819949678b383d2fda18311a837603e969df0229 |
+
+Controls 1, 2, 3, 6, 7 and 8 keep their round 2 results: the test file did not change.
 
 ## Finds
 - check-cases: packages/daemon/internal/workflow/gate.go:583-590 queues a todo write on a person's approval
