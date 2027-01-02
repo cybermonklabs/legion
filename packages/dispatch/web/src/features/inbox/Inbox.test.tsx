@@ -9455,6 +9455,9 @@ test("a question the reader was answering keeps its text in the column, closed, 
     await user.paste(typed);
 
     served = [second];
+    getAsk.mockImplementation(async (id: string) =>
+      id === "ask-a" ? retracted(first) : { ...retracted(second), ask: second }
+    );
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -9483,6 +9486,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
     await user.click(lastDraft);
     await user.paste(lastTyped);
     served = [];
+    getAsk.mockImplementation(async (id: string) => retracted(id === "ask-a" ? first : second));
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-b"], retracted(second));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -9541,6 +9545,9 @@ test("in the reading column, a question withdrawn under the reader's focus hands
     scrolls.length = 0;
 
     served = [second];
+    getAsk.mockImplementation(async (id: string) =>
+      id === "ask-a" ? retracted(first) : { ...retracted(second), ask: second }
+    );
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });

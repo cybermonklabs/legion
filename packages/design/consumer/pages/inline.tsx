@@ -18,13 +18,8 @@ export function Page() {
             </span>
           </Button>
         </div>
-        <div data-inline-example="retry-app">
-          <Button onClick={press} presentation="retry" surface="app" variant="inline">
-            Retry
-          </Button>
-        </div>
-        <div data-inline-example="retry-page">
-          <Button onClick={press} presentation="retry" surface="page" variant="inline">
+        <div data-inline-example="retry">
+          <Button onClick={press} presentation="retry" variant="inline">
             Retry
           </Button>
         </div>
@@ -38,7 +33,6 @@ export function Page() {
             onClick={press}
             presentation="retry"
             refused="References are unavailable"
-            surface="app"
             variant="inline"
           >
             Retry

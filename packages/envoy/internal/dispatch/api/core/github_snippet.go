@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 var ErrGitHubSnippetUndrawable = errors.New("the path holds no lines to draw at its commit: no file, a file over the read's bound, or no whole UTF-8 text")
 
 type GitHubSnippetFile struct {
+	RepositoryID int64  `json:"-" dispatch:"private"`
 	Commit, Path string `json:"-" dispatch:"private"`
 	Content      string `json:"-" dispatch:"private"`
 	resolvedAt   time.Time
@@ -98,8 +100,10 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 		if _, undrawable := c.undrawable.Get(key); undrawable {
 			return GitHubSnippetFile{}, true, ErrGitHubSnippetUndrawable
 		}
-		content, held := c.files.Get(key)
-		return GitHubSnippetFile{Commit: commit, Path: path, Content: content}, held, nil
+		text, held := c.files.Get(key)
+		id, content, _ := strings.Cut(text, "\n")
+		repositoryID, _ := strconv.ParseInt(id, 10, 64)
+		return GitHubSnippetFile{RepositoryID: repositoryID, Commit: commit, Path: path, Content: content}, held, nil
 	}
 	localKey := readKey + " " + GitHubReaderReadKey(reader.Key)
 	return c.Shared(ctx, localKey, kept, func(file GitHubSnippetFile, err error) {
@@ -114,7 +118,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 		}
 		key := gitHubSnippetFileKey(owner, name, file.Commit, file.Path)
 		if err == nil {
-			c.files.PutSize(key, file.Content, int64(len(file.Content)+len(key))+dispatchgithub.SnippetEntryBytes)
+			c.files.PutSize(key, strconv.FormatInt(file.RepositoryID, 10)+"\n"+file.Content, int64(len(file.Content)+len(key))+dispatchgithub.SnippetEntryBytes)
 		} else if errors.Is(err, ErrGitHubSnippetUndrawable) {
 			c.undrawable.PutSize(key, "", int64(len(key))+dispatchgithub.SnippetEntryBytes)
 		} else {
@@ -137,7 +141,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			} else {
 				f, at, held, err = dispatchgithub.BranchForNobody(ctx, pool, repository, blob, c.now())
 			}
-			file := GitHubSnippetFile{Commit: f.Commit, Path: f.Path, Content: f.Content, resolvedAt: at}
+			file := GitHubSnippetFile{RepositoryID: f.RepositoryID, Commit: f.Commit, Path: f.Path, Content: f.Content, resolvedAt: at}
 			if held && f.Undrawable {
 				return file, true, ErrGitHubSnippetUndrawable
 			}
@@ -194,7 +198,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			publication := GitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
 			file := GitHubSnippetFile{}
 			if found.Commit != "" {
-				file = GitHubSnippetFile{Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now()}
+				file = GitHubSnippetFile{RepositoryID: found.Repository.ID, Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now()}
 				confirmed := publication.Decision != nil && publication.Decision.Visibility != ""
 				if fetchErr == nil || (confirmed && (errors.Is(fetchErr, notes.ErrFileTooLarge) || errors.Is(fetchErr, githubapp.ErrNotText))) {
 					publication.Files = []dispatchgithub.File{{Commit: file.Commit, Path: file.Path, Content: file.Content, Undrawable: fetchErr != nil}}
