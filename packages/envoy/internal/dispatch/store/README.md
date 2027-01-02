@@ -652,6 +652,9 @@ commit;
 ### Merging two tables
 
 Two tables that hold the same stored values become one over three releases.
+The shorter way for an old place ([Rolling releases](#rolling-releases)) does not fit here: the build of the first release still reaches old, through the triggers and the function of step 6.
+Only the main form, with triggers on both tables, was run through its three releases.
+[A new table that gets no trigger](#a-new-table-that-gets-no-trigger) and [a large old table](#a-large-old-table) were only raced for deadlocks at the trigger on old, so run such a merge through all its releases in a test.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
@@ -1019,6 +1022,8 @@ An empty table moves in one migration, which copies, compares, drops and makes t
 A table with rows takes these steps:
 
 1. A trigger copies each new write of old into new, and a pass copies the older rows and compares them, as for [a large old table](#a-large-old-table).
+   The limit there to a new table that the release itself makes does not apply if only this trigger and the pass write rows of old into new until the view comes.
+   The comparison then leaves out the rows of another kind.
    The pass does nothing once the old name is a view: a build that production goes back to runs its passes again, and would copy each row a second time.
 
 2. Each transaction that was open when the last copied row was committed ends before the view comes, because it would read none of the copied rows and get no error.
@@ -1048,11 +1053,16 @@ Without it, the migration waits for the parent while it holds the other tables, 
 With `nowait`, the migration fails at once, and the runner tries it again.
 
 `access exclusive` on a table of `busy_tables.txt` needs another form, because such a table seldom has a moment without readers and the runner gives up after a few minutes ([Rolling releases](#rolling-releases), "A migration that stops the reads of a table in `busy_tables.txt`").
-The migration waits for the busy table alone, for at most one second and while it holds nothing, and then takes each table that it drops with `nowait`.
-If `migration_lock_forms_test.go` still refuses a drop beside the busy parent, the first change that needs it adds that case.
+The migration waits for the busy table alone, for at most 500 ms and while it holds nothing, and then takes each table that it drops with `nowait`, in the form shown there.
+It locks no other table that stays, so the column with old's number goes in a migration of its own.
 A migration that drops only a trigger of a busy table locks that table alone.
-A migration that only drops a foreign key of old waits for that busy parent alone and takes old with `nowait`, and it is a case of its own for that test, because old stays.
-It comes before the second release for a key that this release takes from old, and before the third for all others but one, if old has foreign keys to several such tables.
+A migration that only drops a foreign key of old waits for that busy parent alone and takes old with `nowait`, and it is a case of its own for `migration_lock_forms_test.go`, because old stays.
+It comes before the second release for a key that this release takes from old.
+If old has foreign keys to several tables and one of them is busy, it comes before the third release for all others but one, and the one that stays until then is a busy one.
+
+This guide has no order for the second release where old, new or a table with a key that names old is itself in `busy_tables.txt`, or where its last comparison would hold the tables for seconds.
+That migration stops the reads of each of them, and they stay, so `migration_lock_forms_test.go` refuses it for a busy one.
+The change that merges such a table brings its own order, with a test.
 
 Run `analyze` only on a table that got rows.
 On an empty table it records that there are none, and PostgreSQL can then leave out the index that a query needs, also once rows come.
