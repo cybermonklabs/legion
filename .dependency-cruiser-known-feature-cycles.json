@@ -25,42 +25,6 @@
   },
   {
     "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "artifacts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "shell",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
     "from": "agents",
     "to": "conversation",
     "owner": "INFRA-7732"
@@ -1508,61 +1472,7 @@
   {
     "rule": "feature-cycle",
     "from": "writes",
-    "to": "agent-view",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "ask-body",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
     "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "conversation-tree",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "inbox",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "issue",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "priorities",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "project",
     "owner": "INFRA-7732"
   },
   {

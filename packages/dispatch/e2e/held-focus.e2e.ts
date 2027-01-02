@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
+import { DISMISSED_READS, dismissedCursor } from "./dismissed-seed";
 import { blockId } from "./editor";
 import {
   expiredCredentialRequest,
@@ -481,7 +482,7 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
       `Create issue ${label}`,
       /Creating/,
       "POST",
-      /\/api\/v1\/issues$/,
+      /\/api\/v2\/issues$/,
       field !== undefined
         ? { busyIn: button(dialog, "Creating…"), key: label === "Spec box" ? modEnter : "Enter" }
         : {
@@ -706,7 +707,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
-        ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
+        ? new RegExp(`/api/v2/asks/${ask.id}/followers/${recipient}$`)
         : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
@@ -1231,13 +1232,13 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
   const reads: string[] = [];
   const holdRead = async (route: Route) => {
     const request = route.request();
-    if (request.method() === "GET" && new URL(request.url()).searchParams.has("cursor")) {
+    if (dismissedCursor(request) != null) {
       reads.push(await pressesNow());
       await gate.promise;
     }
     await route.fallback();
   };
-  await page.route(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
+  await page.route(DISMISSED_READS, holdRead);
   try {
     await page.goto("/?show=dismissed");
     const more = page.locator('[data-inbox-show-more="done"]');

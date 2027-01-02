@@ -9,8 +9,8 @@
  		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
  	}
  	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
--	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
-+	grant.Publish = slices.Concat(grant.Publish, copied, []string{migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
+-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket), dispatchListenerReads())
++	grant.Publish = slices.Concat(grant.Publish, copied, []string{migrationNames}, TransferReads(), KVRead(native.PresenceBucket), dispatchListenerReads())
  	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
  	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
  	served := dispatchEndpointsServed(machineID)

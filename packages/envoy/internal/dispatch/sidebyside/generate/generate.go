@@ -37,12 +37,12 @@ const (
 	buildHeader      = "Dispatch-Web-Build"
 	deleteCount      = "delete_count"
 	timeSample       = "2026-12-01T00:00:00Z"
-	longText         = 70_000
 )
 
 // Template is a route's valid request, of which a generated request changes one place.
 type Template struct {
 	Method, Target string
+	Form           *sidebyside.PathForm
 	Header         http.Header
 	Type           string
 	Body           []byte

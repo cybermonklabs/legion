@@ -518,6 +518,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 		options = append(options, "--refetch")
 	}
 	argv := slices.Concat(isolatedGit, settings, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"}, options, []string{url}, fetchRefs)
+	// arch: sends id=agent-github-git in="Agents (their plugins and worker shim)" to="GitHub" via="Git over HTTPS" crosses="Branches, refs, and Git objects used to prepare a worker checkout" direction="two-way"
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}

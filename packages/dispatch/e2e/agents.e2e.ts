@@ -689,7 +689,7 @@ test("a role with no break in it ends in an ellipsis inside its pill and stays i
       };
     });
     expect(read).toEqual({ cut: true, inside: true, sideways: false });
-    await expect(words).toHaveAttribute("title", role);
+    await expect(words.locator("..")).toHaveAttribute("title", role);
   } finally {
     await alice.close();
   }

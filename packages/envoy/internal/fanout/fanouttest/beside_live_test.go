@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,16 +16,15 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// troubledStream is a stream some of whose servers have trouble: the first consumer stands on one that has only the
-// entries under shows, silent questions for the stream's state wait for an answer in vain, refused requests end without
-// one at once, and led questions for the state are answered by a server that does not lead and has nothing.
 type troubledStream struct {
 	jetstream.Stream
 	shows                string
+	stays                bool
 	silent, refused, led int
 }
 
@@ -33,7 +33,10 @@ func (s *troubledStream) OrderedConsumer(ctx context.Context, cfg jetstream.Orde
 		return nil, jetstream.ErrNoStreamResponse
 	}
 	if s.shows != "" {
-		cfg.FilterSubjects, s.shows = []string{s.shows}, ""
+		cfg.FilterSubjects = []string{s.shows}
+		if !s.stays {
+			s.shows = ""
+		}
 	}
 	return s.Stream.OrderedConsumer(ctx, cfg)
 }
@@ -114,20 +117,69 @@ func TestAReadGoesOnWhereAServerLacksTheNewestEntries(t *testing.T) {
 	}
 }
 
+func TestAReadEndsWhereNoServerGivesWhatTheLeaderHolds(t *testing.T) {
+	t.Parallel()
+	b, trouble, js := openTroubled(t)
+	ctx, stop := context.WithTimeout(testnats.Context(t), 10*time.Second)
+	defer stop()
+	for _, to := range []string{"early", "late"} {
+		if _, err := js.Publish("notifications.agent."+to, nil, nats.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trouble.shows, trouble.stays, b.log.patience = "notifications.agent.early", true, time.Second
+	if times, err := b.LogTimes(ctx, 1, 2); err == nil || ctx.Err() != nil || len(times) != 1 {
+		t.Errorf("where each server lacks the second entry, which the leader holds, the read gives the times of %d entries and ends with %v, its context with %v; want it to end by itself after the first", len(times), err, ctx.Err())
+	}
+}
+
+func writesItsList(t *testing.T, js nats.JetStreamContext, topic string) (body []byte) {
+	t.Helper()
+	body, err := json.Marshal(FixtureListEntry{Session: "a", Kind: ListKind, Topics: []string{topic}, Context: FixtureContext("a"), Change: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := &nats.Msg{Subject: native.SessionListPrefix + "a", Data: body, Header: nats.Header{FixtureListWriteHeader: {strings.Repeat("1", 32)}}}
+	if _, err := js.PublishMsg(list, nats.Context(testnats.Context(t))); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+type decodesOnce struct {
+	FixtureLists
+	then func()
+}
+
+func (d decodesOnce) DecodeList(subject string, header map[string][]string, body []byte) (route.ListEntry, error) {
+	defer d.then()
+	return d.FixtureLists.DecodeList(subject, header, body)
+}
+
+func TestTheListsThatWereReadStayWhereALaterReadFails(t *testing.T) {
+	t.Parallel()
+	b, _, js := openTroubled(t)
+	ctx := testnats.Context(t)
+	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind, issueTopic+"DEMO.>"), listAt(time.Minute, "a", ListKind, issueTopic+"OTHER.>"),
+		listAt(2*time.Minute, "a", ListKind, issueTopic+"THIRD.>"), messageAt(1, 3*time.Minute, issueTopic+"THIRD.THIRD-1.comment.created", 0)), Arrangement{Name: "test", From: time.Second, Span: time.Hour, Sets: 1})
+	body := writesItsList(t, js, issueTopic+"OTHER.>")
+	lists := decodesOnce{then: sync.OnceFunc(func() {
+		if err := js.DeleteStream(bus.Stream, nats.Context(ctx)); err != nil {
+			t.Error(err)
+		}
+	})}
+	if seqs, stored, err := b.ListsStood(ctx, lists, w, time.Now().Add(-time.Minute), 0); err == nil || !slices.Equal(seqs, []uint64{1, 0}) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
+		t.Errorf("with the log gone after the first of two changes was read the lists stand at %v, as %+v, %v; want the first at 1 with its entry, and why the second was not read", seqs, stored, err)
+	}
+}
+
 func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	b, trouble, js := openTroubled(t)
 	ctx := testnats.Context(t)
 	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind, issueTopic+"DEMO.>"), listAt(time.Minute, "a", ListKind, issueTopic+"OTHER.>"),
 		messageAt(1, 2*time.Minute, issueTopic+"OTHER.OTHER-1.comment.created", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
-	body, err := json.Marshal(FixtureListEntry{Session: "a", Kind: ListKind, Topics: []string{issueTopic + "OTHER.>"}, Context: FixtureContext("a"), Change: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	list := &nats.Msg{Subject: native.SessionListPrefix + "a", Data: body, Header: nats.Header{FixtureListWriteHeader: {strings.Repeat("1", 32)}}}
-	if _, err := js.PublishMsg(list, nats.Context(ctx)); err != nil {
-		t.Fatal(err)
-	}
+	body := writesItsList(t, js, issueTopic+"OTHER.>")
 	b.log.within = 100 * time.Millisecond
 	trouble.silent, trouble.refused, trouble.led = 1, 1, 1
 	if seqs, stored, err := b.ListsStood(ctx, FixtureLists{}, w, time.Now().Add(-time.Minute), 0); err != nil || !slices.Contains(seqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {

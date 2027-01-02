@@ -41,7 +41,7 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	if err != nil || !strings.HasPrefix(first, "pace PASS") {
 		t.Fatalf("the run: %v, want a pass:\n%s", err, first)
 	}
-	back, err := OpenRecord(filepath.Join(out, recordName), replay)
+	back, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	if err := rec.Write(out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenRecord(filepath.Join(out, recordName), replay); err == nil || !strings.Contains(err.Error(), "this build's smoke is") {
+	if _, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{}); err == nil || !strings.Contains(err.Error(), "this build's smoke is") {
 		t.Fatalf("a record of a load that this build makes otherwise: %v, want a refusal", err)
 	}
 
@@ -75,7 +75,7 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	if err := rec.Write(out); err != nil {
 		t.Fatal(err)
 	}
-	if back, err := OpenRecord(filepath.Join(out, recordName), replay); err != nil || !back.Result.Arrangement.JudgeQuiet {
+	if back, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{}); err != nil || !back.Result.Arrangement.JudgeQuiet {
 		t.Fatalf("a record whose load is judged by its quiet copies: %+v, %v; want them judged again", back, err)
 	}
 }
@@ -95,8 +95,15 @@ func TestARecordTakesNoOtherDayAndARunNoDriversRecord(t *testing.T) {
 	if err := rec.Write(out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, time.Second)); err == nil || !strings.Contains(err.Error(), rec.Result.Replay.SHA256) {
+	if _, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, time.Second), fanouttest.FixtureLists{}); err == nil || !strings.Contains(err.Error(), rec.Result.Replay.SHA256) {
 		t.Errorf("beside another staged day: %v, want a refusal that names the sha256 of %s", err, replay)
+	}
+	burst, replay := besideRecord(t, "burst")
+	if err := burst.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{}); err == nil || !strings.Contains(err.Error(), "only the harness's replica tells") {
+		t.Errorf("the record of a play of a load that fan-out's reads judge: %v, want a refusal that says so", err)
 	}
 	hosts := []string{driversRecord(t, 10, rec.Stored, 0, time.Time{})}
 	rec.Result.StoresOnly = false
@@ -105,9 +112,35 @@ func TestARecordTakesNoOtherDayAndARunNoDriversRecord(t *testing.T) {
 	}
 }
 
-// driversRecord is the record of a driver that plays sets sessions called a, each of which signed in with the
-// rights that rightsOf names and had each message of got at its host took after its mailbox, or after back where
-// that is later. They all came back then, unless it is zero.
+func TestTheBuildThatJudgesARecordFindsItsListsAgain(t *testing.T) {
+	rec, replay := besideRecord(t, "busiest-1h")
+	out, sets := t.TempDir(), rec.window.Arrangement.Sets
+	session := fanouttest.SetName("a", 0, sets)
+	body, err := json.Marshal(fanouttest.FixtureListEntry{Session: session, Kind: fanouttest.ListKind, Topics: []string{"notifications.dispatch.issue.DEMOS0.>"}, Context: rightsOf(session), Change: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := fanouttest.StoredList{Seq: 90, Subject: native.SessionListPrefix + session, StoredAt: rec.Loaded.Began.Add(rec.window.Arrangement.Lead + 3*time.Second).UnixNano(), Header: map[string][]string{fanouttest.FixtureListWriteHeader: {strings.Repeat("1", 32)}}, Body: body}
+	older := make([]uint64, sets)
+	older[1] = 91
+	for _, c := range []struct {
+		name  string
+		lists []fanouttest.StoredList
+		want  []uint64
+	}{
+		{"that holds the entries", []fanouttest.StoredList{entry}, append([]uint64{entry.Seq}, make([]uint64, sets-1)...)},
+		{"without them", nil, older},
+	} {
+		rec.Lists, rec.Loaded.ListSeqs = c.lists, older
+		if err := rec.Write(out); err != nil {
+			t.Fatal(err)
+		}
+		if back, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{}); err != nil || !slices.Equal(back.Loaded.ListSeqs, c.want) {
+			t.Errorf("a record %s, whose build found the lists at %v: %v, want them at %v, and they are in %+v", c.name, older, err, c.want, back)
+		}
+	}
+}
+
 func driversRecord(t *testing.T, sets int, got []fanouttest.StoredCopy, took time.Duration, back time.Time) string {
 	t.Helper()
 	signIns, messages, returns := "session\tat_ns\trights\n", "session\tlog_seq\tgot_ns\treceipt_ns\tmessage_id\tmailbox_seq\n", "session\tasked_ns\tall_ns\treceipt_ns\n"
@@ -301,7 +334,10 @@ func TestAPlaysRecordGivesItsResultOnceItIsJudgedBesideTheDrivers(t *testing.T) 
 		!strings.Contains(summary, "when a message was at its session's host, since no driver's record was given: the 2s end at the mailbox") {
 		t.Fatalf("without the driver's record: %v, want no result for want of the rights:\n%s", err, summary)
 	}
-	back, err := OpenRecord(filepath.Join(out, recordName), replay)
+	if want := "judged by the log and the mailboxes alone."; !strings.Contains(summary, want) {
+		t.Errorf("without the driver's record the summary lacks %q:\n%s", want, summary)
+	}
+	back, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +346,9 @@ func TestAPlaysRecordGivesItsResultOnceItIsJudgedBesideTheDrivers(t *testing.T) 
 	}
 	if summary, err = back.Judge(runProcesses, out); err != nil || !strings.Contains(summary, "each of 10 copies reached its host, by the driver's record") {
 		t.Errorf("beside the driver's record: %v, want a pass:\n%s", err, summary)
+	}
+	if want := "judged by the log, the mailboxes and the driver's record."; !strings.Contains(summary, want) {
+		t.Errorf("beside the driver's record the summary lacks %q:\n%s", want, summary)
 	}
 	if err := back.ReadHosts([]string{driversRecord(t, 10, back.Stored[1:], time.Millisecond, time.Time{})}); err != nil {
 		t.Fatal(err)
@@ -440,6 +479,40 @@ func TestTheSummaryAndTheResultNameTheMailOfASessionThatEndedBeforeTheLoad(t *te
 	}
 }
 
+func TestAShortPlayBesideADriversRecordSaysWhatCanBeJudgedAndShowsNoTimeOfIt(t *testing.T) {
+	for _, c := range []struct {
+		name, load string
+		back       time.Duration
+		says       string
+	}{
+		{"sessions that were there", "busiest-1h", 0, "FROM THE LOG TO THE HOST: 10 copies to 10 sessions that were there can be judged. A short play shows none of their times\n"},
+		{"sessions that came back", "before-return-4h", time.Hour, "AFTER THE RETURN: 10 sessions for which mail waited came back and can be judged. A short play shows none of their times\n"},
+		{"sessions without a return", "before-return-4h", 0, "AFTER THE RETURN: NO RESULT, since by the driver's record the hosts of 10 sessions got mail of the load"},
+	} {
+		rec, _ := besideRecord(t, c.load)
+		rec.Result.Arrangement.Short = true
+		var back time.Time
+		if c.back != 0 {
+			back = rec.Loaded.Ended.Add(c.back)
+		}
+		if err := rec.ReadHosts([]string{driversRecord(t, 10, rec.Stored, 10*time.Minute, back)}); err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		summary, err := rec.Judge(runProcesses, out)
+		if err == nil || !strings.Contains(summary, "pace SHORT PLAY ") || !strings.Contains(summary, c.says) {
+			t.Errorf("%s: %v, want a short play that says %q:\n%s", c.name, err, c.says, summary)
+		}
+		result, err := os.ReadFile(filepath.Join(out, "result.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown := regexp.MustCompile(`[0-9] late|only of the time|had all its mail|"(late|median|p99|most)": *[1-9]`).FindString(summary + string(result)); shown != "" {
+			t.Errorf("%s: a short play whose mail took ten minutes shows it with %q:\n%s", c.name, shown, summary)
+		}
+	}
+}
+
 func TestAShortPlayNeverPassesAndShowsNoLateCopy(t *testing.T) {
 	a, err := fanouttest.ArrangementOf("busiest-2m")
 	if err != nil {
@@ -460,7 +533,7 @@ func TestAShortPlayNeverPassesAndShowsNoLateCopy(t *testing.T) {
 	if err := rec.Write(out); err != nil {
 		t.Fatal(err)
 	}
-	back, err := OpenRecord(filepath.Join(out, recordName), replay)
+	back, err := OpenRecord(filepath.Join(out, recordName), replay, fanouttest.FixtureLists{})
 	if err != nil {
 		t.Fatal(err)
 	}

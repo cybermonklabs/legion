@@ -1,12 +1,15 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
+import { answerRequests } from "../../../__tests__/network";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { answerRowId } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
+import { TREE_WORDS } from "../tree-words";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -278,6 +281,53 @@ test("each statement keeps a link to each of its further decisions at its own en
   }
 });
 
+test("an answered ask that a statement cites in its own words stands beside it in full, and the statement grows no second link for it", async () => {
+  answerRequests(
+    http.get("/api/v1/asks/:id", () =>
+      Response.json({ code: "NOT_FOUND", error: "no such ask" }, { status: 404 })
+    )
+  );
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.r1
+      ? ({
+          ...node,
+          text: `${node.text} As dispatch://${KEY}/ask/${VIEW_IDS.q2} says.`,
+        } as ConversationNode)
+      : node
+  );
+  const view = drawView("spec", { nodes });
+  try {
+    const parts = [
+      ...view.container.querySelectorAll("[data-view-requirement], [data-view-source]"),
+    ].map(
+      (each) =>
+        each.getAttribute("data-view-requirement") ??
+        `source ${each.getAttribute("data-view-source")}`
+    );
+    expect(parts.slice(0, 4)).toEqual([
+      VIEW_ROWS.r1,
+      VIEW_ROWS.r2,
+      `source ${VIEW_ROWS.answer1}`,
+      `source ${VIEW_ROWS.answer2}`,
+    ]);
+    const beside = view.part("data-view-source", VIEW_ROWS.answer2);
+    await waitFor(() =>
+      expect(words(beside)).toContain(
+        "On a wide screen, should a requirement and its source stand side by side?"
+      )
+    );
+    expect(words(beside.querySelector("[data-view-chosen]") ?? beside).trim()).toBe("Side by side");
+    expect(
+      view.ids("data-view-informed", view.part("data-view-requirement", VIEW_ROWS.r1))
+    ).toEqual([]);
+    expect(
+      view.ids("data-view-informed", view.part("data-view-requirement", VIEW_ROWS.r2))
+    ).toEqual([VIEW_ROWS.answer2]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("beside a statement under only an agent's post or an open question the Spec keeps that row, and a statement with nothing above has no block at all", () => {
   const agentPost = treeNode({
     id: "c-agent-top",
@@ -489,25 +539,33 @@ test("a further source whose words link to a row of the tree reads that row's wo
   }
 });
 
-test("a waiting requirement is marked as waiting and an accepted one is not", () => {
-  const view = drawView("spec");
-  try {
-    const waiting = view.part("data-view-requirement", VIEW_ROWS.r1);
-    expect(waiting.querySelector("[data-view-waits]")?.textContent).toBe(VIEW_WORDS.waits);
-    expect(
-      view.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
-    ).toBeNull();
-  } finally {
-    view.unmount();
-  }
-  const reader = drawView("spec", { maySettle: false, nodes: viewNodes() });
-  try {
-    expect(
-      reader.part("data-view-requirement", VIEW_ROWS.r1).querySelector("[data-view-waits]")
-        ?.textContent
-    ).toBe(VIEW_WORDS.proposed);
-  } finally {
-    reader.unmount();
+test("a proposed requirement says it waits at the end of its count line, with or without a check: for the reader who may settle it, and as Proposed for every other reader, in the waiting colour; an accepted one says neither", () => {
+  const unchecked = viewNodes().filter((node) => node.id !== VIEW_IDS.c1);
+  for (const [maySettle, said] of [
+    [true, TREE_WORDS.waits],
+    [false, "Proposed"],
+  ] as const) {
+    for (const [nodes, count] of [
+      [viewNodes(), 1],
+      [unchecked, 0],
+    ] as const) {
+      const view = drawView("spec", { maySettle, nodes: [...nodes] });
+      try {
+        const statement = view.part("data-view-requirement", VIEW_ROWS.r1);
+        const marks = statement.querySelectorAll("[data-view-waits]");
+        expect(marks).toHaveLength(1);
+        const line = marks[0]?.closest("[data-view-check-count]");
+        expect(line?.getAttribute("data-view-check-count")).toBe(String(count));
+        expect(line?.textContent?.startsWith(VIEW_WORDS.checkCount(count))).toBe(true);
+        expect(line?.textContent?.endsWith(` · ${said}`)).toBe(true);
+        expect(marks[0]?.querySelector(".text-page-waiting-text")).not.toBeNull();
+        expect(
+          view.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
+        ).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    }
   }
 });
 
