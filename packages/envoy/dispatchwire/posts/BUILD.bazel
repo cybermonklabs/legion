@@ -7,6 +7,7 @@ go_library(
         "comment_writes.go",
         "post_queries.go",
         "posts.go",
+        "suggest.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/posts",
     visibility = ["//visibility:public"],

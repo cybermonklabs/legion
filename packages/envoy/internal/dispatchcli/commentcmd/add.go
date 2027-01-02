@@ -15,4 +15,5 @@ func Add(r dispatchcli.Registrar) {
 	addSendToAgent(r)
 	addCommentCreate(r)
 	addCommentReply(r)
+	addCommentSuggest(r)
 }
