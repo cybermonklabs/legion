@@ -25,10 +25,14 @@ bun scripts/e2e/dispatch-link-reads.ts --before before.json --after after.json \
   --psql '<command that runs the file it is given in psql>' --state <directory>
 ```
 
-It reads for the 100 issues, documents, blocks and questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
+It reads for the 100 issues, documents, blocks of documents, questions and parts of questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
 For each item it plans and runs both statements with `explain (analyze, buffers)`, and then counts the rows that only one of them answers.
 
 - The view `graph_ties` comes from its migration and is written into the statement, so the database needs no migration of this build but the table `text_links`.
+
+- This build names each part of a question or a comment, and each finding, `block` in `text_links`.
+  Where the rows still hold the names `ask_block`, `comment_block` and `lens_block`, its statement reads them through a list in the statement that gives them the one name.
+  It looks each name up by itself, so it can read a few pages more there.
 
 - The session reads only, sends one query at a time, and stops each after 30 seconds.
 
