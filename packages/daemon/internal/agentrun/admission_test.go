@@ -589,8 +589,8 @@ func TestTheDaemonIsToldEachChangeOfTheWorkOutsideATurn(t *testing.T) {
 // message, and a daemon's read can fall between the two, so the test reads the gate there too. At running the runner
 // has not opened the turn yet, so the end itself must still hold the gate. Before the turn says anything, the runner
 // has opened it at running, and the end still holds the gate as well. At the turn's result the turn is still open.
-// The runner ends the turn at that result, so at idle only the save of its end can still hold the gate, and the end
-// of the task no longer does.
+// The runner ends the turn at that result, so at idle only the save of its end and its send to the daemon can still
+// hold the gate, and the end of the task no longer does.
 func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -634,7 +634,10 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 		wantAdmission(t, running, agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, taken, agentrun.Admission{TurnOpen: true, JobsRunning: true})
 		wantAdmission(t, result, agentrun.Admission{TurnOpen: true, JobsRunning: true})
-		idle.TurnOpen = false
+		// The runner ends the turn and saves its end on its catch-up goroutine (saveNext), and the daemon confirms the
+		// end on the tell goroutine (tellOnce): a read at idle can come before either, with the turn still open or its
+		// end unsent. Neither is the end of the task, and the read after the turn finds both done.
+		idle.TurnOpen, idle.EndsUnsent = false, false
 		wantAdmission(t, idle, agentrun.Admission{})
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)
