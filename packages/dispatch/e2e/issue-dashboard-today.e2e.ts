@@ -709,7 +709,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     "Dashboard's first load sent reads R8 does not name"
   ).toEqual([]);
   expect(
-    dashboards.filter((sent) => /^\/api\/v1\/(?:comments\/[^/?]+|asks\/[^/?]+)$/.test(sent.path))
+    dashboards.filter((sent) => /^\/api\/(?:v2\/comments|v1\/asks)\/[^/?]+$/.test(sent.path))
       .length,
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);

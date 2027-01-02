@@ -27,7 +27,7 @@ func TestTheInboxThreadReadsAnswerATimingIDThroughTheServersRoutes(t *testing.T)
 	issue := apitest.CreateInteractionIssue(t, handler, "THREADTIME", "Timed thread reads", "A spec")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "A comment thread.")
 	for _, read := range []struct{ name, target string }{
-		{"comment thread", "/api/v1/comments/" + comment.ID},
+		{"comment thread", "/api/v2/comments/" + comment.ID},
 		{"issue's comment threads", "/api/v1/issues/" + issue.Key + "/comments"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
