@@ -130,9 +130,3 @@ type ListedResult struct {
 	SupersededBy string `json:"superseded_by,omitempty" doc:"The newest later result that replaced this one and was not itself taken back."`
 	CheckRemoved *bool  `json:"check_removed,omitempty" doc:"Given with include=standing: whether the Verification document no longer holds the check. Such a result has no standing, so the other members of it are left out."`
 }
-
-// TransformSchema leaves out currency, which an older address alone answers.
-func (ListedResult) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	delete(schema.Properties, "currency")
-	return schema
-}

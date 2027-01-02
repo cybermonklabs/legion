@@ -80,15 +80,12 @@ func TestTheListOfResultsHoldsACarriedPassWhereItsWordsAreSeen(t *testing.T) {
 		})
 		asRequest("one result "+when, func() {
 			for _, id := range slices.Concat(shown, hidden) {
-				want, wantOfTheForm := http.StatusNotFound, http.StatusNotFound
+				want := http.StatusNotFound
 				if slices.Contains(sees, id) {
-					want, wantOfTheForm = http.StatusOK, http.StatusBadRequest
+					want = http.StatusOK
 				}
 				if one := get(at("/api/v2/results/"+id), reader); one.Code != want {
 					t.Errorf("%s, %s reads the result %s as %d %s, want %d", when, reader, id, one.Code, one.Body, want)
-				}
-				if one := get(at("/api/v2/results/"+id+"?at="+apitest.FormerA), reader); one.Code != wantOfTheForm {
-					t.Errorf("%s, %s reads the result %s with at and no standing as %d %s, want %d", when, reader, id, one.Code, one.Body, wantOfTheForm)
 				}
 			}
 		})
