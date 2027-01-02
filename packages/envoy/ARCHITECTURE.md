@@ -3434,6 +3434,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An agent on the new path registers no child subject at the listener, because fan-out puts a child's messages into the agent's own mailbox.
   There the agent's list in the notification stream stands in for the registration, both for a send of a child and for a message to one.
   While the agent has no list yet, or moves back, the registered subject counts as before, because a child's message could then reach nobody.
+  The same holds for an agent that came back and moves to the new path again, until its side has changed: the end of its earlier list can still be owed, so that list can still stand.
+  Where the list would count, the listener first reads the record of the agent's moves, because its look at all records can be 20 seconds old.
 
 - The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.
   `NextKeptMessage` steps from one kept message of any role to the next (`NextKeptOfAnyRole`), because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.

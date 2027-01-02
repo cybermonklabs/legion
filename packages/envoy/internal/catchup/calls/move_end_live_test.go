@@ -173,7 +173,7 @@ func TestTheToolHearsOfMailForASubagentOfAReplacedSession(t *testing.T) {
 	}{
 		{"the replaced session", first, 1, []string{first}},
 		{"a subagent of the replaced session", subagentOf(first), 1, []string{first}},
-		{"a subagent of the session, whose mail the old side brings", subagentOf(session), 0, []string{}},
+		{"a subagent of the session, which the command names by itself", subagentOf(session), 0, []string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := startHandovers(t)
