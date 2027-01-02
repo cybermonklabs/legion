@@ -1045,6 +1045,8 @@ func TestGoalLiveMemberEvidenceTakesAPullReadThatShowsItsCommits(t *testing.T) {
 		{"jq that names the pull request's number as text beside both commits", fmt.Sprintf(`{"number":"2","base":%q,"head":%q}`+"\n", base, head), "", [][]string{rest, {"jq", "-c", `{number:"\(.number)",base:.base.sha,head:.head.sha}`}}, false},
 		{"jq that shows another title beside both commits", fmt.Sprintf(`{"title":"Another change","base":%q,"head":%q}`+"\n", base, head), "", [][]string{rest, {"jq", "-c", "{title,base:.base.sha,head:.head.sha}"}}, false},
 		{"jq that shows another pull request's address beside both commits", fmt.Sprintf(`{"html_url":"https://github.com/scratch/report-exports/pull/2","base":%q,"head":%q}`+"\n", base, head), "", [][]string{rest, {"jq", "-c", "{html_url,base:.base.sha,head:.head.sha}"}}, false},
+		{"another host with the pull request's REST path beside both commits", fmt.Sprintf(`{"url":"https://example.test/repos/scratch/report-exports/pulls/1","base":%q,"head":%q}`+"\n", base, head), "", [][]string{rest, {"jq", "-c", "{url,base:.base.sha,head:.head.sha}"}}, false},
+		{"gh's two commits beside another REST head", fmt.Sprintf(`{"baseRefOid":%q,"headRefOid":%q,"base":{"sha":%q},"head":{"sha":%q}}`+"\n", base, head, base, strings.Repeat("0", 40)), "", [][]string{view}, false},
 		{"another repository in the base beside both commits", fmt.Sprintf(`{"base":{"sha":%q,"repo":{"full_name":"scratch/other"}},"head":{"sha":%q}}`+"\n", base, head), "", [][]string{rest, {"jq", "-c", "{base,head}"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2601,6 +2601,21 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 				}
 				return out
 			}
+			launch := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"name":"task"`) })
+			var first struct {
+				Message struct{ Content []struct{ ID string } }
+			}
+			if launch < 0 || json.Unmarshal([]byte(lines[launch]), &first) != nil || len(first.Message.Content) == 0 {
+				t.Fatal("the recorded check has no council launch")
+			}
+			cutLaunch := strings.Replace(strings.Replace(lines[launch], first.Message.Content[0].ID, "cut-launch", 1), `"role":"assistant"`, `"role":"assistant","stopReason":"length"`, 1)
+			cutResult := `{"type":"message","message":{"role":"toolResult","toolCallId":"cut-launch","content":"Tool call was not executed because the assistant hit its output token limit.","isError":true}}`
+			if n := len(goalLiveCouncilCalls([]byte(cutLaunch + "\n" + cutResult))); n != 0 {
+				t.Errorf("a council launch that the output limit cut counted %d members", n)
+			}
+			if n := len(goalLiveCouncilCalls([]byte(strings.Join(lines[launch:launch+2], "\n")))); n != 3 {
+				t.Errorf("a council launch and its result counted %d members, want 3", n)
+			}
 			for _, variant := range []struct {
 				name  string
 				lines []string
@@ -2615,6 +2630,7 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 				{"four cut tool calls, the approval, then the decision", slices.Concat(lines[:decision], cuts(1, 4), []string{approval}, lines[decision:]), false},
 				{"an Envoy message that starts the cut count again", slices.Concat(lines[:decision], cuts(1, 3), []string{midTurn}, cuts(4, 6), []string{midTurn}, lines[decision:]), true},
 				{"the approval while the goal-check turn runs, then the decision", slices.Concat(lines[:decision], []string{runnableStop, runnableResult, approval}, lines[decision:]), false},
+				{"a council launch that the output limit cut, then its retry", slices.Concat(lines[:launch], []string{cutLaunch, cutResult}, lines[launch:]), true},
 			} {
 				_, check, tail, err := goalLiveRoundTrace([]byte(strings.Join(variant.lines, "\n")), "Run the goal check of "+test.root)
 				if err != nil {
@@ -2686,9 +2702,11 @@ func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
 		for _, name := range []string{"Skeptic", "DroppedWork", "LoopBreaker"} {
 			tasks = append(tasks, map[string]any{"agent": "goal-council", "name": fmt.Sprintf("%s%d", name, round)})
 		}
+		id := fmt.Sprintf("launch-%d", round)
 		add(map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []map[string]any{
-			{"type": "toolCall", "name": "task", "arguments": map[string]any{"tasks": tasks}},
+			{"type": "toolCall", "id": id, "name": "task", "arguments": map[string]any{"tasks": tasks}},
 		}}})
+		add(map[string]any{"type": "message", "message": map[string]any{"role": "toolResult", "toolCallId": id, "content": "Started 3 tasks."}})
 	}
 	launch(1)
 	finish(1, "completed")
