@@ -1015,9 +1015,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 				codes = append(codes, notFound)
 			}
 		}
-		if ids.Kind == "comment" {
-			codes = append(codes, apicode.ThreadForbidden)
-		}
 	}
 	if p.FullMembersOnly && p.Sight != routing.SightProjectSettings {
 		codes = append(codes, apicode.RestrictedMember)

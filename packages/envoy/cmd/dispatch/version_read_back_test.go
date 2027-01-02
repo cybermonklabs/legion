@@ -71,6 +71,10 @@ var unreadHeaders = []struct {
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
+var ownValueHeaders = []struct{ route, name, reason string }{
+	{"GET /api/v2/asks", contracts.DispatchAsOfHeader, "the moment the list was read, which each read takes from its own clock"},
+}
+
 const addedCallerHeader = "Dispatch-Caller"
 
 var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
@@ -250,6 +254,17 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
+	}
+	for _, own := range ownValueHeaders {
+		if own.route != read.route {
+			continue
+		}
+		_, inBase := baseHeader[own.name]
+		_, inOther := otherHeader[own.name]
+		if inOther && (inBase || builds == acrossBuilds) {
+			baseHeader.Del(own.name)
+			otherHeader.Del(own.name)
+		}
 	}
 	if builds == acrossBuilds && grewPastCompression(base, other) {
 		otherHeader.Del("Content-Encoding")
@@ -1092,6 +1107,39 @@ func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T)
 			current := versionAnswer{status: base.status, header: base.header.Clone(), body: []byte(row.body)}
 			current.header["Vary"] = row.vary
 			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
+}
+
+func TestReadBackComparesNoValueOfAHeaderThatEachAnswerGivesItsOwn(t *testing.T) {
+	t.Parallel()
+	const asks, first, second = "GET /api/v2/asks", "2026-12-31T17:00:00Z", "2026-12-31T17:00:01Z"
+	for _, row := range []struct {
+		name, route       string
+		builds            readingBuilds
+		previous, current string
+		equal             bool
+	}{
+		{"one build names two times", asks, oneBuild, first, second, true},
+		{"two builds name two times", asks, acrossBuilds, first, second, true},
+		{"one build stops naming its time", asks, oneBuild, first, "", false},
+		{"one build begins to name its time", asks, oneBuild, "", second, false},
+		{"this build names the time that the previous release did not", asks, acrossBuilds, "", second, true},
+		{"this build names no time that the previous release did", asks, acrossBuilds, first, "", false},
+		{"another route names two times", "GET /api/v2/me/inbox", acrossBuilds, first, second, false},
+		{"another route gains a time", "GET /api/v2/me/inbox", acrossBuilds, "", second, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := func(asOf string) versionAnswer {
+				header := http.Header{"Content-Type": {"application/json"}}
+				if asOf != "" {
+					header.Set(contracts.DispatchAsOfHeader, asOf)
+				}
+				return versionAnswer{status: http.StatusOK, header: header, body: []byte(`{"items":[]}`)}
+			}
+			if difference, _ := answerDifference(versionRead{route: row.route}, answer(row.previous), answer(row.current), row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}
 		})

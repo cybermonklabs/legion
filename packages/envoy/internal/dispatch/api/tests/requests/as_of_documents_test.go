@@ -417,22 +417,30 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 		{ofProject + "?issue=" + issue, "issue=<key>"},
 		{ofProject + "?reference=notes.md", "reference"},
 	} {
-		if now := rig.Read(t, reader, form.target, false); now.Status != http.StatusOK {
-			t.Errorf("GET %s now answers %d %s, want 200", form.target, now.Status, apitest.AbbreviateAnswer(now.Body))
-		}
-		for what, answer := range map[string]apitest.AsOfAnswer{
-			"with as_of":       rig.Read(t, reader, testserver.WithAsOf(t, form.target, cut), false),
-			"with a cut token": rig.Read(t, token, form.target, false),
-		} {
-			what = "GET " + form.target + " " + what
-			requireRefusedAtCut(t, what, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
-			var refusal apitest.RefusalAnswer
-			_ = json.Unmarshal(answer.Body, &refusal)
-			if !strings.HasPrefix(refusal.Error, form.named+": ") {
-				t.Errorf("%s is refused with %q, want a refusal that names %s", what, refusal.Error, form.named)
-			}
-		}
+		refusalsAtCut(t, rig, reader, token, cut, form.target, form.named)
 	}
+}
+
+func refusalsAtCut(t *testing.T, rig *testserver.AsOfRig, reader, token apitest.AsOfReader, cut asof.Cut, target, named string) map[string]string {
+	t.Helper()
+	if now := rig.Read(t, reader, target, false); now.Status != http.StatusOK {
+		t.Errorf("GET %s now answers %d %s, want 200", target, now.Status, apitest.AbbreviateAnswer(now.Body))
+	}
+	refusals := map[string]string{}
+	for what, answer := range map[string]apitest.AsOfAnswer{
+		"with as_of":       rig.Read(t, reader, testserver.WithAsOf(t, target, cut), false),
+		"with a cut token": rig.Read(t, token, target, false),
+	} {
+		what = "GET " + target + " " + what
+		requireRefusedAtCut(t, what, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
+		var refusal apitest.RefusalAnswer
+		_ = json.Unmarshal(answer.Body, &refusal)
+		if !strings.HasPrefix(refusal.Error, named+": ") {
+			t.Errorf("%s is refused with %q, want a refusal that names %s", what, refusal.Error, named)
+		}
+		refusals[what] = refusal.Error
+	}
+	return refusals
 }
 
 func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *testing.T) {

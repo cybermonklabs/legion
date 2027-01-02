@@ -16,14 +16,14 @@ import (
 var projectRowAuthors = map[string]string{"PUB": bob, "PRIV": alice, "OTHER": carol}
 
 // TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, ItemOwnerClause,
-// ItemClause, OwnedRowClause, DocumentClause, MessageClause, ConversationClause and AttemptClause to the project
-// rule (ProjectClause) over every row of a project, for every seeded viewer and the server. The search word counts are
+// ItemClause, OwnedRowClause, DocumentClause, CommentClause and ConversationClause to the project rule (ProjectClause)
+// over every row of a project, for every seeded viewer and the server. The search word counts are
 // kept per project, one count for every reader of the project, so a row that only some of its
 // readers could read would be counted for the others.
 //
 // Every row is written by a person who does not see its project (projectRowAuthors), and the
-// issue's, the document's and the message's nodes are reserved for that author and name that
-// author as their one party: a clause that tests a row by its author, its node's visibility or its
+// issue's and the document's nodes are reserved for that author and name that author as their one
+// party: a clause that tests a row by its author, its node's visibility or its
 // parties beside its project answers some viewer otherwise than the project rule, and the test
 // names that clause. OwnedRowClause takes the owner's project and file as expressions, so it is
 // read over each project with no file and with the file of a session.
@@ -44,7 +44,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 		insert into comments (artifact_id, author, body) select id, created_by, 'On the document' from artifacts;
 		insert into asks (issue_key, author, question) select key, created_by, 'On the issue?' from issues;
 		insert into asks (artifact_id, author, question) select id, created_by, 'On the document?' from artifacts;
-		insert into messages (issue_key, author, body) select key, created_by, 'On the issue' from issues;
 	`); err != nil {
 		t.Fatalf("seed the rows of each project: %v", err)
 	}
@@ -79,15 +78,16 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 			from (values ('PUB', null), ('PUB', 'ses_bob'), ('PRIV', null), ('PRIV', 'ses_alice'),
 				('OTHER', null), ('OTHER', 'ses_carol')) owned (project_key, session_id)`, 6},
 		{"DocumentClause", `select 'document ' || a.ref_key, ` + DocumentClause("a", "$1") + `, a.project_key from artifacts a`, 6},
-		{"MessageClause", `
-			select 'message on ' || m.issue_key, ` + MessageClause("m", "$1") + `, owner.project_key
-			from messages m join issues owner on owner.key = m.issue_key`, 3},
+		{"CommentClause", `
+			select 'comment on ' || coalesce(c.issue_key, owner_document.ref_key), ` + CommentClause("c", ItemClause("c", "$1"), "$1") + `,
+				coalesce(owner_issue.project_key, owner_document.project_key)
+			from comments c left join issues owner_issue on owner_issue.key = c.issue_key
+			left join artifacts owner_document on owner_document.id = c.artifact_id`, 9},
 		{"ConversationClause", `
-			select 'message on ' || m.issue_key, ` + ConversationClause("m", "$1") + `, owner.project_key
-			from messages m join issues owner on owner.key = m.issue_key`, 3},
-		{"AttemptClause", `
-			select 'message on ' || m.issue_key, ` + AttemptClause("m", "$1") + `, owner.project_key
-			from messages m join issues owner on owner.key = m.issue_key`, 3},
+			select 'comment on ' || coalesce(c.issue_key, owner_document.ref_key), ` + ConversationClause("c", "$1") + `,
+				coalesce(owner_issue.project_key, owner_document.project_key)
+			from comments c left join issues owner_issue on owner_issue.key = c.issue_key
+			left join artifacts owner_document on owner_document.id = c.artifact_id`, 9},
 	}
 
 	viewers := map[string]model.Viewer{"the server": *model.ServerViewer}
@@ -143,8 +143,7 @@ func reserveProjectRowNodes(ctx context.Context, t *testing.T, database *store.S
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select 'issue', key, project_key from issues
-		union all select 'artifact', ref_key, project_key from artifacts
-		union all select 'message', m.id::text, i.project_key from messages m join issues i on i.key = m.issue_key`)
+		union all select 'artifact', ref_key, project_key from artifacts`)
 	if err != nil {
 		t.Fatalf("read the seeded rows' addresses: %v", err)
 	}
@@ -164,8 +163,6 @@ func reserveProjectRowNodes(ctx context.Context, t *testing.T, database *store.S
 			node = graphstore.IssueNode(id, project, who, at)
 		case graphstore.KindArtifact:
 			node = graphstore.ArtifactNode(id, project, "", who, at)
-		case graphstore.KindMessage:
-			node = graphstore.MessageNode(id, project, nil, who, at)
 		}
 		node.Parties = []string{"person:" + author}
 		nodes = append(nodes, node)

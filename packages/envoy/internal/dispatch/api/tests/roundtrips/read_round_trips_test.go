@@ -26,6 +26,7 @@ import (
 const (
 	v2AskRoute          = "/api/v2/asks/{id}"
 	v2AskThreadsRoute   = "/api/v2/issues/{key}/ask-threads"
+	oldestAsksForm      = "project=RINB&state=open&sort=created_at&include=thread"
 	artifactAsksRoute   = "/api/v1/artifacts/{id}/asks"
 	v2ArtifactAsksRoute = "/api/v2/artifacts/{id}/asks"
 	myThreadsRoute      = "/api/v2/me/threads"
@@ -61,7 +62,7 @@ func (r roundTripRoute) Target(c threadCorpus) string {
 }
 
 var (
-	commentGuardStages = []apitest.ReadStage{{"server.ownerlessRefusal"}, {"server.answerMessageIDAsMissing"}}
+	commentGuardStages = []apitest.ReadStage{{"server.directPostOwner"}}
 )
 
 var (
@@ -69,7 +70,7 @@ var (
 	lastDetailsStage       = slices.Concat(apitest.AskDetailsStage, apitest.ReadStage{apitest.CommitRead})
 	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement", "sightArtifactNowStatement"}
 	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQuery", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
 	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
@@ -96,13 +97,14 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread", apitest.V2InboxStages("all")},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread&waiting_on=me", apitest.V2InboxStages("me")},
+	{http.MethodGet, apitest.V2AsksRoute, oldestAsksForm, apitest.V2InboxStages("all")},
 	{http.MethodGet, apitest.InboxRoute, "", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "assignee=me", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "project=RINB", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "project=RDOC", inboxStages()},
 	{http.MethodGet, apitest.V1CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
 	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
+	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, readCommentStage, slices.Concat(apitest.ReadReplySides, readCommentBlocksStage), {apitest.CommitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
@@ -172,6 +174,8 @@ func (m readMeasurement) Counts() readCounts {
 	return readCounts{[4]int{m.executing, m.preparing, m.describing, m.other}, m.statements}
 }
 
+const directPostOwnerMarker = "coalesce(reply_to, id)::text\n\t\tfrom comments where id = $1"
+
 func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, read apitest.SentRead) readMeasurement {
 	t.Helper()
 	var result readMeasurement
@@ -187,6 +191,9 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 	name := func(sql string) string {
 		if known := names[sql]; known != "" {
 			return known
+		}
+		if strings.Contains(sql, directPostOwnerMarker) {
+			return "server.directPostOwner"
 		}
 		compact := strings.Join(strings.Fields(sql), " ")
 		compact = compact[:min(len(compact), 160)]
@@ -277,15 +284,17 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
-// refusesACut reports a read of /api/v2, which declares no as_of: it refuses a cut as it refuses any
-// query key it does not declare, before it reads a row.
-func (r roundTripRoute) refusesACut() bool { return strings.HasPrefix(r.pattern, "/api/v2/") }
+var v2RoutesWithAPast = []string{v2AskRoute, apitest.V2AsksRoute}
+
+func (r roundTripRoute) refusesACut() bool {
+	return strings.HasPrefix(r.pattern, "/api/v2/") && !slices.Contains(v2RoutesWithAPast, r.pattern)
+}
 
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {
 	switch {
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
-	case r.query == activityForm:
+	case r.query == activityForm, r.pattern == apitest.V2AsksRoute && r.query != oldestAsksForm:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", slices.Concat([]apitest.ReadStage{{apitest.ClockRead}}, apitest.SightGateStages)
 	}
 
@@ -295,7 +304,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 			switch statement {
 			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
 				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL",
-				"store.SavePlanCacheMode", "store.RestorePlanCacheMode":
+				"store.SavePlanCacheMode", "store.RestorePlanCacheMode", "asks.SnapshotTime":
 				continue
 			case "inboxsql.GateOpenAsks":
 				statement = "inboxsql.GateOpenAsksAtCut"
@@ -308,11 +317,11 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	}
 	askAbsences := apitest.ReadStage{"asof.AsksWordingUnknownStatement", "asof.AskAnchorBlocksNotGivenStatement"}
 	switch r.pattern {
-	case apitest.SingleAskRoute:
+	case apitest.SingleAskRoute, v2AskRoute:
 		stages[0] = append(stages[0], askAbsences...)
-	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute:
+	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute, apitest.V2AsksRoute:
 		details := 1
-		if r.pattern == apitest.InboxRoute {
+		if r.pattern == apitest.InboxRoute || r.pattern == apitest.V2AsksRoute {
 			details = 2
 		}
 		stages[details] = append(stages[details], askAbsences...)

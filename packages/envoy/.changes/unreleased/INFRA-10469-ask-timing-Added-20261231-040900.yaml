@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v2/asks/{id}` takes a browser's `Dispatch-Timing` id: the server's request line carries it, as it
+  does for the Inbox thread requests of `/api/v1`.
+time: 2026-12-31T04:09:00Z
+custom:
+  Issue: INFRA-10469

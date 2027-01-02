@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt, STAND_INS } from "./dispatch-v2";
+import { declaredAt, STAND_INS, without } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -82,6 +82,7 @@ const comment = {
   suggestion: null,
   turn: null,
 };
+const commentV2 = { ...comment, broadcast_id: null, direct_session_id: null };
 const message = {
   author: alice,
   body: "Hello.",
@@ -174,46 +175,6 @@ const plan = {
   title: "Issue DEMO-1",
   variant: null,
 };
-const run = (id: string, task: string) => ({
-  agent: "",
-  answers: null,
-  attempt: 1,
-  end_commit: null,
-  ended_at: null,
-  experiment: null,
-  fix_check: null,
-  generation: 1,
-  id,
-  issue: "DEMO-1",
-  kind: "step",
-  model: "",
-  plan_document: null,
-  profile: null,
-  pull_request: null,
-  rating: null,
-  rating_reason: null,
-  repo: null,
-  report: null,
-  result: "",
-  returned_to: null,
-  role: "implementer",
-  session: "",
-  set_model: "",
-  start_commit: null,
-  started_at: at,
-  step: 1,
-  task,
-  type: "implementation",
-  variant: null,
-});
-const plannedTask = {
-  document: { artifact_id: "art-2", version: 1 },
-  needs: [],
-  planned: [{ name: "implementer", state: "running", step: 1 }],
-  task: "build",
-};
-const unsteppedTask = { document: null, needs: ["build"], task: "release" };
-const bareTask = { document: null, needs: null, task: "announce" };
 
 const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-1", issue),
@@ -243,15 +204,6 @@ const recording: CapturedRead[] = [
       body: `handoff ${version}`,
     })
   ),
-  capturedAnswer("/api/v1/issues/DEMO-1/steps", {
-    issue: "DEMO-1",
-    tasks: [
-      { ...plannedTask, steps: [run("run-1", "build"), run("run-2", "build")] },
-      { ...unsteppedTask, steps: [] },
-      { ...bareTask, steps: [] },
-      { document: null, needs: null, steps: [run("run-3", "docs")], task: "docs" },
-    ],
-  }),
   capturedAnswer("/api/v1/artifacts/art-1", spec),
   capturedAnswer("/api/v1/artifacts/art-1/text?blocks=true", {
     asks: [],
@@ -322,7 +274,9 @@ const askV2 = {
   issue: { key: "DEMO-1", title: issue.title, status: "todo", assignee: null },
   last_reply: null,
   priority: null,
+  priority_from: null,
   ref: "dispatch://DEMO-1/ask/ask-1",
+  resolved_priority: 2,
   scope_artifact_id: "art-1",
 };
 const {
@@ -353,8 +307,8 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     "/api/v1/asks/ask-1",
     { ...askV2, thread: { replies: [] } },
   ],
-  ["/api/v2/issues/DEMO-1/comments", "/api/v1/issues/DEMO-1/comments", page([comment])],
-  ["/api/v2/comments/cmt-1", "/api/v1/comments/cmt-1", { ...comment, replies: [] }],
+  ["/api/v2/issues/DEMO-1/comments", "/api/v1/issues/DEMO-1/comments", page([commentV2])],
+  ["/api/v2/comments/cmt-1", "/api/v1/comments/cmt-1", { ...commentV2, replies: [] }],
   [
     "/api/v2/issues/DEMO-1/messages",
     "/api/v1/issues/DEMO-1/messages",
@@ -375,16 +329,6 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
       ],
       20
     ),
-  ],
-  [
-    "/api/v2/issues/DEMO-1/runs",
-    "/api/v1/issues/DEMO-1/steps",
-    {
-      issue: "DEMO-1",
-      tasks: [plannedTask, { ...unsteppedTask, planned: [] }, { ...bareTask, planned: [] }],
-      runs: [run("run-1", "build"), run("run-2", "build"), run("run-3", "docs")],
-      next: null,
-    },
   ],
   [
     "/api/v2/artifacts/art-1?include=text,blocks",
@@ -452,7 +396,9 @@ test("the schema read is the recorded block schema with the recorded limits, or 
 test("the block schema, the priorities and an issue's comments are answered at both addresses, each in its form", async () => {
   const schema = { types: [{ name: "plan_task", attributes: {} }] };
   const stored = { ...schema, lens_kinds: [{ id: "map" }], store_types: [{ name: "plan_task" }] };
-  const later = { ...comment, id: "cmt-2", body: "Second.", created_at: "2026-01-01T00:01:00Z" };
+  const second = { id: "cmt-2", body: "Second.", created_at: "2026-01-01T00:01:00Z" };
+  const later = { ...comment, ...second };
+  const laterV2 = { ...commentV2, ...second };
   await using server = await standIn([
     capturedAnswer("/api/v1/schema/blocks", stored),
     capturedAnswer("/api/v1/issues/DEMO-1/comments", [comment, later]),
@@ -469,9 +415,9 @@ test("the block schema, the priorities and an issue's comments are answered at b
   expect(await body("/api/v2/priorities")).toEqual({ ...page(none), ...work });
   const comments = "issues/DEMO-1/comments";
   expect(await body(`/api/v1/${comments}`)).toEqual([comment, later]);
-  expect(await body(`/api/v2/${comments}`)).toEqual(page([comment, later]));
+  expect(await body(`/api/v2/${comments}`)).toEqual(page([commentV2, laterV2]));
   expect(await body(`/api/v2/${comments}?limit=1&offset=1`)).toEqual({
-    items: [later],
+    items: [laterV2],
     total: 2,
     limit: 1,
     offset: 1,
@@ -550,6 +496,7 @@ test("a read at the case's cut names the cut at both addresses, where the route 
   for (const route of [
     "/api/v1/issues/DEMO-1/comments",
     "/api/v2/issues/DEMO-1",
+    "/api/v2/asks/ask-1",
     "/api/v2/artifacts/art-1",
   ]) {
     const plain = await server.get(route);
@@ -901,6 +848,12 @@ const GAPS: readonly {
     ]),
     answer: { items: [{ id: "ask-2", state: "resolved" }], total: 1 },
   })),
+  ...["resolved_priority", "priority_from"].map((member) => ({
+    read: "/api/v2/asks/ask-1?include=thread",
+    partial: replaced(issueRoute, without(issue, [member])),
+    whole: replaced(issueRoute, { ...issue, resolved_priority: 1, priority_from: "DEMO-9" }),
+    answer: { priority: null, resolved_priority: 1, priority_from: "DEMO-9" },
+  })),
   {
     read: "/api/v2/asks?from=2026-02-01T00:00:00Z",
     partial: [
@@ -1106,6 +1059,9 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     issue_key: null,
     last_reply: null,
   };
+  const sent = { ...commentV2, id: "cmt-2", broadcast_id: "brd-1" };
+  const { ask: _ask, ...unreplied } = askThread;
+  const thread = { ...unreplied, replies: [comment, sent] };
   await using server = await standIn([
     capturedAnswer("/api/v1/issues?limit=50&offset=0", listed),
     capturedAnswer("/api/v1/issues/resolve?ref=DEMO-1", { key: "DEMO-1" }),
@@ -1130,6 +1086,10 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     }),
     capturedAnswer("/api/v1/artifacts/art-2/asks", [ofDocument]),
     capturedAnswer("/api/v1/artifacts/art-3", { ...spec, id: "art-3", kind: "image" }),
+    capturedAnswer("/api/v1/comments/cmt-1", { comment, replies: [comment, sent] }),
+    capturedAnswer("/api/v1/artifacts/art-1/comments", [comment, sent]),
+    capturedAnswer("/api/v1/asks/ask-1", { ask, ...thread }),
+    capturedAnswer(`${issueRoute}/asks?thread=1`, [{ ...ask, last_reply: null, thread }]),
   ]);
   const wanted: readonly (readonly [string, Json])[] = [
     ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1, next: null }],
@@ -1158,6 +1118,13 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
           },
         ],
       },
+    ],
+    ["/api/v2/comments/cmt-1", { ...commentV2, replies: [commentV2, sent] }],
+    ["/api/v2/artifacts/art-1/comments", { items: [commentV2, sent] }],
+    ["/api/v2/asks/ask-1?include=thread", { thread: { replies: [commentV2, sent] } }],
+    [
+      "/api/v2/issues/DEMO-1/asks?include=thread",
+      { items: [{ thread: { replies: [commentV2, sent] } }] },
     ],
   ];
   for (const [read, answer] of wanted) {
@@ -1457,7 +1424,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/handoffs?phase=implement&sort=-version`,
     `${issueAt}/handoffs?phase=implement&sort=-version&limit=1&include=body`,
     `${issueAt}/messages`,
-    `${issueAt}/runs`,
     "/api/v2/artifacts/art-1",
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v2/artifacts/art-1/asks",

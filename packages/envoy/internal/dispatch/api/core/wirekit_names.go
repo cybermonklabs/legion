@@ -28,7 +28,6 @@ import (
 type (
 	AmbiguousTargetError    = wirekit.AmbiguousTargetError
 	ApiVersion              = wirekit.ApiVersion
-	AsOfQuery               = wirekit.AsOfQuery
 	BodyReadFailure         = wirekit.BodyReadFailure
 	BroadcastExclusion      = wirekit.BroadcastExclusion
 	BroadcastRecovery       = wirekit.BroadcastRecovery
