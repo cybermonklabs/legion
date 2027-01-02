@@ -62,6 +62,7 @@ type sightJudge struct {
 	steps     map[string]string
 	own       map[string]map[string]bool
 	echoed    map[string]bool
+	direct    map[string]bool
 	strict    bool
 	decided   []sightDecided
 	let       map[sightDecided]map[string]bool
@@ -73,7 +74,7 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 	t.Helper()
 	j := &sightJudge{t: t, f: f, world: world, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
 		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
-		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
+		own: map[string]map[string]bool{}, echoed: map[string]bool{}, direct: sightDirectRows(t, f), strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
 	if world == sightWhilePublic {
 		return j
@@ -305,7 +306,7 @@ func (j *sightJudge) status(route core.ApiRouteForTest, reader string, call apit
 	if apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 		return
 	}
-	if slices.Contains(sightWhoseItIs, apitest.GateRefusalOf(response).Code) {
+	if slices.Contains(sightWhoseItIs, apitest.GateRefusalOf(response).Code) || sightIsADaemon(reader) && sightRefusedByItsRule(route, call, response) {
 		return
 	}
 	if nobodys != nil && response.Code < http.StatusInternalServerError && (response.Code != http.StatusBadRequest || route.Method != http.MethodGet) {
