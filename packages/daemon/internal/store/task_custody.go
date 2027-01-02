@@ -1292,6 +1292,15 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 	return nil
 }
 
+// PublishTaskLaunchExecutions wakes the outbox lane of the executing team's issue after each commit that
+// queues the execution of one of its task launches for Dispatch.
+func (s *Store) PublishTaskLaunchExecutions(woken func(issue string)) {
+	if woken == nil {
+		woken = func(string) {}
+	}
+	s.executionsQueued.Store(&woken)
+}
+
 func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload workerevent.TaskLaunchExecution) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
