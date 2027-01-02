@@ -83,14 +83,14 @@ var (
 	from unnest($3::uuid[], $4::text[], $5::bigint[]) as seen(thread_id, project_key, version)
 	where t.login = $1 and t.thread_id = seen.thread_id and t.project_key = seen.project_key
 	  and t.dismissed_at is null and t.version = seen.version and ` + store.ProjectThreadPartSQL("t") + `
-	returning t.project_key`
+	returning t.project_key, true`
 	inboxRestoreThreads = `
 	update user_threads t set dismissed_at = null
 	from unnest($2::uuid[], $3::text[]) as found(thread_id, project_key)
 	where t.login = $1 and t.thread_id = found.thread_id and t.project_key = found.project_key
 	  and t.dismissed_at is not null
 	  and ` + store.ProjectThreadPartSQL("t") + `
-	returning t.project_key`
+	returning t.project_key, false`
 )
 
 const (
@@ -264,9 +264,7 @@ func (s *Server) dismissInboxThreadsIn(
 			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
 		changed += moved.marked
-		if !plan.restore {
-			dismissed += moved.marked
-		}
+		dismissed += moved.dismissed
 		for _, project := range moved.keys {
 			events = append(events, model.UserThreadStateUpdated.New(
 				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},

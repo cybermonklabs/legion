@@ -31,7 +31,11 @@ create trigger user_threads_keep_mute before update of dismissed_at, muted on us
   for each row when (old.muted or new.muted)
   execute function user_threads_keep_mute();
 
-create or replace function user_threads_record(
+-- A row of user_threads without read_through is a person's snooze of a question and nothing more: it gives the person
+-- no part in the thread, so a reply is no news to them, and the reply leaves that row as it is. A write of the person's
+-- own still gives it a read_through, and the replies after that write mark it unread. A reply leaves a muted row
+-- dismissed and marks it read through the reply.
+create or replace function public.user_threads_record(
   p_thread uuid, p_kind text, p_author_kind text, p_author_id text, p_at timestamptz,
   p_write uuid, p_reply boolean, p_issue text, p_artifact uuid
 ) returns void language plpgsql as $$
@@ -54,7 +58,7 @@ begin
         dismissed_at = case when muted then dismissed_at end,
         read_through = case when muted then greatest(read_through, p_at) else read_through end,
         version = version + 1
-    where thread_id = p_thread and login is distinct from v_writer;
+    where thread_id = p_thread and login is distinct from v_writer and read_through is not null;
   end if;
   if v_writer is not null then
     insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through)
@@ -66,6 +70,8 @@ begin
 end;
 $$;
 
+-- The root of an issue message's thread at any depth, where the trigger it replaces stopped after 64 steps and keyed
+-- the marks of a deeper reply to a message in between.
 create function inbox_message_root(p_parent uuid) returns uuid language sql stable strict as $$
   with recursive ancestors(id, in_reply_to) as (
     select m.id, m.in_reply_to from messages m where m.id = p_parent
@@ -75,7 +81,8 @@ create function inbox_message_root(p_parent uuid) returns uuid language sql stab
   select id from ancestors where in_reply_to is null
 $$;
 
-create or replace function user_threads_message() returns trigger language plpgsql as $$
+create or replace function public.user_threads_message() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_root uuid;
 begin

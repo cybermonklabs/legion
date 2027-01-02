@@ -1,4 +1,4 @@
-package api
+package inbox
 
 import (
 	"net/http"
@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type dismissedInboxQuery struct {
@@ -18,16 +19,16 @@ type dismissedInboxQuery struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's dismissed Reply and Agent threads in Done (the person scope), newest dismissal first. " +
 			"kind accepts reply (the default), agent, or reply,agent. issue or artifact narrows to one owner. " +
 			"The page contains up to 200 rows. Pass the answer's next_cursor as cursor to read the next page. " +
 			"A muted dismissal carries muted: true, including an ask that has since been assigned to the caller. " +
 			"The rows, as_of, total and next_cursor have the shape of GET /api/v1/me/replies with state=dismissed.",
-		Handler:  (&server{Server: s}).listDismissedInbox,
-		Resource: "dismissed", Kind: core.KindReportForAPI,
+		Handler:  (&Server{Server: s}).listDismissedInbox,
+		Resource: "dismissed", Kind: routing.KindReport,
 		Query: dismissedInboxQuery{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{},
@@ -41,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-func (s *server) listDismissedInbox(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listDismissedInbox(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[dismissedInboxQuery](r)
 	s.listMyRepliesInState(w, r, url.Values{
 		"kind":     {query.Kind},

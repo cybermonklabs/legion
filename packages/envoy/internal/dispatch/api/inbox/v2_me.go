@@ -252,6 +252,16 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	return false
 }
 
+func (s *Server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	switch kind := r.PathValue("kind"); kind {
+	case "thread", "message":
+		if !s.requireMarkTarget(w, r, kind, r.PathValue("id")) {
+			return nil, false
+		}
+	}
+	return stored, true
+}
+
 func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {

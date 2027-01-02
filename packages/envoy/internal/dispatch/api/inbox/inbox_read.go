@@ -118,7 +118,7 @@ const inboxReadMarkThreads = `
 	from unnest($3::uuid[], $4::text[]) as found(thread_id, project_key)
 	where t.login = $1 and t.thread_id = found.thread_id and t.project_key = found.project_key
 	  and t.read_through < least($2::text::timestamptz, now())
-	returning t.project_key`
+	returning t.project_key, false`
 
 const inboxReadMarkAgentReplies = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
@@ -636,8 +636,9 @@ func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error 
 }
 
 type inboxReadMarked struct {
-	marked int
-	keys   []string
+	marked    int
+	dismissed int
+	keys      []string
 }
 
 func writeInboxThreadMarks(
@@ -656,10 +657,14 @@ func writeInboxThreadMarks(
 	projects := map[string]struct{}{}
 	for rows.Next() {
 		var project string
-		if err := rows.Scan(&project); err != nil {
+		var dismissed bool
+		if err := rows.Scan(&project, &dismissed); err != nil {
 			return moved, err
 		}
 		moved.marked++
+		if dismissed {
+			moved.dismissed++
+		}
 		projects[project] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {

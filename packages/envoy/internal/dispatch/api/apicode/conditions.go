@@ -93,6 +93,8 @@ var (
 	InboxMuteInvalid = Condition{"inbox mute invalid"}
 	// InboxMuteDisabled refuses to create a mute while Inbox mute creation is held.
 	InboxMuteDisabled = Condition{"inbox mute creation disabled"}
+	// InboxMuteOfAgent is a mute request that names an Agent thread, which has no mute.
+	InboxMuteOfAgent = Condition{"inbox mute of an agent thread"}
 )
 
 // The conditions of a write another write changed the ground under.

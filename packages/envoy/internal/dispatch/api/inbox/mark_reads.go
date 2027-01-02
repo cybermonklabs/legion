@@ -34,6 +34,7 @@ type MarkV2 struct {
 	ReadAt        *string   `json:"read_at,omitempty"`
 	Dismissed     *bool     `json:"dismissed,omitempty"`
 	DismissedAt   *string   `json:"dismissed_at,omitempty"`
+	Muted         bool      `json:"muted,omitempty"`
 	Version       *int64    `json:"version,omitempty"`
 	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
 }
@@ -90,7 +91,7 @@ var pagedMarksOf = map[string]pagedMarks{
 		},
 	},
 	"thread": {
-		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
+		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version, muted",
 		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
@@ -232,7 +233,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		var readThrough time.Time
 		var dismissedAt *time.Time
 		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version, &mark.Muted); err != nil {
 			return MarkV2{}, err
 		}
 		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
