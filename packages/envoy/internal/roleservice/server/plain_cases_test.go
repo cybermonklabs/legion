@@ -67,6 +67,7 @@ const (
 	secondAccount        = "system:serviceaccount:example-ns:example-second-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
+	roleMoveAccount      = "system:serviceaccount:example-ns:example-role-move"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
@@ -83,6 +84,7 @@ const (
 type programs struct {
 	dir        string
 	cluster    *testnats.Cluster
+	all        rolestoretest.Servers
 	issuer     *oidctest.Issuer
 	key        *oidctest.Key
 	http       *http.Client
@@ -98,6 +100,10 @@ type programs struct {
 	serviceURL string
 	listener   *listenertest.Listener
 	roles      int
+	port       int
+	canStop    bool
+	reconnects bool
+	secondHub  string
 
 	open, private    *session
 	dispatch, daemon sender
@@ -114,7 +120,13 @@ func startPrograms(t *testing.T) *programs {
 // each program gets out of those of the servers.
 func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
-	p := startHubOn(t, roles.GroupListener, copies, hub)
+	p := startHubOn(t, roles.GroupListener, hubServers, copies, hub)
+	p.startAll(t)
+	return p
+}
+
+func (p *programs) startAll(t *testing.T) {
+	t.Helper()
 	p.startAuthService(t, testpg.URL(t))
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
 	p.private = p.newSession(t, "ses_private", privateWorkerAccount, launcherAccount)
@@ -124,31 +136,88 @@ func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string
 	p.listPrivateProjects(t, privateProject)
 	p.startRoleService(t, p.tokenFile(t, roleServiceAccount, hubAudience, ""))
 	p.startListener(t)
-	return p
 }
 
 func firstServer(servers []string) string { return servers[0] }
 
+func everyServer(servers []string) string { return strings.Join(servers, ",") }
+
 func startHub(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
-	return startHubOn(t, side, 1, firstServer)
+	return startHubOn(t, side, hubServers, 1, firstServer)
 }
 
-func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers []string) string) *programs {
+func startSingleHub(t *testing.T) *programs {
+	t.Helper()
+	return startHubOn(t, roles.GroupListener, 1, 1, firstServer)
+}
+
+func startServers(t *testing.T, count int, keys testnats.CalloutKeys, static testnats.StaticUser) *testnats.Cluster {
+	t.Helper()
+	if count > 1 {
+		return testnats.StartClusterWithCallout(t, count, keys, static)
+	}
+	server, _ := testnats.StartWithCalloutServer(t, keys, static)
+	return &testnats.Cluster{Servers: []*testnats.Server{server}}
+}
+
+func startHubOn(t *testing.T, side roles.GroupSide, count, copies int, hub func(servers []string) string) *programs {
+	t.Helper()
+	p, admin := newPrograms(t)
+	cluster := startServers(t, count, p.hubKeys, admin)
+	p.cluster, p.servers, p.all = cluster, cluster.Servers, cluster
+	p.provisions(t, side, copies, cluster.URLs(), hub)
+	return p
+}
+
+func startHubOfProcesses(t *testing.T) (*programs, testnats.HubProcesses) {
+	t.Helper()
+	p, admin := newPrograms(t)
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hubprocess", Target: "../../testnats/cmd/hubprocess"})
+	servers := testnats.StartCalloutHubProcesses(t, binary, p.hubKeys, func(_, address string) string { return address }, admin)
+	urls := make([]string, len(servers))
+	for i, server := range servers {
+		urls[i] = server.URL()
+	}
+	p.all = servers
+	p.awaitPlaceForEveryCopy(t, urls[0])
+	p.provisions(t, roles.GroupListener, len(servers), urls, everyServer)
+	return p, servers
+}
+
+func (p *programs) awaitPlaceForEveryCopy(t *testing.T, server string) {
+	t.Helper()
+	admin, err := testnats.ConnectSeed(t, server, p.adminSeed)
+	require.NoError(t, err)
+	defer admin.Close()
+	stream, err := admin.JetStream()
+	require.NoError(t, err)
+	const place = "PLACE_FOR_EVERY_COPY"
+	testwait.Eventually(t, "the servers to take a stream with a copy on each", func() bool {
+		_, err := stream.AddStream(&nats.StreamConfig{Name: place, Subjects: []string{"place.for.every.copy"}, Replicas: p.all.Size()})
+		return err == nil
+	})
+	testwait.Eventually(t, "that stream to be gone", func() bool {
+		err := stream.DeleteStream(place)
+		return err == nil || errors.Is(err, nats.ErrStreamNotFound)
+	})
+}
+
+func newPrograms(t *testing.T) (*programs, testnats.StaticUser) {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	p.hubKeys = testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	cluster := testnats.StartClusterWithCallout(t, hubServers, p.hubKeys,
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	servers := make([]string, hubServers)
-	for i, server := range cluster.Servers {
-		servers[i] = server.URL()
-	}
-	p.cluster, p.servers, p.hub, p.adminSeed, p.copies = cluster, cluster.Servers, hub(servers), adminSeed, copies
-	admin, err := testnats.ConnectSeed(t, servers[0], adminSeed)
+	seed, key := testnats.User(t)
+	p.adminSeed = seed
+	return p, testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}}
+}
+
+func (p *programs) provisions(t *testing.T, side roles.GroupSide, copies int, servers []string, hub func(servers []string) string) {
+	t.Helper()
+	p.hub, p.copies = hub(servers), copies
+	admin, err := testnats.ConnectSeed(t, servers[0], p.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	require.NoError(t, bustest.Provision(admin, copies))
@@ -158,11 +227,10 @@ func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
 	_, err = p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: copies})
 	require.NoError(t, err)
-	rolestoretest.ProvisionMissing(t, cluster, admin)
+	rolestoretest.ProvisionMissing(t, p.all, admin)
 	served, err := contracts.RoleClaimOf(servedRole)
 	require.NoError(t, err)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService, Roles: []string{served.Key}}, roles.Group{Side: side})
-	return p
 }
 
 func program(t *testing.T, name, directory string) string {
@@ -216,6 +284,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
 			"role-storage/-/*=" + roleServiceAccount,
+			"role-move/-/*=" + roleMoveAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"listener/" + secondMachine + "/*=" + secondAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
@@ -260,7 +329,7 @@ func (p *programs) startRoleService(t *testing.T, tokenFile string) {
 func (p *programs) startListener(t *testing.T, settings ...string) {
 	t.Helper()
 	p.listener = listenertest.Start(t, listenertest.Options{
-		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: listenerMachine, PublicURL: true, Unprovisioned: true,
+		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: listenerMachine, PublicURL: true, Unprovisioned: true, Port: p.port,
 		Env: append([]string{
 			natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, listenerAccount, hubAudience, ""),
 			"ENVOY_AGENT_SECRETS_URL=" + p.broker,
@@ -274,7 +343,7 @@ func (p *programs) startListener(t *testing.T, settings ...string) {
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)
 	p.listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
-	p.cluster.AwaitInterest(t, native.RolePassSubject)
+	p.all.AwaitInterest(t, native.RolePassSubject)
 	p.awaitReady(t, "the listener", p.listener.URL)
 }
 
@@ -397,7 +466,12 @@ func (p *programs) newDispatch(t *testing.T) sender {
 
 func (p *programs) connect(t *testing.T, credential nats.Option) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(p.hub, credential, nats.NoReconnect(), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	conn, err := nats.Connect(p.hub, credential, func(options *nats.Options) error {
+		if p.reconnects {
+			return keepsTrying(options)
+		}
+		return nats.NoReconnect()(options)
+	}, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
@@ -457,6 +531,8 @@ func (s sender) ask(t *testing.T, question *nats.Msg) (*nats.Msg, error) {
 type relayed struct {
 	sequence string
 	item     contracts.Envelope
+	storedAt string
+	cameAt   time.Time
 }
 
 type session struct {
@@ -531,6 +607,9 @@ func (p *programs) call(t *testing.T, s *session, method, path string, data []by
 	}
 	request.Header.Set("Authorization", authorization)
 	status, answer, err := answerOf(client, request)
+	if err != nil && p.canStop {
+		return nobodyAnswered, []byte(err.Error())
+	}
 	require.NoError(t, err)
 	return status, answer
 }

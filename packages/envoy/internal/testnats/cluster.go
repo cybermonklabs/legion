@@ -409,6 +409,9 @@ func routedFrom(srv *natsserver.Server, account, subject string) (map[string]boo
 	return peers, nil
 }
 
+// Size is how many servers the cluster has.
+func (c *Cluster) Size() int { return len(c.Servers) }
+
 func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
