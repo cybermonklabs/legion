@@ -805,11 +805,11 @@ func requireUpgradeCode(t *testing.T, what string, response *http.Response, code
 	}
 }
 
-// TestARelayUpgradeAsksTheBrokerOnce moves the verifier's clock past the deadline of the answer
+// TestARelayUpgradeAsksTheBrokerNothingMore moves the verifier's clock past the deadline of the answer
 // the middleware admitted the upgrade on before the upgrade runs: the upgrade takes the token's
-// expiry from that answer, so the broker is asked once. The watch's check is an hour apart, so
-// only the upgrade could ask again.
-func TestARelayUpgradeAsksTheBrokerOnce(t *testing.T) {
+// expiry from that answer, so it asks the broker nothing more than the middleware, which asks twice
+// at a token's first use. The watch's check is an hour apart, so only the upgrade could ask again.
+func TestARelayUpgradeAsksTheBrokerNothingMore(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -830,8 +830,8 @@ func TestARelayUpgradeAsksTheBrokerOnce(t *testing.T) {
 			}
 			rig.broker.Says(token, answer)
 			rig.openWith(t, session, token)
-			if got := rig.broker.Count(); got != 1 {
-				t.Fatalf("the upgrade asked the broker about its token %d times, want once: the answer the middleware admitted it on decides it\n%s", got, rig.logs.String())
+			if got := rig.broker.Count(); got != 2 {
+				t.Fatalf("the upgrade asked the broker about its token %d times, want the middleware's two: the answer it admitted the upgrade on decides it\n%s", got, rig.logs.String())
 			}
 			if got := rig.openSocket(t, session).expires; !got.Equal(want) {
 				t.Fatalf("the socket's expiry is %v, want %v, the exp of the answer the upgrade was admitted on", got, want)

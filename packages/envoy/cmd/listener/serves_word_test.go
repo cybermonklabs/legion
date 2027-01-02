@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,12 +34,16 @@ func TestOnlyARegistrationAndARelaySocketSayThatTheListenerServes(t *testing.T) 
 		if answered := rig.call(t, rig.handler, request.method, token, path, body); answered.Code == http.StatusUnauthorized {
 			t.Errorf("%s %s: status = 401; body = %s", request.method, path, answered.Body.String())
 		}
-		want := url.Values{"token": {token}, "envoy_path": {"stored"}, "envoy_projects": {"current"}}
+		want := []url.Values{{"token": {token}, "envoy_path": {"stored"}, "envoy_projects": {"current"}}}
 		if serves {
 			said++
-			want.Set("envoy_serves", "legacy")
+			want = append(want, url.Values{"token": {token}, "envoy_path": {"stored"}, "envoy_projects": {"current"}, "envoy_serves": {"legacy"}})
 		}
-		if forms := rig.broker.Forms(token); len(forms) == 0 || !reflect.DeepEqual(forms[0], want) {
+		forms := rig.broker.Forms(token)
+		if !serves && slices.ContainsFunc(forms, func(form url.Values) bool { return form.Has("envoy_serves") }) {
+			t.Errorf("%s %s told the auth service that it serves: %v", request.method, path, forms)
+		}
+		if len(forms) < len(want) || !reflect.DeepEqual(forms[:len(want)], want) {
 			t.Errorf("%s %s asked the auth service %v, want first %v", request.method, path, forms, want)
 		}
 	}
@@ -68,8 +73,8 @@ func TestAListenerWhoseAccountMayNotSayThatItServesServesAsBefore(t *testing.T) 
 		if answer.Code != http.StatusOK {
 			t.Errorf("the registration of %s: status = %d, want 200; body = %s", session, answer.Code, answer.Body.String())
 		}
-		if forms := rig.broker.Forms(token); len(forms) != 2 || !forms[0].Has("envoy_serves") || forms[1].Has("envoy_serves") {
-			t.Errorf("the registration of %s asked %v, want once with the word and once without", session, forms)
+		if forms := rig.broker.Forms(token); len(forms) != 3 || forms[0].Has("envoy_serves") || !forms[1].Has("envoy_serves") || forms[2].Has("envoy_serves") {
+			t.Errorf("the registration of %s asked %v, want once with the word between two without it", session, forms)
 		}
 	}
 	requireCounted("2")
