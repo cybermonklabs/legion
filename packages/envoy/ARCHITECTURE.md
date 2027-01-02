@@ -456,6 +456,12 @@ The six share one module, which pins their dependency versions, and one image; t
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
+- `internal/redact/credentials` finds the credentials in a text that a writer publishes or records: the result lines that Dispatch answers for a check, a recorded result's and ci's (`internal/dispatch/api/core/checkkit`), and the command that a release of the secrets broker records (`internal/cipher/requests`).
+  It runs gitleaks' default rules and the rules of its own `credentials.toml` through the gitleaks engine, and reads curl's options in Go, so it also finds a secret of no fixed form, such as a password in a URL, a value assigned to a name that holds a secret or a curl cookie.
+  That costs about the findings times the text, so it reads at most the first 4 KiB of a text (`ScanBytes`) and hides the rest.
+  `internal/credentialform` differs in what it finds and where it runs: it holds the fixed forms of the tokens that Legion and its vendors issue, imports the standard library alone, and masks them in each line of the listener's, Dispatch's and the broker's logs, at a cost that every line can bear.
+  It cannot find a secret that no form names, so each writer that runs the detector applies both.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
   The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.
@@ -898,6 +904,9 @@ The six share one module, which pins their dependency versions, and one image; t
 - Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
   So the answers of that agent close to them.
   The settings for new issues name such an agent to them where a login of it names a project of theirs (`access.AddressedSessionClause`).
+  To such an agent they may write too, and they read the threads that they wrote in, answers included.
+  In the conversation with their own agent, they also read what another agent wrote that they may write to.
+  In both, a message that stands in a project that they do not see stays closed to them (`access.DirectProjectClause`).
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -2619,7 +2628,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An operator's gap is recorded before the purge and does not prove that the purge succeeded, so its range counts as lost only when all of it lies before the first message of the stream.
   The receipts count as covered up to the time that the broker gave with the end of their stream, because every receipt up to that end is committed: a later receipt does not move that time in the same pass.
 
-- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_budget.go`).
+- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_limits.go`).
   GitHub keeps two counters for one limit, and its answers, `GET /rate_limit` included, can name the lower one for many minutes, so the pass goes by the higher one although the newest answer named less.
   A count that is good for 1 minute alone would end whole passes for that reason, and the lost objects of a long outage would come late.
   An older count hides more of what other callers have sent since, and no stop can bound that, so the promise is about the count that is known and not about GitHub's own.
@@ -3953,7 +3962,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `session_projects` and `session_reached_projects` are closed to a request, so the server asks about an agent as the tables' owner and gets back ids or a yes or no alone (`store.OwnerReadsAccess`).
   The statement that lists an agent's answers asks about more agents while it runs, where the role cannot change, so there the function `dispatch_session_hidden` reads the tables (`access.HiddenSessionOfRequestClause`).
   Two triggers write the pairs, from the actor of an event and the issue, project or document in its columns.
-  So two kinds of acts leave no pair: an act of an agent for its person, whose actor is the person and which names the agent only in `actor.act.session`, and a `step.recorded` or `plan.recorded`, which has no issue, project or document in its columns.
+  Two kinds of acts leave no pair.
+  An act of a session for its person names the session only in `actor.act.session`.
+  A record such as `step.recorded`, `plan.recorded`, `check_in.reminded` or `milestone.recorded` names its issue in the payload and leaves the issue, project and document columns empty.
   The one on `issue_sessions` runs once for each issue and session, and takes the project from the issue's key, whose prefix `issues_key_has_project_prefix` holds to the issue's project.
   The one on `events` runs for an act of a session on a project, or on a document that belongs to no issue.
   A pair says that an act named the session, not that a credential proved it.
@@ -3978,7 +3989,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A check that gets no answer keeps the answer of the check before it.
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.
-  A `step.recorded`, a `plan.recorded` and a `check_in.reminded` need one, also while everything is public, because they go by the record that they name.
+  `step.recorded`, `plan.recorded`, `check_in.reminded` and `milestone.recorded` need a statement even while everything is public, because the issue in their payload supplies their project.
   A step goes also by the projects that its writers name.
   An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.PartyClause`), so a post whose parties are not stored reaches nobody while a project is private.
   Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
@@ -4669,6 +4680,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
   `workflowstore` holds no server setting: a rule there that depends on one reads it from the context (`workflowstore.WithForwardMergeManualResults`).
   Each API route's handler, around its own layers (`throughLayers`), and each background loop that reads a task workflow put it there from `core.Deps` (`core.Deps.WorkflowContext`), so every reader of a workflow decides alike.
+  Milestones are issue records in the same store, with dated writes and removals so the timeline can read what stood at an earlier time.
+  The plan's writer sets the milestone's name, order, tasks and completion and can remove it.
+  While Legion holds the plan only its architect can make those changes, and whoever can set the issue's due date can set the milestone's due date without changing the plan document or its approval.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
@@ -4897,7 +4911,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer to a call that was given up ends the tries of that call alone: the pause and the tries of the sign-in after it stay, since the end of the session has to name the list that one of those can still store.
   For the same reason a `bad_request` ends its own try alone, also where the call was given up.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
-  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
+  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name.
+  A wait that the newest call hears before the sign-in has gone out holds the sign-in, and once it is out, no wait that an older call hears holds its repeats.
+  A list goes again only after 10 seconds without an answer (`RepeatList`), since the read service works on a call for up to 9 (`callLimit` in `internal/catchup/list.go`), and would else do the same list twice.
   A live copy of a log that the session has left starts no sign-in by itself, since such copies still arrive after a restore: the page of the read that it asks for has to name another log than the session's, or a heartbeat that went out since.
   A page decides on a log only behind such a copy, whichever old log the copy named: while two copies of the service name two logs, each page would else bring a sign-in, and each sign-in a page.
 
