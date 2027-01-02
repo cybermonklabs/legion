@@ -72,7 +72,10 @@ func (t *ticketCloses) take(session uuid.UUID) []ticketClose {
 	owed := t.pending[session]
 	delete(t.pending, session)
 	for _, c := range owed {
-		t.beginLocked(c)
+		if c.gen != nil {
+			t.beginLocked(c)
+			t.trying[c.gen]--
+		}
 	}
 	return owed
 }
