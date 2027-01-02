@@ -301,7 +301,7 @@ func releaseWork(t *testing.T, p *dispatchProcess) []string {
 }
 
 func releaseWorkIn(running []string) []string {
-	return append(holding(running, functionName((*readinessGate).poll)), holding(running, functionName(releasePass.run))...)
+	return append(holding(running, functionName((*readinessGate).poll)), holding(running, functionName(migrateRelease))...)
 }
 
 func awaitNoReleaseWork(t *testing.T, p *dispatchProcess) {
