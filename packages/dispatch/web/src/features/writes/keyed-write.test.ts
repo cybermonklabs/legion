@@ -376,7 +376,7 @@ test("a spent key stops a write that sends it and lets one that does not through
 
   const endings: Record<string, string> = {};
   for (const [name, carried] of Object.entries({
-    comment: { method: "POST", path: "/api/v1/issues/CORE-1/comments" },
+    comment: { method: "POST", path: "/api/v2/issues/CORE-1/comments" },
     "member's kind": { method: "PUT", path: "/api/v2/members/bob%40example.com" },
   } as const)) {
     const refusal = await writeUnderKey(() => Promise.resolve({}), spent, { carried }).catch(

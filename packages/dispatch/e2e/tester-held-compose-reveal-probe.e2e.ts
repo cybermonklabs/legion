@@ -36,7 +36,7 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     await page.setViewportSize({ width: 1440, height: 900 });
     await openSpec(page, issue.key, SPEC);
     await expect(documentEditor(page)).toContainText(SPEC);
-    const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+    const send = await holdPosts(page, `**/api/v2/issues/${issue.key}/comments`);
     releaseSend = send.release;
     await selectEditorText(page, "brown");
     await barAction(page, "Suggest");
@@ -56,7 +56,7 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     const refused = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments` &&
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/comments` &&
         response.status() === 409
     );
     send.release();

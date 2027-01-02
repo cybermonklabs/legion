@@ -439,7 +439,7 @@ test.describe("agents page", () => {
           status: 400,
         });
       });
-      const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
+      const refuse = await refusePosts(page, "**/api/v2/issues/*/comments");
       const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
       const uploadRetry = row

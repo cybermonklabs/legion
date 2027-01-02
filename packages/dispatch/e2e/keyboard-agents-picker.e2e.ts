@@ -125,7 +125,7 @@ test.describe("agents page", () => {
         await expect(toggle).toHaveAttribute("aria-expanded", "false");
         await expect(toggle).toContainText(issueKey);
 
-        expect(await sendAndCapturePath(page, field)).toBe(`/api/v1/issues/${issueKey}/comments`);
+        expect(await sendAndCapturePath(page, field)).toBe(`/api/v2/issues/${issueKey}/comments`);
       } finally {
         await context.close();
       }
@@ -360,7 +360,7 @@ test.describe("agents page", () => {
       const retried = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/issues/${issueKey}/comments`
+          new URL(request.url()).pathname === `/api/v2/issues/${issueKey}/comments`
       );
       await row.getByRole("button", { name: "Retry" }).click();
       expect((await retried).postDataJSON()).toEqual({
@@ -754,9 +754,9 @@ test.describe("agents page", () => {
       const posted = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          response.url().endsWith(`/api/v1/issues/${issueKey}/comments`)
+          response.url().endsWith(`/api/v2/issues/${issueKey}/comments`)
       );
-      expect(await sendAndCapturePath(page, field)).toBe(`/api/v1/issues/${issueKey}/comments`);
+      expect(await sendAndCapturePath(page, field)).toBe(`/api/v2/issues/${issueKey}/comments`);
       expect((await posted).status()).toBe(201);
       await expect(field).not.toHaveValue(/Status please/);
       expect(
@@ -786,7 +786,7 @@ test.describe("agents page", () => {
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const comments = `/api/v1/issues/${issueKey}/comments`;
+      const comments = `/api/v2/issues/${issueKey}/comments`;
       const direct = `/api/v2/agents/${plannerSession.session_id}/comments`;
       const sends: (KeyedWrite<unknown> & { path: string })[] = [];
       page.on("request", (request) => {

@@ -1145,7 +1145,7 @@ test("below 1280 px the reader's own question back from the keyboard in Blocked 
   await card.locator("[data-ask-answer]").fill("Which lease moves first?");
   const askBack = card.locator("[data-ask-action]");
   await expect(askBack, "no option is picked, so the action asks back").toHaveText("Ask back");
-  await pressAndRelease(askBack, "POST", new RegExp(`/api/v1/issues/${issue.key}/comments$`));
+  await pressAndRelease(askBack, "POST", new RegExp(`/api/v2/issues/${issue.key}/comments$`));
 
   await expectViewMovedOn(page, next.ask.id, { section: "needs-you" });
 });
@@ -1213,7 +1213,7 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   await seedProject();
   const issue = await createIssue({ project: "CORE", title: "Mirror rollout" });
   const thread = await seedCommentThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
-  await page.route(`**/api/v1/issues/${issue.key}/comments`, (route) =>
+  await page.route(`**/api/v2/issues/${issue.key}/comments`, (route) =>
     route.request().method() === "POST"
       ? route.fulfill({
           body: JSON.stringify({ code: "UNAVAILABLE", error: "Dispatch is down." }),

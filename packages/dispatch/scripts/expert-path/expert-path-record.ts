@@ -243,17 +243,29 @@ function messageSteps(...threadReads: readonly string[]) {
   };
 }
 
-const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+const V1_COMMENT_PARTS = ["Server POST /api/v1/issues/{key}/comments"];
+const BEFORE_V2_COMMENT_POSTS: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps() },
+  steps: {
+    ...CURRENT.steps,
+    "issue-a-comment": { ...currentRule("issue-a-comment"), serverParts: V1_COMMENT_PARTS },
+    "issue-b-comment": { ...currentRule("issue-b-comment"), serverParts: V1_COMMENT_PARTS },
+  },
+};
+const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, ...messageSteps() },
 };
 const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment) },
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, ...messageSteps(ROUTES.comment) },
 };
 const BEFORE_DIRECT_POSTS: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread) },
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: {
+    ...BEFORE_V2_COMMENT_POSTS.steps,
+    ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread),
+  },
 };
 
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
@@ -291,10 +303,7 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
         ...SHARED_STEPS,
         ...messageSteps(),
         "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
-        "issue-comment": earlierPress(
-          "Issue post comment",
-          currentRule("issue-a-comment").serverParts
-        ),
+        "issue-comment": earlierPress("Issue post comment", V1_COMMENT_PARTS),
       },
       deliverySplit: true,
     },
@@ -303,7 +312,8 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["5", BEFORE_FOCUSED_COMMENT],
   ["6", BEFORE_FOCUSED_MESSAGE],
   ["7", BEFORE_DIRECT_POSTS],
-  ["8", CURRENT],
+  ["8", BEFORE_V2_COMMENT_POSTS],
+  ["9", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -563,7 +573,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 8.`;
+const FORMAT = `${FORMAT_PREFIX} 9.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";

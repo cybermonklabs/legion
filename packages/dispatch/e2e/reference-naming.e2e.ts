@@ -446,7 +446,7 @@ test("a session renamed after it was picked reads as its new name in the pill an
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${host.key}/comments`
+        new URL(response.url()).pathname === `/api/v2/issues/${host.key}/comments`
     );
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
     const stored = (await (await sent).json()) as { body: string; id: string };

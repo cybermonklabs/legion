@@ -249,7 +249,7 @@ for (const width of WIDTHS) {
       const page = await alice.newPage();
       await page.clock.install();
       let card = await openCard(page, "reading pane", seeded, seeded.askId, width);
-      const route = `**/api/v1/issues/${seeded.issueKey}/comments`;
+      const route = `**/api/v2/issues/${seeded.issueKey}/comments`;
       let tried = 0;
       await page.route(route, (request) => {
         tried += 1;
@@ -387,7 +387,7 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
     const card = await openCard(page, "conversation", seeded, seeded.askId, 1280);
     const ancestor = card.locator("xpath=..").locator("xpath=ancestor-or-self::*[@tabindex][1]");
     await expect(ancestor).toHaveCount(1);
-    await page.route(`**/api/v1/issues/${seeded.issueKey}/comments`, async (route) => {
+    await page.route(`**/api/v2/issues/${seeded.issueKey}/comments`, async (route) => {
       if (route.request().method() === "POST") await release.promise;
       await route.continue();
     });

@@ -678,7 +678,7 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
     const response = page.waitForResponse(
       (candidate) =>
         candidate.request().method() === "POST" &&
-        candidate.url().endsWith(`/api/v1/issues/${issue.key}/comments`)
+        candidate.url().endsWith(`/api/v2/issues/${issue.key}/comments`)
     );
     await composer.getByRole("button", { name: "Send" }).click();
     expect((await response).request().postDataJSON()).toEqual({
@@ -1032,7 +1032,7 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        request.url().endsWith(`/api/v1/issues/${issue.key}/comments`)
+        request.url().endsWith(`/api/v2/issues/${issue.key}/comments`)
       ) {
         sentRequests += 1;
       }
@@ -1044,7 +1044,7 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     const request = page.waitForRequest(
       (candidate) =>
         candidate.method() === "POST" &&
-        candidate.url().endsWith(`/api/v1/issues/${issue.key}/comments`)
+        candidate.url().endsWith(`/api/v2/issues/${issue.key}/comments`)
     );
     await message.press("Control+Enter");
     await request;

@@ -57,7 +57,7 @@ test("tester probe returning to today's issue page through another tab's stored 
 
     let refusedPosts = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/comments`,
       async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         refusedPosts += 1;
@@ -75,7 +75,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     await expect(field).toHaveValue(draft);
     const refused = answeredPost(
       page,
-      `/api/v1/issues/${issue.key}/comments`,
+      `/api/v2/issues/${issue.key}/comments`,
       WRITE_REFUSED.status
     );
     await composer.getByRole("button", { exact: true, name: "Send" }).click();

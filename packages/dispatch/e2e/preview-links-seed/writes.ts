@@ -74,7 +74,7 @@ export class Preview {
     return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
   }
 
-  private async request(method: string, route: string, body?: object): Promise<unknown> {
+  async request(method: string, route: string, body?: object): Promise<unknown> {
     const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {
@@ -275,15 +275,15 @@ export async function writePlan(
           on: where,
         });
       }
-      for (const [kind, path] of [
-        ["comment block", "comments"],
-        ["message block", "messages"],
+      for (const [kind, route] of [
+        ["comment block", (key: string) => `/api/v2/issues/${key}/comments`],
+        ["message block", (key: string) => `/api/v1/issues/${key}/messages`],
       ] as const) {
         const count = links[kind] ?? 0;
         for (let from = 0; from < count; from += BODY_PARAGRAPHS) {
           const paragraphs = linkParagraphs(standIn, Math.min(BODY_PARAGRAPHS, count - from), from);
           const where = await on();
-          await preview.send("POST", `issues/${where}/${path}`, { body: paragraphs.join("\n\n") });
+          await preview.request("POST", route(where), { body: paragraphs.join("\n\n") });
           seeding.written.push({ links: { [kind]: paragraphs.length }, on: where });
         }
       }

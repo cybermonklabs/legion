@@ -8,7 +8,6 @@ import {
   createProject,
   dashboardOrigin,
   editArtifact,
-  resolveComment,
 } from "./api";
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { settledState } from "./settled";
@@ -189,9 +188,8 @@ Should we ship now?
 });
 
 for (const journey of [
-  { name: "reject then resolve", action: "reject", outcome: "Rejected", reopen: false },
-  { name: "reject then reopen then resolve", action: "reject", outcome: "Rejected", reopen: true },
-  { name: "accept then reopen then resolve", action: "accept", outcome: "Accepted", reopen: true },
+  { name: "reject then reopen then resolve", action: "reject", outcome: "Rejected" },
+  { name: "accept then reopen then resolve", action: "accept", outcome: "Accepted" },
 ] as const) {
   // SLOW(>=2s): separate signed-in browsers and persisted thread decisions.
   test(`suggestion decision stays with its actor after ${journey.name}`, async ({ browser }) => {
@@ -236,9 +234,8 @@ for (const journey of [
       const [decision] = await Promise.all([
         bobPage.waitForResponse(
           (response) =>
-            response.request().method() === "POST" &&
-            new URL(response.url()).pathname ===
-              `/api/v1/comments/${suggestion.id}/${journey.action}`
+            response.request().method() === "PUT" &&
+            new URL(response.url()).pathname === `/api/v2/comments/${suggestion.id}/state`
         ),
         bobPage
           .locator(turnSelector)
@@ -254,73 +251,66 @@ for (const journey of [
       await openCard();
       await expect(decisionCard).toBeVisible();
       await expect(aliceTurn.getByRole("button", { name: "Resolve", exact: true })).toHaveCount(0);
-      if (journey.reopen) {
-        for (const reloadBeforeResolve of [false, true]) {
-          const originalDocument = await alicePage.evaluate(() => performance.timeOrigin);
-          const changedRead = alicePage.waitForResponse(async (response) => {
-            if (
-              !response.ok() ||
-              response.request().method() !== "GET" ||
-              new URL(response.url()).pathname !== `/api/v1/issues/${issue.key}/comments`
-            ) {
-              return false;
-            }
-            const page: { threads?: { comment: { id: string; resolved: boolean } }[] } =
-              await response.json();
-            return (
-              page.threads?.some(
-                ({ comment }) => comment.id === suggestion.id && !comment.resolved
-              ) ?? false
-            );
-          });
-          const reopened = await alice.request.post(`/api/v1/comments/${suggestion.id}/reopen`, {
-            data: {},
-            headers: { Origin: dashboardOrigin },
-          });
-          expect(reopened.ok()).toBe(true);
-          expect(await reopened.json()).toMatchObject({
-            resolved: false,
-            resolved_by: null,
-            resolved_at: null,
-          });
-          await changedRead;
+      for (const reloadBeforeResolve of [false, true]) {
+        const originalDocument = await alicePage.evaluate(() => performance.timeOrigin);
+        const changedRead = alicePage.waitForResponse(async (response) => {
+          if (
+            !response.ok() ||
+            response.request().method() !== "GET" ||
+            new URL(response.url()).pathname !== `/api/v1/issues/${issue.key}/comments`
+          ) {
+            return false;
+          }
+          const page: { threads?: { comment: { id: string; resolved: boolean } }[] } =
+            await response.json();
+          return (
+            page.threads?.some(
+              ({ comment }) => comment.id === suggestion.id && !comment.resolved
+            ) ?? false
+          );
+        });
+        const reopened = await alice.request.put(`/api/v2/comments/${suggestion.id}/state`, {
+          data: { state: "open" },
+          headers: { Origin: dashboardOrigin },
+        });
+        expect(reopened.ok()).toBe(true);
+        expect(await reopened.json()).toMatchObject({
+          resolved: false,
+          resolved_by: null,
+          resolved_at: null,
+        });
+        await changedRead;
+        await expect(
+          reopenedCard,
+          "The reopened card must show Resolve and Bob's original decision before reload"
+        ).toBeVisible();
+        expect(await alicePage.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
+
+        if (reloadBeforeResolve) {
+          await alicePage.reload();
+          await openCard();
           await expect(
             reopenedCard,
-            "The reopened card must show Resolve and Bob's original decision before reload"
+            "The reloaded reopened card shows Resolve and Bob's original decision"
           ).toBeVisible();
-          expect(await alicePage.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
-
-          if (reloadBeforeResolve) {
-            await alicePage.reload();
-            await openCard();
-            await expect(
-              reopenedCard,
-              "The reloaded reopened card shows Resolve and Bob's original decision"
-            ).toBeVisible();
-            expect(await alicePage.evaluate(() => performance.timeOrigin)).not.toBe(
-              originalDocument
-            );
-          }
-
-          const [resolution] = await Promise.all([
-            alicePage.waitForResponse(
-              (response) =>
-                response.request().method() === "POST" &&
-                new URL(response.url()).pathname === `/api/v1/comments/${suggestion.id}/resolve`
-            ),
-            reopenedCard.getByRole("button", { name: "Resolve", exact: true }).click(),
-          ]);
-          expect(resolution.ok()).toBe(true);
-          expect(await resolution.json()).toMatchObject({
-            resolved: true,
-            resolved_by: { id: "alice" },
-          });
-          await aliceTurn.getByRole("button", { name: "Expand thread" }).click();
-          await expect(resolvedCard).toBeVisible();
+          expect(await alicePage.evaluate(() => performance.timeOrigin)).not.toBe(originalDocument);
         }
-      } else {
-        const resolution = await resolveComment(suggestion.id, { login: "alice" });
-        expect(resolution).toMatchObject({ resolved_by: { id: "alice" } });
+
+        const [resolution] = await Promise.all([
+          alicePage.waitForResponse(
+            (response) =>
+              response.request().method() === "PUT" &&
+              new URL(response.url()).pathname === `/api/v2/comments/${suggestion.id}/state`
+          ),
+          reopenedCard.getByRole("button", { name: "Resolve", exact: true }).click(),
+        ]);
+        expect(resolution.ok()).toBe(true);
+        expect(await resolution.json()).toMatchObject({
+          resolved: true,
+          resolved_by: { id: "alice" },
+        });
+        await aliceTurn.getByRole("button", { name: "Expand thread" }).click();
+        await expect(resolvedCard).toBeVisible();
       }
       await alicePage.reload();
       await openCard();

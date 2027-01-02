@@ -102,7 +102,7 @@ async function holdReply(
   page: Page,
   issueKey: string
 ): Promise<() => Promise<{ committed: APIResponse; held: Route }>> {
-  const post = await holdFirstRequest(page, new RegExp(`/api/v1/issues/${issueKey}/comments$`), {
+  const post = await holdFirstRequest(page, new RegExp(`/api/v2/issues/${issueKey}/comments$`), {
     method: "POST",
   });
   return async () => {
@@ -130,7 +130,7 @@ async function landReply(
   thread: string,
   release: () => Promise<void> | void
 ): Promise<void> {
-  const commentsPath = `/api/v1/issues/${issueKey}/comments`;
+  const commentsPath = `/api/v2/issues/${issueKey}/comments`;
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === commentsPath
@@ -165,7 +165,7 @@ for (const { dismissWhilePending, title } of cases) {
     const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
     const thread = await seedCommentThread(issue.key, PAGER, "I do, until six.");
     const next = await seedCommentThread(issue.key, RUNBOOK, "It was checked last week.");
-    const commentsPath = `/api/v1/issues/${issue.key}/comments`;
+    const commentsPath = `/api/v2/issues/${issue.key}/comments`;
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();

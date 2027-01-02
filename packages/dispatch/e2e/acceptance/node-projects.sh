@@ -194,7 +194,7 @@ ask="$(jq -r .id "$work/body")"
 [[ "$ask" =~ $uuid_shape ]] || fail "$section" "open an ask" "the answer's id is '$ask', not a uuid"
 node_names_project "$section" ask "$ask"
 
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --argjson a "$(actor)" '{body: "A remark.", actor: $a}')"
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --argjson a "$(actor)" '{body: "A remark.", actor: $a}')"
 want_status 201 "$section" "write a comment"
 node_names_project "$section" comment "$(jq -r .id "$work/body")"
 

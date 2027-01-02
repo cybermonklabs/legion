@@ -4861,7 +4861,7 @@ const interruptedAfterItWent: Record<
 for (const kind of ["comment", "message"] as const) {
   test(`unknown outcome: a ${kind} a reload interrupted after its request went out says Dispatch has not confirmed the ${kind}`, async () => {
     const createComment = spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/issues/${key}/comments` });
       return new Promise<Comment>(() => {});
     });
     const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(

@@ -76,7 +76,7 @@ async function pickPlanner(field: Locator, prefix: string): Promise<void> {
 }
 
 function postedComments(page: Page, issueKey: string): KeyedWrite<unknown>[] {
-  return watchWrites(page, "POST", `/api/v1/issues/${issueKey}/comments`);
+  return watchWrites(page, "POST", `/api/v2/issues/${issueKey}/comments`);
 }
 
 async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): Promise<void> {

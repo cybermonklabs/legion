@@ -983,7 +983,7 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
     },
     {
       error: new ApiError(413, {
-        code: "CAP_EXCEEDED",
+        code: "REQUEST_TOO_LARGE",
         error: "document too large to store: shorten the change, or split the document",
       }),
       want: {
@@ -1264,7 +1264,7 @@ test("an action the reader stopped says Retry makes it again, not that it failed
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/A/accept", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/comments/A/state", new TypeError("Failed to fetch"))
   );
   const { listComments, queryClient, unmount } = renderActionButtons();
   try {
@@ -1273,7 +1273,7 @@ test("an action the reader stopped says Retry makes it again, not that it failed
 
     expect(actionFailureShown()).toEqual({
       message: stoppedWriteNote("this action", "saved", {
-        method: "POST",
+        method: "PUT",
         stopped: new SendStoppedError(),
       }),
       retryable: true,
@@ -1290,7 +1290,7 @@ test("an action the reader stopped says nothing more once a new read shows the s
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/A/accept", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/comments/A/state", new TypeError("Failed to fetch"))
   );
   const { listComments, queryClient, unmount } = renderActionButtons();
   const open: Comment = {

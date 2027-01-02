@@ -418,7 +418,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/comments$/,
         (issue) => {
           const comment = {
             id: this.id("comment"),
@@ -1900,7 +1900,7 @@ describe("controller-p0 seed", () => {
     expect(fixture.ownerComment.link).toBe(
       `dispatch://${x.key}/comment/${fixture.ownerComment.id}`
     );
-    const comment = writes.findIndex(({ path }) => path === `/api/v1/issues/${x.key}/comments`);
+    const comment = writes.findIndex(({ path }) => path === `/api/v2/issues/${x.key}/comments`);
     expect(fixture.ownerComment).toHaveProperty("body", writes[comment]?.body?.body);
     expect(fixture.ownerComment).toHaveProperty("body", dispatch.comments[0]?.body);
     const planArtifact = writes.findIndex(

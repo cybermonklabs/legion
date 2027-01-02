@@ -140,7 +140,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     }
   );
   const createComment = spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+    bounds.sent?.({ body: input, method: "POST", path: `/api/v2/issues/${key}/comments` });
     return down();
   });
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {

@@ -164,7 +164,7 @@ test("relays every path under the server's roots to the server, with its Host an
   });
   expect(read.status).toBe(201);
   expect(await read.json()).toEqual({ answered: "/api/v1/references" });
-  const write = await fetch(`${bundleOrigin}/api/v1/issues/CORE-1/comments`, {
+  const write = await fetch(`${bundleOrigin}/api/v2/issues/CORE-1/comments`, {
     body: JSON.stringify({ body: "a written comment" }),
     headers: { "Content-Type": "application/json", Origin: bundleOrigin },
     method: "POST",
@@ -185,7 +185,7 @@ test("relays every path under the server's roots to the server, with its Host an
       host: target.host,
       method: "POST",
       origin: target.origin,
-      path: "/api/v1/issues/CORE-1/comments",
+      path: "/api/v2/issues/CORE-1/comments",
     },
     {
       body: "",

@@ -152,7 +152,7 @@ async function expectRefusalControlsLeast(
     await withIssuePage(context, READER);
     const refusing = await context.newPage();
     await refusing.setViewportSize({ height: size.height, width: size.width });
-    await refusing.route(`**/api/v1/issues/${key}/comments`, (route) =>
+    await refusing.route(`**/api/v2/issues/${key}/comments`, (route) =>
       route.request().method() === "POST"
         ? route.fulfill({
             body: JSON.stringify({ code: "UNAVAILABLE", error: "Dispatch is down." }),
@@ -823,7 +823,7 @@ test("a comment from the line at the foot that lands after a live update took aw
     await expect(field, "the line at the foot took no caret").toBeFocused();
     const { held } = await holdFirstRequest(
       page,
-      new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
+      new RegExp(`/api/v2/issues/${seeded.key}/comments(?:\\?|$)`),
       { method: "POST" }
     );
     await field.press("Enter");
@@ -956,7 +956,7 @@ async function sendUnderView(page: Page, seeded: { ask: string; key: string }) {
   await field.fill(VIEW_SEND_WORDS);
   const { held } = await holdFirstRequest(
     page,
-    new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
+    new RegExp(`/api/v2/issues/${seeded.key}/comments(?:\\?|$)`),
     { method: "POST" }
   );
   await field.press("Enter");
@@ -1812,7 +1812,7 @@ async function commentOnStatement(
     composerField(page),
     `the box's placeholder on ${one.what} is not the statement's own`
   ).toHaveAttribute("placeholder", CONTROL_LABELS.statement_placeholder);
-  const writes = watchWrites(page, "POST", `/api/v1/issues/${seeded.key}/comments`);
+  const writes = watchWrites(page, "POST", `/api/v2/issues/${seeded.key}/comments`);
   const read = page.waitForResponse(
     async (response) =>
       response.request().method() === "GET" &&

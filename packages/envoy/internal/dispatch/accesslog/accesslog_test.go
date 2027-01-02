@@ -971,7 +971,7 @@ func (w *timingResponseWriter) ReadFrom(body io.Reader) (int64, error) {
 func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 	const suppliedID = "6b8adbc8-9422-4055-9250-4d858c646d17"
 	const read = "/api/v1/asks/{id}"
-	const write = "/api/v1/issues/{key}/comments"
+	const write = "/api/v2/issues/{key}/comments"
 	issued := make(map[string]bool)
 	for _, tt := range []struct {
 		name, method, route, kind string

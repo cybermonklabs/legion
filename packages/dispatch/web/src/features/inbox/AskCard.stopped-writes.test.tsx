@@ -139,7 +139,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
 
 test("a clarification the reader stopped says Retry asks again under its key, not that it failed", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
-    dropped("/api/v1/issues/CORE-1/comments")
+    dropped("/api/v2/issues/CORE-1/comments")
   );
   const open = answeredAsk({ answer: null, state: "open" });
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
@@ -215,7 +215,7 @@ test.each([
 
 test("a reply the reader stopped says Retry asks again under its key", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
-    dropped("/api/v1/issues/CORE-1/comments")
+    dropped("/api/v2/issues/CORE-1/comments")
   );
   const answered = answeredAsk();
   const { queryClient, view } = renderCard(
@@ -370,7 +370,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
 
 test("a stopped question back's Retry after the card moves to another ask posts on the ask it was pressed on", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
-    dropped("/api/v1/issues/CORE-1/comments")
+    dropped("/api/v2/issues/CORE-1/comments")
   );
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
