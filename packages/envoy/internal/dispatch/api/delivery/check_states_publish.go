@@ -614,8 +614,7 @@ func (c *checkStatesSettler) wakeMovedBases(ctx context.Context, mark int64, wai
 		select check_states_wake_base_wait($1) where exists (
 			select from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as seen (repo, branch, base, version)
 			where not exists (select from stored
-				where stored.repo = seen.repo and stored.default_branch = seen.branch and stored.base_sha = seen.base
-					and stored.version = seen.version))`,
+				where stored.repo = seen.repo and stored.default_branch = seen.branch and stored.base_sha = seen.base))`,
 		mark, repos, branches, bases, versions); err != nil {
 		return fmt.Errorf("wake the mark %d whose base moved before it was stored: %w", mark, err)
 	}
