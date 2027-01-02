@@ -459,8 +459,7 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 }
 
 func takesEnvoyProgram(l launch, env []string) bool {
-	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi && l.spec.AgentProgram != shimwire.AgentProgramCodex ||
-		shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi && l.spec.AgentProgram != shimwire.AgentProgramCodex {
 		return false
 	}
 	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {

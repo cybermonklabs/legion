@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  A role whose project names the servers of Envoy's native path (`native_nats_urls`) now runs
+  Envoy's own program beside Oh My Pi and Codex, as a role without them does. Before, the daemon
+  ran no program there, and it refused to start Codex. The program is handed
+  `ENVOY_NATIVE_NATS_URL` with the rest of the start's settings.
+time: 2027-01-02T05:51:27Z
+custom:
+  Issue: INFRA-8609

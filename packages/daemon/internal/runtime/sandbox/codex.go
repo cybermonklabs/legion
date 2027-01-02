@@ -30,7 +30,7 @@ func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.
 func (l launch) runsCodexBridge() bool { return l.runsCodex() && l.spec.AgentProgram == "" }
 
 var errCodexMessages = errors.New("only Envoy's own program brings Codex its messages, and it cannot run here: it needs " +
-	"/opt/legion/bin/envoy-agent in the worker image, the role's own login at Envoy (NATS_AUTH=broker) and no ENVOY_NATIVE_NATS_URL")
+	"/opt/legion/bin/envoy-agent in the worker image and the role's own login at Envoy (NATS_AUTH=broker)")
 
 var errCodexVolume = errors.New("Codex requires a kept issue volume on a non-virtual microVM")
 
