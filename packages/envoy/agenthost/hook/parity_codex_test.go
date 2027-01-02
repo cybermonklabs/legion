@@ -16,6 +16,7 @@ type codexScenario struct {
 	Stdout      string        `json:"stdout,omitempty"`
 	SQLite      []string      `json:"sqlite,omitempty"`
 	SQLiteSetup []sqliteSetup `json:"sqliteSetup,omitempty"`
+	FakeBun     bool          `json:"fakeBun,omitempty"`
 }
 
 type sqliteSetup struct {
@@ -25,6 +26,7 @@ type sqliteSetup struct {
 
 func (s *sandbox) codexStdout(t testing.TB, sc *scenarioFile) *os.File {
 	s.codexSetup(t, sc)
+	s.placeFakeBun(t, sc)
 	if sc.Codex == nil || sc.Codex.Stdout == "" {
 		return nil
 	}
