@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
-import { useCallback, useState } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { type ReactNode, useCallback, useState } from "react";
 import { dialogBackdropLook } from "./dialog-look";
-import { Dialog, DialogPopup, type DialogPopupProps, DialogTitle } from "./index";
+import {
+  AlertDialog,
+  AlertDialogPopup,
+  Dialog,
+  DialogPopup,
+  type DialogPopupProps,
+  DialogTitle,
+} from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
   const view = render(
@@ -117,6 +124,35 @@ test("a dialog whose owner draws again keeps its popup's ref", () => {
   expect(screen.getByRole("dialog", { name: "Rename it" })).toBe(popup);
   expect(held).toEqual([true]);
   expect(drawn).toBe(before + 1);
+});
+
+test("a press beside a dialog takes its focus only where the press closes it", () => {
+  const pressTakesFocus = (dialog: ReactNode) => {
+    const view = render(dialog);
+    const [backdrop] = document.getElementsByClassName(dialogBackdropLook(undefined));
+    if (backdrop === undefined) throw new Error("The dialog drew no backdrop");
+    const taken = fireEvent.mouseDown(backdrop);
+    view.unmount();
+    return taken;
+  };
+  const popup = <DialogPopup aria-label="Rename">Save</DialogPopup>;
+  expect(pressTakesFocus(<Dialog open>{popup}</Dialog>)).toBe(true);
+  expect(
+    pressTakesFocus(
+      <Dialog disablePointerDismissal open>
+        {popup}
+      </Dialog>
+    )
+  ).toBe(false);
+  expect(
+    pressTakesFocus(
+      <AlertDialog open>
+        <AlertDialogPopup aria-label="Delete" cancelRef={{ current: null }}>
+          Delete
+        </AlertDialogPopup>
+      </AlertDialog>
+    )
+  ).toBe(false);
 });
 
 test("an open dialog takes the page's scrollbar away and keeps its room, and gives both back as it closes", () => {
