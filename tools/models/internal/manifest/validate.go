@@ -820,6 +820,7 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, v.git, append(slices.Clone(GitApply), "--check", "-p1", path)...)
 	cmd.Dir = v.root
+	cmd.Env = gitApplyEnviron(v.root)
 	cmd.WaitDelay = time.Second
 	_, err := cmd.Output()
 	if ctx.Err() != nil {

@@ -32,7 +32,11 @@ for patch in "${patches[@]}"; do
 done
 scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
 trap 'rm -rf -- "$scratch_root"' EXIT
-export GIT_CEILING_DIRECTORIES=$scratch_root
+# Every git apply here runs with no inherited GIT_ variable, no repository (a GIT_DIR that does not
+# exist makes git treat each copy as plain files, wherever it is), no user or system config and no
+# attributes file, as control-run.sh and the models runner apply the same patches.
+unset "${!GIT_@}"
+export GIT_DIR=$scratch_root/no-repository GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # Under bazel test each model file is a runfiles link, and every proof control runs in a copy made
 # with `cp -RL` (bazel/tools/with-tools.sh), so git there patches the file's content, as it does in
 # the copies below. Run anywhere else, git would patch a tracked symlink as a link, so refuse one.
@@ -424,7 +428,7 @@ in_scope() {
   ' "$repo/$1" - <<<"$2"
 }
 check() {
-  git -C "$scratch" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply --check -v -- "$repo/$1" 2>&1
+  git -C "$scratch" -c core.attributesFile=/dev/null -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply --check -v -- "$repo/$1" 2>&1
 }
 # applied PATCH LOG copies each file git checked, as LOG names them, from $scratch into
 # $scratch_root/outcome and applies PATCH there, so that in_scope can compare each file before and
@@ -438,7 +442,7 @@ applied() {
     [[ -d $out/${file%/*} ]] || mkdir -p -- "$out/${file%/*}"
     cp -- "$scratch/$file" "$out/$file" || return 1
   done <<<"$2"
-  git -C "$out" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$1" >/dev/null 2>&1
+  git -C "$out" -c core.attributesFile=/dev/null -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$1" >/dev/null 2>&1
 }
 # placed PATCH LOG runs both checks.
 placed() {
@@ -469,7 +473,7 @@ for patch in "${patches[@]}"; do
     exit 1
   fi
   placed "$patch" "$log" || exit 1
-  git -C "$scratch" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$patch"
+  git -C "$scratch" -c core.attributesFile=/dev/null -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$patch"
   for fault in "${faults[@]}"; do
     if ! log=$(check "$fault"); then
       printf 'proof-controls: %s invalidates registered fault %s\n' "$name" "$fault" >&2

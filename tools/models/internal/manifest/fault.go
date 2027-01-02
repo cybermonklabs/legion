@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,19 +95,47 @@ func (w GoWorkspace) FaultWorkspace(ctx context.Context, patch string) (GoWorksp
 	return w.InTree(ctx, tree, fill)
 }
 
-// GitApply is the git arguments that apply a fault patch: whitespace must match exactly, whatever
-// git's settings say, as the placement checks (tests/models/agentsession/proof-controls-applies.sh)
-// apply it, so a setting such as apply.whitespace=fix cannot move a hunk to another place.
-var GitApply = []string{"-c", "apply.ignoreWhitespace=no", "-c", "apply.whitespace=nowarn", "apply"}
+// GitApply is the git arguments that apply a fault patch: whitespace must match exactly and no
+// attributes file applies, whatever git's settings say, as the placement checks
+// (tests/models/agentsession/proof-controls-applies.sh) apply it, so a setting such as
+// apply.whitespace=fix cannot move a hunk to another place.
+var GitApply = []string{"-c", "core.attributesFile=" + os.DevNull, "-c", "apply.ignoreWhitespace=no", "-c", "apply.whitespace=nowarn", "apply"}
+
+// GitApplyEnv makes env the environment of a fault patch's git apply in dir. It drops every GIT_
+// variable, such as a GIT_CONFIG_PARAMETERS or GIT_WORK_TREE inherited from a git hook, then gives
+// git no user or system config and no repository: a GIT_DIR that does not exist makes git treat dir
+// as plain files wherever dir is. (GIT_CEILING_DIRECTORIES cannot do this for every dir, since it
+// splits at a colon.)
+func GitApplyEnv(env map[string]string, dir string) {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	maps.DeleteFunc(env, func(key, _ string) bool { return strings.HasPrefix(key, "GIT_") })
+	env["GIT_DIR"] = filepath.Join(dir, ".no-git-repository")
+	env["GIT_CONFIG_GLOBAL"] = os.DevNull
+	env["GIT_CONFIG_NOSYSTEM"] = "1"
+}
+
+// gitApplyEnviron is the process environment made by GitApplyEnv for a git apply in dir.
+func gitApplyEnviron(dir string) []string {
+	env := map[string]string{}
+	for _, kv := range os.Environ() {
+		if key, value, ok := strings.Cut(kv, "="); ok {
+			env[key] = value
+		}
+	}
+	GitApplyEnv(env, dir)
+	environ := make([]string, 0, len(env))
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		environ = append(environ, key+"="+env[key])
+	}
+	return environ
+}
 
 func gitApply(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(GitApply), args...)...)
 	cmd.Dir = dir
-	// Stop git's repository discovery at the tree's parent, so a tree under another checkout is
-	// patched as plain files rather than from that checkout's root.
-	if abs, err := filepath.Abs(dir); err == nil {
-		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(abs))
-	}
+	cmd.Env = gitApplyEnviron(dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git apply %s: %s", strings.Join(args, " "), OneLine(string(out)))

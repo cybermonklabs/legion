@@ -6,21 +6,43 @@ model=tests/models/agentsession
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the test must provide an output directory}
 [[ $PWD == "${LEGION_TEST_CHECKOUT:?apply controls only in a private checkout}" ]]
 export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
-# apply_patch PATCH applies PATCH as proof-controls-applies.sh checked it: to copies of the model
-# files it names, outside any git repository, with whitespace matched exactly, so neither git's
-# settings nor the checkout's attributes (such as `text` or core.autocrlf) can change where a hunk
-# lands. PATCH may name only regular model files, reached through real directories, before anything
-# is copied. Each result replaces its file by a rename, as git does, so a hard link to the file keeps
-# its content, and all results are staged before the first rename. The first original of each file is
-# kept, and restore_files, which also runs on exit, puts it back the same way: the check places PATCH
-# only going forward, and a reverse apply could match another module.
-tmp=${TEST_TMPDIR:-${TMPDIR:-/tmp}}
-saved=$(mktemp -d "$tmp/control-saved.XXXXXXXX")
+# apply_patch PATCH applies PATCH as proof-controls-applies.sh checked it: to private copies of the
+# model files it names, with no inherited GIT_ variable, no git repository (a GIT_DIR that does not
+# exist, wherever the copies are), no user or system git config, no attributes file and whitespace
+# matched exactly, so neither git's settings nor the checkout's attributes can change where a hunk
+# lands. PATCH may name only regular model files reached through real directories, checked before
+# anything is copied. Every result is staged in a new file beside its target, then renamed over it,
+# as git does, so a hard link keeps its content. The first original of each file is kept, and
+# restore_files, which also runs on exit, puts it back the same way: the check places PATCH only
+# going forward, and a reverse apply could match another module.
+tmp=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/control-run.XXXXXXXX")
+saved=$tmp/saved
 saved_files=()
 staged=()
 refuse() {
   printf 'control: %s\n' "$1" >&2
   exit 1
+}
+git_apply() (
+  unset "${!GIT_@}"
+  GIT_DIR=$tmp/no-repository GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.attributesFile=/dev/null \
+    -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply "$@"
+)
+# put FROM FILE... copies each FROM/FILE to a new file beside FILE, then renames each over its FILE.
+# It returns nonzero on the first failure; cleanup removes whatever it staged.
+put() {
+  local from=$1 file stage stages=() i
+  shift
+  for file in "$@"; do
+    stage=$(mktemp "${file%/*}/.control-run.XXXXXXXX") || return 1
+    staged+=("$stage")
+    stages+=("$stage")
+    cp -p -- "$from/$file" "$stage" || return 1
+  done
+  for i in "${!stages[@]}"; do
+    mv -f -- "${stages[i]}" "${@:i+1:1}" || return 1
+  done
+  staged=()
 }
 apply_patch() {
   local work file dir files=()
@@ -34,9 +56,9 @@ apply_patch() {
       refuse "$1 names $file, which is not a model file"
     [[ -f $file && ! -L $file ]] || refuse "$1 patches $file, which is not a regular file"
     files+=("$file")
-  done < <(git apply --numstat -- "$1")
+  done < <(git_apply --numstat -- "$1")
   (( ${#files[@]} > 0 )) || refuse "$1 names no file"
-  work=$(mktemp -d "$tmp/control-apply.XXXXXXXX")
+  work=$(mktemp -d "$tmp/apply.XXXXXXXX")
   mkdir -p -- "$work/$model" "$saved/$model"
   for file in "${files[@]}"; do
     cp -p -- "$file" "$work/$file"
@@ -45,33 +67,23 @@ apply_patch() {
       saved_files+=("$file")
     fi
   done
-  GIT_CEILING_DIRECTORIES=${work%/*} git -C "$work" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn \
-    apply -- "$PWD/$1"
-  replace "$work" "${files[@]}"
-}
-# replace FROM FILE... stages FROM/FILE beside each FILE, then renames each over its FILE.
-replace() {
-  local from=$1 file
-  shift
-  for file in "$@"; do
-    staged+=("$file.control-run")
-    cp -p -- "$from/$file" "$file.control-run"
-  done
-  for file in "$@"; do
-    mv -f -- "$file.control-run" "$file"
-  done
-  staged=()
+  (cd "$work" && git_apply -- "$OLDPWD/$1")
+  put "$work" "${files[@]}" || refuse "could not replace the files $1 patches"
 }
 restore_files() {
-  (( ${#saved_files[@]} == 0 )) || replace "$saved" "${saved_files[@]}"
+  (( ${#saved_files[@]} == 0 )) || put "$saved" "${saved_files[@]}"
 }
 cleanup() {
-  local status=$? file
-  for file in "${staged[@]}"; do
-    rm -f -- "$file"
+  local status=$? stage
+  for stage in "${staged[@]}"; do
+    rm -rf -- "$stage"
   done
   staged=()
-  restore_files || status=1
+  if ! restore_files; then
+    printf 'control: could not restore the model files\n' >&2
+    status=1
+  fi
+  rm -rf -- "$tmp"
   exit "$status"
 }
 trap cleanup EXIT
