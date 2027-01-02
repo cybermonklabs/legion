@@ -217,6 +217,8 @@ type SearchTrace struct {
 	TotalUS                 int64             `json:"-" dispatch:"private"`
 	HttpStatus              *int              `json:"-" dispatch:"private"`
 	Record                  *duty.Reservation `json:"-" dispatch:"private"`
+	CallerScreenRounds      map[string]int    `json:"-" dispatch:"private"`
+	CallerScreenDropped     map[string]int    `json:"-" dispatch:"private"`
 }
 
 func NewSearchTrace() *SearchTrace {
@@ -240,6 +242,17 @@ func (t *SearchTrace) RecordID() string {
 		return ""
 	}
 	return t.id
+}
+
+func (t *SearchTrace) noteCallerScreen(what string, rounds, dropped int) {
+	if t == nil {
+		return
+	}
+	if t.CallerScreenRounds == nil {
+		t.CallerScreenRounds, t.CallerScreenDropped = map[string]int{}, map[string]int{}
+	}
+	t.CallerScreenRounds[what] += rounds
+	t.CallerScreenDropped[what] += dropped
 }
 
 func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParameters) {

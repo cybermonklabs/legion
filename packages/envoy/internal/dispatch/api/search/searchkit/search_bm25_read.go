@@ -60,33 +60,35 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound
 	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
 }
 
-func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (read searchBM25Read, err error) {
-	err = store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error {
-		read, err = pickBM25Candidates(ctx, tx, parameters, deadline, reset)
-		return err
-	})
-	return read, err
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
+	return pickBM25Candidates(ctx, tx, parameters, deadline, reset)
 }
 
 func pickBM25Candidates(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
 	var engine searchEngine
-	if parameters.Engine != nil {
-		engine = *parameters.Engine
-	} else {
-		read, err := ReadSearchEngine(ctx, tx, parameters.Text)
-		if err != nil {
-			return searchBM25Read{}, err
+	var read searchBM25Read
+	var again searchPick
+	err := store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error {
+		if parameters.Engine != nil {
+			engine = *parameters.Engine
+		} else {
+			named, err := ReadSearchEngine(ctx, tx, parameters.Text)
+			if err != nil {
+				return err
+			}
+			engine = named
 		}
-		engine = read
-	}
-	if first := parameters.keywordListFirstBatch(); first != "" {
-		if _, err := tx.Exec(ctx, first); err != nil {
-			return searchBM25Read{}, err
+		if first := parameters.keywordListFirstBatch(); first != "" {
+			if _, err := tx.Exec(ctx, first); err != nil {
+				return err
+			}
+			reset = searchKeywordListFirstBatchReset + "; " + reset
 		}
-		reset = searchKeywordListFirstBatchReset + "; " + reset
-	}
-	read, again, err := readBM25As(ctx, tx, parameters, engine, deadline)
+		var err error
+		read, again, err = readBM25As(ctx, tx, parameters, engine, deadline)
+		return err
+	})
 	if err == nil {
 		read, err = keepCallerCandidates(ctx, tx, parameters, read, again, deadline)
 	}
@@ -97,9 +99,15 @@ func pickBM25Candidates(ctx context.Context, tx pgx.Tx, parameters SearchParamet
 		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
-		wider, again, err := readBM25As(ctx, tx, parameters, broadened, deadline)
+		var wider searchBM25Read
+		var widerAgain searchPick
+		err := store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error {
+			var err error
+			wider, widerAgain, err = readBM25As(ctx, tx, parameters, broadened, deadline)
+			return err
+		})
 		if err == nil {
-			wider, err = keepCallerCandidates(ctx, tx, parameters, wider, again, deadline)
+			wider, err = keepCallerCandidates(ctx, tx, parameters, wider, widerAgain, deadline)
 		}
 		if err != nil {
 			return searchBM25Read{path: cmp.Or(wider.path, read.path)}, err
