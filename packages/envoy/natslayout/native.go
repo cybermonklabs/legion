@@ -256,6 +256,9 @@ func nativePlacements() []Placement {
 			place(natsgrant.KindJSRead, readerUser(account), ReaderAccount(account)),
 		)
 	}
+	for _, account := range logMoveAccounts {
+		p = append(p, place(natsgrant.KindLogMove, OperatorUser(account), account))
+	}
 	return append(p,
 		place(KindSession, "", SessionAccount),
 		place(KindProgram, "", ProgramsAccount),

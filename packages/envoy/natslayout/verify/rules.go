@@ -177,7 +177,8 @@ func placementAccount(j *judge) {
 func storeOccupant(j *judge) {
 	for _, o := range j.occupants() {
 		backup := j.onNewServers() && o.Kind == natslayout.KindBackup && o.User == natscred.BackupUserPrefix+natslayout.AccountWord(o.account)
-		if j.jetStream(o.account) && (o.Kind != natsgrant.KindOperator || o.User != natslayout.OperatorUser(o.account)) && !backup {
+		mover := j.onNewServers() && o.Kind == natsgrant.KindLogMove && len(natslayout.LogMoveStores()[o.account]) > 0
+		if j.jetStream(o.account) && ((o.Kind != natsgrant.KindOperator && !mover) || o.User != natslayout.OperatorUser(o.account)) && !backup {
 			j.refuse(RuleStoreOccupant, o.account, occupantName(o.Occupant), "a store account holds only its operator user %s", natslayout.OperatorUser(o.account))
 		}
 	}

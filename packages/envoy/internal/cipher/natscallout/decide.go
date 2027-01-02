@@ -286,6 +286,9 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
+	case config.NATSLogMove:
+		grant, _ := natslayout.Layout{}.LogMove(natscred.ServiceUser)
+		return grant
 	case config.NATSSessionWatch:
 		return natsgrant.SessionWatch()
 	case config.NATSProbe:
@@ -810,7 +813,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	if entry.Kind == config.NATSTopology {
+	if operatesStreams(entry.Kind) {
 		deps.StreamsOperatorMade = false
 	}
 	decision, placed := serviceDecision(*entry, req.User, grant, layout)
@@ -872,13 +875,21 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 		account, placed = natslayout.SystemAccount, true
 	case config.NATSJSRead:
 		account, placed = placeOfReader(layout, user)
+	case config.NATSLogMove:
+		if grant, placed = layout.LogMove(user); placed {
+			account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindLogMove, User: user})
+		}
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}
 	if layout.Step == natslayout.StepNative {
 		grant = natslayout.AtNative(string(entry.Kind), grant)
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: !operatesStreams(entry.Kind), Account: account}, placed
+}
+
+func operatesStreams(kind config.NATSServiceKind) bool {
+	return kind == config.NATSTopology || kind == config.NATSLogMove
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {

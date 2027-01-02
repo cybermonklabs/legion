@@ -43,7 +43,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	for _, name := range streams {
 		config, known := declared[name]
 		if !known {
-			bucket := strings.TrimPrefix(name, keyValue)
+			bucket := strings.TrimPrefix(name, "KV_")
 			values, known := bus.CopiedBucketConfig(bucket, 3)
 			if !known {
 				values = nats.KeyValueConfig{Bucket: bucket, TTL: 3 * time.Minute, Storage: nats.FileStorage, Replicas: 3}
