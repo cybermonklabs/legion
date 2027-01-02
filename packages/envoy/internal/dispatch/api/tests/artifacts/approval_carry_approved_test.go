@@ -19,14 +19,14 @@ type shownAnswer struct {
 	rendered  string
 }
 
-type approvedDocument struct {
+type approvedShown struct {
 	handler         http.Handler
 	database        *store.Store
 	documents       *docs.Service
 	issue, id, text string
 }
 
-func approvedShowing(t *testing.T, tc shownAnswer) approvedDocument {
+func approvedShowing(t *testing.T, tc shownAnswer) approvedShown {
 	t.Helper()
 	handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approved "+tc.attribute+" other than the row's", "Context\n\n"+regionAsk)
@@ -46,7 +46,7 @@ func approvedShowing(t *testing.T, tc shownAnswer) approvedDocument {
 		t.Fatalf("version 2 = %s, want it to show the %s other than the row's on the block alice answered", shown, tc.attribute)
 	}
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 2)
-	return approvedDocument{handler: handler, database: database, documents: documents, issue: issue.Key, id: issue.PrimaryArtifactID, text: shown}
+	return approvedShown{handler: handler, database: database, documents: documents, issue: issue.Key, id: issue.PrimaryArtifactID, text: shown}
 }
 
 func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWithoutIt(t *testing.T) {
