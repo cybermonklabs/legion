@@ -122,7 +122,7 @@ func TestACarryTargetsTheCurrentHeadOfALinkedOrParentPullRequest(t *testing.T) {
 	const parentRepo = "acme-upstream/widgets"
 	for _, row := range []struct {
 		name, repo, issue, readVia, commitRepo string
-		ownHeldBoth                            bool
+		ownHeldBoth, sharedHeldSource          bool
 		sharedTargetBase                       string
 	}{
 		{name: "a linked pull request", repo: marksLinkedRepo, commitRepo: marksLinkedRepo},
@@ -130,7 +130,9 @@ func TestACarryTargetsTheCurrentHeadOfALinkedOrParentPullRequest(t *testing.T) {
 			repo: marksLinkedRepo, ownHeldBoth: true},
 		{name: "another pull request of the same destination shares only the target",
 			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "main"},
-		{name: "another destination shares only the target", repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "release"},
+		{name: "another pull request of the same destination also held the source",
+			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "main", sharedHeldSource: true},
+		{name: "another destination shares only the target", repo: marksLinkedRepo, sharedTargetBase: "release"},
 		{name: "a parent's pull request read through the issue's repository", repo: parentRepo, issue: apitest.CarryIssue, readVia: apitest.MarksOwnRepo},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -149,13 +151,20 @@ func TestACarryTargetsTheCurrentHeadOfALinkedOrParentPullRequest(t *testing.T) {
 				r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerB, apitest.FormerC, 20))
 			}
 			if row.sharedTargetBase != "" {
-				apitest.StoreHead(t, r.Database, apitest.MarksOwnRepo, 71, apitest.FormerC, "open", apitest.CarryIssue, apitest.FormerSecond(30))
-				r.Exec(t, `update pull_request_heads set base_ref = $2 where repo = $1 and number = 71`, apitest.MarksOwnRepo, row.sharedTargetBase)
+				apitest.StoreHead(t, r.Database, row.repo, 71, apitest.FormerC, "open", row.issue, apitest.FormerSecond(30))
+				r.Link(t, apitest.CarryIssue, "https://github.com/"+row.repo+"/pull/71")
+				r.Exec(t, `update pull_request_heads set base_ref = $2 where repo = $1 and number = 71`, row.repo, row.sharedTargetBase)
+				if row.sharedHeldSource {
+					r.FormerHead(t, row.repo, 71, apitest.FormerA)
+				}
 			}
 			r.CarrySourceResult(t, apitest.FormerA, "pass")
 			r.ConfirmCarry(t, row.repo, 80, apitest.FormerA, apitest.FormerC)
+			if row.sharedHeldSource {
+				r.ConfirmCarry(t, row.repo, 71, apitest.FormerA, apitest.FormerC)
+			}
 			res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerC))
-			if row.ownHeldBoth {
+			if row.ownHeldBoth || row.sharedTargetBase == "release" {
 				apitest.RequireRefused(t, res, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED", "multiple pull requests")
 				preview := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath+"/dry-run", carryBody(apitest.FormerA, apitest.FormerC))
 				apitest.RequireRefused(t, preview, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED", "multiple pull requests")
