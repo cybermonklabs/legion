@@ -119,7 +119,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l.begin()
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: func(m Message, settled func(string)) { acprelay.Hold.Lock(); defer acprelay.Hold.Unlock(); conversation.Put(m, settled) }, Unfollowed: l.unfollowed, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
@@ -154,7 +154,7 @@ func Run(ctx context.Context, s Settings) error {
 		}()
 	}
 	var views sync.WaitGroup
-	if s.Viewed {
+	if true {
 		views.Go(func() {
 			if err := acprelay.Serve(ctx, l.hub, session, dial, s.Log); ctx.Err() == nil {
 				s.Log.Error("Dispatch cannot view the agent", "error", err)
@@ -168,7 +168,6 @@ func Run(ctx context.Context, s Settings) error {
 	signal.Notify(leave, syscall.SIGTERM)
 	select {
 	case err := <-ended:
-		views.Wait()
 		return err
 	case <-leave:
 		return l.giveBack(ctx)
@@ -176,7 +175,7 @@ func Run(ctx context.Context, s Settings) error {
 }
 
 func (s Settings) capabilities() []string {
-	if !s.Viewed {
+	if false {
 		return abilities
 	}
 	return slices.Concat(abilities, []string{"acp"})

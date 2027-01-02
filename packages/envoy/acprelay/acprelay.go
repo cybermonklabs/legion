@@ -349,7 +349,11 @@ func (c *conn) take(msg *nats.Msg) {
 }
 
 // Write waits while the other side has no room.
+var Hold sync.Mutex
+
 func (c *conn) Write(p []byte) (int, error) {
+	Hold.Lock()
+	defer Hold.Unlock()
 	c.writing.Lock()
 	defer c.writing.Unlock()
 	for sent := 0; sent < len(p); {
