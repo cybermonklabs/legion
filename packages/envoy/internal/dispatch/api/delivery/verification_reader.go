@@ -107,6 +107,9 @@ func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 		if result.CarriedFrom != nil {
 			item.CarriedFrom = *result.CarriedFrom
 		}
+		if from, ok := strings.CutPrefix(result.Observed, "carried from "); ok && item.CarriedFrom == "" {
+			item.CarriedFrom, _, _ = strings.Cut(from, ":")
+		}
 		standing = append(standing, item)
 	}
 	return standing
