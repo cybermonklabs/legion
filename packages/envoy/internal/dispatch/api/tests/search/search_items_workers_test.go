@@ -169,6 +169,11 @@ type heldSearchItemsBatch struct {
 
 func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItemsBatch {
 	t.Helper()
+	return holdASearchItemsBatchOf(t, database, newSearchWorkerProcess(t, database, "search-worker-first"), runOneSearchItemsDrain)
+}
+
+func holdASearchItemsBatchOf(t *testing.T, database *store.Store, first *searchWorkerProcess, run func(context.Context, *store.Store)) *heldSearchItemsBatch {
+	t.Helper()
 	ctx := context.Background()
 	key := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "store the comment whose row the test holds",
@@ -190,8 +195,7 @@ func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItems
 	searchItemsCommit(t, database, "change the comment whose row the test holds", []searchItemsStatement{
 		searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, key.id, "A comment whose row the test holds, changed."),
 	})
-	first := newSearchWorkerProcess(t, database, "search-worker-first")
-	first.start(t, runOneSearchItemsDrain)
+	first.start(t, run)
 	firstPID := testwait.Until(t, "the first process's worker batch to queue behind the test's hold of the comment's row", func() (int32, bool) {
 		pid := blockedSearchWorkerBackend(t, database, first.application, holderPID)
 		return pid, pid != 0
@@ -245,6 +249,36 @@ func TestASecondProcesssSearchWorkerSkipsItsTickWhileAnotherProcesssBatchRuns(t 
 			"so the second process's tries may have come after it", held.firstPID, pid)
 	}
 
+	held.Release(t)
+	if state, ok := awaitSearchItem(t, database, held.key); !ok || !strings.Contains(state.text, "changed") {
+		t.Errorf("the comment's row after the hold went is %+v (held %v); want its changed text", state, ok)
+	}
+}
+
+// A worker of two writers writes a comment that arrives while one of them stands inside its write: the
+// comment's wake reaches the other writer.
+//
+// Negative control: a wake that reaches the first writer alone leaves the comment until the first ends.
+func TestAWakeReachesTheWriterThatIsFree(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	worker := newSearchWorkerProcess(t, database, "search-worker-of-two")
+	worker.database.SearchItemsWriters = 2
+	wake := make(chan struct{}, 1)
+	held := holdASearchItemsBatchOf(t, database, worker, func(ctx context.Context, database *store.Store) {
+		api.RunSearchItemsWorker(ctx, database, wake)
+	})
+	defer held.holder.Rollback(context.Background())
+	key := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "a comment beside the held batch", []searchItemsStatement{insertSearchComment(key.id, "A comment for the writer that is free.")})
+	wake <- struct{}{}
+	if state, ok := awaitSearchItem(t, database, key); !ok {
+		t.Errorf("the comment beside the held batch is %+v (held %v); want it written", state, ok)
+	}
+	if pid := blockedSearchWorkerBackend(t, database, worker.application, held.holderPID); pid != held.firstPID {
+		t.Fatalf("backend %d stands behind the test's hold, want the first writer's batch on backend %d still there", pid, held.firstPID)
+	}
 	held.Release(t)
 	if state, ok := awaitSearchItem(t, database, held.key); !ok || !strings.Contains(state.text, "changed") {
 		t.Errorf("the comment's row after the hold went is %+v (held %v); want its changed text", state, ok)

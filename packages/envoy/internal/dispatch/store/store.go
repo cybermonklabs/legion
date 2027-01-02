@@ -54,6 +54,7 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	SearchItemsWriters             int
 	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration

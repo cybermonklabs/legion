@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -260,7 +261,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &SearchWordChanges:
 		return LockSearchWordChanges()
 	case &SearchItems:
+		if mode == Shared {
+			return ShareSearchItems()
+		}
 		return LockSearchItems()
+	case &SearchItem:
+		take := TrySearchItems()
+		try, _ := take.Fragment()
+		return take.Embed(`select item from unnest($1::text[]) as chosen (item) where `+try, []string{in["item"]})
 	case &SearchIndexBuild:
 		return LockSearchIndexBuild()
 	case &IndexRetirement:
@@ -489,10 +497,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		case take.answersGrants:
 			rows, err := take.Query(ctx, q)
 			must(t, err)
-			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			if !slices.Equal(asks, []string{want.input["ask"]}) {
-				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			tried := cmp.Or(want.input["ask"], want.input["item"])
+			if !slices.Equal(granted, []string{tried}) {
+				t.Fatalf("an uncontended try answered %q, want what it tried, %q", granted, tried)
 			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)

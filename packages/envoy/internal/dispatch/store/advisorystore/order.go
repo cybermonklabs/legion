@@ -532,6 +532,7 @@ var Order = []string{
 	LegionObservations.Name,
 	SearchWordChanges.Name,
 	SearchItems.Name,
+	SearchItem.Name,
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,

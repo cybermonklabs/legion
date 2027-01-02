@@ -56,6 +56,11 @@ Dispatch reads and stores the text of files at every value, so a later `all` bri
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
 No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
 
+New text reaches the search table in batches that one process with the `worker` role writes.
+`DISPATCH_SEARCH_ITEMS_WRITERS` lets that process write up to 8 batches at the same time; the default is 1.
+With more than one, where more waits than one batch holds, the shortest texts and the item that waits longest take turns, so a comment waits for no long document.
+Each batch uses a connection of the shared pool while it runs, so a process with the `worker` role refuses to start where the setting leaves fewer than three connections of `DISPATCH_POOL_SIZE_SHARED`, less the six of the background index builds, to everything else.
+
 **Rebuilding the search table.**
 
 Keep a Dispatch server with the `worker` role running while the queue worker rebuilds the rows.

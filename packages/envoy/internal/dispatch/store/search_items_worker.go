@@ -281,19 +281,10 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 			return SearchItemsBatch{}, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
 	case batch.counted() == 1 && endedByAServerLimit(ctx, failed):
-		err := savepoint.Rollback(ctx)
-		if err == nil {
-			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
+		if err := leaveEndedSearchItem(ctx, tx, savepoint, batch.first, batch.files > 0); err != nil {
+			return SearchItemsBatch{}, true, 0, err
 		}
-		if err != nil {
-			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
-		}
-		if batch.files > 0 {
-			if _, err := tx.Exec(ctx, deleteObsoleteFileItemQuery, batch.first.id); err != nil {
-				return SearchItemsBatch{}, true, 0, fmt.Errorf("delete the search item that an older version of the file %s left: %w", batch.first.id, err)
-			}
-		}
-		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
+		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.Kind, batch.first.ID, failed)
 	default:
 		return batch, true, 0, failed
 	}
@@ -301,6 +292,22 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 		return SearchItemsBatch{}, true, 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
 	}
 	return batch, true, 0, failed
+}
+
+func leaveEndedSearchItem(ctx context.Context, tx, savepoint pgx.Tx, item SearchItemKey, ofFile bool) error {
+	err := savepoint.Rollback(ctx)
+	if err == nil {
+		_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, item.Kind, item.ID)
+	}
+	if err != nil {
+		return fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", item.Kind, item.ID, err)
+	}
+	if ofFile {
+		if _, err := tx.Exec(ctx, deleteObsoleteFileItemQuery, item.ID); err != nil {
+			return fmt.Errorf("delete the search item that an older version of the file %s left: %w", item.ID, err)
+		}
+	}
+	return nil
 }
 
 // SearchItemsAsk is what one batch of the search items worker may take: at most Rows queue rows that
@@ -321,7 +328,7 @@ type SearchItemsBatch struct {
 	More      bool
 	files     int
 	filesWait bool
-	first     searchItemKey
+	first     SearchItemKey
 }
 
 func (b SearchItemsBatch) counted() int {
@@ -363,13 +370,12 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	if err != nil {
 		return batch, fmt.Errorf("take the search items queue: %w", err)
 	}
-	claimed := map[string][]string{}
-	seen := map[searchItemKey]bool{}
+	seen := map[SearchItemKey]bool{}
 	ofFiles := false
 	var applied []SearchItemKey
 	for queued.Next() {
-		var key searchItemKey
-		if err := queued.Scan(&key.kind, &key.id, &ofFiles, &batch.filesWait); err != nil {
+		var key SearchItemKey
+		if err := queued.Scan(&key.Kind, &key.ID, &ofFiles, &batch.filesWait); err != nil {
 			queued.Close()
 			return batch, fmt.Errorf("read a search items queue row: %w", err)
 		}
@@ -381,8 +387,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 			continue
 		}
 		seen[key] = true
-		claimed[key.kind] = append(claimed[key.kind], key.id)
-		applied = append(applied, SearchItemKey{Kind: key.kind, ID: key.id})
+		applied = append(applied, key)
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
@@ -397,6 +402,18 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	} else {
 		batch.More = batch.Taken == ask.Rows || batch.filesWait
 	}
+	return batch, writeSearchItemsOf(ctx, tx, form, fileText, applied)
+}
+
+// writeSearchItemsOf writes the search items of taken from what their sources say now, and deletes those
+// whose sources are gone.
+func writeSearchItemsOf(ctx context.Context, tx pgx.Tx, form versions.Form, fileText bool, taken []SearchItemKey) error {
+	claimed := map[string][]string{}
+	gone := make(map[searchItemKey]bool, len(taken))
+	for _, key := range taken {
+		claimed[key.Kind] = append(claimed[key.Kind], key.ID)
+		gone[searchItemKey{key.Kind, key.ID}] = true
+	}
 	readAt := time.Now()
 	var items []searchItem
 	for _, source := range searchItemSourcesOf(form) {
@@ -406,28 +423,28 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		}
 		read, err := readSearchItems(ctx, tx, source, ids)
 		if err != nil {
-			return batch, err
+			return err
 		}
 		items = append(items, read...)
 	}
 	for _, item := range items {
-		delete(seen, searchItemKey{item.kind, item.id})
+		delete(gone, searchItemKey{item.kind, item.id})
 	}
 	var goneKinds, goneIDs []string
-	for key := range seen {
+	for key := range gone {
 		goneKinds = append(goneKinds, key.kind)
 		goneIDs = append(goneIDs, key.id)
 	}
 	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
-		return batch, err
+		return err
 	}
 	if len(goneIDs) > 0 {
 		if _, err := tx.Exec(ctx, deleteSearchItemsQuery, goneKinds, goneIDs); err != nil {
-			return batch, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
+			return fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
 	}
 	custom := tx.Conn().PgConn().CustomData()
 	pending, _ := custom[takenSearchItemsKey].([]takenSearchItems)
-	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: applied, readAt: readAt})
-	return batch, nil
+	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: taken, readAt: readAt})
+	return nil
 }

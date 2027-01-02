@@ -230,6 +230,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
+	"DISPATCH_SEARCH_ITEMS_WRITERS":              {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
@@ -1132,6 +1133,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
 		{"more meaning slots than the default shared pool serves", map[string]string{"DISPATCH_MEANING_SLOTS": "1000"}, []string{"DISPATCH_MEANING_SLOTS"}},
+		{"more writers of search items than the shared pool's size serves", map[string]string{"DISPATCH_SEARCH_ITEMS_WRITERS": "8", "DISPATCH_POOL_SIZE_SHARED": "16"}, []string{"DISPATCH_POOL_SIZE_SHARED", "DISPATCH_SEARCH_ITEMS_WRITERS"}},
 		{"more meaning slots than the shared pool's size serves", map[string]string{"DISPATCH_MEANING_SLOTS": "4", "DISPATCH_POOL_SIZE_SHARED": "19"}, []string{"DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

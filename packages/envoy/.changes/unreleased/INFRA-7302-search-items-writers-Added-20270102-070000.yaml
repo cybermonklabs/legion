@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_ITEMS_WRITERS` (default `1`, at most `8`), read at boot, sets how many batches the worker that fills the search table writes at the same time, each on a connection of the shared pool. They run in the one process that holds the worker's lease. With more than one, a batch ends at 400,000 bytes of text, and where more waits than one batch holds, a batch of the shortest texts and a batch that begins with the item that waits longest take turns, so a comment does not wait for the long documents that were saved before it. A process whose roles include `worker` refuses to start where a value above 1 leaves fewer than 3 connections of `DISPATCH_POOL_SIZE_SHARED`, less the 6 of the background index builds, to everything else.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-7302

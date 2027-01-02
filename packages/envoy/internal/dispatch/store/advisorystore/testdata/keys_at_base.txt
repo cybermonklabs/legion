@@ -152,3 +152,7 @@ dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|
 workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
 # captured at 6a21339c (internal/dispatch/store/migrations/20270102060000_search_word_changes.up.sql)
 search-word-changes|exclusive|transaction||advisory|1217435094|0|2|ExclusiveLock
+# captured at a5bb380b (internal/dispatch/store/search_items_writers.go)
+search-items|shared|transaction||advisory|2499027460|0|2|ShareLock
+# captured at a5bb380b (internal/dispatch/store/search_items_writers.go)
+search-item|tried|transaction|item=comment 00000000-0000-4000-8000-000000000001|advisory|2599407143|3900806271|2|ExclusiveLock

@@ -285,6 +285,15 @@ func LockSearchWordChanges() Take {
 
 func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
 
+// ShareSearchItems is the same lock for a batch of one of several writers, which also locks each of its
+// items (TrySearchItems).
+func ShareSearchItems() Take { return take(&SearchItems, Shared, Transaction, "") }
+
+// TrySearchItems is the try of each item's key in the where of a select over item, the items' names,
+// a kind, a space and an id each. Embed the fragment (Fragment) in that select, whose first column is
+// item, and read it through Query, as TryBacklinkCountsMarkedAsks says.
+func TrySearchItems() Take { return answeringGrants(&SearchItem, SearchItem.Statements[0]) }
+
 func LockSearchIndexBuild() Take {
 	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
 }
@@ -542,12 +551,16 @@ func TryBacklinkCountsExpansion() Take {
 // it was granted, and read the select through Query: it goes out alone, never in a batch. The
 // registry times, holds and records only the keys of the asks the select answers, and a select
 // that answers no row observes no wait.
-func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+func TryBacklinkCountsMarkedAsks() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[0])
+}
 
-func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+func TryBacklinkCountsAsksToFill() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
+}
 
-func answeringGrants(statement Statement) Take {
-	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement) Take {
+	return Take{row: row, statement: statement, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements

@@ -132,6 +132,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `legion-observations`
 - `search-word-changes`
 - `search-items`
+- `search-item`
 - `github-snippet-cache`
 - `search-index-build`
 - `meaning-vector-index-build`

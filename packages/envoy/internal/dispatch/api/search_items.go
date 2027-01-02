@@ -62,11 +62,69 @@ const (
 //
 // Beside that loop a second one adds the changes of the word counts, which each batch leaves as open
 // rows of search_word_changes, to the totals (store.TryApplySearchWordChanges). No batch waits for it.
+//
+// Where the process has several writers (store.NewSearchItemsWriters), each has a loop of its own like
+// the one above, and wake reaches all of them. Every loop but the first rests while no batch of the
+// process holds the worker's lease, so a process that another one refuses asks on one connection. An
+// item that a limit of the server ends alone then holds up no loop: it waits by itself
+// (store.SearchItemsWriter.TryDrainSearchItemsQueue), and each loop passes again when its wait is over.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	var changes sync.WaitGroup
 	changes.Go(func() { runSearchWordChangesOn(ctx, clock.Real(), database) })
 	defer changes.Wait()
-	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
+	writers := database.NewSearchItemsWriters(duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax})
+	if len(writers) == 0 {
+		duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
+		return
+	}
+	var others sync.WaitGroup
+	defer others.Wait()
+	for _, writer := range writers[1:] {
+		others.Go(func() { duty.RunWoken(ctx, searchItemsWriterLoop(writer, writer.Woken(), clock.Real())) })
+	}
+	first := writers[0]
+	duty.RunWoken(ctx, searchItemsWriterLoop(first, duty.MergeWakes(ctx, wakeEveryWriter(ctx, first, wake), first.Woken()), clock.Real()))
+}
+
+func wakeEveryWriter(ctx context.Context, first *store.SearchItemsWriter, wake <-chan struct{}) <-chan struct{} {
+	if wake == nil {
+		return nil
+	}
+	handed := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				first.Wake()
+				select {
+				case handed <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return handed
+}
+
+func searchItemsWriterLoop(writer *store.SearchItemsWriter, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
+	loop := searchItemsWorker(writer, wake, c)
+	pass := loop.Pass
+	loop.Pass = func(ctx context.Context) time.Time {
+		if writer.Rests() {
+			return time.Time{}
+		}
+		next, retry := pass(ctx), writer.RetryAt()
+		switch {
+		case writer.Rests():
+			return time.Time{}
+		case next.IsZero() || !retry.IsZero() && retry.Before(next):
+			return retry
+		}
+		return next
+	}
+	return loop
 }
 
 // searchWordChangesRest is how many times as long as a pass took the loop rests after it. A pass gets
@@ -105,7 +163,12 @@ const (
 	searchItemsDrainFailed
 )
 
-func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
+type searchItemsDrainer interface {
+	SearchItemsQueued(ctx context.Context) (bool, error)
+	TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, held bool, err error)
+}
+
+func searchItemsWorker(database searchItemsDrainer, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
 	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
 	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
 		drain := drainSearchItemsQueue(ctx, database)
@@ -120,7 +183,7 @@ func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Cloc
 	}}
 }
 
-func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchItemsDrain {
+func drainSearchItemsQueue(ctx context.Context, database searchItemsDrainer) searchItemsDrain {
 	followedUp := false
 	for ctx.Err() == nil {
 		queued, err := database.SearchItemsQueued(ctx)

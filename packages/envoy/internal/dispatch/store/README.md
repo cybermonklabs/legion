@@ -656,10 +656,39 @@ Keep `fastupdate` off on `search_items_search`, because a search would read its 
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
 After changing the parser, configuration or dictionaries, stop every server, drop each BM25 index, then start the servers: the builder runs at a server's start, and a server that has once found every index built does not look again.
 
+**Several writers of search items.**
+`DISPATCH_SEARCH_ITEMS_WRITERS` sets how many batches the search items worker writes at the same time (`store.NewSearchItemsWriters`), and the default is one.
+All of them run in the one process that holds the lease `search-items-worker`, each on a connection of the shared pool.
+
+A single writer takes the search items lock alone.
+Several writers share it, and then each batch tries for the lock of each item that it takes from the queue (`search-item`), before it reads the item's text.
+It never waits for that lock: an item that another batch holds stays in the queue for a later batch.
+It holds both to its commit.
+Everyone else takes the search items lock alone: the fill of the word lists, the walk of the word counts, a recount by hand, the pass of the word counts where it finds a count wrong, a search that empties the queue itself, and the worker of a release before this one.
+So a batch of the walk or of the fill, at most about 250 ms long, waits for the batches that run, and the batches after it wait for it.
+
+Two batches write no row in common, so none waits for another's row:
+
+| Table | Rows that a batch writes | By |
+|---|---|---|
+| `search_items_queue` | deletes the rows of its items, by their ids | the batch |
+| `search_items` | its items, by kind and id | the batch |
+| `search_items_bm25_terms` | its items, by kind and id | the triggers `search_items_bm25_terms_*` |
+| `search_items_unwritten` | its items, by kind and id | the triggers `search_items_unwritten_*` |
+| `search_word_changes` | new rows, one for each statement and project | the triggers `search_items_word_counts_*` |
+
+The stamp of the row rules also locks the artifact, the ask, the comment or the message of each item `for key share`.
+No batch touches a total of `search_word_counts` or `search_word_projects`.
+
+A batch of several writers ends at 500 queue rows or at 400,000 bytes of text, and takes at least one item.
+It reads the lengths of the first 1,000 waiting rows, and no text, to choose.
+Where more text waits than one batch holds, batches take turns: one of the shortest texts, then one that begins with the item that waits longest.
+So a comment waits for no long document that came before it, and a long document waits for one batch of short texts at most each time.
+
 **Joins of the bm25 indexes' segments.**
 A write that finds an index's list of new entries full writes them out as a segment (a spill), and pg_textsearch then joins several segments into one.
 By its default, the write that spills makes that join itself.
-The write holds the search items lock meanwhile, so nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
+The write holds the search items lock meanwhile, so with one writer of search items nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
 With `DISPATCH_SEARCH_INDEX_JOINS=steps` the worker's job `search index compaction` therefore sets the option `compaction` of each index to `manual` (`store.LeaveSearchIndexJoinsToSteps`, [the rules](#rolling-releases)), which stays, and from then on no write joins anything.
 Where no process with the role `worker` runs, nothing joins the segments, and searches read more of them each hour.
 

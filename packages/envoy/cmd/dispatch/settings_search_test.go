@@ -102,6 +102,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
+	"DISPATCH_SEARCH_ITEMS_WRITERS": func(t *testing.T) {
+		for value, want := range map[string]int{"": 0, "1": 1, "8": 8} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ITEMS_WRITERS": value}); boot.SearchItemsWriters != want {
+				t.Errorf("DISPATCH_SEARCH_ITEMS_WRITERS=%q: SearchItemsWriters = %d, want %d", value, boot.SearchItemsWriters, want)
+			}
+		}
+		for _, value := range []string{"0", "9", "-1", "two"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_ITEMS_WRITERS": value}, `DISPATCH_SEARCH_ITEMS_WRITERS="`+value+`" (expected a whole number from 1 to 8)`)
+		}
+	},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": func(t *testing.T) {
 		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value})
@@ -154,6 +164,24 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 	} {
 		if _, err := resolveBootConfig(bootEnvironment(overrides)); err != nil {
 			t.Errorf("control: resolveBootConfig(%v) refused the boot: %v, want it to boot", overrides, err)
+		}
+	}
+}
+
+func TestTheBootHoldsTheWritersOfSearchItemsToTheSharedPool(t *testing.T) {
+	t.Parallel()
+	const writers, pool, roles = "DISPATCH_SEARCH_ITEMS_WRITERS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
+	most := strconv.Itoa(store.SearchItemsWritersMost)
+	enough := store.SearchItemsWritersMost + store.IndexBuildConnections + searchItemsWritersLeave
+	refusedWith(t, map[string]string{writers: most, pool: strconv.Itoa(enough - 1), roles: "worker"}, writers+"="+most+": each writer holds a connection of the shared pool")
+	for _, overrides := range []map[string]string{
+		{writers: most, pool: strconv.Itoa(enough), roles: "worker"},
+		{writers: most, roles: "worker"},
+		{writers: most, pool: strconv.Itoa(enough - 1), roles: "api,rooms"},
+		{writers: "1", pool: strconv.Itoa(store.IndexBuildConnections + 3), roles: "worker"},
+	} {
+		if _, err := resolveBootConfig(bootEnvironment(overrides)); err != nil {
+			t.Errorf("resolveBootConfig(%v) refused the boot: %v, want it to boot", overrides, err)
 		}
 	}
 }

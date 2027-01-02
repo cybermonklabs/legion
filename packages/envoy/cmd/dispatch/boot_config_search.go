@@ -19,6 +19,7 @@ type searchBootConfig struct {
 	MeaningSlots             int
 	SearchAddedIssues        bool
 	FileSearch               store.FileSearch
+	SearchItemsWriters       int
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
 	SearchConditionStops     bool
@@ -57,6 +58,10 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.FileSearch, err = fileSearch(env)
 	problems.invalid("DISPATCH_FILE_SEARCH", err)
+	writers, _, err := integerSetting(env, searchItemsWritersSetting)
+	problems.invalid(searchItemsWritersSetting, err)
+	boot.SearchItemsWriters = int(writers)
+	checkSearchItemsWriterConnections(boot, problems)
 	boot.SearchOneKeywordList, err = searchOneKeywordList(env, searchKeywordListSetting)
 	problems.invalid(searchKeywordListSetting, err)
 	boot.SearchOneListRestricted, err = searchOneKeywordList(env, searchKeywordListRestrictedSetting)
