@@ -59,14 +59,7 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := []string{"/usr/bin", "/bin"}
-	found, _ := lookpath.Others(os.Getenv("PATH"), "git", "")
-	for _, candidate := range found {
-		if _, compiled, err := lookpath.Kind(candidate.Path); err == nil && compiled && !strings.Contains(candidate.Path, "/shims/") {
-			path = append([]string{filepath.Dir(candidate.Path)}, path...)
-			break
-		}
-	}
+	path := []string{filepath.Dir(fixturegit.CompiledGit(t)), "/usr/bin", "/bin"}
 	return reviewStagePlan{Self: self, Mount: stageMountPoint(t), Path: strings.Join(path, ":")}
 }
 

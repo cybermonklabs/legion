@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 const rolePushPodRefusalPrefix = "legion jj wrapper: refusing the push: "
@@ -370,7 +372,7 @@ func rolePushCapturedWarning(t *testing.T, real, name string) string {
 
 func TestACommandWordJJTakesForBuiltinIsNeverExpanded(t *testing.T) {
 	t.Parallel()
-	warning := rolePushCapturedWarning(t, rolePushRealJJ(t), "fakebuiltin")
+	warning := rolePushCapturedWarning(t, fixturegit.CompiledJJ(t), "fakebuiltin")
 	if strings.ContainsAny(warning, "\"$`\\") {
 		t.Fatalf("the captured warning %q holds a character the recording jj's shell would read", warning)
 	}

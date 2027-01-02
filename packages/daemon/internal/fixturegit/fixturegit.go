@@ -2,11 +2,13 @@ package fixturegit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -66,17 +68,109 @@ func compiled(tb testing.TB, name string) string {
 	tb.Helper()
 	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
 	passed := make([]string, 0, len(found))
+	wrappers := make([]string, 0, len(found))
 	for _, each := range found {
-		if _, isCompiled, err := lookpath.Kind(each.Path); err == nil && isCompiled {
-			return each.Path
+		path, err := filepath.Abs(each.Path)
+		if err != nil {
+			tb.Fatalf("resolve %s from PATH: %v", each.Path, err)
+			return ""
 		}
-		passed = append(passed, each.Path)
+		passed = append(passed, path)
+		if name == "git" && strings.Contains(path, "/shims/") {
+			continue
+		}
+		if isCompiled(path) {
+			return path
+		}
+		wrappers = append(wrappers, path)
 	}
 	if len(passed) == 0 {
 		tb.Fatalf("PATH holds no %s at all: this test runs a real %s", name, name)
+		return ""
+	}
+	if name == "git" {
+		git, refused := compiledBehind(tb, wrappers)
+		if git != "" {
+			return git
+		}
+		why := append([]string{strings.Join(passed, ", ")}, refused...)
+		tb.Fatalf("no git on PATH outside a shims directory is a compiled program or names, as git in its --exec-path outside a shims directory, a compiled program that answers --version, so none is a real git: %s", strings.Join(why, "; "))
+		return ""
 	}
 	tb.Fatalf("no %s on PATH is a compiled program, so none is a real %s: %s", name, name, strings.Join(passed, ", "))
 	return ""
+}
+
+var (
+	foundBehindMu sync.Mutex
+	foundBehind   = map[string]string{}
+)
+
+func compiledBehind(tb testing.TB, wrappers []string) (string, []string) {
+	tb.Helper()
+	key := strings.Join(wrappers, "\x00")
+	foundBehindMu.Lock()
+	defer foundBehindMu.Unlock()
+	if known, ok := foundBehind[key]; ok && isCompiled(known) {
+		return known, nil
+	}
+	refused := make([]string, 0, len(wrappers))
+	for _, wrapper := range wrappers {
+		git, err := gitBehind(tb, wrapper)
+		if err != nil {
+			refused = append(refused, err.Error())
+			continue
+		}
+		foundBehind[key] = git
+		return git, nil
+	}
+	return "", refused
+}
+
+func gitBehind(tb testing.TB, wrapper string) (string, error) {
+	tb.Helper()
+	execPath, err := answer(tb, wrapper, "--exec-path")
+	if err != nil {
+		return "", fmt.Errorf("%s --exec-path: %w", wrapper, err)
+	}
+	if !filepath.IsAbs(execPath) {
+		return "", fmt.Errorf("%s --exec-path answered %q, not an absolute path", wrapper, execPath)
+	}
+	git := filepath.Join(execPath, "git")
+	if strings.Contains(git, "/shims/") {
+		return "", fmt.Errorf("%s --exec-path names %s, in a shims directory", wrapper, git)
+	}
+	if !isCompiled(git) {
+		return "", fmt.Errorf("%s --exec-path names %s, not a compiled program", wrapper, git)
+	}
+	if _, err := answer(tb, git, "--version"); err != nil {
+		return "", fmt.Errorf("%s --version: %w", git, err)
+	}
+	return git, nil
+}
+
+func answer(tb testing.TB, program, arg string) (string, error) {
+	tb.Helper()
+	dir := tb.TempDir()
+	command, ctx := Isolated(tb, dir).command(dir, []string{program, arg})
+	out, err := command.Output()
+	if err != nil && ctx.Err() != nil {
+		tb.Fatalf("%s%s %s in %s: %v", causeOf(ctx), program, arg, dir, err)
+	}
+	var failed *exec.ExitError
+	if errors.As(err, &failed) && len(failed.Stderr) != 0 {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(failed.Stderr)))
+	}
+	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+func isCompiled(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return false
+	}
+	_, compiled, err := lookpath.Kind(path)
+	return err == nil && compiled
 }
 
 func (r Runner) With(extra ...string) Runner {

@@ -32,10 +32,10 @@ import (
 
 func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
 	// Not parallel: t.Setenv changes PATH for the whole process.
-	const git = "/usr/bin/git"
+	git := fixturegit.CompiledGit(t)
 	version, err := exec.CommandContext(t.Context(), git, "--version").Output()
 	if err != nil {
-		t.Skipf("the system Git executable is unavailable: %v", err)
+		t.Fatalf("%s --version: %v", git, err)
 	}
 	dir := t.TempDir()
 	wrapper := filepath.Join(dir, "git")

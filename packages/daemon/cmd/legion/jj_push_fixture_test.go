@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
@@ -77,18 +76,6 @@ func rolePushForEach(t *testing.T, both bool, test func(t *testing.T, form roleP
 		return
 	}
 	rolePushStepLogic(t, test)
-}
-
-func rolePushRealJJ(t testing.TB) string {
-	t.Helper()
-	found, _ := lookpath.Others(os.Getenv("PATH"), "jj", "")
-	for _, jj := range found {
-		if _, compiled, err := lookpath.Kind(jj.Path); err == nil && compiled {
-			return jj.Path
-		}
-	}
-	t.Fatal("no jj on PATH that is a compiled program: these tests run a real jj")
-	return ""
 }
 
 const (
@@ -212,7 +199,7 @@ func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *role
 	root := t.TempDir()
 	table := rolePushTable
 	f := &rolePushFixture{
-		t: t, form: form, real: rolePushRealJJ(t), git: fixturegit.CompiledGit(t), root: root,
+		t: t, form: form, real: fixturegit.CompiledJJ(t), git: fixturegit.CompiledGit(t), root: root,
 		home: filepath.Join(root, "home"), tmp: filepath.Join(root, "tmp"), table: &table,
 		bare: filepath.Join(root, "origin.git"), repo: filepath.Join(root, "repo"),
 	}

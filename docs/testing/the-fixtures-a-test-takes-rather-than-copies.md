@@ -91,6 +91,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
+  A test that needs the real git or jj, with no wrapper in front of it that records or intercepts its calls, takes its path from `CompiledGit` or `CompiledJJ`: the absolute path of the first git or jj on `PATH` that is a compiled program.
+  `CompiledGit` skips any git under a `shims` directory, where a version manager's compiled shim runs a git it picks by the caller's home.
+  Where `PATH` holds only scripts for git, as on a dev pod, whose image puts a git-cache script first and whose Bazel git is an Alpine build that a script starts through the musl loader, `CompiledGit` asks each script in turn for its `--exec-path` and takes the first `git` there that is a compiled program outside a `shims` directory and answers `--version`.
+  A test process keeps that answer for its `PATH` and uses it again while that `git` is still a compiled program.
+  A probe that the test's deadline cuts off fails with the deadline, not with a claim that `PATH` holds no real git.
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
   `fixturegit` exports no helper that lists a directory, so each site that lists one keeps its own loop and its own answer to an error from `os.ReadDir`.
 

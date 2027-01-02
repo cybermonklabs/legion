@@ -156,7 +156,7 @@ func TestTheAliasReadIsCapturedForTheJJCIPins(t *testing.T) {
 
 func TestTheBuiltinListIsJJs(t *testing.T) {
 	t.Parallel()
-	real, home := rolePushRealJJ(t), t.TempDir()
+	real, home := fixturegit.CompiledJJ(t), t.TempDir()
 	env := append([]string{"PATH=/usr/bin:/bin", "JJ_USER=legion-test", "JJ_EMAIL=legion-test@example.invalid"}, fixtureenv.Home(home)...)
 	run := func(args ...string) (stdout, stderr string) {
 		t.Helper()
