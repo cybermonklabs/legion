@@ -25,10 +25,14 @@ const sidesPastTheHour = roleKeepWindow + time.Minute
 
 func (r *sidesRig) sweepsAfter(t *testing.T, ahead time.Duration) string {
 	t.Helper()
+	return r.sweepsAfterUnder(testwait.Context(t), ahead)
+}
+
+func (r *sidesRig) sweepsAfterUnder(ctx context.Context, ahead time.Duration) string {
 	swept, logs := *r.deps.delivery, &logtest.Buffer{}
 	swept.logger = logging.NewWithWriter("test", logs)
 	swept.now = func() time.Time { return time.Now().Add(ahead) }
-	sweepOnce(testwait.Context(t), swept)
+	sweepOnce(ctx, swept)
 	return logs.String()
 }
 
@@ -295,8 +299,12 @@ func TestAfterARestartTheMissingNoticeOfAnEndIsSentButNoneForAMessageThatIsDone(
 			rig.keepAtListener(t, "marked")
 			sequence := rig.newestInLane(t)
 			letter := rig.deps.delivery.publishDeadLetter
-			rig.deps.delivery.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return bus.ErrUnacknowledged }
-			rig.sweepsAfter(t, sidesPastTheHour)
+			running, stop := context.WithCancel(testwait.Context(t))
+			rig.deps.delivery.publishDeadLetter = func(ctx context.Context, _ string, _ contracts.Envelope, _ string) error {
+				stop()
+				return ctx.Err()
+			}
+			rig.sweepsAfterUnder(running, sidesPastTheHour)
 			rig.requireMarked(t, "before the restart", sequence)
 			rig.requireTold(t, "before the restart", 0)
 
