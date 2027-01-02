@@ -412,7 +412,14 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 		return err
 	}
 	spec.Way = &s.way
-	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model)
+	var priorType func() (string, error)
+	if s.queued.ID != "" && s.queued.Claim == string(s.c.Token) && s.launch.Launch == 1 &&
+		(s.c.Pending == nil || s.holdsQueued()) {
+		priorType = func() (string, error) {
+			return s.w.importedQueuedSessionRoleType(ctx, s.issue, s.attempt, s.c)
+		}
+	}
+	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model, priorType)
 	if err != nil {
 		return err
 	}
