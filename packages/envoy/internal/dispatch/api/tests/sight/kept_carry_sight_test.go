@@ -41,7 +41,7 @@ func TestTheRepeatOfARecordedCarryFollowsTheSightOfItsReader(t *testing.T) {
 					apitest.RequireTaken(t, "carry the pass of "+check, first[check], http.StatusCreated)
 					apitest.RequireAnswerAgain(t, "the repeat of the carry of "+check+" while its earlier pass is seen", first[check], carry(check, key))
 				}
-				apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+				results.hideAgain(t)
 				apitest.RequireAnswerAgain(t, "the repeat of a carry whose words an earlier pass that the caller sees has", first["both"], carry("both", keys["both"]))
 				repeat := carry("hidden", keys["hidden"])
 				apitest.RequireRefused(t, repeat, http.StatusCreated, "ANSWER_NOT_KEPT")
