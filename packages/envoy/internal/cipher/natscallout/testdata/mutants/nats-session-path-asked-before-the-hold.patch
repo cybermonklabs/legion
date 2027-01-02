@@ -3,7 +3,7 @@
 # must fail: TestAPathIsAskedOnlyForASessionThatNothingElseRefuses/a_session_that_the_writer_hold_refuses
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -705,17 +705,16 @@
+@@ -709,17 +709,16 @@
  	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
  		return Decision{}, refused
  	}
