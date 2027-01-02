@@ -42,8 +42,8 @@ import (
 //     (internal/id.New) and a 20-digit sequence.
 //
 // Ten times the input is half of the limit. Each receipt has a subject of its own and the stream
-// keeps one message a subject, so the limit holds 2 × 10 × 5,000 × 2 = 200,000 subjects
-// (controllerFeedReceiptSubjects), one for each receipt: each server's memory is counted from them.
+// keeps one message a subject, so the stream is sized for 2 × 10 × 5,000 × 2 = 200,000 subjects of
+// 651 B (controllerFeedReceiptSubjects), one receipt each: each server's memory is counted from them.
 const (
 	controllerFeedReceiptMeasuredFeeds = 2950
 	controllerFeedReceiptFloorFeeds    = 5000
