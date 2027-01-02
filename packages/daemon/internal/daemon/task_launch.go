@@ -916,11 +916,14 @@ func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, n
 	}
 	loc := ended.ProcessLocator
 	if notice == "" || ended.RecoveryNotice != notice || ended.Session != "" || loc == nil ||
-		loc.Runtime != runtime.RuntimeSandbox || loc.Claim != ended.Claim || loc.Validate() != nil ||
-		c.EndedWork.Death != runtime.DeathMissingCheckout || c.EndedWork.Generation != loc.Sandbox.Generation {
+		loc.Claim != ended.Claim || loc.Validate() != nil || c.EndedWork.Death != runtime.DeathMissingCheckout {
 		return 0
 	}
-	return loc.Sandbox.Generation
+	generation, launched := loc.LauncherGeneration()
+	if !launched || c.EndedWork.Generation != generation {
+		return 0
+	}
+	return generation
 }
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
