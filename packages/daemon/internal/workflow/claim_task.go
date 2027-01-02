@@ -87,13 +87,17 @@ func (e *Engine) architectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 		return false, err
 	}
 	if entry.Entry == 0 {
-		return true, e.StartArchitect(ctx, tx, *root)
+		return true, e.RestoreArchitectEntry(ctx, tx, *root, nil)
 	}
 	rows, err := e.store.Phases(ctx, tx, root.Key)
 	if err != nil {
 		return false, err
 	}
-	return true, e.SendArchitectStart(ctx, tx, *root, record.ArchitectRow(rows))
+	row := record.ArchitectRow(rows)
+	if lifted {
+		return true, e.SendArchitectStart(ctx, tx, *root, row)
+	}
+	return true, e.RestoreArchitectEntry(ctx, tx, *root, &row)
 }
 
 func (e *Engine) architectWeighed(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {

@@ -14,7 +14,8 @@ bazel test //scripts:parent_waits_released_and_closed_test //scripts:parent_wait
 ```
 
 `bash scripts/e2e/parent-waits.sh --list-parts` lists the parts.
-Pass a part as the sole argument to run it by hand, or omit the argument to run every part.
+Pass a part to run it by hand, an exact Go test name after the part to run only that case, or no arguments to run every part.
+For example, `bazel test //scripts:parent_waits_released_and_closed_test --test_arg=TestParentWaitsLive` runs only the released-child case on the original target.
 Running by hand requires `go`, `awk`, `python3`, and `LEGION_TEST_PG_DSN` for a PostgreSQL server on loopback.
 Set `LEGION_E2E_NATS_BIN` to use an existing `nats-server` executable.
 Bazel supplies the database, broker and Go driver and gives each part a 60-second deadline.
@@ -22,6 +23,7 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 
 | Part | Case | What the driver asserts |
 | :--- | :--- | :--- |
+| `released-and-closed` | `TestParentStartupCatchUpOnce` | An already slotted parent has an unfinished architect launch and no work assignment. The architect registers and receives its startup catch-up before the daemon repairs the assignment. The repair still delivers the work to that architect without sending a second catch-up. |
 | `released-and-closed` | `TestParentWaitsLive` | On a default plan with a preceding task, a task bound to the child and a tester that needs the child's result, the architect's todo releases the child and the child's task starts once. Only the tester waits: the parent keeps its slot and preceding attempt, a later owner plan's independent reviewer starts while the child is open, and the daemon never asks to take the tester before Dispatch makes it ready. Dispatch refuses the architect's close over the open child. The child's verified close starts the tester once and then the parent's own close at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other, and no effect happens twice (see below). |
 | `released-and-closed` | `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` | A person's move of a closed child that was a tree of its own to `in_progress` without a Legion label leaves the parent's work and durable outbox history undisturbed before and after the child's event. |
 | `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other. |

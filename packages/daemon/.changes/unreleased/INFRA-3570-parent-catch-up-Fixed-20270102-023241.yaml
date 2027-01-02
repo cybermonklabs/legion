@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  Recovering a parent architect's missing work assignment no longer sends a second startup catch-up.
+  The architect still receives the work assignment and notices for new work.
+time: 2027-01-02T02:32:41Z
+custom:
+  Issue: INFRA-3570

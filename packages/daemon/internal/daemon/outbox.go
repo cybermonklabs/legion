@@ -4666,10 +4666,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}
-			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
-				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation,
-					Paced: true}, r.handlers...); err != nil {
-				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
+			// Restoring an entry owes the handout, not another catch-up for this launch.
+			if payload.Reason != record.ArchitectEntryRepairReason {
+				if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
+					intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation,
+						Paced: true}, r.handlers...); err != nil {
+					return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
+				}
 			}
 		}
 		if !says {

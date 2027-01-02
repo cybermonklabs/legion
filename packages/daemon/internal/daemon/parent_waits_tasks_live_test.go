@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +27,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -924,6 +927,7 @@ func (p *parentWaitsTree) dumpLog() {
 
 type busArchitect struct {
 	root, session, secret string
+	shim                  *shim
 }
 
 func (r *busRig) architectClaim(key string) {
@@ -954,8 +958,8 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 		})
 	})
 	launch := lastLaunch(t, r.rt, token)
-	dialShim(t, r.built.address, launch.BootToken)
-	session := "ses_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	shim := dialShim(t, r.built.address, launch.BootToken)
+	session := architectSession(key)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
@@ -972,7 +976,11 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
 	}
-	return busArchitect{root: key, session: session, secret: registered.Secret}
+	return busArchitect{root: key, session: session, secret: registered.Secret, shim: shim}
+}
+
+func architectSession(issue string) string {
+	return "ses_" + strings.ToLower(strings.ReplaceAll(issue, "-", "_"))
 }
 
 func (p *parentWaitsTree) closeRoot(architect busArchitect, reason string) {
@@ -1072,6 +1080,110 @@ func (p *parentWaitsTree) finalLedger(takes map[string]int, closes map[string][]
 	p.note("read back over 2s: the stand-in's final ledger holds the takes %v and the closes %v, and no other take or close", takes, closes)
 }
 
+func TestParentStartupCatchUpOnce(t *testing.T) {
+	t.Parallel()
+	r := newBusRigOn(newLiveProofOn(t, testnats.InProcessURL(t)))
+	r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
+	p := &parentWaitsTree{busRig: r, front: newTaskFront(r)}
+	root, child := r.key(1), r.key(2)
+	recordOutboxWrites(t, r.st.Pool())
+	p.seedTaskRoot(root, treePlan(root, "default", 1, treeWork("preceding", "implementer"), treeDelegated("delegated", child)))
+	p.seedChild(child, root, true, treePlan(child, "owner", 1, treeWork("original", "implementer")))
+	r.architectClaim(root)
+	token, err := claim.NewToken(r.project, root, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const launch, generation = 2, 1
+	repair := make(chan int64, 1)
+	var release atomic.Bool
+	r.boot(func(o *overrides) {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			if release.Load() || row.Issue != root || row.Kind != record.OutboxKindSupervise {
+				return false
+			}
+			var start record.SuperviseRequest
+			if json.Unmarshal(row.Payload, &start) != nil || start.Op != "start" || start.Role != claim.RoleArchitect || start.Entry == 0 {
+				return false
+			}
+			select {
+			case repair <- row.ID:
+			default:
+			}
+			return true
+		}
+	})
+	barrier := testwait.Context(t)
+	var start int64
+	select {
+	case start = <-repair:
+	case <-barrier.Done():
+		t.Fatal("boot did not queue the missing architect entry of the slotted parent")
+	}
+	session := architectSession(root)
+	r.notices.holds(string(token), session)
+	r.notices.refuseUnheldRoles()
+	architect := r.registerArchitect(root)
+	readyID := fmt.Sprintf("supervise:%s:%d:ready", token, launch)
+	startID := fmt.Sprintf("start-running:%s:%d", token, start)
+	topic := notify.RoleTopicPrefix + string(token)
+	countCatchUps := func() (toArchitect, elsewhere int) {
+		r.notices.mu.Lock()
+		defer r.notices.mu.Unlock()
+		for _, sent := range r.notices.accepted {
+			var notice record.Notice
+			if json.Unmarshal([]byte(sent.Payload), &notice) != nil || notice.CatchUp == nil {
+				continue
+			}
+			if sent.Topic == topic && notice.Role == claim.RoleArchitect && notice.CatchUp.Generation == generation &&
+				notice.CatchUp.Launch == launch && slices.ContainsFunc(notice.CatchUp.Issues, func(i record.CatchUpIssue) bool { return i.Key == root }) {
+				toArchitect++
+			} else {
+				elsewhere++
+			}
+		}
+		return toArchitect, elsewhere
+	}
+	catchUpsPending := func() int {
+		t.Helper()
+		var pending int
+		if err := r.st.Pool().QueryRow(barrier, `select count(*) from outbox where id = $2
+			or (issue = $1 and kind = 'notice' and payload->>'kind' = 'catch-up')`, root, start).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	testwait.Eventually(t, "the supervisor's ready fact to be committed and its catch-up accepted before the repair start runs", func() bool {
+		toArchitect, _ := countCatchUps()
+		return r.processedAs(terminalSource, readyID) && toArchitect > 0 && catchUpsPending() == 1
+	})
+	release.Store(true)
+	prompt := architect.shim.prompt()
+	if prompt.DeliveryID != fmt.Sprintf("%s%d", outboxDeliveryPrefix, start) || prompt.Message == "" {
+		t.Fatalf("the architect did not receive the distinct entry assignment from repair row %d", start)
+	}
+	testwait.Eventually(t, "the repair start and every parent catch-up to leave the outbox", func() bool { return catchUpsPending() == 0 })
+	spawns := p.spawns(root, claim.RoleArchitect)
+	if len(spawns) != 1 || spawns[0].Spec.Generation != launch || len(p.spawns(child, claim.RoleArchitect)) != 0 || architect.session != session {
+		t.Fatalf("architect starts = %d for the parent and %d for the child, want one parent start at launch %d for the registered session", len(spawns), len(p.spawns(child, claim.RoleArchitect)), launch)
+	}
+	if toArchitect, elsewhere := countCatchUps(); toArchitect != 1 || elsewhere != 0 {
+		published := p.publishedNotices()
+		ids := slices.Collect(maps.Keys(published))
+		var readyRows, startRows int
+		if err := r.st.Pool().QueryRow(barrier, `select
+			count(*) filter (where e.source = 'supervise' and e.event_id = $3),
+			count(*) filter (where e.source = 'outbox' and e.event_id = $4)
+			from outbox_written w left join processed_events e on e.xmin = w.xmin
+			where w.issue = $1 and w.id = any($2) and w.kind = 'notice' and w.payload->>'kind' = 'catch-up'`,
+			root, ids, readyID, startID).Scan(&readyRows, &startRows); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("launch %d at issue generation %d: received %d parent startup catch-ups and %d off-target catch-ups, want 1 and 0 (published rows from supervisor ready: %d, from running repair start: %d)",
+			launch, generation, toArchitect, elsewhere, readyRows, startRows)
+	}
+}
+
 // TestParentWaitsLive runs a whole daemon on the current task wire against the task stand-in
 // (taskFront). The stand-in serves what Dispatch serves for an issue whose selected plan names roles:
 // each slot's readiness, take, launch binding, release, and the verified close, which refuses to close
@@ -1092,6 +1204,11 @@ func TestParentWaitsLive(t *testing.T) {
 		treeWork("preceding", "implementer"), treeDelegated("delegated", child), treeWork("waiting", "tester", "delegated")))
 	p.seedChild(child, root, true, treePlan(child, "owner", 1, treeWork("original", "implementer")))
 	p.architectClaim(root)
+	token, err := claim.NewToken(p.project, root, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.notices.holds(string(token), architectSession(root))
 	p.boot()
 	var architect busArchitect
 	var preceding string
@@ -1189,6 +1306,27 @@ func TestParentWaitsLive(t *testing.T) {
 			t.Fatal(broken)
 		}
 		p.noDuplicateEffects(0, root, child)
+		launches := p.spawns(root, claim.RoleArchitect)
+		if len(launches) != 1 {
+			t.Fatalf("the parent architect started %d times, want once", len(launches))
+		}
+		var catchUps int
+		for _, received := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(token)) {
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(received.Payload), &notice); err != nil {
+				t.Fatalf("decode the parent's accepted notice: %v", err)
+			}
+			if notice.CatchUp != nil && notice.CatchUp.Launch == launches[0].Spec.Generation && notice.CatchUp.Generation == 1 {
+				catchUps++
+			}
+		}
+		if catchUps != 1 {
+			t.Fatalf("the registered parent architect accepted %d startup catch-ups at launch %d, want one", catchUps, launches[0].Spec.Generation)
+		}
+		starts := len(p.spawns(root, claim.RoleImplementer)) + len(p.spawns(root, claim.RoleReviewer)) +
+			len(p.spawns(root, claim.RoleTester)) + len(p.spawns(child, claim.RoleImplementer))
+		p.note("startup proof: starts=%d catch-ups=%d parent-architect-starts=%d close-requests=%d", starts, catchUps, len(launches),
+			len(p.front.closesOf(root))+len(p.front.closesOf(child)))
 		p.note("read back over 2s: one start of each task of %s and %s, one architect start of %s, and no notice published twice",
 			root, child, child)
 	})

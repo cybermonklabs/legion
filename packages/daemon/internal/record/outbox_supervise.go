@@ -13,6 +13,9 @@ import (
 
 type SuperviseOp string
 
+// ArchitectEntryRepairReason distinguishes restoring owed work from a new start without changing the stored row format.
+const ArchitectEntryRepairReason = "architect-entry-repair"
+
 type SuperviseRequest struct {
 	Op                   SuperviseOp    `json:"op"`
 	Tree                 string         `json:"tree"`
