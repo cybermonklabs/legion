@@ -2302,6 +2302,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
   So do two reads of what the caller may see: the router's before the handler, and `ViewerAfterWait`'s after a wait.
   A handler that reads it in its own transaction (`SnapshotViewerOf`) reads it on that transaction's pool.
+  So does the question whether the session that a personal token names belongs to another person (`ActingPersonFrom`), which a handler asks with its caller.
+  Its statement asks a function that runs as the tables' owner (`dispatch_session_of_another`), so either pool gives the same answer.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
@@ -2310,6 +2312,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Each route that moves brings a test that sends it beside a request pool in each state of row security (`testserver.InEachRowSecurityState`), and then hides the rows that it reads from the role of requests (`storetest.HideFromRequests`), as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
   Without the second part, a statement that still runs as the tables' owner stays unseen.
   Hiding the rows shows nothing for a route that reads only through a function that runs as the tables' owner: there the test requires the role of each of its statements (`storetest.RequestRoles`).
+  A route that reads nothing of its own, or reads only under owner rules, has no rows to hide: its test holds it to that with `RequireNoStatement` or `RequireOwnerRules` of the same states.
 
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
   A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
@@ -2340,6 +2343,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Each file carries the id that it was read under to the last check, which gives no lines of another id than the evidence names.
   The database holds what each read learned, because a process that knew it alone could stop before it asks again.
   Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
+
+- Each route that answers the state of a check, records or carries a result, or reads the checks for a close or for a plan declares `store.OwnerJudgesChecks`, because a result that the caller may not see counts toward the state for everyone; the answer leaves out that result, its issue and its writer.
+  A carried pass repeats the words of the pass that it was carried from, so the lists of results leave it out for a reader who does not see those words there (`core.SeenResults`).
+  The row policy of `check_results` compares no words and hides a carried pass as soon as one earlier pass at the commit that it was carried from is hidden, so the texts of the results that a list names are read under the same owner rule.
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.

@@ -779,7 +779,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"ReplyToMessage": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+			return c.ReplyToMessage(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
 		},
 		dropsAnswer: true,
 		routes:      []string{"POST /api/v2/messages/{id}/replies"},

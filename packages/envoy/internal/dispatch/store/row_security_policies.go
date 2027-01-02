@@ -5,7 +5,6 @@ package store
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -144,18 +143,6 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		return fmt.Sprintf("do $retention$\nbegin\n  perform 'public.%s'::regclass;\n  if to_regclass('public.%s') is not null then\n    execute $policy$%s$policy$;\n  end if;\nend $retention$;\n", table.PartitionOf, name, sql.String()), nil
 	}
 	return sql.String(), nil
-}
-
-// RowSecuritySourcePredicate applies a server cache's stored source rule without exposing its identity rows.
-func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
-	table, found := classes[name]
-	if !found || !table.Source {
-		return "", fmt.Errorf("row security: %q has no stored source rule", name)
-	}
-	copy := maps.Clone(classes)
-	table.Class, table.Source = RowSecurityLink, false
-	copy[name] = table
-	return RowSecurityPredicate(copy, name, alias, viewer)
 }
 
 func searchRecordPolicies(table string) []RowSecurityPolicy {
