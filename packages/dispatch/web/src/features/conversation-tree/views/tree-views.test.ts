@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import { referenceHref } from "../../refs/routes";
 import { type AssembledTree, answerRowId, assembleTree, type TreeRow } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
@@ -228,6 +229,90 @@ test("the decisions a statement does not stand under leave out every row above i
   expect(decisionsNotAbove(fixture, rowIn(fixture, VIEW_ROWS.r3))).toEqual([VIEW_ROWS.constraint]);
 });
 
+function citingTree(): {
+  readonly tree: AssembledTree;
+  readonly cited: string;
+  readonly named: string;
+} {
+  const cited = answered(
+    treeNode({ id: "a-cited", kind: "ask", made_at: "2026-12-20T10:00:00Z", text: "Which store?" }),
+    { selected: ["The log"] }
+  );
+  const named = answered(
+    treeNode({ id: "a-named", kind: "ask", made_at: "2026-12-20T10:05:00Z", text: "How long?" }),
+    { selected: ["A week"] }
+  );
+  const open = treeNode({
+    id: "a-open",
+    kind: "ask",
+    made_at: "2026-12-20T10:10:00Z",
+    text: "Which page?",
+  });
+  const person = treeNode({
+    author: [READER],
+    id: VIEW_IDS.post,
+    kind: "comment",
+    made_at: "2026-12-20T09:00:00Z",
+    text: "Keep it short.",
+  });
+  const said = treeNode({
+    author: [READER],
+    id: "c-said",
+    kind: "comment",
+    made_at: "2026-12-20T09:20:00Z",
+    text: "Nothing is lost.",
+  });
+  const citing = statement(STATEMENT_IDS.a, person, {
+    informed_by: [`dispatch://${KEY}/ask/a-named`],
+    text: [
+      `Keep each write, as dispatch://${KEY}/ask/a-cited says,`,
+      `for [a week](dispatch://${KEY}/ask/a-named),`,
+      `not as dispatch://${KEY}/ask/a-open or dispatch://${KEY}/ask/a-elsewhere asks;`,
+      `see dispatch://${KEY}/comment/c-said and dispatch://${KEY}/ask/a-cited again.`,
+    ].join(" "),
+  });
+  const under = statement(STATEMENT_IDS.b, cited, {
+    text: `The log first, as dispatch://${KEY}/ask/a-cited says.`,
+  });
+  return {
+    cited: answerRowId(rowIdOf("ask", "a-cited")),
+    named: answerRowId(rowIdOf("ask", "a-named")),
+    tree: assembleTree([cited, named, open, person, said, citing, under]),
+  };
+}
+
+test("a statement's decisions take in each answered ask it cites in its own words, after the one above it and the ones it names, each once; an open ask, an ask of no row here and a cited post give none", () => {
+  const { cited, named, tree } = citingTree();
+  const row = rowIn(tree, statementRow(STATEMENT_IDS.a));
+  expect(decisionsOf(tree, row)).toEqual([VIEW_ROWS.post, named, cited]);
+  expect(besideOf(tree, row)).toEqual([VIEW_ROWS.post, named, cited]);
+  expect(decisionsOf(tree, rowIn(tree, statementRow(STATEMENT_IDS.b)))).toEqual([cited]);
+});
+
+test("a question cited by the address of its page counts as one cited by its reference, and an address in code is an example that cites nothing", () => {
+  const question = answered(
+    treeNode({ id: "a-cited", kind: "ask", made_at: "2026-12-20T10:00:00Z", text: "Which store?" }),
+    { selected: ["The log"] }
+  );
+  const page = referenceHref({ id: "a-cited", key: KEY, kind: "ask" });
+  if (page === undefined) throw new Error("the question has no page");
+  const citedBy = (text: string) => {
+    const tree = assembleTree([question, statement(STATEMENT_IDS.a, null, { text })]);
+    return decisionsOf(tree, rowIn(tree, statementRow(STATEMENT_IDS.a)));
+  };
+  const answer = answerRowId(rowIdOf("ask", "a-cited"));
+  expect(citedBy(`As [decided](${window.location.origin}${page}), the log.`)).toEqual([answer]);
+  const command = `dispatch read --ref dispatch://${KEY}/ask/a-cited`;
+  expect(citedBy(`Read it:\n\n\`\`\`sh\n${command}\n\`\`\`\n`)).toEqual([]);
+  expect(citedBy(`Read it with \`${command}\`.`)).toEqual([]);
+});
+
+test("in Conversation an ask that a statement only cites gets no line under it, as its link stands in the statement's own words", () => {
+  const { named, tree } = citingTree();
+  expect(decisionsNotAbove(tree, rowIn(tree, statementRow(STATEMENT_IDS.a)))).toEqual([named]);
+  expect(decisionsNotAbove(tree, rowIn(tree, statementRow(STATEMENT_IDS.b)))).toEqual([]);
+});
+
 test("the Spec groups each run of statements with the same decisions, and a statement with a further source starts its own group", () => {
   const question = answered(
     treeNode({ id: "a-one", kind: "ask", made_at: "2026-12-20T10:00:00Z", text: "Which way?" }),
@@ -273,7 +358,9 @@ test("in a long conversation each requirement nobody rejected is in the Spec onc
     for (const id of group.requirements)
       expect(besideOf(tree, rowIn(tree, id))).toEqual(group.beside);
   }
-  expect(verificationEntries(tree).map((entry) => entry.requirement)).toEqual(standing);
+  expect(verificationEntries(tree, []).statements.map((entry) => entry.requirement)).toEqual(
+    standing
+  );
 });
 
 test("a decision lists every requirement below its answer, through a rejected proposal and the reply under it, and leaves rejected ones out", () => {

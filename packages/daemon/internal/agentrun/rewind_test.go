@@ -175,6 +175,85 @@ func TestWhoTakesAMessageBackHearsWhatWentBeforeTheAnswer(t *testing.T) {
 	})
 }
 
+// leaves is a program that keeps messages, and the conversation of which shows none of them when gone is true.
+type leaves struct {
+	keeps
+	gone *atomic.Bool
+}
+
+func (l leaves) Shows(conversation string, sent []string) (agentrun.Shown, error) {
+	if l.gone.Load() {
+		return agentrun.Shown{}, nil
+	}
+	return l.keeps.Shows(conversation, sent)
+}
+
+// If this regresses, a message leaves the conversation and its writer still reads that the agent has it.
+func TestAMessageThatWaitedForThePromptGoesWithIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		gone  bool
+		waits time.Duration
+	}{
+		"its row is behind the prompt":                              {gone: true, waits: time.Minute},
+		"its row is behind the prompt, and nobody saw it there yet": {gone: true},
+		"its row is before the prompt":                              {waits: time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := rewinding(t)
+				r.agent.Keeps = true
+				r.settings.NewTries = 0
+				var gone atomic.Bool
+				r.wrap = func(program agentrun.Program) agentrun.Program { return leaves{keeps{program}, &gone} }
+				r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+					gone.Store(tc.gone)
+					return "", nil
+				}
+				var waiting string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch turn.Text() {
+					case "Do m-2.":
+						turn.Show()
+						waiting = <-turn.Steers()
+						return turn.Hold()
+					case "Do m-3.":
+						turn.Show()
+						turn.ShowSteered(waiting)
+						return agentruntest.Outcome{}
+					}
+					return turn.Reply("OK")
+				}
+				r.launch()
+				writer := r.viewAs(ana, "write")
+				writer.sends("m-1", "m-2")
+				writer.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				writer.stop(r.running())
+				pass(time.Minute)
+				writer.wantStates("m-81", "waiting")
+				writer.prompt("m-3", "Do m-3.")
+				pass(tc.waits)
+				asked := writer.takesBack("m-3")
+				pass(time.Second)
+				writer.gets(asked, rewound)
+				writer.wantStates("m-81", "waiting", "saved")
+				went := "m-3 went"
+				if tc.gone {
+					went = "m-81, m-3 went"
+					writer.isTakenBack("m-81")
+				} else {
+					writer.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				}
+				writer.isTakenBack("m-3")
+				if !slices.Contains(writer.states, went) {
+					t.Errorf("the client saw %q, want %q", writer.states, went)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Do m-1.", "Do m-2.", "Do m-3.")
+			})
+		})
+	}
+}
+
 func TestAnUnreadMessageThatWasTakenBackGetsNoTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, s := scripted(t)

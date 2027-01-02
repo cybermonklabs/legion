@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The broker's requests for a session's mail path (`/v1/nats/sessions`) have a limit of their own for
+  each address and each copy of the broker: 1,000 at once and 500 a second. Before, they shared 200 at
+  once and 50 a second with the other account routes, so the requests for the paths and those routes
+  slowed each other down. A request over the limit gets a 429 with the code `RATE_LIMITED`, as before.
+  The guide of the NATS hub has new steps for the loss of the login's database: the login gets a new,
+  empty database, the ends of pods and accounts are sent again, and then the paths are set again.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-9351

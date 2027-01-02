@@ -996,13 +996,13 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 	}
 	const pullTemplate = "/repos/{owner}/{repo}/pulls/{number}"
 	want := []RequestAnswer{
-		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/rules/branches/{branch}", Answer: 301, AppID: 42, Rate: RateHeaders{
-			Resource: "core", Limit: 5000, Remaining: 4999, Used: 1, Reset: 1765000000,
-			HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true,
+		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/rules/branches/{branch}", Answer: 301, Rate: RateHeaders{
+			Resource: "core", Limit: 5000, Remaining: 4999, Reset: 1765000000,
+			HasResource: true, HasLimit: true, HasRemaining: true, HasReset: true,
 		}},
-		{Method: "GET", PathTemplate: pullTemplate, Answer: 200, AppID: 42, Rate: RateHeaders{HasRemaining: true}},
-		{Method: "GET", PathTemplate: pullTemplate, Answer: 307, AppID: 42},
-		{Method: "GET", PathTemplate: pullTemplate, Answer: 0, AppID: 42},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 200, Rate: RateHeaders{HasRemaining: true}},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 307},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 0},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("observed %+v, want %+v", got, want)

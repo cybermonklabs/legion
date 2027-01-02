@@ -147,6 +147,7 @@ import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { lineFeedText } from "./line-feeds";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
@@ -297,7 +298,8 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
-export type { EditorTableFrame, TableFrameOptions } from "./table-frames";
+export type { TableFrameHost } from "./table-frame-dom";
+export type { TableFrameOptions } from "./table-frames";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -473,7 +475,7 @@ function installSelfHealingParser(ctx: Ctx): void {
   ctx.set(parserCtx, (markdown) => {
     let parsed: ProseMirrorNode;
     try {
-      parsed = parse(markdown);
+      parsed = parse(lineFeedText(markdown).text);
     } catch (error) {
       parse = ParserState.create(schema, remark);
       throw error;
@@ -811,7 +813,9 @@ async function theConstruction(
       // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
       // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
-      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
+      const parsed = withoutLeafMarks(
+        withoutRefusedMarks(importParser(lineFeedText(markdown).text))
+      );
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       loadDocument(editor.ctx, view, parsed.content, options);

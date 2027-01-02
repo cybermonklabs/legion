@@ -206,7 +206,7 @@ This package has no `AGENTS.md`.
   because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
-  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v1/whoami` for the past time of its token only where it did not trade that token itself or named one.
+  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v2/me` for the past time of its token only where it did not trade that token itself or named one.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
@@ -393,10 +393,11 @@ Each host supplies the session identity, working directory and shell environment
   On the native path the mail host names its own waits too (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
   It reads the records before it asks for the message's row, since a host can wait for its records in that question too, and such a wait does not count.
   One session has one reporter for both paths, since a second one would erase the first one's number.
-  The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
-  An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
-  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
-  Its own 0 goes out at once when that last request is a 0 too, and it takes over a 0 that the earlier one still owed.
+  The number goes out once a message has waited 10 seconds, again when it changes, as 0 when no message waits, and once at each start.
+  An end sends nothing: Dispatch shows the number only while the session is live, and keeps the last report until the session's next start reports the present value.
+  So at a stop or a leave the host ends the reporter before it lets any wait go, or the waits it lets go would send a smaller number.
+  Oh My Pi can change the session's id before it tells the plugin, as when another process takes the session's file; the reporter of the id it left then sends nothing.
+  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends its first report only once the earlier one's last request is answered, so Dispatch keeps the newer value.
   No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.

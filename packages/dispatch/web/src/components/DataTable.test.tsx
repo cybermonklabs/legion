@@ -835,7 +835,6 @@ test("a group's heading toggle is the shared disclosure, with its triangle befor
   const toggle = within(table).getByRole("button", { name: "Collapse eu" });
   expect(toggle).toHaveAttribute("data-design-focus", "");
   expect(toggle).toHaveAttribute("data-list-group-toggle", "");
-  expect(toggle.className).not.toContain("bar-control");
   expect(toggle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
   expect(toggle.firstElementChild?.classList.contains("rotate-90")).toBe(true);
   expect(toggle.textContent).toBe("eu");

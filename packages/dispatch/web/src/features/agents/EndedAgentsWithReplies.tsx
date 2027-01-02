@@ -1,8 +1,8 @@
 import type { Agent } from "@legion/contracts";
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { userAgentStateQuery } from "../../api/queries";
-import { LabelPill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
@@ -32,7 +32,7 @@ export function EndedAgentsWithReplies({ live }: { live: readonly Agent[] }): Re
             storedTitle={undefined}
           />
           <span className="ml-auto">
-            <LabelPill selected>{unreadRepliesLabel(unread)}</LabelPill>
+            <ChipText label={unreadRepliesLabel(unread)} />
           </span>
         </article>
       ))}

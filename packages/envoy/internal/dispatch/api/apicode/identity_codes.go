@@ -53,7 +53,7 @@ var (
 )
 
 var (
-	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only, such as the GitHub proxy, a route that would answer rows of projects the caller may not see, creating an issue or a project, or a change of a project's or the deployment's settings.")
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only, such as the GitHub proxy, a route that would answer rows of projects the caller may not see, creating a project, or a change of a project's or the deployment's settings.")
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
 	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the

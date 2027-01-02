@@ -362,14 +362,14 @@ func TestAStampCopiesAFileFromOneSideOfItsNewVersion(t *testing.T) {
 func TestAStampRefusesAParentThatDoesNotStampItAgain(t *testing.T) {
 	t.Parallel()
 	silent := maps.Clone(RowSecurityClasses)
-	messages := silent["messages"]
-	messages.Changes = nil
-	silent["messages"] = messages
-	if _, err := RowSecurityClasses.stampSQL("messages"); err != nil {
+	comments := silent["comments"]
+	comments.Changes = nil
+	silent["comments"] = comments
+	if _, err := RowSecurityClasses.stampSQL("comments"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := silent.stampSQL("messages"); err == nil || !strings.Contains(err.Error(), "a stamp of messages reads messages without a lock") {
-		t.Errorf("a reply whose first message no longer stamps it again answers %v", err)
+	if _, err := silent.stampSQL("comments"); err == nil || !strings.Contains(err.Error(), "a stamp of comments reads comments without a lock") {
+		t.Errorf("a reply whose first post no longer stamps it again answers %v", err)
 	}
 	unpropagated := RowSecurityList{
 		"kept":  {Class: RowSecurityProject, CustomKeyColumns: []RowSecurityColumn{{"project_key", "text"}}},
@@ -464,7 +464,7 @@ func TestOnlyAnAbsentSessionNodeTakesTheFirstUseLock(t *testing.T) {
 	seedRacedChildren(t, database)
 	changeRow(t, database, `insert into agent_sessions (id) values ('known')`)
 	plant(t, database, "graph_nodes", map[string]any{"kind": "issue", "id": "ALPHA-8", "made_by": map[string]any{"kind": "user", "id": "carol"}})
-	plant(t, database, "graph_tuples", map[string]any{"seq": 900000001, "from_kind": "issue", "from_id": "ALPHA-8", "kind": "touches", "to_kind": "issue", "to_id": "ALPHA-2", "who": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "graph_tuples", map[string]any{"seq": 900000001, "from_kind": "issue", "from_id": "ALPHA-8", "kind": "invented_touches", "to_kind": "issue", "to_id": "ALPHA-2", "who": map[string]any{"kind": "user", "id": "carol"}})
 	for _, name := range []string{"graph_nodes", "graph_tuples"} {
 		changeRow(t, database, statements.Columns[name])
 	}

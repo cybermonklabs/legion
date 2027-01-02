@@ -195,8 +195,6 @@
 ["TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem"]	300
 ["TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted"]	300
 ["TestDelimitersInsideACodeSpanAreNeverCounted"]	300
-["TestDifferentialCompare"]	300
-["TestDifferentialCompareWithNoBase"]	300
 ["TestDifferentialDump"]	300
 ["TestDirectiveLikeReadingsAgree"]	300
 ["TestDirectiveLikeTextReadsBackFromEitherWriter"]	300
@@ -559,7 +557,6 @@
 ["TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack"]	300
 ["TestTheDisplayEncodingWritesATypedBlockWhole"]	300
 ["TestTheDisplayEncodingWritesNoDefaultAttribute"]	300
-["TestTheGateAnswersAPanicInItsReParse"]	300
 ["TestTheIssueAttributeIsUnknownToABuildOneVersionBack"]	300
 ["TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions"]	300
 ["TestTheParsedAndTheDecodedTableTreesAreEqual"]	300

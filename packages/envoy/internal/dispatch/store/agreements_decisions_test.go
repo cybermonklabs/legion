@@ -398,11 +398,11 @@ func TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson(t *testing.T) {
 	}
 }
 
-func TestOnlyFourFunctionsNameTheOldTable(t *testing.T) {
+func TestOnlyThreeFunctionsNameTheOldTable(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	contentWant(t, database, `select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~ 'decision_keeps'`,
-		"agreements_state_old_decision artifacts_row_security_propagate decision_keeps_make_agreement decision_keeps_row_security_stamp")
+		"agreements_state_old_decision decision_keeps_make_agreement decision_keeps_row_security_stamp")
 	contentWant(t, database, `select count(*)::text from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~ 'answer_agreements'`, "0")
 	contentWant(t, database, `select count(*)::text from pg_views where schemaname = 'public' and definition ~ 'decision_keeps|answer_agreements'`, "0")
 	contentWant(t, database, `select count(*)::text from pg_policies where tablename <> 'decision_keeps' and concat(qual, with_check) ~ 'decision_keeps|answer_agreements'`, "0")

@@ -717,6 +717,30 @@ describe("the texts a command becomes", () => {
     expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
   });
 
+  test("have the form that the Go programs write", () => {
+    const rows: {
+      name: string;
+      line: string;
+      ended: { output: string; exitCode: number | null; ended: string };
+      report: string;
+    }[] = JSON.parse(
+      readFileSync(
+        new URL("../../contracts/fixtures/shell-command-reports.json", import.meta.url),
+        "utf8"
+      )
+    );
+    expect(rows).not.toBeEmpty();
+    for (const { name, line, ended, report } of rows) {
+      let status: string | undefined;
+      if (ended.ended === "limit") status = SHELL_COMMAND_REPORT_TEXT.timeout(120_000);
+      else if (ended.ended !== "exit") status = SHELL_COMMAND_REPORT_TEXT.stopped;
+      else if (ended.exitCode !== 0) status = SHELL_COMMAND_REPORT_TEXT.exitStatus(ended.exitCode);
+      const output = ended.output.trimEnd();
+      expect(shellCommandReport(line, { ...ran, output, status }), name).toBe(report);
+      expect(isShellCommandReport(report, line), name).toBe(true);
+    }
+  });
+
   test("fence output Markdown would otherwise read as its own", () => {
     const printed = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-one *two*\n+one _two_";
     expect(shellCommandReport("!git diff", { ...ran, output: printed })).toBe(

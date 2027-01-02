@@ -12,9 +12,11 @@ load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SERVICES", "service_data", "service_env", "service_test_tags", "without")
+load(":command_result.bzl", "COMMAND_RESULT")
 load(":timed_service.bzl", "timed_service_test")
 
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
+_DEADLINE = "//bazel/sh:deadline.sh"
 
 REQUIRES_DOCKER = "requires-docker"
 
@@ -92,15 +94,13 @@ def deadline_of(rule):
             return int(tag[len(_DEADLINE_TAG):])
     return None
 
-def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], **kwargs):
+def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], command_case = False, **kwargs):
     """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
 
-    With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
-    setup and cleanup included, and fails naming the deadline when the run passes it. The test is
-    tagged deadline:<seconds>, and its timeout is deadline_timeout's. Without one, src is the
-    test's src. Either way a deadline:<seconds> tag the test inherited (from a go_test_part's or a
-    go_tagged_test's `of`) is dropped, so the tag always names the test's own deadline. Every
-    other attribute is the test's own.
+    With a deadline, deadline.sh runs src (put in data) with args. It bounds setup and cleanup
+    and fails naming the deadline when the run passes it. The test is tagged deadline:<seconds>,
+    and its timeout is deadline_timeout's. A command case measures the public launcher through
+    its exit. A deadline:<seconds> tag inherited from another target is dropped.
 
     With services, src is `<name>_run` under a service_test that starts and healthchecks the
     servers and gives src their URLs, as harness_test's services do; the deadline then bounds the
@@ -117,37 +117,37 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       size: the test's size; an omitted size keeps Bazel's medium size without widening a deadline's timeout.
       cacheable: opt out of automatic external tagging for this target only.
       services: the servers the target starts for src (bazel/go/services.bzl); none by default.
+      command_case: report the whole command as a single timed case.
       **kwargs: passed to sh_test.
     """
     if REQUIRES_DOCKER in (tags or []) and not (kwargs.get("env") or {}).get("LEGION_TEST_IMAGES"):
         fail("%s: a %s test runs with-tools.sh, which loads its images before it; a Go test, a bun_test and a tool_harness_test take images" % (name, REQUIRES_DOCKER))
     if services:
-        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs)
+        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, command_case, kwargs)
         return
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     declared_size = "medium" if size == None else size
-    if deadline == None:
-        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = declared_size, **kwargs)
-        return
     if type(data) == "tuple":
         data = list(data)
-    if type(data) != "list" or src not in data:
+    if deadline != None:
+        if type(data) != "list" or src not in data:
+            data = [src] + data
+        args = [str(deadline), "$(rootpath %s)" % src] + list(args)
+        src = _DEADLINE
+        tags = tags + [_DEADLINE_TAG + str(deadline)]
+        timeout = deadline_timeout(deadline, timeout, size)
+        if command_case:
+            env = kwargs.pop("env", {}) or {}
+            kwargs["env"] = env | {"LEGION_COMMAND_CASE": "$(rlocationpath %s)" % COMMAND_RESULT}
+            data = [COMMAND_RESULT] + data
+    elif command_case:
+        args = ["$(rlocationpath %s)" % src] + list(args)
         data = [src] + data
-    sh_test(
-        name = name,
-        srcs = ["//bazel/sh:deadline.sh"],
-        data = data,
-        args = [str(deadline), "$(rootpath %s)" % src] + list(args),
-        tags = tags + [_DEADLINE_TAG + str(deadline)],
-        timeout = deadline_timeout(deadline, timeout, size),
-        size = declared_size,
-        **kwargs
-    )
+        src = COMMAND_RESULT
+    sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = declared_size, **kwargs)
 
-def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs):
-    """deadline_test with services: src as `<name>_run`, the test of a service_test, the
-    service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
-    named as go_test's service path names its own, so a package's `<name>_inner` stays free."""
+def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, command_case, kwargs):
+    """Run src as `<name>_run`, leaving `<name>_inner` free for a caller's own executable."""
     target = "deadline_test //%s:%s" % (native.package_name(), name)
     env = kwargs.pop("env", {})
     given = service_env(target, services, env)
@@ -163,9 +163,10 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         **kwargs
     )
     public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
-    service_name = name + "_service" if deadline != None else name
-    service_rule = service_test if deadline == None else service_test_binary
-    service_attrs = dict(run_attrs, timeout = timeout, size = size) if deadline == None else dict(
+    outer = deadline != None
+    service_name = name + "_service" if outer else name
+    service_rule = service_test_binary if outer else service_test
+    service_attrs = dict(run_attrs, timeout = timeout, size = size, command_case = command_case) if not outer else dict(
         {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
         testonly = True,
     )
@@ -177,10 +178,10 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        tags = ["ci-service-inner"] if outer else public_tags,
         **service_attrs
     )
-    if deadline != None:
+    if outer:
         service_deadline_test(
             name = name,
             service = ":" + service_name,
@@ -190,19 +191,26 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
             tags = public_tags,
             timeout = timeout,
             size = size,
+            command_case = command_case,
             **run_attrs
         )
 
-def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, **kwargs):
-    """Run the service launcher and all its startup and cleanup under the hard deadline."""
+def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, command_case = False, **kwargs):
+    """Run the service launcher with any outer deadline and report its final status."""
+    if deadline != None:
+        args = [str(deadline), "$(rootpath %s)" % service] + list(args)
+        tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)] + [_DEADLINE_TAG + str(deadline)]
+        timeout = deadline_timeout(deadline, timeout, size)
     timed_service_test(
         name = name,
         service = service,
         data = [service] + data,
-        args = [str(deadline), "$(rootpath %s)" % service] + list(args),
-        tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)] + [_DEADLINE_TAG + str(deadline)],
-        timeout = deadline_timeout(deadline, timeout, size),
+        args = args,
+        tags = tags,
+        timeout = timeout,
         size = "medium" if size == None else size,
+        deadline_runner = _DEADLINE if deadline != None else None,
+        result_runner = COMMAND_RESULT if command_case and deadline != None else None,
         **kwargs
     )
 

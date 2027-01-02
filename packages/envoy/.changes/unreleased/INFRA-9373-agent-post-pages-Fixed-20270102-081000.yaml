@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Four repairs of the pages that show posts to agents. An attempt that waits for a role is shown on the
+  agent's page too, and names the role in each place. A "Not run" post that has an answer offers no Send
+  again. Where an agent does not take the chosen mode, a reply in a thread says that an agent which wrote
+  there still gets the text. On a phone, the last answer of a thread scrolls clear of the reply box,
+  however tall the draft is.
+time: 2027-01-02T08:10:00Z
+custom:
+  Issue: INFRA-9373

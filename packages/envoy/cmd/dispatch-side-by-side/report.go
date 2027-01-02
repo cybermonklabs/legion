@@ -428,7 +428,7 @@ func (r report) verdict() (int, string) {
 		}
 	}
 	if stopped > 0 {
-		why += fmt.Sprintf("; %d worlds stopped where a side never settled, so what follows there was not compared", stopped)
+		why += fmt.Sprintf("; %d worlds stopped where a side never settled or its store refused a write of a Setup, so what follows there was not compared", stopped)
 	}
 	if r.SameCode {
 		why += "; both sides are the same code, so the run judges no change"
@@ -444,10 +444,10 @@ func (r report) outcome() (int, string) {
 	if r.Requests == 0 {
 		amiss = append(amiss, "no request was sent, so the run shows nothing")
 	}
-	short, unsettled := 0, 0
+	short, bothStopped := 0, 0
 	for _, count := range r.ByWorld {
-		if count.Stopped != nil && len(count.Stopped.Never) == 2 {
-			unsettled++
+		if count.Stopped != nil && len(count.Stopped.Never)+len(count.Stopped.Refused) == 2 {
+			bothStopped++
 		}
 		if count.short() {
 			short++
@@ -461,7 +461,7 @@ func (r report) outcome() (int, string) {
 		{len(r.Unheld), "rows a request or a replay names that a side does not hold, or holds beside others just like them"},
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
 		{short, "worlds of which a side was sent fewer lines than the recorder wrote"},
-		{unsettled, "worlds in which neither side settled"},
+		{bothStopped, "worlds in which both sides stopped"},
 		{len(r.Unproven), "drives that failed on the recorder or were sent nowhere"},
 		{len(r.Silent), "kinds of request neither sent nor named for a route"},
 		{len(r.Unreached), "routes of the mix that none of its requests reached"},
@@ -561,8 +561,8 @@ func (r report) markdown() string {
 			line("**After its last request, the %s of the world %s never settled.** What a side wrote there was not compared.", strings.Join(stopped.Never, " and the "), count.World)
 			line("")
 		} else if stopped != nil {
-			line("**The world %s stopped at request %d, after which the %s never settled: %d of its %d lines were not sent.** What request %d wrote was not compared.",
-				count.World, stopped.Request, strings.Join(stopped.Never, " and the "), stopped.Unsent, count.Recorded, stopped.Request)
+			line("**The world %s stopped at request %d, %s: %d of its %d lines were not sent.** What request %d wrote was not compared.",
+				count.World, stopped.Request, stopped.why(), stopped.Unsent, count.Recorded, stopped.Request)
 			line("")
 		}
 	}

@@ -2095,7 +2095,7 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 	oldMessage := func(key, body string) (message struct{ ID string }) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), `
-			insert into messages (issue_key, author, body) values ($1, '{"kind": "user", "id": "alice"}', $2) returning id::text
+			insert into comments (issue_key, author, body, moved) values ($1, '{"kind": "user", "id": "alice"}', $2, true) returning id::text
 		`, key, body).Scan(&message.ID); err != nil {
 			t.Fatalf("write a message on %s as the release before does: %v", key, err)
 		}

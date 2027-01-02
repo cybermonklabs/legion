@@ -33,7 +33,7 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 	})
 	peer.Barrier(t)
 
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	if len(blocks) != 3 || blocks[0].Type != "paragraph" || blocks[1].Type != "table" || blocks[2].Type != "table" {
 		t.Fatalf("GET /blocks = %#v, want the paragraph and the two tables alone", blocks)
 	}
@@ -76,11 +76,9 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	})
 	peer.Barrier(t)
 
-	blocksPath := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/blocks"
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, blocksPath, nil, "alice")
-	tables := tablesOf(apitest.DecodeBody[[]model.ArtifactBlock](t, listed))
+	tables := tablesOf(apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice"))
 	if len(tables) != 8 {
-		t.Fatalf("GET /blocks lists %d tables, want 8", len(tables))
+		t.Fatalf("GET with include=blocks lists %d tables, want 8", len(tables))
 	}
 	for _, spending := range tables[1:7] {
 		if spending.Table == nil || len(spending.Table.Rows) != 101 {
@@ -111,7 +109,7 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("delete_row %d: status=%d body=%s", sami.Index, edited.Code, edited.Body.String())
 	}
-	for _, table := range tablesOf(apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, blocksPath, nil, "alice"))) {
+	for _, table := range tablesOf(apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")) {
 		switch table.ID {
 		case past.ID:
 			if got, want := cellTexts(table.Table), [][]string{{"Owner", "Due", notesOpening}, {"Oct 2", "soon"}}; !equalRows(got, want) {
@@ -137,7 +135,7 @@ func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
 	})
 	peer.Barrier(t)
 
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	table := apitest.TableBlockOf(t, blocks)
 	if table.Table == nil {
 		t.Fatalf("the table's entry lists no rows: %#v", table)
@@ -153,7 +151,7 @@ func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("delete_column %d: status=%d body=%s", due.Column, edited.Code, edited.Body.String())
 	}
-	after := apitest.TableBlockOf(t, apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")))
+	after := apitest.TableBlockOf(t, apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice"))
 	if after.ID != table.ID {
 		t.Fatalf("table id after delete_column = %q, want %q", after.ID, table.ID)
 	}

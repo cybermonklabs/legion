@@ -135,7 +135,7 @@ func (b *dispatchBuild) newBackfill() error {
 			{Key: "name", Value: container},
 			{Key: "image", Value: b.args.Image},
 			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
+			{Key: "entryPoint", Value: []string{dispatchExecutable}},
 			{Key: "command", Value: []string{"backfill-files"}},
 			{Key: "environment", Value: []core.Object{
 				environment("HOME", "/home/envoy"), environment("DISPATCH_FILE_STORE_BUCKET", v[0].(string)),
@@ -285,6 +285,7 @@ func (b *dispatchBuild) newBackup() error {
 				{Key: "image", Value: awsCliImage},
 				{Key: "essential", Value: true},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
+				// arch: sends id=dispatch-storage-postgres-backup in="Other outside services" to="Cloud Storage" via="Amazon S3 API over HTTPS" crosses="Scheduled PostgreSQL dumps of the Dispatch database"
 				{Key: "command", Value: []string{backupUploadScript}},
 				{Key: "dependsOn", Value: []core.Object{{{Key: "containerName", Value: dump}, {Key: "condition", Value: "SUCCESS"}}}},
 				{Key: "environment", Value: []core.Object{

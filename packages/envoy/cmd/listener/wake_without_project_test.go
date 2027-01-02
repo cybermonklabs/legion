@@ -232,7 +232,7 @@ func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 	proxy := testnats.StartProxy(t, rig.url)
 	rig.withRegistry(t, rig.registryOn(t, testnats.Connect(t, proxy.URL())))
 	reportClock := clocktest.New(time.Unix(0, 0))
-	reporter := newWakeReporter(newTestReportKeeper(t, reportClock), rigWakeClient(t, rig.url))
+	reporter := newWakeReporter(newTestReportKeeper(t, reportClock), rigWakeClient(t, rig.url), wakeStore{})
 	rig.deps.wakes = reporter
 	controlTarget := target + "_control"
 	rig.agentOf(t, controlTarget, wakeRowProject)

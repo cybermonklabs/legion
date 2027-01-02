@@ -323,6 +323,9 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 
 	stale := dialRaw(t, record.address)
 	stale.send(shimwire.Hello2{BootToken: oldBootToken})
+	if frame := stale.next(); frame.FrameType() != shimwire.TypeShutdown {
+		t.Fatalf("the stale process received %#v, want shutdown before the connection closes", frame)
+	}
 	stale.closed()
 }
 

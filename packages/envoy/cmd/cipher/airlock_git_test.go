@@ -123,6 +123,37 @@ func proxyOf(t *testing.T, child []string) string {
 	return values[0]
 }
 
+func gitProxyOf(t *testing.T, child []string) string {
+	t.Helper()
+	proxy, err := url.Parse(proxyOf(t, child))
+	if err != nil || proxy.User == nil {
+		t.Fatal("the command's HTTPS_PROXY is no URL with a credential")
+	}
+	password, _ := proxy.User.Password()
+	var named []string
+	for _, entry := range child {
+		key, value, _ := strings.Cut(entry, "=")
+		index, ok := strings.CutPrefix(key, "GIT_CONFIG_KEY_")
+		if !ok || !strings.HasSuffix(value, "/.proxy") {
+			continue
+		}
+		for _, held := range childValues(child, "GIT_CONFIG_VALUE_"+index) {
+			if git, err := url.Parse(held); err == nil && git.Host == proxy.Host {
+				named = append(named, held)
+			}
+		}
+	}
+	named = slices.Compact(slices.Sorted(slices.Values(named)))
+	if len(named) != 1 {
+		t.Fatalf("the command's git proxy pairs name %d URLs of HTTPS_PROXY's proxy, want one", len(named))
+	}
+	git, _ := url.Parse(named[0])
+	if held, _ := git.User.Password(); git.Scheme != proxy.Scheme || git.User == nil || held != password {
+		t.Fatal("the command's git proxy is not HTTPS_PROXY's proxy with its password")
+	}
+	return named[0]
+}
+
 type gitWorld struct {
 	repo, global, home         string
 	globalBefore, configBefore []byte
@@ -612,7 +643,7 @@ func TestGitSendsTheProxyCredentialOnTheFirstConnect(t *testing.T) {
 		}
 	})
 	t.Run("the control: without the auth-method pair, git sends the first CONNECT without it", func(t *testing.T) {
-		withoutMethod := slices.Concat(proxyPairs("github.com", proxyOf(t, child))[:1], helperPairs("github.com"))
+		withoutMethod := slices.Concat(proxyPairs("github.com", gitProxyOf(t, child))[:1], helperPairs("github.com"))
 		lsRemote(t, world.repo, withGitPairs(child, withoutMethod...))
 		if got := proxy.takeConnectAuth(); len(got) < 2 || got[0] || !slices.Contains(got[1:], true) {
 			t.Errorf("the CONNECTs carried Proxy-Authorization: %v, want the first without it and a later one with it", got)
@@ -665,7 +696,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 				parent = append(parent, pairEntries(row.count, inherited)...)
 			}
 			child := run(t, world, parent, table, "GHNAME", "OTHER")
-			requireGitPairs(t, child, slices.Concat(inherited, tablePairs(proxyOf(t, child)))...)
+			requireGitPairs(t, child, slices.Concat(inherited, tablePairs(gitProxyOf(t, child)))...)
 			requireGitPlaceholder(t, child, capturePlaceholder(1))
 		})
 	}
@@ -699,7 +730,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 			t.Parallel()
 			world := newGitWorld(t)
 			child := run(t, world, world.parent(), map[string]releaseEntry{"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: row.hosts}}, "GHNAME")
-			requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
+			requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", gitProxyOf(t, child)), helperPairs("github.com"))...)
 			requireGitPlaceholder(t, child, capturePlaceholder(1))
 			requireFilled(t, world.repo, child, capturePlaceholder(1))
 		})
@@ -728,7 +759,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 			"STEST":  {from: "AIRLOCK_DEMO_TOKEN", shift: 10, hosts: []string{"s.example.test"}},
 			"SCOPED": {from: "AIRLOCK_DEMO_TOKEN", shift: 20, hosts: []string{"s.example.test"}},
 		}, "GHNAME", "STEST", "SCOPED")
-		proxy := proxyOf(t, child)
+		proxy := gitProxyOf(t, child)
 		requireGitPairs(t, child, slices.Concat(
 			proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy), proxyPairs("s.example.test", proxy),
 			helperPairs("api.github.com"),
@@ -743,7 +774,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 			"AIRLOCK_DEMO_TOKEN":   {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com", "api.github.com"}},
 		}, "AIRLOCK_PLAIN_GITHUB", "AIRLOCK_DEMO_TOKEN")
 		requireChildValue(t, child, "AIRLOCK_PLAIN_GITHUB", "v-secret")
-		proxy := proxyOf(t, child)
+		proxy := gitProxyOf(t, child)
 		requireGitPairs(t, child, slices.Concat(
 			proxyPairs("api.github.com", proxy), proxyPairs("github.com", proxy),
 			helperPairs("api.github.com"),
@@ -783,7 +814,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		const fileProxy = "http://file-proxy.example.test:3128"
 		world := newGitWorld(t, gitPair{"http.https://github.com/x/.proxy", fileProxy})
 		child := run(t, world, world.parent(), table, "GHNAME", "OTHER")
-		proxy := proxyOf(t, child)
+		proxy := gitProxyOf(t, child)
 		for _, row := range []struct{ url, want, what string }{
 			{"https://storage.googleapis.com/", proxy, "the run's proxy"},
 			{"https://one.two.googleapis.com/", "", "nothing"},
@@ -831,7 +862,7 @@ func TestGitSendsTheRunsPlaceholderOverAnInheritedHelper(t *testing.T) {
 		requireCredentials(t, proxy, runPlaceholder)
 		requireHelperRuns(t, runs, false)
 
-		lsRemote(t, world.repo, withGitPairs(child, slices.Concat(inherited[:1], proxyPairs("github.com", proxyOf(t, child)))...))
+		lsRemote(t, world.repo, withGitPairs(child, slices.Concat(inherited[:1], proxyPairs("github.com", gitProxyOf(t, child)))...))
 		requireCredentials(t, proxy, otherGitHubToken)
 		requireHelperRuns(t, runs, true)
 	})
@@ -846,7 +877,7 @@ func TestGitSendsTheRunsPlaceholderOverAnInheritedHelper(t *testing.T) {
 		requireCredentials(t, proxy, runPlaceholder)
 		requireHelperRuns(t, runs, false)
 
-		lsRemote(t, world.repo, withGitPairs(child, proxyPairs("github.com", proxyOf(t, child))...))
+		lsRemote(t, world.repo, withGitPairs(child, proxyPairs("github.com", gitProxyOf(t, child))...))
 		requireCredentials(t, proxy, otherGitHubToken)
 		requireHelperRuns(t, runs, true)
 	})
@@ -891,7 +922,7 @@ func TestAGitHubNameIsFoundByItsHosts(t *testing.T) {
 			"githubxwrite.acme": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}},
 		})
 		child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "githubxwrite.acme")
-		requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
+		requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", gitProxyOf(t, child)), helperPairs("github.com"))...)
 		requireGitPlaceholder(t, child, capturePlaceholder(1))
 		requireFilled(t, world.repo, child, capturePlaceholder(1))
 	})
@@ -906,7 +937,7 @@ func TestAGitHubNameIsFoundByItsHosts(t *testing.T) {
 			s := newCipherStandIn(t)
 			s.answerRelease(t, row.file, map[string]releaseEntry{"HELD": {from: row.from, hosts: []string{row.host}}})
 			child := s.requireChild(t, binary, keyDir, nil, "HELD")
-			requireGitPairs(t, child, proxyPairs(row.host, proxyOf(t, child))...)
+			requireGitPairs(t, child, proxyPairs(row.host, gitProxyOf(t, child))...)
 			requireNoChildKey(t, child, "CIPHER_GIT_PLACEHOLDER")
 		})
 	}
@@ -935,7 +966,7 @@ func TestGitSendsAPlaceholderOfAnyPrefix(t *testing.T) {
 		"GHNAME": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{"github.com"}, placeholder: odd},
 	})
 	child := s.requireChildIn(t, binary, keyDir, world.repo, world.parent(), "GHNAME")
-	requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", proxyOf(t, child)), helperPairs("github.com"))...)
+	requireGitPairs(t, child, slices.Concat(proxyPairs("github.com", gitProxyOf(t, child)), helperPairs("github.com"))...)
 	requireGitPlaceholder(t, child, odd)
 	requireFilled(t, world.repo, child, odd)
 }
@@ -1061,7 +1092,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 				t.Parallel()
 				world := newGitWorld(t, where.global...)
 				child := run(t, world, parentWith(world, where.inherited), grant.served, grant.word)
-				own := grant.pairs(proxyOf(t, child))
+				own := grant.pairs(gitProxyOf(t, child))
 				requireGitPairs(t, child, slices.Concat(where.inherited, own, githubSelfMaps())...)
 				for _, repo := range routedRepos {
 					requireGetURL(t, world.repo, child, "https://github.com/"+repo, "https://github.com/"+repo)
@@ -1094,7 +1125,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 				t.Parallel()
 				world := newGitWorld(t, row.global...)
 				child := run(t, world, parentWith(world, row.inherited), grant.served, grant.word)
-				own := grant.pairs(proxyOf(t, child))
+				own := grant.pairs(gitProxyOf(t, child))
 				requireGitPairs(t, child, slices.Concat(row.inherited, own)...)
 				for _, repo := range routedRepos {
 					requireGetURL(t, world.repo, child, "https://github.com/"+repo, row.base+repo)
@@ -1116,7 +1147,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t)
 		inherited := []gitPair{{"include.path", route}, {"url.https://job-mirror.example.test/acme-org/.insteadOf", "https://github.com/acme-org/"}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)), githubSelfMaps())...)
+		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(gitProxyOf(t, child)), githubSelfMaps())...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://job-mirror.example.test/acme-org/proofs")
 		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
 	})
@@ -1125,7 +1156,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t)
 		inherited := []gitPair{{"url.https://job-mirror.example.test/.insteadOf", "https://github.com/"}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		own := githubPairs(proxyOf(t, child))
+		own := githubPairs(gitProxyOf(t, child))
 		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://github.com/acme-org/proofs")
 		t.Run("the control: without the rewrites, git takes the job's rewrite", func(t *testing.T) {
@@ -1137,7 +1168,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t, gitPair{"url.git@github.com:a.insteadOf", "https://github.com/a"})
 		inherited := []gitPair{{"include.path", route}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		own := githubPairs(proxyOf(t, child))
+		own := githubPairs(gitProxyOf(t, child))
 		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "git@github.com:acme-org/proofs")
 		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
@@ -1154,7 +1185,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t, gitPair{"url.https://github.com/a.insteadOf", "gh-a:"}, gitPair{"url.git@github.com:a.insteadOf", "https://github.com/a"})
 		inherited := []gitPair{{"include.path", route}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		own := githubPairs(proxyOf(t, child))
+		own := githubPairs(gitProxyOf(t, child))
 		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://github.com/acme-org/proofs")
 		t.Run("the control: without the rewrites, the ssh rewrite keeps its URLs", func(t *testing.T) {
@@ -1166,7 +1197,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t, toSSH...)
 		inherited := []gitPair{{"url.https://job-mirror.example.test/a.insteadOf", "https://github.com/a"}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		own := githubPairs(proxyOf(t, child))
+		own := githubPairs(gitProxyOf(t, child))
 		requireGitPairs(t, child, slices.Concat(inherited, own)...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://job-mirror.example.test/acme-org/proofs")
 		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "git@github.com:Acme-Org/proofs")
@@ -1182,7 +1213,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t)
 		inherited := []gitPair{{"url." + gitCacheURL + ".insteadOf", "https://"}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		own := githubPairs(proxyOf(t, child))
+		own := githubPairs(gitProxyOf(t, child))
 		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
 		for _, repo := range routedRepos {
 			requireGetURL(t, world.repo, child, "https://github.com/"+repo, "https://github.com/"+repo)
@@ -1199,7 +1230,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t)
 		inherited := []gitPair{{"url." + gitCacheURL + "acme-.insteadOf", "https://github.com/acme-"}}
 		child := run(t, world, parentWith(world, inherited), githubName, "GHNAME")
-		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)))...)
+		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(gitProxyOf(t, child)))...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", gitCacheURL+"acme-org/proofs")
 		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
 	})
@@ -1216,7 +1247,7 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRouteAndLeavesOtherRewrites(t *t
 		world := newGitWorld(t)
 		inherited := []gitPair{{"include.path", route}}
 		child := run(t, world, append(parentWith(world, inherited), "PATH="+pathWithoutGit(t)), githubName, "GHNAME")
-		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)))...)
+		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(gitProxyOf(t, child)))...)
 		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", gitCacheURL+"acme-org/proofs")
 	})
 }

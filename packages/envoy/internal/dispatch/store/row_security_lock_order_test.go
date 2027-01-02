@@ -90,7 +90,7 @@ func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 	t.Parallel()
 	const (
-		message   = "96000000-0000-4000-8000-000000000001"
+		post      = "96000000-0000-4000-8000-000000000001"
 		broadcast = "96000000-0000-4000-8000-000000000002"
 	)
 	for _, fixed := range []struct {
@@ -103,35 +103,36 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 		t.Run(fixed.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentFinalRegistry()
-			messages := classes["messages"]
-			messages.FixedKeys = fixed.reason
-			classes["messages"] = messages
+			database, classes := openTestStore(t), contentNewestRegistry()
+			comments := classes["comments"]
+			comments.FixedKeys = fixed.reason
+			classes["comments"] = comments
 			installPropagation(t, database, classes, "broadcasts", "embedding_window_states")
 			for _, project := range []string{"ALPHA", "BETA"} {
 				plant(t, database, "projects", map[string]any{"key": project})
 			}
+			placeSession(t, database, "recipient", "ALPHA")
 			changeRow(t, database, `insert into broadcasts (id, author, body, delivery) values ($1, '{"kind":"user","id":"carol"}', 'to all', 'btw')`, broadcast)
-			changeRow(t, database, `insert into messages (id, author, target, body, broadcast_id, broadcast_position)
-				values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'first', $2, 1)`, message, broadcast)
+			changeRow(t, database, `insert into comments (id, author, direct_session_id, body, broadcast_id, broadcast_position)
+				values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'recipient', 'first', $2, 1)`, post, broadcast)
 
 			holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := holder.Exec(ctx, `select from messages where id = $1 for update`, message); err != nil {
+			if _, err := holder.Exec(ctx, `select from comments where id = $1 for update`, post); err != nil {
 				t.Fatal(err)
 			}
 			writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			written := startRowSecurityStatement(t, ctx, writer, `insert into embedding_window_states (kind, owner_key, block_state)
-				values ('message_block', 'message/' || $1::text, 'state')`, message)
+				values ('comment_block', 'comment/' || $1::text, 'state')`, post)
 			err, early := awaitBlockedBy(t, database, holderPID, writerPID, written)
 			wantEarly := fixed.reason != ""
 			if early != wantEarly {
-				t.Errorf("a row below the message is written beside a holder of the message: %t (%v), want %t", early, err, wantEarly)
+				t.Errorf("a row below the post is written beside a holder of the post: %t (%v), want %t", early, err, wantEarly)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if !early {
-				err = testwait.Receive(t, "the row below the message after its holder ends", written)
+				err = testwait.Receive(t, "the row below the post after its holder ends", written)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -140,8 +141,8 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			changeRow(t, database, `update messages set author = '{"kind":"session","id":"writer","project":"BETA"}', body = 'second' where id = $1`, message)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, message), `{"project_key":"BETA"}`)
+			changeRow(t, database, `update comments set author = '{"kind":"session","id":"writer","project":"BETA"}', body = 'second' where id = $1`, post)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, post), `{"project_key":"BETA"}`)
 			want := `{"project_key":"BETA"}`
 			if fixed.reason != "" {
 				want = `{"project_key":"ALPHA"}`

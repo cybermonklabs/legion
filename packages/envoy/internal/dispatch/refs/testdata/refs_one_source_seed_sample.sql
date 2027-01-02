@@ -12,8 +12,8 @@
 -- Run: psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f refs_one_source_seed_sample.sql
 --
 -- Each row is a kind, the sampled rows that the seed's pre-filter holds for (parsed) and the rows
--- sampled (sampled); a message row also counts the sampled messages that have an issue, which
--- alone the seed reads. A kind's parsed size is parsed / sampled times the kind's whole count. The
+-- sampled (sampled); the message row reads the comments that were messages, and also counts those
+-- that have an issue, which alone the seed reads. A kind's parsed size is parsed / sampled times the kind's whole count. The
 -- predicates are the seed's own words (refs.OneSourceCodeOwed, refs.OneSourceAskOwed and
 -- refs.OneSourceAskOpener): a text the pre-filter holds for holds a code marker (a backtick, or a
 -- tilde fence or four columns of indentation at a line's start past its containers' markers) and
@@ -34,7 +34,8 @@ select 'message',
        count(*) filter (where issue_key is not null and (body ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^([^]\\\n]|\\[^\n])*\]:)*( {4}|\t|~~~)' and body ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-])')),
        count(*),
        count(*) filter (where issue_key is not null)
-  from messages tablesample system (1)
+  from comments tablesample system (1)
+ where moved
 union all
 select 'ask',
        count(*) filter (where block_id is not null or ((question ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^([^]\\\n]|\\[^\n])*\]:)*( {4}|\t|~~~)' or (coalesce(options::text, '') || coalesce(answer::text, '')) ~ '`|("|\\n)\ufeff?([ >*+.)0-9-]|\\t|\[\^([^]"\\]|\\.|\\\\\])*\]:)*( {4}|\\t|~~~)') and (question || (coalesce(options::text, '') || coalesce(answer::text, ''))) ~ '[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-]')),

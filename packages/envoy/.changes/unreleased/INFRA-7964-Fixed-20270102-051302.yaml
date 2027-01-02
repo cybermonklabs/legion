@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  At a process's start, the GitHub readiness read tries again as soon as a repository is due whose last read renewed its coverage, also where that read left some pull requests unread, and not only where the read had no error. Where the readiness sweep reads a pull request that owes the readiness repair another read, such as one whose conflict result GitHub has not computed yet, before Dispatch holds its open head, the head write that records the pull request as open wakes the repair, and so does the move of its open head from a fork's name to the parent repository. Before, the repair did not read that pull request again until the next sweep.
+time: 2027-01-02T05:13:02Z
+custom:
+  Issue: INFRA-7964

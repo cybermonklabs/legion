@@ -54,6 +54,15 @@ var bootRepairJobs = [...]bootRepairJob{
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
 	}},
+	{name: "rewrite-links", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		rewritten, done, err := usecases.RewriteLinks(ctx, deps.Store.Pool, buildCommit)
+		if err == nil && !done {
+			slog.Info("dispatch: the stored links wait until every server serves one build", "build", buildCommit)
+			return false
+		}
+		return logBootRepair(ctx, "dispatch: store the links to GitHub by their usual address", "dispatch: stored the links to GitHub by their usual address",
+			err, "rewritten", rewritten)
+	}},
 	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true

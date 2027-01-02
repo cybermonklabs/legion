@@ -95,7 +95,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 				return err
 			}
 			blocks[row.kind] = block
-			if err := graphseedtest.SeedRow(t.Context(), tx, row.nodeKind, "block", graphstore.Node{ID: cmp.Or(row.nodeID, owner) + "#" + block,
+			if err := graphseedtest.SeedRow(t.Context(), tx, row.nodeKind, row.nodeKind, graphstore.Node{ID: cmp.Or(row.nodeID, owner) + "#" + block,
 				Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive, MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent}); err != nil {
 				return err
 			}

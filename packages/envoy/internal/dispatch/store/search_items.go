@@ -180,7 +180,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  join artifact_versions v on v.artifact_id = a.id and v.number = f.number
 		  -- A left join, since Postgres copies a cross join's expression into both columns that
 		  -- read it and so converts the text twice.
-		  left join lateral (select search_document_text(f.text) as text) t on true`,
+		  left join lateral (select search_document_text(` + SearchedFileText("f.text") + `, ` + FileTextIsCut("f.text") + `) as text) t on true`,
 			filter: `a.kind = 'file'`,
 			key:    "a.id", keyType: "uuid",
 			fileText:  true,
@@ -319,6 +319,7 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
 		names[i], texts[i], searches[i] = item.name, item.text, item.search
 	}
+	// arch: sends id=dispatch-pg-search in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Search text and vectors, indexing work and ranked results" direction="two-way"
 	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
 		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
 	if err != nil {

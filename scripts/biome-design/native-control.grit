@@ -57,7 +57,7 @@ predicate delegated_render($element, $tag) {
     },
     and {
       $tag <: r"^button$",
-      $control <: r"^(?:(?:AlertDialog|Dialog|Menu|Popover|Select)Trigger|DialogClose|PopoverClose)$",
+      $control <: r"^(?:(?:Dialog|Menu|Popover|Select)Trigger|DialogClose|PopoverClose)$",
       $program <: contains JsImportNamedClause(named_specifiers=contains JsShorthandNamedImportSpecifier(local_name=$control), source=r"^[\"']@legion/design/ui[\"']$")
     }
   }

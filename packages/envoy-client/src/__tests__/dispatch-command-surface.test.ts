@@ -42,6 +42,7 @@ import {
   versionBody,
 } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env["UPDATE_COMMAND_SURFACE"] === "1";
@@ -114,16 +115,20 @@ function answerFor(
     }
     case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
-    case "GET /api/v1/issues":
-      return query.has("limit")
-        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
-        : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
-    case "GET /api/v2/projects/CORE/issues":
-      return response({
-        items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
-        total: 1,
-      });
-    case "POST /api/v1/delivery-rank":
+    case "GET /api/v2/issues":
+      if (query.get("status") === "todo") {
+        return response({
+          items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
+          total: 1,
+        });
+      }
+      return query.get("offset") === "250"
+        ? response({ items: [issueBody()], total: 1, limit: 250, offset: 250 })
+        : response({
+            items: [{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }],
+            total: 1,
+          });
+    case "POST /api/v2/delivery-rank":
       return response({
         order: [
           {
@@ -147,8 +152,8 @@ function answerFor(
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
-    case "GET /api/v1/whoami":
-      return response({ kind: "agent", owner: "person@example.com", session: SESSION });
+    case "GET /api/v2/me":
+      return response({ ...WHOAMI_NO_CUT, session: SESSION });
     case "GET /api/v2/agents/states":
       return page();
     case "POST /api/v2/deploys":
@@ -481,13 +486,14 @@ function answerFor(
     if (rest === "legion/daemon")
       return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (segments[1] === "v2" && rest === "architecture-sources") return page(architectureSource());
-    if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
+    if (segments[1] === "v2" && rest === "spec-sources")
+      return page(specSourceBody(segments[3], "acme/app", "main"));
     if (segments[1] === "v2" && rest === "architecture-syncs" && method === "POST")
       return page(architectureSource());
     if (rest.startsWith("architecture-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
-    if (rest.startsWith("spec-sources/") && method === "PUT") {
+    if (segments[1] === "v2" && rest.startsWith("spec-sources/") && method === "PUT") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
       return response(
         specSourceBody(
@@ -497,7 +503,7 @@ function answerFor(
         )
       );
     }
-    if (rest.startsWith("spec-sources/") && method === "DELETE")
+    if (segments[1] === "v2" && rest.startsWith("spec-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
     if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());

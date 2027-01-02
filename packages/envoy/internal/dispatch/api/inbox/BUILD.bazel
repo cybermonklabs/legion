@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "inbox",
     srcs = [
-        "agent_states_seen.go",
+        "agent_states.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
         "bridge_conversations_testhooks.go",
@@ -58,7 +58,10 @@ go_library(
         "v2_me.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/inbox",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

@@ -456,7 +456,7 @@ func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing
 				t.Fatalf("the read under its own ETag before the rename: status=%d body=%s, want 304", unchanged.Code, unchanged.Body.String())
 			}
 
-			if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": renamed}, "alice"); response.Code != http.StatusOK {
+			if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": renamed}, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("rename %s to %s: status=%d body=%s", name, renamed, response.Code, response.Body.String())
 			}
 
@@ -515,18 +515,18 @@ func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 			return apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "Writes beside a deleted comment, " + letter}),
 				issue.PrimaryArtifactID, comment.ID
 		}},
-		{"POST /api/v1/markdown/round-trip, of a text citing the deleted comment", func(t *testing.T, _ string) (func(string) *httptest.ResponseRecorder, string, string) {
+		{"POST /api/v2/markdown-round-trips, of a text citing the deleted comment", func(t *testing.T, _ string) (func(string) *httptest.ResponseRecorder, string, string) {
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A cited comment."}, "alice")
-			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{
 				"markdown": "See dispatch://" + issue.Key + "/comment/" + comment.ID + " for the reason.\n",
 			}), comment.ID, comment.ID
 		}},
-		{"PATCH /api/v1/artifacts/{id}, of a document a deleted plain comment was anchored on", func(t *testing.T, letter string) (func(string) *httptest.ResponseRecorder, string, string) {
+		{"PATCH /api/v2/artifacts/{id}, of a document a deleted plain comment was anchored on", func(t *testing.T, letter string) (func(string) *httptest.ResponseRecorder, string, string) {
 			document := testserver.UploadIssueDocument(t, handler, issue.Key, "plain-"+letter+".md", "alpha bravo charlie")
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "A plain comment on the document.", "anchor": map[string]any{"artifact": document.Slug, "quote": "bravo"},
 			}, "alice")
-			return apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "plain-" + letter + "-renamed.md"}),
+			return apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": "plain-" + letter + "-renamed.md"}),
 				document.ID, comment.ID
 		}},
 	}
@@ -565,9 +565,9 @@ func TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted(t *testing.T) {
 			map[string]any{"title": "alpha calibration", "keywords_only": true}, false},
 		{"POST /api/v1/projects/{key}/related", http.MethodPost, "/api/v1/projects/TEST/related",
 			map[string]any{"title": "alpha calibration", "text": "bravo charlie"}, false},
-		{"POST /api/v1/markdown/round-trip", http.MethodPost, "/api/v1/markdown/round-trip",
+		{"POST /api/v2/markdown-round-trips", http.MethodPost, "/api/v2/markdown-round-trips",
 			map[string]any{"markdown": "1. alpha\n1. bravo\n"}, false},
-		{"PATCH /api/v1/artifacts/{id}, the control", http.MethodPatch, "/api/v1/artifacts/" + document.ID,
+		{"PATCH /api/v2/artifacts/{id}, the control", http.MethodPatch, "/api/v2/artifacts/" + document.ID,
 			map[string]any{"name": "measured-renamed.md"}, true},
 	} {
 		t.Run(row.route, func(t *testing.T) {

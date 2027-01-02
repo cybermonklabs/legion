@@ -55,8 +55,8 @@ func scopedReadState(id string, state record.CheckState, repo, head string) func
 
 func retractScopedPrimaryPass(t *testing.T, r *doneByChecksRig, pass string) time.Time {
 	t.Helper()
-	r.person(http.MethodPost, "/api/v1/results/"+pass+"/retract",
-		map[string]string{"reason": "The primary observation is withdrawn; a source pass cannot replace it."}, http.StatusCreated, nil)
+	r.person(http.MethodPut, "/api/v2/results/"+pass+"/state",
+		map[string]string{"state": "retracted", "reason": "The primary observation is withdrawn; a source pass cannot replace it."}, http.StatusOK, nil)
 	return r.awaitApplied("the withdrawn primary proof", r.key, func(event doneByChecksEvent) bool {
 		return event.Type == "result.retracted" && strings.Contains(string(event.Payload), pass)
 	})

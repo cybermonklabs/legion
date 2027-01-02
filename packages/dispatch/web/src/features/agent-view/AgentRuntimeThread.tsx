@@ -8,7 +8,11 @@ import type {
   AgentStreamSendState,
   MessageDeliveryMode,
 } from "@legion/contracts";
-import { completedShellOutput, shellCommandFrom } from "@legion/contracts/agent-stream";
+import {
+  completedShellOutput,
+  MOVED_ACCEPTED_SEND_REPLY,
+  shellCommandFrom,
+} from "@legion/contracts/agent-stream";
 import {
   type ReactNode,
   type Ref,
@@ -165,6 +169,16 @@ function collectStoredShellReports(
   return { byCommand, replies };
 }
 
+function collectAnswered(stored: readonly AgentComment[], sessionId: string): ReadonlySet<string> {
+  const answered = new Set<string>();
+  for (const reply of stored) {
+    if (reply.author.kind !== "session" || reply.author.id !== sessionId) continue;
+    const id = answeredId(reply);
+    if (id !== null && reply.body !== MOVED_ACCEPTED_SEND_REPLY) answered.add(id);
+  }
+  return answered;
+}
+
 function indexDrawnRows(previous: readonly TranscriptMessage[] | undefined) {
   if (previous === undefined) return undefined;
   let drawn: Map<string, TranscriptMessage> | undefined;
@@ -227,6 +241,7 @@ function mergeTranscript(
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
+  answered: ReadonlySet<string>,
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined,
@@ -279,6 +294,7 @@ function mergeTranscript(
       (state !== undefined || (message.stream === undefined && !carried.has(source.id)));
     const status = shown
       ? sendStatusMarks(source, {
+          answered: answered.has(source.id),
           held: sessionHeld,
           listed: sessionListed,
           now,
@@ -295,7 +311,7 @@ function mergeTranscript(
       if (at > now) staleAt = Math.min(staleAt ?? at, at);
     }
     const sourceMarks = withdrawn
-      ? { ...marks, withdrawnBody: source.body }
+      ? { ...marks, withdrawnBody: answered.has(source.id) ? "" : source.body }
       : { ...marks, ...status };
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
@@ -610,6 +626,7 @@ export function AgentRuntimeThread({
     () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
     [rows.storedById, sessionId, storedRows]
   );
+  const answered = useMemo(() => collectAnswered(storedRows, sessionId), [sessionId, storedRows]);
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const [windowClock, setWindowClock] = useState(dispatchNow);
   const merged = useMemo(
@@ -622,6 +639,7 @@ export function AgentRuntimeThread({
         takes.positions,
         previous.current?.transcript.messages,
         shellReports,
+        answered,
         rows,
         sessionId,
         viewer,
@@ -633,6 +651,7 @@ export function AgentRuntimeThread({
         reportsSaved
       ),
     [
+      answered,
       reportsSaved,
       rows,
       rowsSince,

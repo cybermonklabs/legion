@@ -359,6 +359,17 @@ describe("readInboundCard", () => {
     expect(readInboundCard(text)?.words?.text).toBe("Hi.");
   });
 
+  test.each([
+    ["the card of a post", "attempt: 1\n    payload:\n      id: post-1", "post-1"],
+    ["the short card of a reply on an ask", "attempt: 1\n    comment: post-1", "post-1"],
+    ["a card that shows no payload", "attempt: 1\n    message: post-1", "post-1"],
+    ["an ordinary copy of a post", "payload:\n      id: post-1", undefined],
+  ])("reads the post that a targeted delivery names: %s", (_, fields, postId) => {
+    const text = `envoy:\n  from: dispatch\n  id: event-1\n  dispatch:\n    ${fields}`;
+
+    expect(readInboundCard(text)?.postId).toBe(postId);
+  });
+
   test("reads nothing from text that is no card", () => {
     expect(readInboundCard("Unsubscribed from ACME-1 by alice")).toBeUndefined();
     expect(readInboundCard(`notice:\n  ${BRIEF.split("\n")[0]}`)).toBeUndefined();
