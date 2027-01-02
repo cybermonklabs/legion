@@ -1,5 +1,6 @@
 import { errorSchema } from "../shared/contract";
 import { apiRoutes } from "../shared/routes";
+import { lazyDateTimeFormat } from "./lazy-format";
 import { openReadModel, refreshOperations } from "./model";
 
 /** The writer's messages to the service: the stage a refresh starts, and a refresh that failed. */
@@ -19,7 +20,7 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
-const clock = new Intl.DateTimeFormat("en-GB", {
+const clock = lazyDateTimeFormat("en-GB", {
   hour: "2-digit",
   minute: "2-digit",
   timeZone: "UTC",
