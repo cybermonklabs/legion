@@ -72,7 +72,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
 			"cannot see 404 NOT_FOUND. The move changes no words, answer or thread of the post: its replies and the nodes under " +
 			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
-			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"the issue without after, and the move lists it at the top of the conversation tree. A write that leaves a check of " +
+			"the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. create {kind: supersession, under, of} supersedes a branch of the conversation. under is its head: an " +
 			"ask, a comment or a message of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE; of: answer makes the head the " +
