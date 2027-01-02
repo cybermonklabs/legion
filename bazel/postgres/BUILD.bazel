@@ -260,7 +260,10 @@ postgres_server(
 
 postgres_server(
     name = "server_dispatch_disk",
-    args = ["-c", "max_wal_size=128MB"],
+    args = [
+        "-c",
+        "max_wal_size=128MB",
+    ],
     shm_mib = None,
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
