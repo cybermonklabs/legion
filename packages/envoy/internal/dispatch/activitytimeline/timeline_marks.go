@@ -213,20 +213,28 @@ type pullStep struct {
 func readPullMarks(ctx context.Context, read activity.Read, keys []string) (map[string][]activity.TimelineMark, error) {
 	from, to := microBounds(read.Request.Window)
 	rows, err := read.DB.Query(ctx, `
-		with credits as (
-			select lower(e.payload ->> 'repo') as repo, (e.payload ->> 'number')::int as number,
+		with touched as (
+			select lower(e.payload ->> 'repo') as repo, (e.payload ->> 'number')::int as number from events e
+			where e.type = $4 and (e.issue_key = any($1) or e.payload ->> 'to' = any($1) or e.payload ->> 'from' = any($1))
+			union
+			select lower(h.repo), h.number from pull_request_heads h where h.issue_key = any($1)
+			union
+			select lower(d.repo), d.number from delivery_pull_requests d where d.issue_key = any($1)
+		), credits as (
+			select t.repo, t.number,
 				(array_agg(e.payload ->> 'to' order by e.created_at desc, e.id desc))[1] as issue_key
 			from events e
-			where e.type = $4 and (e.issue_key = any($1) or e.payload ->> 'to' = any($1))
+			join touched t on t.repo = lower(e.payload ->> 'repo') and t.number = (e.payload ->> 'number')::int
+			where e.type = $4
 			group by 1, 2
 		), named as (
 			select issue_key, repo, number, 0 as source from credits
 			union all
 			select h.issue_key, lower(h.repo), h.number, 1 from pull_request_heads h
-			where h.issue_key = any($1)
+			join touched t on t.repo = lower(h.repo) and t.number = h.number
 			union all
 			select d.issue_key, lower(d.repo), d.number, 2 from delivery_pull_requests d
-			where d.issue_key = any($1)
+			join touched t on t.repo = lower(d.repo) and t.number = d.number
 		), links as (
 			select issue_key, repo, number from (
 				select distinct on (repo, number) issue_key, repo, number
@@ -329,9 +337,6 @@ func compactionMarks(window activity.Window, f *facts, keys []string, selection 
 			continue
 		}
 		for _, c := range f.compactions[m.key] {
-			if !periodsHold(m.periods, c.At) {
-				continue
-			}
 			mark := newMark(window, c.ID, c.At, "compaction", "Context compacted", text.Origins{})
 			if mark == nil {
 				continue

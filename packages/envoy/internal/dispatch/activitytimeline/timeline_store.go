@@ -10,11 +10,12 @@ import (
 )
 
 type storeReader struct {
-	store   activity.Store
-	views   Views
-	scope   activity.Scope
-	window  activity.Window
-	recheck func(context.Context) (activity.Scope, error)
+	store    activity.Store
+	views    Views
+	scope    activity.Scope
+	original []string
+	window   activity.Window
+	recheck  func(context.Context) (activity.Scope, error)
 }
 
 func (r *storeReader) check(ctx context.Context) error {
@@ -22,9 +23,12 @@ func (r *storeReader) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	scope.Issues = slices.DeleteFunc(slices.Clone(scope.Issues), func(key string) bool {
-		return !slices.Contains(r.scope.Issues, key)
-	})
+	for _, key := range r.original {
+		if !slices.Contains(scope.Issues, key) {
+			return activity.ErrOutOfReach
+		}
+	}
+	scope.Issues = slices.Clone(r.original)
 	r.scope = scope
 	return nil
 }

@@ -242,6 +242,13 @@ func TestAPullRequestWithoutACreditIsDrawnOnOneIssue(t *testing.T) {
 	if got := pullKinds(marks["DEMO-2"]); !slices.Equal(got, []string{"pull.opened"}) {
 		t.Errorf("the recorded pull request's issue: got %v, want only the step of its own pull request", got)
 	}
+	alone, err := readMarks(t.Context(), marksRead(t, database, viewer), nil, []string{"DEMO-2"}, markSelection{})
+	if err != nil {
+		t.Fatalf("read the marks of one issue: %v", err)
+	}
+	if got := pullKinds(alone["DEMO-2"]); !slices.Equal(got, []string{"pull.opened"}) {
+		t.Errorf("the recorded pull request's issue read alone: got %v, want the same credit as on a page of both", got)
+	}
 }
 
 func pullKinds(marks []activity.TimelineMark) []string {

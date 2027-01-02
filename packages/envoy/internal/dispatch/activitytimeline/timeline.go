@@ -114,7 +114,8 @@ func timelineFacts(ctx context.Context, views RowViews, read activity.Read) (*fa
 		out := unknownFigures(activity.ReasonNotConfigured, "This deployment sets no telemetry reader, so the sessions of an issue are not read.")
 		return nil, activity.Telemetry{State: activity.TelemetryNotConfigured}, &out, nil
 	}
-	reader := &storeReader{store: read.Store, views: views, scope: read.Scope, window: read.Request.Window, recheck: read.Recheck}
+	reader := &storeReader{store: read.Store, views: views, scope: read.Scope, original: slices.Clone(read.Scope.Issues),
+		window: read.Request.Window, recheck: read.Recheck}
 	f, err := storeFacts(ctx, reader, read.Now)
 	if errors.Is(err, activity.ErrOutOfReach) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil, activity.Telemetry{}, nil, err
