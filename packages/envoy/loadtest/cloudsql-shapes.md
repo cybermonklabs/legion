@@ -186,6 +186,7 @@ A shape's `search_pages_warm_bytes` in the table is the most that this read take
 The campaign sets it on the servers at the head's build and prices the longer of the graphs' wait and that read at 40 MB/s.
 The shapes report names it beside the shape's search times, and voids a run whose servers did not have it.
 A shape's `later_steps` in the table names the runs that take the headroom and restart steps after the judged hour, `first`, `second` or both; without it each first run takes them and no second run does.
+Its `second_run_last_restart` names the last of its `restarts` as one that the second run alone takes, after the steps of the other hours too, so nothing that a run measures stands behind it.
 The line alone is no proof of the read.
 It counts with `complete=true`, and with `complete=false` where every part of `left_out` ends in `, no room in memory`: then the shapes report names `left_out` and the machine beside the shape's search times, and says so where the table or its index by words is part of it, since those times do not compare with others.
 With another reason, as `, out of time`, the run ends with the line's own text.

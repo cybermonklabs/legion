@@ -55,6 +55,12 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 		{"an unknown case", func(m map[string]any) { testTableShapeAt(m, 2)["case"] = "together" }, []string{"alone-32", "case", "together"}},
 		{"an unknown copy", func(m map[string]any) { testTableShapeAt(m, 0)["copy"] = "fresh" }, []string{"prod-32", "copy", "fresh"}},
 		{"an unknown restart", func(m map[string]any) { testTableShapeAt(m, 5)["restarts"] = []any{"reboot"} }, []string{"ep-32-cache", "reboot"}},
+		{"a last restart with others behind it", func(m map[string]any) {
+			testTableShapeAt(m, 5)["later_steps"], testTableShapeAt(m, 5)["second_run_last_restart"] = []any{"second"}, "restart"
+		}, []string{"ep-32-cache", "second_run_last_restart", "is not the last of its restarts"}},
+		{"a last restart of a second run that takes no later step", func(m map[string]any) {
+			testTableShapeAt(m, 2)["second_run_last_restart"] = "restart"
+		}, []string{"alone-32", "second_run_last_restart", "do not name second"}},
 		{"a restart setting the session count", func(m map[string]any) {
 			testTableShapeAt(m, 0)["restarts"] = []any{"restart:DISPATCH_MEANING_PREWARM_SESSIONS=4"}
 		}, []string{"prod-32", "DISPATCH_MEANING_PREWARM_SESSIONS"}},

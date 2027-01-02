@@ -6,7 +6,7 @@ cmd_shape() {
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   headroom_mix_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes search-burst prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-last prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes search-burst prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     shape_requests
@@ -412,7 +412,7 @@ shape_prewarm_opts() {
   SHAPE_PAST_60=${OPT[prewarm-past-60]:-} SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0
   shape_search_burst_opt
   if [ -z "$spec" ]; then
-    for f in prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-past-search-limit; do
+    for f in prewarm-last prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-past-search-limit; do
       [ -z "${OPT[$f]:-}" ] || die "shape: --$f belongs to --prewarm: the prewarm steps after the measured replay"
     done
     return 0
@@ -459,6 +459,8 @@ shape_prewarm_opts() {
       '. + [{step: ("prewarm-" + $i), kind: $k, settings: $s}]' <<<"$PREWARM_STEPS_JSON") ||
       die "shape: recording the prewarm steps failed"
   done
+  [ -z "${OPT[prewarm-last]:-}" ] || [ -n "${PREWARM_KIND[${OPT[prewarm-last]}]:-}" ] ||
+    die "shape: --prewarm-last '${OPT[prewarm-last]}' names no step of --prewarm, whose steps' ids are ${PREWARM_LIST[*]}"
   SHAPE_PREWARM_DURATION=${OPT[prewarm-duration]:-}
   [ -n "$SHAPE_PREWARM_DURATION" ] || die "shape: --prewarm needs --prewarm-duration D: each prewarm step's window"
   valid duration "$SHAPE_PREWARM_DURATION" || die "shape: --prewarm-duration '$SHAPE_PREWARM_DURATION' is not a whole number of s, m or h"
@@ -1399,9 +1401,10 @@ scaled() {
   awk -v a="$1" -v b="$2" 'BEGIN { s = sprintf("%.4f", a * b); sub(/0+$/, "", s); sub(/\.$/, "", s); print s }'
 }
 
-# A step of another hour comes last, so that a run that somebody ends after its restart loses such steps alone.
+# A step of another hour comes after the restarts, so that a run that somebody ends then loses such steps alone. Only
+# --prewarm-last's step comes behind them.
 shape_later_steps() {
-  local f same=() other=() graphs=$REPLAY_GRAPHS_WARM
+  local f same=() other=() restarts=() last=() graphs=$REPLAY_GRAPHS_WARM
   for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
     if [[ $f == *-* ]]; then other+=("$f"); else same+=("$f"); fi
   done
@@ -1410,15 +1413,20 @@ shape_later_steps() {
     ((${#HEADROOM_LIST[@]} == 0 && ${#PREWARM_LIST[@]} == 0)) && [ -z "${OPT[connection-memory-split]:-}" ] || shape_untimed
     ((${#same[@]} == 0)) || shape_headroom "${same[@]}"
   fi
+  for f in ${PREWARM_LIST[@]+"${PREWARM_LIST[@]}"}; do
+    if [ "$f" = "${OPT[prewarm-last]:-}" ]; then last+=("$f"); else restarts+=("$f"); fi
+  done
   REPLAY_GRAPHS_WARM=""
   # With no graph wait, so that a cold graph in this step voids no later one.
   [ -z "${OPT[connection-memory-split]:-}" ] || [ -n "$REPLAY_VOID$REPLAY_LATE" ] || shape_connection_memory
-  if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
-  ((${#other[@]} > 0)) && [ -z "$REPLAY_VOID$REPLAY_LATE${PREWARM_CUT_WHY:-}" ] || return 0
-  REPLAY_GRAPHS_WARM=$graphs
-  shape_run_setting
-  shape_headroom "${other[@]}"
-  REPLAY_GRAPHS_WARM=""
+  if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#restarts[@]} > 0)); then shape_prewarm "${restarts[@]}"; fi
+  if ((${#other[@]} > 0)) && [ -z "$REPLAY_VOID$REPLAY_LATE${PREWARM_CUT_WHY:-}" ]; then
+    REPLAY_GRAPHS_WARM=$graphs
+    shape_run_setting
+    shape_headroom "${other[@]}"
+    REPLAY_GRAPHS_WARM=""
+  fi
+  ((${#last[@]} == 0)) || [ -n "$REPLAY_VOID$REPLAY_LATE" ] || shape_prewarm "${last[@]}"
 }
 
 # headroom_left_out STEP is whether the runner holds /work/steps/leave-out-STEP, whose text is the reason. The Job's
@@ -1512,8 +1520,8 @@ connection_memory_ship() {
 }
 
 shape_prewarm() {
-  local id duration skip=""
-  for id in "${PREWARM_LIST[@]}"; do
+  local id duration skip=$PREWARM_SKIP_WHY
+  for id in "$@"; do
     [ -n "$skip" ] || [ "$id" = "$SHAPE_PAST_60" ] || skip=$(shape_store_short "$id") || skip=""
     if [ -n "$skip" ]; then
       note "shape: the prewarm step $id does not run: $skip"
@@ -1550,6 +1558,7 @@ shape_prewarm() {
       rm -f -- "$RUN_DIR/$HUB_STORE_CUT_STEP"
     fi
   done
+  PREWARM_SKIP_WHY=$skip
   OPT[duration]=$SHAPE_PREWARM_DURATION
 }
 

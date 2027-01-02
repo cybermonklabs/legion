@@ -2611,15 +2611,9 @@ func firstPassWave(s shapeResult, hosts map[string]shapeVerdictWave) (shapeVerdi
 
 func tableRestarts(t shapeTable, arg shapeRunArg, kind shapeRunKind) []string {
 	var want []string
-	if shape, ok := tableShapeOf(t, arg, kind); ok && shape.takesLaterSteps(kind) {
-		nth := map[string]int{}
-		for _, r := range shape.Restarts {
-			k, _, _ := strings.Cut(r, ":")
-			id := k
-			if nth[k]++; nth[k] > 1 {
-				id = fmt.Sprintf("%s-%d", k, nth[k])
-			}
-			want = append(want, "prewarm-"+id+".json")
+	if shape, ok := tableShapeOf(t, arg, kind); ok {
+		for _, r := range shape.restartStepsOf(kind) {
+			want = append(want, "prewarm-"+r.ID+".json")
 		}
 	}
 	return want
