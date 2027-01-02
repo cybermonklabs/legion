@@ -471,17 +471,16 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 	return sent
 }
 
-// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' reads
-// of the copies, whether the vector arm found the item (meaningVectorArmFinds), kept to the projects
-// the arm reaches, and the distance of the item's own window, kept to the projects the reader may
-// read, in the plan
-// PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
-// it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
-// "varnish" and a document that holds "almanac", their windows embedded and copied into their
-// project's partition of meaning_vectors, each slice small enough that the arms read it exactly
-// (store.MeaningReachExact). bob's search of comments for "varnish" and of documents for "almanac"
-// each answer OWNR's item alone, and the plan of each one's page statement names OWNR's partition,
-// which the read keeps to, and no node of OWNH's.
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the page statement, in the
+// plan PostgreSQL makes for it under the meaning scan's settings, as the search runs it, to reading
+// the copies of the projects that the reader may read alone: its own-window legs leave out a row that
+// the arm's list holds already (searchOwnWindowLegs), and take the distance of each other row's own
+// window from its copy, kept to the reader's projects. OWNR, which bob may read, and OWNH, private to
+// alice, each hold a comment that holds "varnish" and a document that holds "almanac", their windows
+// embedded and copied into their project's partition of meaning_vectors, each slice small enough that
+// the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish" and of
+// documents for "almanac" each answer OWNR's item alone, and the plan of each one's page statement
+// names OWNR's partition, which the read keeps to, and no node of OWNH's.
 func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const readable, hidden = "OWNR", "OWNH"

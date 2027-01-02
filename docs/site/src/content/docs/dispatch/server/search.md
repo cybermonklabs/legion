@@ -621,7 +621,7 @@ The cause says which part, and where several apply, the first in this order is n
 
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
-A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+A comment or document that the keyword half finds takes its place by its own nearest window, unless the meaning arm's list of its kind holds it already, so that one whose text changed after it was embedded does not rank on its words alone until its new vector is written.
 Each window gives the distance of its copy in `meaning_vectors`, and a window without a copy gives none; where the arms run, only the copies of the projects that the reader may read count.
 A window whose distance is not a number, as that of a zero vector, gives none either, because PostgreSQL orders such a distance above every other.
 Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
