@@ -20,7 +20,8 @@ action writes the findings in order and fails where a Go file of the trees that 
 analyzed package, so that every package that `go list <tree>/...` names is read.
 """
 
-load("@rules_go//go:def.bzl", "GoArchive", "go_context")
+load("@rules_go//go:def.bzl", "GoArchive")
+load("@rules_go//go/private:providers.bzl", "GoStdLib")
 load("//bazel/go:module_seed.bzl", "GO_ENVIRONMENT")
 
 _BASE = "packages/envoy"
@@ -147,22 +148,20 @@ def _module_file(files, package):
 
 def _unused_aspect_impl(target, ctx):
     below = [dep[_UnusedPackagesInfo].packages for dep in getattr(ctx.rule.attr, "deps", []) if _UnusedPackagesInfo in dep]
-    if ctx.rule.kind != "go_library" or target.label.workspace_name or GoArchive not in target:
+    module = _module_file(ctx.files._go_work, target.label.package)
+    if ctx.rule.kind != "go_library" or target.label.workspace_name or GoArchive not in target or not module:
         return [_UnusedPackagesInfo(packages = depset(transitive = below))]
     archive = target[GoArchive]
-    module = _module_file(ctx.files._go_work, target.label.package)
-    if not module:
-        fail("%s: no go.mod of //:go_work holds its directory" % target.label)
-    go = go_context(ctx, maybe_needs_cc_toolchain = False)
-    suffix = go.mode.goos + "_" + go.mode.goarch + ("_race" if go.mode.race else "")
+    stdlib = ctx.attr._go_context_data[GoStdLib]
+    suffix = archive.mode.goos + "_" + archive.mode.goarch + ("_race" if archive.mode.race else "")
     report = ctx.actions.declare_file(target.label.name + ".unused.txt")
     args = ctx.actions.args()
     args.add("package")
     args.add("-importpath", archive.data.importpath)
     args.add("-gomod", module)
-    args.add_all("-stdlib", [go.stdlib.root_file], format_each = "%s/" + suffix, expand_directories = False)
-    args.add("-goos", go.mode.goos)
-    args.add("-goarch", go.mode.goarch)
+    args.add_all("-stdlib", [stdlib.root_file], format_each = "%s/" + suffix, expand_directories = False)
+    args.add("-goos", archive.mode.goos)
+    args.add("-goarch", archive.mode.goarch)
     args.add("-base", _BASE)
     args.add("-out", report)
     args.add_all(archive.direct, before_each = "-arc", map_each = _archive_flag)
@@ -174,7 +173,7 @@ def _unused_aspect_impl(target, ctx):
         arguments = [args],
         inputs = depset(
             list(archive.data.srcs) + [module] + [dep.data.export_file for dep in archive.direct],
-            transitive = [go.stdlib.libs],
+            transitive = [stdlib.libs],
         ),
         outputs = [report],
         mnemonic = "UnusedPackage",
@@ -196,7 +195,6 @@ _unused_aspect = aspect(
         "_go_work": attr.label(default = "//:go_work"),
         "_unusedcheck": attr.label(default = "//tools/unusedcheck", executable = True, cfg = "exec"),
     },
-    toolchains = ["@rules_go//go:toolchain"],
     doc = "One action for each go_library of this repository: unusedcheck's report of the package.",
 )
 
