@@ -1,0 +1,15 @@
+Fault: the close judges each delivery by the shared check identifier's newest result only, so a delivery that only an earlier result covers loses its coverage
+Expect: (?:the close still holds pull request [0-9]+ \(merge [0-9a-f]{40}\) by CLOSE_CHECK_PENDING although its own pass at [0-9a-f]{40} stands|prodcov second-assigned-pass-at-the-first-merge: \S+ holds .*cov-b for .* by CLOSE_CHECK_PENDING, want )
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+index 32a15b759df1..4459c58013e9 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -81,7 +81,7 @@ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merg
+ 		}
+ 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+ 	}
+-	results := check.Results
++	results := check.Results[:min(len(check.Results), 1)]
+ 	check.Results = nil
+ 	for _, result := range results {
+ 		if CloseResultDeliveryCoverage(check, result, repository, merge, holds) == delivery.Holds {

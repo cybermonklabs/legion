@@ -1,0 +1,15 @@
+Fault: the close counts a pass at any build of the delivery's repository, so a build that lacks the merge covers it
+Expect: prodcov first-earlier-build: \S+ holds .* by CLOSE_CHECK_PENDING, want .*cov-a for 
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+index 32a15b759df1..8cf1a2d60288 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -50,7 +50,7 @@ func closeBuildDeliveryCoverage(repo, commit, repository, merge string, holds ma
+ 	if !strings.EqualFold(repo, repository) || commit == "" {
+ 		return delivery.DoesNotHold
+ 	}
+-	if commit == merge {
++	if commit == merge || commit != "" {
+ 		return delivery.Holds
+ 	}
+ 	return holds[[3]string{strings.ToLower(repository), commit, merge}].Answer
