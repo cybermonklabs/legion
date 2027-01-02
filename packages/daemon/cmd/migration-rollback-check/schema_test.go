@@ -412,13 +412,13 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // a constraint with no index share a name; the control is the index of a UNIQUE constraint that ALTER
 // TABLE adds and drops on that table. A RENAME CONSTRAINT on a temporary table of a constraint with no
 // index gives no relation its new name, so an index on the table of that name in public refuses; the
-// control is an index on the temporary table. A sequence that SEQUENCE NAME puts in public for a table
-// in another schema goes with that table, as in PostgreSQL: it refuses after a DROP of a table of the
-// same name in public and after a rename of its own table, and passes after a DROP of its own table or
-// a move of that table to another schema; the control is a sequence in its table's schema that a DROP
-// of the table removes. A DROP of a temporary index, also after a rename of its table, keeps the index
-// of its name in public, and so does a DROP of a temporary table renamed to a name in public; the
-// control is a name in public that a second DROP removes.
+// control is an index on the temporary table. PostgreSQL links a sequence that SEQUENCE NAME puts in
+// public for a table in another schema to the table of the same name in public, which must exist, and
+// drops it with that table: it refuses after a DROP, a move to a third schema or a rename of the table
+// whose column names it, and passes after a DROP of the table in public; the other control is a
+// sequence in its table's schema that a DROP of the table removes. A DROP of a temporary index, also
+// after a rename of its table, keeps the index of its name in public, and so does a DROP of a temporary
+// table renamed to a name in public; the control is a name in public that a second DROP removes.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -481,14 +481,17 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"alter table tent rename constraint tent_check to marker;\n" +
 		"create index marker_by_id on marker (id);\n" +
 		"create index tent_by_id on tent (id);\n" +
-		"create table side.kiosk (id bigint generated always as identity (sequence name public.kiosk_ids));\n" +
 		"create table kiosk (id integer);\n" +
-		"drop table kiosk;\n" +
+		"create table booth (id integer);\n" +
+		"create table forge (id integer);\n" +
+		"create table anvil (id integer);\n" +
+		"create table side.kiosk (id bigint generated always as identity (sequence name public.kiosk_ids));\n" +
 		"create table side.booth (id bigint generated always as identity (sequence name public.booth_ids));\n" +
-		"drop table side.booth;\n" +
 		"create table side.forge (id bigint generated always as identity (sequence name public.forge_ids));\n" +
-		"alter table side.forge set schema archive;\n" +
 		"create table side.anvil (id bigint generated always as identity (sequence name public.anvil_ids));\n" +
+		"drop table kiosk;\n" +
+		"drop table side.booth;\n" +
+		"alter table side.forge set schema archive;\n" +
 		"alter table side.anvil rename to anvil_new;\n" +
 		"create table lathe (id bigint generated always as identity (sequence name lathe_ids));\n" +
 		"drop table lathe;\n" +
@@ -663,10 +666,10 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of the index of a UNIQUE constraint that ALTER TABLE adds and drops on the table of those indexes", "create table orders_customer_key (id integer);", nil, nil},
 		refuses("a table that takes the name of an index on a table in public whose name a RENAME CONSTRAINT on a temporary table gives a constraint with no index", "CREATE", "marker_by_id", "create table marker_by_id (id integer);"),
 		{"control: a table of the name of an index on the temporary table of that RENAME CONSTRAINT", "create table tent_by_id (id integer);", nil, nil},
-		refuses("a table that takes the name of a sequence in public of a table in another schema, which a DROP of a table of that name in public keeps", "CREATE", "kiosk_ids", "create table kiosk_ids (id integer);"),
-		{"control: a table of the name of a sequence in public of a table in another schema that a DROP removes", "create table booth_ids (id integer);", nil, nil},
-		{"control: a table of the name of a sequence in public of a table that SET SCHEMA moves to another schema", "create table forge_ids (id integer);", nil, nil},
-		refuses("a table that takes the name of a sequence in public of a table in another schema, which a rename of that table keeps in public", "CREATE", "anvil_ids", "create table anvil_ids (id integer);"),
+		{"control: a table of the name of a sequence in public that SEQUENCE NAME names for a table in another schema, which PostgreSQL links to the table of the same name in public, that a DROP of that table in public removes", "create table kiosk_ids (id integer);", nil, nil},
+		refuses("a table that takes the name of a sequence in public that SEQUENCE NAME names for a table in another schema, which PostgreSQL links to the table of the same name in public, that a DROP of the table in the other schema keeps", "CREATE", "booth_ids", "create table booth_ids (id integer);"),
+		refuses("a table that takes the name of a sequence in public that SEQUENCE NAME names for a table in another schema, which PostgreSQL links to the table of the same name in public, that a move of the table in the other schema to a third schema keeps", "CREATE", "forge_ids", "create table forge_ids (id integer);"),
+		refuses("a table that takes the name of a sequence in public that SEQUENCE NAME names for a table in another schema, which PostgreSQL links to the table of the same name in public, that a rename of the table in the other schema keeps", "CREATE", "anvil_ids", "create table anvil_ids (id integer);"),
 		{"control: a table of the name of a sequence in its table's schema that a DROP of the table removes", "create table lathe_ids (id integer);", nil, nil},
 		refuses("a table that takes the name of an index that a DROP of a temporary index of that name keeps", "CREATE", "stall_by_id", "create table stall_by_id (id integer);"),
 		{"control: a table of the name of a table that a second DROP removes after the DROP of a temporary table of that name", "create table yard (id integer);", nil, nil},
