@@ -38,7 +38,9 @@ func New(pool *store.Pool) *Store {
 	return &Store{pool: pool, broker: events.NewBroker(), clock: clock.Real()}
 }
 
-// WithProcess returns a store that records sends under the given server process instance.
+// WithProcess returns a store that records sends under the given server process instance. A store
+// with no process records no send, so a bot that uses it sends no merge call and no success post: a
+// test registers a process with processestest.RegisterProcess and passes its instance here.
 func (s *Store) WithProcess(instance string) *Store {
 	return s.WithProcessOf(nil, func() string { return instance })
 }
