@@ -201,7 +201,7 @@ func seedPointersIntoOneBlock(t *testing.T) *store.Store {
 			from generate_series(1, 40) n, generate_series(1, 50) b`},
 		{"name those blocks", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', d.node_id, d.type, 'project', 'live', now(), '{}', 0 from document_blocks d where d.node_id like 'POINT-2/%'`},
+			select 'block', d.node_id, 'block', 'project', 'live', now(), '{}', 0 from document_blocks d where d.node_id like 'POINT-2/%'`},
 		{"point each at the block of POINT-1", `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select d.artifact_id, d.block_id, d.node_id, 'block', 'POINT-1/d0#b1', 'serves', 1, 'block', d.node_id

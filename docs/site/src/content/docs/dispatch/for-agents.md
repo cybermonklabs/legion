@@ -10,7 +10,8 @@ agent's host (Oh My Pi or Claude Code) puts it on the agent's `PATH` and tells i
 it acts for. `dispatch --help` lists the commands, `dispatch <command> --help` gives a command's
 flags and an example, and `--dry-run` checks a command's arguments as the call would and prints
 them as given (before the call fills in an issue from `LEGION_ISSUE` or a ref). A dry run stores
-nothing. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
+nothing, except that Dispatch keeps its record of comparing the question of a `dispatch ask` dry run
+with the questions a person already answered. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
 1 MiB, and one holding a NUL character or a byte that is not UTF-8, whether it is read from
 `--content-file`, from stdin (`--content-file -`) or from a Markdown `--path` file (one whose
 `--name` ends in `.md` or `.markdown`, whatever the path, where a trailing extension of the digits
@@ -84,6 +85,7 @@ A registered Legion controller can [make work P0 in its own project](/legion/dis
 It does not need the `p0` scope.
 Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
+Without `--scope` the command makes a [machine login](/legion/broker/concepts/#machine-login), and a session under one works on no private project.
 A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
 A sign-in's scopes never change, so a session that later needs another scope, `p0` among them, needs a new sign-in.
@@ -166,7 +168,7 @@ It lists tasks after their prerequisites, groups cycles, and marks unscheduled t
 | Reading the past | `--as-of <text>` on `dispatch read`, `doc-read`, `search`, `answers`, `open-asks`, `inbox` and `results` reads Dispatch as it stood at that time, an RFC 3339 time such as `2026-11-10T12:00:00Z`. The first line of text output, `Left out at <time>:`, names each part the command did not read and each field Dispatch cannot give at that time, or says `nothing`. For issue results with `--json`, this notice goes to standard error. Every age and window counts from that time. `results` takes no `--at` beside it. A token that carries a cut reads at its cut, and its cut replaces `--as-of`. Under such a token `dispatch issues` lists the issues as of the cut too, with no `Left out at` line. [The command reference](/legion/dispatch/reference/tools/) says what each command reads at a past time. |
 | Handoffs | `dispatch handoff-write` records a phase handoff on an issue as the agent's session: `--phase <phase>` and `--body-file <path>` (`-` reads stdin), one JSON object stored as sent, with each CR LF and lone CR of its whitespace written as a line feed, which leaves its JSON value unchanged; each write is the phase's next version. `dispatch handoff-read` prints one line naming the phase, version, id, writing session and time, then the body exactly as stored; `--version <n>` reads an earlier version. |
 | Steps | `dispatch steps --issue <KEY>` prints each task of an issue and each step that ran on it, as the Legion daemon recorded it at the step's start and at its end: a line `<KEY>: <n> steps in <m> tasks`, where `<m>` counts each task listed, a task of the plan with no run included; where the records of the issue's newest run name an experiment, a line `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then, task by task, the tasks of the issue's plan first, a line `task <task> needs <needs>: <place> <step> <state>, …` for a task of the plan (its needs as a list, `[a,b]`, `[]` where it needs none, or `-` where its plan node recorded none, and each planned step at the state Dispatch answers: `not started`, `running`, or its newest run's result), and one line per run, naming its task, step, kind, role, type, attempt, agent, model, start, end and result. The model is the one that answered the agent last. After the result, the line prints `set` and the model the role was set to, or `-` for none. Then it prints `answered` and each model that answered, with its calls and its share of the step's calls in whole percent. The models are in the record's order, as `anthropic/claude-opus-5-5=41(93%),anthropic/claude-opus-5=3(7%)`. It prints `running` for a run not yet ended, `unknown` where Legion does not know the counts, and `none` for no call. A record that Legion wrote before it recorded set models prints `set - answered unknown`. A run whose record names the role profile its agent's launch ran then prints `profile <profile>`, and one whose record names the pull request the run worked on then prints `pr <owner>/<name>#<number>`; a record that names neither prints nothing of them. A run whose record holds a commit then prints `at <start>..<end>`: the commits its task's head was at when it started and when it ended, each its first 10 characters, or `-` for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the check's id, which is the rest of the line: as it stands where it is a plain word, and otherwise as one JSON string, so that an id holding a space or a line break neither hides where it begins nor prints a line of a run nobody ran. A field with no value prints `-`, and a run that has not ended prints `running` for its end and its result. An issue that has no plan and that no step ran on prints `<KEY>: 0 steps in 0 tasks`, and a key Dispatch does not hold fails with `ISSUE_NOT_FOUND: no issue <KEY>`, exit 1. |
-| Plans | `dispatch plans --project <PROJECT>` prints the 20 newest finished issues of a project that have a plan or a rating, newest close first, under a line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished in all; --since <RFC 3339 time> prints every finished issue closed since then`. With `--since`, an RFC 3339 time, it prints every finished issue closed at or after it, under a line `<PROJECT>: <n> finished issues`; `--until`, also an RFC 3339 time, keeps the issues closed before it. Each issue prints one line, `<KEY> closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings <rating>/5 "<reason>", … time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n> fixes <n>`, which ends with `variant <experiment>/<variant>` where the records of the issue's newest run name an experiment. The plan is the one of the issue's newest run, each rating is the one a retro gave the plan, 1 to 5, with its reason as a JSON string, the time runs from the first start of a step to the last end, and failed steps counts the runs of a step that failed. The three counts after it take the issue's step records that name an agent. `on set model` counts those that name a set model, know their counts and name no other model. `off` counts those that name a set model, know their counts and name another model. `unknown` counts every other record with an agent. Each of the three prints `-` where the Dispatch server is older than these counts. `fixes` counts the runs of a step that ran as a fix of a failed CI check; a Dispatch server older than that count sends none, and the line then leaves `fixes <n>` out. An issue with no plan prints `plan none`, one with no rating `ratings none`, one whose time is not known `time -`, and one whose newest run's records name no experiment nothing after `fixes <n>`, or after `unknown <n>` where the line leaves `fixes <n>` out. |
+| Plans | `dispatch plans --project <PROJECT>` prints the 20 newest finished issues of a project that have a plan or a rating, newest close first, under a line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished in all; --since <RFC 3339 time> prints every finished issue closed since then`. With `--since`, an RFC 3339 time, it prints every finished issue closed at or after it, under a line `<PROJECT>: <n> finished issues`; `--until`, also an RFC 3339 time, keeps the issues closed before it. Each issue prints one line, `<KEY> closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings <rating>/5 "<reason>", … time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n> fixes <n>`, which ends with `variant <experiment>/<variant>` where the records of the issue's newest run name an experiment. The plan is the one of the issue's newest run, each rating is the one a retro gave the plan, 1 to 5, with its reason as a JSON string, the time runs from the first start of a step to the last end, and failed steps counts the runs of a step that failed. The three counts after it take the issue's runs that name an agent. `on set model` counts those whose step record names a set model, knows its counts and names no other model. `off` counts those whose step record names a set model, knows its counts and names another model. `unknown` counts every other run with an agent, one with no step record among them. Each of the three prints `-` where the Dispatch server is older than these counts. `fixes` counts the runs of a step that ran as a fix of a failed CI check; a Dispatch server older than that count sends none, and the line then leaves `fixes <n>` out. An issue with no plan prints `plan none`, one with no rating `ratings none`, one whose time is not known `time -`, and one whose newest run's records name no experiment nothing after `fixes <n>`, or after `unknown <n>` where the line leaves `fixes <n>` out. |
 | Architecture | `dispatch config set architecture-sources/<owner>/<repo> <branch> --project <KEY>` adds a source repository or moves it to that branch; `dispatch config unset architecture-sources/<owner>/<repo> --project <KEY>` removes it with the components it projected. `dispatch architecture-source --action list --project <KEY>` prints each source with its last imported commit, component count and last error. `dispatch architecture-sync` imports a project's architecture model now, from every source repository with a line for each, or from one with `--repo <owner/name>`. |
 | Milestones | `dispatch milestone list\|set\|done\|reopen\|due\|remove` reads and writes the milestones of an issue. While Legion holds the plan, its architect writes the name, order, tasks and completion and can remove the milestone. Set a due date only when a person gave it and you can set the issue's due date. Create a milestone with `set --name` before setting a due date. |
 | Settings | `dispatch config list --project <KEY>` reads the deployment and project settings. |
@@ -237,7 +239,7 @@ Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are rea
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
-reads the rank of issue keys from any projects through `POST /api/v1/delivery-rank`.
+reads the rank of issue keys from any projects through `POST /api/v2/delivery-rank`.
 This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
 The project form forbids `issues`.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
@@ -290,14 +292,35 @@ This includes answers to your asks, replies to your comments, mentions and direc
 Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
-`dispatch ask` checks the question before it adds links and images.
+`dispatch ask` checks the authored question before it adds links and images.
+The server checks an ask with pictures and assigns each picture its address before the CLI
+uploads anything. An online `--dry-run` runs the same check and uploads nothing. For a new ask
+this check is the one that compares the question with answered ones, so `--force` makes no such
+check (a `--force --dry-run` still does), and an ask whose check the CLI could not read is created
+as not compared. A 408 or 429 answer counts as one the CLI could not read; any other 4xx answer,
+401 and a proxy's included, ends the command before it uploads anything. The pictures of an ask
+made with `--force` or created as not compared are checked only as they upload and as the ask is
+written. If the ask fails after
+uploads, the error lists the picture versions the CLI stored.
+A server older than the CLI cannot make that check, so with such a server `dispatch ask --image`,
+`dispatch edit-ask --image` and `dispatch edit-ask --clear-images` are refused before the CLI
+uploads or writes anything. Send the ask without pictures, or retry after the server update.
+`dispatch edit-ask` keeps the attached reference and pictures unless you change them.
+Use `--ref <address>` to replace the reference or `--clear-ref` to remove it.
+Use `--image <file>`, once per picture, to replace the pictures, or `--clear-images` to remove them.
+These change only what `dispatch ask` attached. You can change a paragraph you wrote in the
+question by editing the question text.
+An older server changes the reference only together with new wording, so also send
+`--question`. Without it, the edit is refused before the CLI writes anything.
+To change a reference or picture in a document's ask block, edit that block.
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
-- a new question sent to the API may have at most 1,000 UTF-16 code units, including links and images appended by the command;
+- The API accepts up to 1,000 UTF-16 code units of authored text in a new question.
+  Older servers count the appended reference toward the same 1,000-unit limit.
 - an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
@@ -485,6 +508,8 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
+The list also leaves out a session that you may not see, such as an agent that works in a private
+project that is hidden from you. A reply still reaches that session.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it. A session with an open request to end its subscription
 stays in the list, marked `(unsubscribe requested)`, for as long as Envoy knows the session.

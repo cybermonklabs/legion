@@ -18,8 +18,9 @@ import (
 )
 
 // Refuse notes that a session's host can never take one copy, leaves a record for the operator and tells the sender. It
-// answers refused only once both stand and the session's record says so, since a page passes only such a copy. Until then
-// each repeat sends them again under the word that the record keeps, so the log takes each of them once. The notice does
+// answers refused only once both stand and the session's record says so, since until then a page brings the copy again.
+// A repeat before that sends them again under the word that the record keeps, so the log takes each of them once. A record
+// without room for that last word takes no number either, so nobody is told of a refusal that cannot end. The notice does
 // not name the session, since whoever publishes to a topic need not know who follows it.
 func (c *Calls) Refuse(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Refuse, new(bus.LeaderAsks))
@@ -95,10 +96,8 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !repeated {
-		if at, err = c.keep(ctx, at, decision.Reservations); err != nil {
-			return "", err
-		}
+	if at, err = c.reserve(ctx, at, decision.Reservations); err != nil {
+		return "", err
 	}
 	if err := c.send(ctx, letters, repeated); err != nil {
 		return "", err
@@ -237,8 +236,23 @@ func (c *refuseCall) send(ctx context.Context, l letters, repeated bool) error {
 	return nil
 }
 
-func (c *refuseCall) keep(ctx context.Context, at lists.State, refused []mailrules.RefusalReservation) (lists.State, error) {
+func (c *refuseCall) reserve(ctx context.Context, at lists.State, refused []mailrules.RefusalReservation) (lists.State, error) {
 	return c.settings.Keeper.Note(ctx, c.store, at, func(record *stores.Session) error {
-		return changeNumbers(at.Session, record, func(numbers *mailrules.MailboxNumbers) { numbers.Refused = refused })
+		told := *record
+		if err := putRefused(at.Session, &told, mailrules.TellRefusal(refused, c.request.Seq)); err != nil {
+			return err
+		}
+		if _, err := stores.EncodeSession(told); err != nil {
+			return err
+		}
+		return putRefused(at.Session, record, refused)
 	})
+}
+
+func (c *refuseCall) keep(ctx context.Context, at lists.State, refused []mailrules.RefusalReservation) (lists.State, error) {
+	return c.settings.Keeper.Note(ctx, c.store, at, func(record *stores.Session) error { return putRefused(at.Session, record, refused) })
+}
+
+func putRefused(session string, record *stores.Session, refused []mailrules.RefusalReservation) error {
+	return changeNumbers(session, record, func(numbers *mailrules.MailboxNumbers) { numbers.Refused = refused })
 }

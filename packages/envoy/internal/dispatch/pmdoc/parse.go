@@ -1249,7 +1249,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.AutoLink:
 			label, href := autolinkText(current, source)
 			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
-			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
+			children = appendTextPiece(children, label, append(withoutMark(active, "link"), link))
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
 			if err != nil {

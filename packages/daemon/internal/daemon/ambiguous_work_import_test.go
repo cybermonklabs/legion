@@ -109,7 +109,7 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 	published := report.StepRecord{
 		ID: newer.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: newer.Task,
 		Step: newer.Place, Kind: newer.Kind, Role: newer.Role, Agent: newer.Claim,
-		Generation: newer.Generation, StartedAt: newer.StartedAt,
+		Generation: &newer.Generation, StartedAt: newer.StartedAt,
 		EndedAt: new(newer.StartedAt.Add(time.Second)), Result: "failed",
 		Repo: &newer.PRRepo, PullRequest: &newer.PRNumber,
 	}
@@ -256,7 +256,7 @@ func TestAnUnrelatedEarlierStepCannotRefuseTaskImport(t *testing.T) {
 	step := report.StepRecord{
 		ID: unrelated.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: unrelated.Task,
 		Step: unrelated.Place, Kind: unrelated.Kind, Role: unrelated.Role, Agent: unrelated.Claim,
-		Generation: unrelated.Generation, StartedAt: unrelated.StartedAt,
+		Generation: new(unrelated.Generation), StartedAt: unrelated.StartedAt,
 		EndedAt: new(unrelated.StartedAt.Add(time.Second)), Result: "failed",
 		EndCommit: &unrelated.EndCommit, Repo: new("example/previous-name"), PullRequest: &unrelated.PRNumber,
 	}
@@ -332,7 +332,7 @@ func TestImportFollowsTheOriginalBlockAcrossTaskRename(t *testing.T) {
 				steps = []report.StepRecord{{
 					ID: newer.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: "renamed",
 					Step: newer.Place, Kind: "step", Role: "implementer", Agent: newer.Claim,
-					Generation: newer.Generation, StartedAt: newer.StartedAt, EndedAt: new(newer.StartedAt.Add(time.Second)),
+					Generation: &newer.Generation, StartedAt: newer.StartedAt, EndedAt: new(newer.StartedAt.Add(time.Second)),
 					Result: "failed", EndCommit: &newer.EndCommit, Repo: &newer.PRRepo, PullRequest: &newer.PRNumber,
 				}}
 			}
@@ -375,7 +375,7 @@ func TestConfirmedRepositoryRenameKeepsOriginalHistoricalReportPull(t *testing.T
 	source.Runs = []store.LegacyTaskRun{earlier, planner}
 	step := report.StepRecord{
 		ID: earlier.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: earlier.Task, Step: earlier.Place,
-		Kind: earlier.Kind, Role: earlier.Role, Agent: earlier.Claim, Generation: earlier.Generation,
+		Kind: earlier.Kind, Role: earlier.Role, Agent: earlier.Claim, Generation: &earlier.Generation,
 		StartedAt: earlier.StartedAt, EndedAt: new(earlier.StartedAt.Add(time.Second)), Result: "passed",
 		EndCommit: &earlier.EndCommit, Repo: new(previousRepo), PullRequest: &earlier.PRNumber,
 		Report: new(twoGenerationReport), Session: twoGenerationWorkSession,

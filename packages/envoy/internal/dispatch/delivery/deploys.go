@@ -72,12 +72,32 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
+func lockProgramSet(ctx context.Context, tx pgx.Tx, repo string, mode advisorystore.Mode) error {
+	lock := store.AdvisoryLock{Key: `hashtextextended('deploy-program-set:' || $1, 0)`, Arg: repo}
+	return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgramSet(repo, mode), mode)
+}
+
+func lockProgram(ctx context.Context, tx pgx.Tx, repo, program string, mode advisorystore.Mode) error {
+	lock := store.AdvisoryLock{Key: `hashtextextended('deploy:' || $1, 0)`, Arg: repo + ":" + program}
+	return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgram(repo, program, mode), mode)
+}
+
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
+	if err := lockProgramSet(ctx, tx, repo, advisorystore.Shared); err != nil {
 		return err
 	}
-	_, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Exclusive).Exec(ctx, tx)
-	return err
+	return lockProgram(ctx, tx, repo, program, advisorystore.Exclusive)
+}
+
+func beginDeployWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (tx pgx.Tx, projects []string, err error) {
+	tx, err = pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+			return err
+		}
+		projects, err = broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
+		return err
+	})
+	return tx, projects, err
 }
 
 // LockCheckedDeploys excludes writers before the close compares current rows.
@@ -85,12 +105,10 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 // An empty program list means selection depends on the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
 	if len(programs) == 0 {
-		lock := store.AdvisoryLock{Key: `hashtextextended('deploy-program-set:' || $1, 0)`, Arg: repo}
-		return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive), advisorystore.Exclusive)
+		return lockProgramSet(ctx, tx, repo, advisorystore.Exclusive)
 	}
 	for _, program := range programs {
-		lock := store.AdvisoryLock{Key: `hashtextextended('deploy:' || $1, 0)`, Arg: repo + ":" + program}
-		if err := store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgram(repo, program, advisorystore.Shared), advisorystore.Shared); err != nil {
+		if err := lockProgram(ctx, tx, repo, program, advisorystore.Shared); err != nil {
 			return err
 		}
 	}
@@ -118,18 +136,11 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 }
 
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, projects, err := beginDeployWrite(ctx, pool, broker, deploy)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-		return model.Deploy{}, false, err
-	}
-	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
 	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return model.Deploy{}, false, err
 	} else if pointed == 0 {
@@ -237,138 +248,202 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
 			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
 				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
-		order by job.completed_at, r.run_id`
+		order by job.completed_at, r.run_id limit $4`
 
-func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, TimelineProgram); err != nil {
-		return 0, err
-	}
+func productionDeployCandidates(ctx context.Context, q store.Queryer, settings DeliverySettings, limit int) ([]model.Deploy, error) {
 	production := settings.Production()
-	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
+	rows, err := q.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep, limit)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	var candidates []model.Deploy
-	for rows.Next() {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Deploy, error) {
 		deploy := model.Deploy{Repo: settings.DeployRepo, Program: TimelineProgram, Source: "delivery_run", RecordedBy: DeployedEventActor}
-		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
-			rows.Close()
-			return 0, err
+		err := row.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt)
+		return deploy, err
+	})
+}
+
+const productionDeploysOfAPart = 25
+
+// RecordProductionDeploys stores each deploy of settings' repository that the runs show and no row holds
+// as they do, the oldest first and in parts, each in a transaction of its own, and answers how many it
+// stored. A pass that ends early keeps the parts that it stored. Where the current commit moved, one
+// fan-out is owed after each part, for the deploy that is current then.
+func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
+	ctx = store.WithBackgroundPass(ctx)
+	pass, recorded := productionDeployPass{settings: settings}, 0
+	for {
+		stored, more, err := pass.storePart(ctx, pool, broker)
+		recorded += stored
+		if err != nil || !more {
+			return recorded, err
 		}
-		candidates = append(candidates, deploy)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return 0, err
+}
+
+type productionDeployPass struct {
+	settings        DeliverySettings
+	started, boot   bool
+	before          string
+	moved, promoted bool
+	owes            int64
+}
+
+type productionDeployPart struct {
+	deploys  []model.Deploy
+	projects []string
+	more     bool
+}
+
+func (pass *productionDeployPass) storePart(ctx context.Context, pool *store.Pool, broker *events.Broker) (stored int, more bool, err error) {
+	repo := pass.settings.DeployRepo
+	var part productionDeployPart
+	var written []model.Event
+	after, stores := *pass, false
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "production-deploys", Subject: repo,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := lockDeployProgram(ctx, tx, repo, TimelineProgram); err != nil {
+				return err
+			}
+			if part.deploys, err = productionDeployCandidates(ctx, tx, pass.settings, productionDeploysOfAPart+1); err != nil || len(part.deploys) == 0 {
+				return err
+			}
+			if part.more = len(part.deploys) > productionDeploysOfAPart; part.more {
+				part.deploys = part.deploys[:productionDeploysOfAPart]
+			}
+			part.projects, err = broker.LockRepositoryProjects(ctx, tx, repo)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if len(part.deploys) > 0 {
+				if written, stores, err = after.write(ctx, tx, broker, part); err != nil {
+					return err
+				}
+			}
+			if !stores {
+				return tx.Rollback(ctx)
+			}
+			return nil
+		},
+	})
+	if err != nil || !stores {
+		return 0, false, err
 	}
-	if len(candidates) == 0 {
-		return 0, nil
+	*pass = after
+	broker.Publish(written...)
+	return len(part.deploys), part.more, nil
+}
+
+func (pass *productionDeployPass) start(ctx context.Context, tx pgx.Tx) (starts bool, err error) {
+	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
+		return false, err
 	}
-	projects, err := broker.LockRepositoryProjects(ctx, tx, settings.DeployRepo)
-	if err != nil {
-		return 0, err
+	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, pass.settings.DeployRepo).Scan(&pass.boot); err != nil {
+		return false, err
 	}
+	current, err := CurrentDeployByLatest(ctx, tx, pass.settings.DeployRepo, TimelineProgram)
+	pass.before, pass.started = current.Commit, true
+	return true, err
+}
+
+func (pass *productionDeployPass) write(
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, part productionDeployPart,
+) (written []model.Event, stores bool, err error) {
 	if err := duty.CheckFence(ctx, tx); err != nil {
-		return 0, err
+		return nil, false, err
 	}
+	production := pass.settings.Production()
 	var current bool
 	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
 			and production_apply_step_name is not distinct from $3::text
 		from delivery_settings where singleton for share), false)`,
-		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
-		return 0, err
+		pass.settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
+		return nil, false, err
 	}
 	if !current {
-		return 0, nil
+		return nil, false, nil
 	}
-	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
-		return 0, err
-	}
-	var boot bool
-	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
-		return 0, err
+	if !pass.started {
+		if starts, err := pass.start(ctx, tx); err != nil || !starts {
+			return nil, false, err
+		}
 	}
 	actor, err := json.Marshal(DeployedEventActor)
 	if err != nil {
-		return 0, err
+		return nil, false, err
 	}
-	owed := false
-	stored := make([]model.Deploy, 0, len(candidates))
-	for _, deploy := range candidates {
+	stored := make([]model.Deploy, 0, len(part.deploys))
+	for _, deploy := range part.deploys {
 		current, err := CurrentDeployByLatest(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
+		pass.moved = pass.moved || current.Commit != pass.before
 		completed := deploy.DeployedAt
-		same := current.ID != 0 && current.Commit == deploy.Commit
-		if same {
+		if current.ID != 0 && current.Commit == deploy.Commit {
 			deploy.DeployedAt = current.DeployedAt
 		}
-		owes := !boot && !same
-		owed = owed || owes
 		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys
 			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at, fanned_out_at)
-			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, case when $9::bool then null else now() end)
+			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, now())
 			on conflict (source, run_id) where run_id is not null do update set
 				commit_sha = excluded.commit_sha, deployed_at = excluded.deployed_at,
-				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at,
-				fanned_out_at = case when $9::bool then null else deploys.fanned_out_at end,
-				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end
+				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at
 			returning `+deployColumns,
-			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed, owes))
+			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed))
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
 		stored = append(stored, row)
 	}
-	pointer, err := keepDeployPointer(ctx, tx, settings.DeployRepo, TimelineProgram)
+	pointer, err := keepDeployPointer(ctx, tx, pass.settings.DeployRepo, TimelineProgram)
 	if err != nil {
-		return 0, err
+		return nil, false, err
 	}
-	idle := make([]int64, 0, len(stored))
+	idle := make([]int64, 0, len(stored)+1)
 	for _, row := range stored {
 		if row.ID != pointer {
 			idle = append(idle, row.ID)
 		}
 	}
-	if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = any($1) and fanned_out_at is null`, idle); err != nil {
-		return 0, err
+	if pass.owes != pointer {
+		idle = append(idle, pass.owes)
 	}
-	var written []model.Event
-	promoted := false
+	if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = any($1) and fanned_out_at is null`, idle); err != nil {
+		return nil, false, err
+	}
+	head := ""
 	for _, row := range stored {
-		appended, err := appendDeployWritten(ctx, tx, broker, projects, row.ID == pointer, row)
+		appended, err := appendDeployWritten(ctx, tx, broker, part.projects, row.ID == pointer, row)
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
 		written = append(written, appended...)
-		promoted = promoted || row.ID == pointer
+		if row.ID == pointer {
+			pass.promoted, head = true, row.Commit
+		}
 	}
-	if !promoted && pointer != 0 {
+	if head == "" && pointer != 0 {
 		row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1`, pointer))
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
-		appended, err := appendDeployWritten(ctx, tx, broker, projects, true, row)
+		appended, err := appendDeployWritten(ctx, tx, broker, part.projects, true, row)
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
-		written = append(written, appended...)
+		written, head = append(written, appended...), row.Commit
 	}
-	if owed && promoted {
+	pass.moved = pass.moved || head != pass.before
+	if !pass.boot && pass.promoted && pass.moved && pass.owes != pointer {
+		if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = null, fan_out_cursor = null where id = $1`, pointer); err != nil {
+			return nil, false, err
+		}
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
-			return 0, err
+			return nil, false, err
 		}
+		pass.owes = pointer
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	broker.Publish(written...)
-	return len(candidates), nil
+	return written, true, nil
 }

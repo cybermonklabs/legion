@@ -461,7 +461,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		if !named {
 			status = state.comparison
 		}
-		answerWindowComparison(t, w, status)
+		answerWindowComparison(t, w, status, req.PathValue("basehead"))
 	})
 	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
@@ -625,9 +625,30 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	return r, state
 }
 
-func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
+// windowComparisonPastTheLimit is a status the fake GitHub answers a compare with: "behind", in an
+// answer of GitHub's shape past the client's 1 MiB limit (windowAnswerPastTheLimit).
+const windowComparisonPastTheLimit = "behind, past the limit"
+
+// windowAnswerPastTheLimit is GitHub's compare answer base...head where head is in the history of
+// base, with head's commit object, the merge base, holding a signed text of the size GitHub gave on
+// 2027-01-02 for theorem-labs/agent-infra's 22bfed927f (githubapp's signedCommitText): the compare
+// 9ed3e15d...22bfed92 answered 1,803,730 bytes, behind by one. GitHub sends each commit object
+// whole on each page, before the status.
+func windowAnswerPastTheLimit(base, head string) string {
+	line := `* a squashed pull request's message line\n`
+	text := strings.Repeat(line, 1_724_755/len(line)+1)
+	return fmt.Sprintf(`{"url":"https://api.github.com/repos/acme/widgets/compare/%[1]s...%[2]s","base_commit":{"sha":%[1]q},`+
+		`"merge_base_commit":{"sha":%[2]q,"commit":{"message":"squash","verification":{"verified":true,"reason":"valid","payload":"%[3]s"}}},`+
+		`"status":"behind","ahead_by":0,"behind_by":1,"total_commits":0,"commits":[]}`, base, head, text)
+}
+
+func answerWindowComparison(t *testing.T, w http.ResponseWriter, status, basehead string) {
 	t.Helper()
 	switch status {
+	case windowComparisonPastTheLimit:
+		base, head, _ := strings.Cut(basehead, "...")
+		_, _ = fmt.Fprint(w, windowAnswerPastTheLimit(base, head))
+		return
 	case "":
 		status = "behind"
 	case "gone":
