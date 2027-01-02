@@ -32,8 +32,8 @@ In `cannot-start` and `no-controller` the new pod of the issue freezes again eac
 In `worker-fails`, `architect-fails` and `child-architect-fails` the program of one agent ends at each start, while the launcher of its pod answers, as [`lib/agent-restart-bar.sh`](lib/agent-restart-bar.md) says.
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
-It says UNKNOWN when it saw nothing for more than a minute, or when no message about the issue came through the door of Envoy.
-In `paused`, `tool-call` and `no-daemon` it also says so when a message has no answer of Envoy yet, and in `no-daemon` when somebody else started the daemon.
+It says UNKNOWN when it saw nothing for more than a minute, in `cannot-start` and `no-controller` until the order of the controller, or when no message about the issue came through the door of Envoy.
+It also says so when a message has no answer of Envoy yet, in `cannot-start` and `no-controller` one to the controller, and in `no-daemon` when somebody else started the daemon.
 It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
 The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, a node that does not report, and a suspended pod.
 
@@ -77,7 +77,7 @@ The daemon counts the failed saves of `six-saves-fail` over the whole project.
 So run these seven alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets a plan when it is made, `agent-restart-texts/plan-RUN.md` where that file is there and `plan.md` in each other run, so its architect only registers it.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run on pods but `architect-hangs`, one run a line, and `alone` in front of those seven.
-When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
+When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets a held controller go on, deletes the pod of a controller that it paused, ends the fault and moves an issue that is not done to `backlog`.
 
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
