@@ -39,7 +39,7 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"P0"`, code: apicode.InvalidPriority},
 		}},
 		{"assignee", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return issuekit.ParseIssueAssigneeForTest(t.Context(), database.Pool, raw, "")
+			return issuekit.ParseIssueAssigneeForTest(t.Context(), database.Pool, raw, nil)
 		}), nil, []valueCase{
 			{raw: `"null"`, code: apicode.AssigneeNotAllowed},
 			{raw: `" Alice "`, want: "alice"},

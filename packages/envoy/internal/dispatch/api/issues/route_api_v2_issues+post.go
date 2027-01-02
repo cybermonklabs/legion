@@ -17,7 +17,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Sight: routing.SightFiltered,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+
 			"create names its project, an import included: external with no project, or an empty one, is 400 "+
@@ -28,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"on, such a credential that holds issue-create and not person creates only in its own project. assignee defaults to the creating person, the personal token's owner, "+
 			"the parent's assignee when the parent is of the issue's own project, or the project's default "+
 			"assignee. unassigned true creates the issue with a null assignee; it cannot be combined with a non-null assignee. "+
+			issuekit.LimitedCreateDescription+
 			"With DISPATCH_ISSUE_CREATE_SCOPE on, issue creation needs person or issue-create on the authenticated "+
 			"credential, and issue-create without person on a credential that names one project creates only in that "+
 			"project. Holding neither scope, or issue-create without person on a credential that names another project, "+
