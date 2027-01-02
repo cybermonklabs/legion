@@ -626,11 +626,13 @@ var upsertHeadQuery = `
 	where ` + upsertHeadGuard + `
 	returning issue_key, $12::timestamptz is not null and stored.checked_at is null and ` + upsertHeadLaterMark + ` as marked)
 	select exists (select from written), coalesce((select marked from written), false), (select issue_key from written),
-		exists (select from before stored where ` + upsertHeadRecreatedRepo + `)`
+		exists (select from before stored where ` + upsertHeadRecreatedRepo + `),
+		(select coalesce(pull_repository_id, 0) from before), (select coalesce(pull_request_id, 0) from before)`
 
 type headRowWritten struct {
 	applied, marked, recreated bool
 	issue                      *string
+	before                     *pullIdentity
 }
 
 func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (headRowWritten, error) {
@@ -650,15 +652,19 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		repositoryObservation = &head.VerifiedHeadRepository
 	}
 	var written headRowWritten
+	var repositoryBefore, pullBefore *int64
 	err := db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
 		head.PullRepositoryID, head.PullRequestID, repositoryObservation, head.PullRequestAuthor, baseSHA,
 		head.HeldRepositoryID, head.unreadMarks, uncredited, head.eventOnly, taskMergeObservedAt(ctx, head),
-	).Scan(&written.applied, &written.marked, &written.issue, &written.recreated)
+	).Scan(&written.applied, &written.marked, &written.issue, &written.recreated, &repositoryBefore, &pullBefore)
 	if err != nil {
 		return headRowWritten{}, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
+	}
+	if repositoryBefore != nil && pullBefore != nil {
+		written.before = &pullIdentity{repositoryID: *repositoryBefore, pullID: *pullBefore}
 	}
 	return written, nil
 }

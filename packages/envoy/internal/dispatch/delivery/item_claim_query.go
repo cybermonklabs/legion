@@ -9,7 +9,8 @@ import (
 )
 
 type itemClaimSources struct {
-	repo, number, heads, deliveries, saved, words, readKeys string
+	repo, number, heads, deliveries, saved string
+	answered                               bool
 }
 
 func storedItemClaimSources(repo, number string) itemClaimSources {
@@ -45,29 +46,27 @@ const (
 
 func pullRequestItemClaimsQuery(source itemClaimSources) string {
 	words, incomplete, incompleteCited, readKeys := "", "", "", ""
-	if source.words != "" {
+	if source.answered {
 		words = `
     union all
     select true, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
-    from ` + source.words + ` w cross join norm n
+    from item_answer_words w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and w.complete`
 		incomplete = `
     union all
     select false, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
-    from ` + source.words + ` w cross join norm n
+    from item_answer_words w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
 		incompleteCited = `
         union all
-        select w.cited_issues, false from ` + source.words + ` w cross join norm n
+        select w.cited_issues, false from item_answer_words w cross join norm n
         where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
-	}
-	if source.readKeys != "" {
 		readKeys = `
     union all
     select a.read_keys, '{}'::text[], null::boolean, null::boolean, false
-    from ` + source.readKeys + ` a cross join norm n
+    from item_final_answers a cross join norm n
     where regexp_replace(lower(a.repo), '\.git$', '') = n.repo and a.number = ` + source.number
 	}
 	return `with norm as (

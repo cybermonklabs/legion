@@ -13,8 +13,8 @@ import (
 type commitIDFormsAppliedRow struct{}
 
 func (commitIDFormsAppliedRow) Scan(dest ...any) error {
-	if len(dest) != 4 {
-		return fmt.Errorf("fake row: scan into %d destinations, want 4", len(dest))
+	if len(dest) != 6 {
+		return fmt.Errorf("fake row: scan into %d destinations, want 6", len(dest))
 	}
 	applied, ok := dest[0].(*bool)
 	if !ok {

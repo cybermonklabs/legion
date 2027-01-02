@@ -251,16 +251,17 @@ func itemAnswerRelations() string {
         case when not laid.found then step.head || jsonb_build_object('repo', laid.repo, 'attribution_rule', ` + compare.rule("excluded.issue_key") + `)
             when ` + guard + ` then laid.held || jsonb_build_object(` + strings.Join(updates, ", ") + `)
             else laid.held end,
-        case when (not laid.found or (` + guard + `)) and not step.stamp then step.evidence else laid.evidence end,
-        case when (not laid.found or (` + guard + `)) and not step.stamp and excluded.attribution_complete
+        case when taken.evidence then step.evidence else laid.evidence end,
+        case when taken.evidence and excluded.attribution_complete
             then laid.followed || jsonb_build_array(excluded.issue_key) else laid.followed end,
-        case when (not laid.found or (` + guard + `)) and not step.stamp and (step.evidence->>'commits_read')::boolean
+        case when taken.evidence and (step.evidence->>'commits_read')::boolean
             then case when (step.evidence->>'whole')::boolean then '{}'::text[] else laid.read_keys end || array(select jsonb_array_elements_text((step.evidence->'inputs'->'CommitKeys') || (step.evidence->'inputs'->'CommitTrailerKeys')))
             else laid.read_keys end
     from item_laid laid
     join item_answer_steps step on step.place = laid.next_place
     cross join lateral jsonb_to_record(laid.held) as stored(` + itemHeadRecordColumns + `)
     cross join lateral jsonb_to_record(step.head) as excluded(` + itemHeadRecordColumns + `)
+    cross join lateral (select (not laid.found or (` + guard + `)) and not step.stamp as evidence) taken
     where laid.next_place <> 0
 ), item_final_answers as materialized (
     select * from item_laid where next_place = 0
@@ -318,7 +319,7 @@ func itemAnswerRelations() string {
 func itemAnswerClaimSources(repo, number string) itemClaimSources {
 	return itemClaimSources{
 		repo: repo, number: number, heads: "item_effective_heads", deliveries: "item_effective_deliveries",
-		saved: "item_effective_saved", words: "item_answer_words", readKeys: "item_final_answers",
+		saved: "item_effective_saved", answered: true,
 	}
 }
 

@@ -128,6 +128,13 @@ func TestTheReadingOfTheCommitsMovesToTheItem(t *testing.T) {
 	if got := readLines(t, db, "the items", `select number::text from pull_request_items where number = 4`); len(got) != 0 {
 		t.Error("the move made an item for a pull request without a reading")
 	}
+	execFixture(t, ctx, db, "store another reading under a second name of the repository", `insert into pull_request_heads (repo, number, head_sha, head_ref,
+			base_ref, state, title, commit_keys_head, commit_keys_base, commit_keys_version, commit_keys, commit_trailer_keys)
+		select 'acme/w.git', number, head_sha, head_ref, base_ref, state, title, commit_keys_head, commit_keys_base, commit_keys_version, array['ACME-8'], '{}'
+		from pull_request_heads where number = 1`)
+	if got := readLines(t, db, "what the two places say", `select a::text from pull_request_commit_readings_apart() a`); !slices.Equal(got, []string{"(acme/w,1)"}) {
+		t.Errorf("two names of one repository store two readings of #1, and the comparison finds %q", got)
+	}
 }
 
 func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
