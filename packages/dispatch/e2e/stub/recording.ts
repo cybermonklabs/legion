@@ -104,8 +104,6 @@ export const REPLAYED_ROOTS = [
 
 export const REPLAYED_ROUTES = new RegExp(REPLAYED_ROOTS.join("|"));
 
-export const FETCHED_ROUTES = REPLAYED_ROOTS.map((root) => `*${root}*`);
-
 function decodedPath(url: string): string | undefined {
   try {
     return new URL(url).pathname

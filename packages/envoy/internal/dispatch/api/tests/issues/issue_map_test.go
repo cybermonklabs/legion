@@ -49,9 +49,11 @@ func seedIssueMap(t *testing.T) apitest.IssueMapFixture {
 	return f
 }
 
-func readIssueMap(t *testing.T, handler http.Handler, version, key string) nodes.IssueMapResponseForTest {
+func issueMapPath(key string) string { return "/api/internal/issues/" + key + "/map" }
+
+func readIssueMap(t *testing.T, handler http.Handler, key string) nodes.IssueMapResponseForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/issues/"+key+"/map", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, issueMapPath(key), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read map: %d %s", response.Code, response.Body.String())
 	}
@@ -123,134 +125,128 @@ func (mapReadTransactionTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Con
 
 func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, test := range []struct {
-			name      string
-			cards     int
-			walkLimit int
-			missing   bool
-			status    int
-		}{
-			{name: "map", cards: 1, status: http.StatusOK},
-			{name: "empty", status: http.StatusOK},
-			{name: "card bound", cards: 201, status: http.StatusOK},
-			{name: "walk bound", cards: 3, walkLimit: 2, status: http.StatusUnprocessableEntity},
-			{name: "missing", missing: true, status: http.StatusNotFound},
-		} {
-			t.Run(version+"/"+test.name, func(t *testing.T) {
-				database := storetest.SingleConnection(t, storetest.Open(t))
-				f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{
-					Store: database, Tracer: mapReadTransactionTracer{}, IssueMapWalkLimit: test.walkLimit,
-				})
-				if size := f.Database.Pool.Config().MaxConns; size != 1 {
-					t.Fatalf("the request pool has %d connections, want 1", size)
-				}
-				root := f.Create(t, "R", "", "")
-				seedIssueMapCards(t, f, root, test.cards)
-				if test.cards == 1 {
-					f.Keys["child"] = "MAP-1000"
-					f.Create(t, "X", "", "")
-					f.Patch(t, "R", map[string]any{"priority": 1})
-					f.WaitOn(t, "child", "X")
-				}
-				key := root
-				if test.missing {
-					key = "MAP-999"
-				}
-				release := make(chan struct{})
-				response := &mapBlockedResponseWriter{
-					ResponseRecorder: httptest.NewRecorder(),
-					writing:          make(chan struct{}, 1),
-					release:          release,
-				}
-				request := apitest.NewDispatchRequest(t, http.MethodGet, version+"/issues/"+key+"/map", nil, "alice")
-				state := &mapReadTransactionState{}
-				request = request.WithContext(context.WithValue(request.Context(), mapReadTransactionKey{}, state))
-				finished := make(chan struct{})
-				go func() {
-					defer close(finished)
-					f.Handler.ServeHTTP(response, request)
-				}()
-				defer func() {
-					close(release)
-					testwait.Receive(t, "the blocked map response to finish", finished)
-				}()
-				testwait.Receive(t, "the map response to start writing", response.writing)
-				if response.Code != test.status {
-					t.Fatalf("map response status = %d, want %d", response.Code, test.status)
-				}
-				if !state.began || !state.ended {
-					t.Fatalf("map read transaction at the blocked write: began=%t ended=%t, want both true", state.began, state.ended)
-				}
-				other := apitest.NewDispatchRequest(t, http.MethodGet, version+"/issues/"+root, nil, "alice")
-				other = other.WithContext(testwait.Context(t))
-				answer := httptest.NewRecorder()
-				f.Handler.ServeHTTP(answer, other)
-				if answer.Code != http.StatusOK {
-					t.Fatalf("another request while the map write is blocked: %d %s", answer.Code, answer.Body.String())
-				}
+	for _, test := range []struct {
+		name      string
+		cards     int
+		walkLimit int
+		missing   bool
+		status    int
+	}{
+		{name: "map", cards: 1, status: http.StatusOK},
+		{name: "empty", status: http.StatusOK},
+		{name: "card bound", cards: 201, status: http.StatusOK},
+		{name: "walk bound", cards: 3, walkLimit: 2, status: http.StatusUnprocessableEntity},
+		{name: "missing", missing: true, status: http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := storetest.SingleConnection(t, storetest.Open(t))
+			f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{
+				Store: database, Tracer: mapReadTransactionTracer{}, IssueMapWalkLimit: test.walkLimit,
 			})
-		}
+			if size := f.Database.Pool.Config().MaxConns; size != 1 {
+				t.Fatalf("the request pool has %d connections, want 1", size)
+			}
+			root := f.Create(t, "R", "", "")
+			seedIssueMapCards(t, f, root, test.cards)
+			if test.cards == 1 {
+				f.Keys["child"] = "MAP-1000"
+				f.Create(t, "X", "", "")
+				f.Patch(t, "R", map[string]any{"priority": 1})
+				f.WaitOn(t, "child", "X")
+			}
+			key := root
+			if test.missing {
+				key = "MAP-999"
+			}
+			release := make(chan struct{})
+			response := &mapBlockedResponseWriter{
+				ResponseRecorder: httptest.NewRecorder(),
+				writing:          make(chan struct{}, 1),
+				release:          release,
+			}
+			request := apitest.NewDispatchRequest(t, http.MethodGet, issueMapPath(key), nil, "alice")
+			state := &mapReadTransactionState{}
+			request = request.WithContext(context.WithValue(request.Context(), mapReadTransactionKey{}, state))
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				f.Handler.ServeHTTP(response, request)
+			}()
+			defer func() {
+				close(release)
+				testwait.Receive(t, "the blocked map response to finish", finished)
+			}()
+			testwait.Receive(t, "the map response to start writing", response.writing)
+			if response.Code != test.status {
+				t.Fatalf("map response status = %d, want %d", response.Code, test.status)
+			}
+			if !state.began || !state.ended {
+				t.Fatalf("map read transaction at the blocked write: began=%t ended=%t, want both true", state.began, state.ended)
+			}
+			other := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+root, nil, "alice")
+			other = other.WithContext(testwait.Context(t))
+			answer := httptest.NewRecorder()
+			f.Handler.ServeHTTP(answer, other)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("another request while the map write is blocked: %d %s", answer.Code, answer.Body.String())
+			}
+		})
 	}
 }
 
 func TestIssueMapAnswersTheSeed(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+f.Keys["R"]+"/map", nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read seed map: %d %s", response.Code, response.Body.String())
-			}
-			if err := issueMapSeedJSONKeys(response.Body.Bytes(), f.Keys["B"]); err != nil {
-				t.Fatal(err)
-			}
-			answer := apitest.DecodeBody[nodes.IssueMapResponseForTest](t, response)
-			if len(answer.Lanes) != 3 {
-				t.Fatalf("lanes=%+v", answer.Lanes)
-			}
-			first, b, c := answer.Lanes[0], answer.Lanes[1], answer.Lanes[2]
-			if first.Head != nil || len(first.Cards) != 1 || first.Cards[0].Key != f.Keys["A"] {
-				t.Errorf("first lane=%+v", first)
-			}
-			if b.Head == nil || b.Head.Key != f.Keys["B"] || c.Head == nil || c.Head.Key != f.Keys["C"] {
-				t.Fatalf("heads: B=%+v C=%+v", b.Head, c.Head)
-			}
-			if len(b.Cards) != 2 || b.Cards[0].Key != f.Keys["B1"] || b.Cards[1].Key != f.Keys["B2"] || b.Cards[0].Column != 0 || b.Cards[1].Column != 1 {
-				t.Errorf("B cards=%+v", b.Cards)
-			}
-			if len(c.Cards) != 1 || c.Cards[0].Key != f.Keys["C1"] || c.Cards[0].Column != 0 {
-				t.Errorf("C cards=%+v", c.Cards)
-			}
-			want := []nodes.IssueMapArrowForTest{{From: f.Keys["B1"], To: f.Keys["B2"], Links: 1}, {From: f.Keys["B2"], To: f.Keys["C1"], Links: 1}}
-			if !reflect.DeepEqual(answer.Arrows, want) {
-				t.Errorf("arrows=%+v want=%+v", answer.Arrows, want)
-			}
-			outside := []nodes.IssueMapOutsideForTest{{Key: f.Keys["X"], Title: "X", Status: "todo", WaitedOnBy: []string{f.Keys["A"]}}}
-			if !reflect.DeepEqual(answer.Outside, outside) {
-				t.Errorf("outside=%+v want=%+v", answer.Outside, outside)
-			}
-			cards := issueMapCards(answer)
-			if len(cards) != 6 || cards[f.Keys["B"]].SubtreeDone != 1 || cards[f.Keys["B"]].SubtreeTotal != 4 {
-				t.Errorf("drawn cards=%+v", cards)
-			}
-			if cards[f.Keys["B"]].Claim == nil || cards[f.Keys["B"]].Claim.Actor.ID != "alice" {
-				t.Errorf("B claim=%+v", cards[f.Keys["B"]].Claim)
-			}
-			for name, status := range map[string]string{"A": "todo", "B": "in_progress", "C": "backlog", "B1": "done", "B2": "in_progress", "C1": "todo"} {
-				if card := cards[f.Keys[name]]; card.Title != name || card.Status != status {
-					t.Errorf("%s card=%+v", name, card)
-				}
-			}
-			if answer.TooMany != nil {
-				t.Errorf("too_many=%+v", answer.TooMany)
-			}
-			empty := readIssueMap(t, f.Handler, version, f.Keys["X"])
-			if len(empty.Lanes)+len(empty.Arrows)+len(empty.Outside) != 0 || empty.TooMany != nil {
-				t.Errorf("leaf map=%+v", empty)
-			}
-		})
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, issueMapPath(f.Keys["R"]), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read seed map: %d %s", response.Code, response.Body.String())
+	}
+	if err := issueMapSeedJSONKeys(response.Body.Bytes(), f.Keys["B"]); err != nil {
+		t.Fatal(err)
+	}
+	answer := apitest.DecodeBody[nodes.IssueMapResponseForTest](t, response)
+	if len(answer.Lanes) != 3 {
+		t.Fatalf("lanes=%+v", answer.Lanes)
+	}
+	first, b, c := answer.Lanes[0], answer.Lanes[1], answer.Lanes[2]
+	if first.Head != nil || len(first.Cards) != 1 || first.Cards[0].Key != f.Keys["A"] {
+		t.Errorf("first lane=%+v", first)
+	}
+	if b.Head == nil || b.Head.Key != f.Keys["B"] || c.Head == nil || c.Head.Key != f.Keys["C"] {
+		t.Fatalf("heads: B=%+v C=%+v", b.Head, c.Head)
+	}
+	if len(b.Cards) != 2 || b.Cards[0].Key != f.Keys["B1"] || b.Cards[1].Key != f.Keys["B2"] || b.Cards[0].Column != 0 || b.Cards[1].Column != 1 {
+		t.Errorf("B cards=%+v", b.Cards)
+	}
+	if len(c.Cards) != 1 || c.Cards[0].Key != f.Keys["C1"] || c.Cards[0].Column != 0 {
+		t.Errorf("C cards=%+v", c.Cards)
+	}
+	want := []nodes.IssueMapArrowForTest{{From: f.Keys["B1"], To: f.Keys["B2"], Links: 1}, {From: f.Keys["B2"], To: f.Keys["C1"], Links: 1}}
+	if !reflect.DeepEqual(answer.Arrows, want) {
+		t.Errorf("arrows=%+v want=%+v", answer.Arrows, want)
+	}
+	outside := []nodes.IssueMapOutsideForTest{{Key: f.Keys["X"], Title: "X", Status: "todo", WaitedOnBy: []string{f.Keys["A"]}}}
+	if !reflect.DeepEqual(answer.Outside, outside) {
+		t.Errorf("outside=%+v want=%+v", answer.Outside, outside)
+	}
+	cards := issueMapCards(answer)
+	if len(cards) != 6 || cards[f.Keys["B"]].SubtreeDone != 1 || cards[f.Keys["B"]].SubtreeTotal != 4 {
+		t.Errorf("drawn cards=%+v", cards)
+	}
+	if cards[f.Keys["B"]].Claim == nil || cards[f.Keys["B"]].Claim.Actor.ID != "alice" {
+		t.Errorf("B claim=%+v", cards[f.Keys["B"]].Claim)
+	}
+	for name, status := range map[string]string{"A": "todo", "B": "in_progress", "C": "backlog", "B1": "done", "B2": "in_progress", "C1": "todo"} {
+		if card := cards[f.Keys[name]]; card.Title != name || card.Status != status {
+			t.Errorf("%s card=%+v", name, card)
+		}
+	}
+	if answer.TooMany != nil {
+		t.Errorf("too_many=%+v", answer.TooMany)
+	}
+	empty := readIssueMap(t, f.Handler, f.Keys["X"])
+	if len(empty.Lanes)+len(empty.Arrows)+len(empty.Outside) != 0 || empty.TooMany != nil {
+		t.Errorf("leaf map=%+v", empty)
 	}
 }
 
@@ -258,29 +254,25 @@ func TestIssueMapCountsMatchTheChildrenRead(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
 	f.Create(t, "B1a", "B1", "todo")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			cards := issueMapCards(readIssueMap(t, f.Handler, version, f.Keys["R"]))
-			checked := 0
-			for _, parent := range []string{"R", "B", "C"} {
-				for _, child := range readIssueChildren(t, f.Handler, f.Keys[parent]) {
-					card, ok := cards[child.Key]
-					if !ok {
-						t.Fatalf("map misses child %s", child.Key)
-					}
-					if card.SubtreeDone != child.SubtreeDone || card.SubtreeTotal != child.SubtreeTotal || !card.ActiveAt.Equal(child.ActiveAt) || !reflect.DeepEqual(card.Claim, child.Claim) {
-						t.Errorf("card=%+v child=%+v", card, child)
-					}
-					checked++
-				}
+	cards := issueMapCards(readIssueMap(t, f.Handler, f.Keys["R"]))
+	checked := 0
+	for _, parent := range []string{"R", "B", "C"} {
+		for _, child := range readIssueChildren(t, f.Handler, f.Keys[parent]) {
+			card, ok := cards[child.Key]
+			if !ok {
+				t.Fatalf("map misses child %s", child.Key)
 			}
-			if checked != 6 {
-				t.Fatalf("compared %d cards, want 6", checked)
+			if card.SubtreeDone != child.SubtreeDone || card.SubtreeTotal != child.SubtreeTotal || !card.ActiveAt.Equal(child.ActiveAt) || !reflect.DeepEqual(card.Claim, child.Claim) {
+				t.Errorf("card=%+v child=%+v", card, child)
 			}
-			if card := cards[f.Keys["B1"]]; card.Status != "done" || card.SubtreeTotal != 2 || card.SubtreeDone != 1 {
-				t.Errorf("done card with open child=%+v", card)
-			}
-		})
+			checked++
+		}
+	}
+	if checked != 6 {
+		t.Fatalf("compared %d cards, want 6", checked)
+	}
+	if card := cards[f.Keys["B1"]]; card.Status != "done" || card.SubtreeTotal != 2 || card.SubtreeDone != 1 {
+		t.Errorf("done card with open child=%+v", card)
 	}
 }
 
@@ -289,34 +281,30 @@ func TestIssueMapResolvedPriority(t *testing.T) {
 	f := seedIssueMap(t)
 	f.Patch(t, "R", map[string]any{"priority": 2})
 	f.Patch(t, "B", map[string]any{"priority": 1})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			cards := issueMapCards(readIssueMap(t, f.Handler, version, f.Keys["R"]))
-			if len(cards) != 6 {
-				t.Fatalf("cards=%d", len(cards))
-			}
-			for key, card := range cards {
-				response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+key, nil, "alice")
-				if response.Code != http.StatusOK {
-					t.Fatalf("read %s: %d %s", key, response.Code, response.Body.String())
-				}
-				issue := apitest.DecodeBody[model.Issue](t, response)
-				if !reflect.DeepEqual(card.Priority, issue.Priority) || !reflect.DeepEqual(card.ResolvedPriority, issue.ResolvedPriority) || !reflect.DeepEqual(card.PriorityFrom, issue.PriorityFrom) {
-					t.Errorf("%s priorities own=%v resolved=%v from=%v; issue own=%v resolved=%v from=%v", key, card.Priority, card.ResolvedPriority, card.PriorityFrom, issue.Priority, issue.ResolvedPriority, issue.PriorityFrom)
-				}
-			}
-			if p := cards[f.Keys["B2"]].ResolvedPriority; p == nil || *p != 1 {
-				t.Errorf("B2 resolved=%v want 1", p)
-			}
-			if p := cards[f.Keys["A"]].ResolvedPriority; p == nil || *p != 2 {
-				t.Errorf("A resolved=%v want 2", p)
-			}
-			for name, source := range map[string]string{"B2": "B", "A": "R"} {
-				if from := cards[f.Keys[name]].PriorityFrom; from == nil || *from != f.Keys[source] {
-					t.Errorf("%s priority_from=%v want %s", name, from, f.Keys[source])
-				}
-			}
-		})
+	cards := issueMapCards(readIssueMap(t, f.Handler, f.Keys["R"]))
+	if len(cards) != 6 {
+		t.Fatalf("cards=%d", len(cards))
+	}
+	for key, card := range cards {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: %d %s", key, response.Code, response.Body.String())
+		}
+		issue := apitest.DecodeBody[model.Issue](t, response)
+		if !reflect.DeepEqual(card.Priority, issue.Priority) || !reflect.DeepEqual(card.ResolvedPriority, issue.ResolvedPriority) || !reflect.DeepEqual(card.PriorityFrom, issue.PriorityFrom) {
+			t.Errorf("%s priorities own=%v resolved=%v from=%v; issue own=%v resolved=%v from=%v", key, card.Priority, card.ResolvedPriority, card.PriorityFrom, issue.Priority, issue.ResolvedPriority, issue.PriorityFrom)
+		}
+	}
+	if p := cards[f.Keys["B2"]].ResolvedPriority; p == nil || *p != 1 {
+		t.Errorf("B2 resolved=%v want 1", p)
+	}
+	if p := cards[f.Keys["A"]].ResolvedPriority; p == nil || *p != 2 {
+		t.Errorf("A resolved=%v want 2", p)
+	}
+	for name, source := range map[string]string{"B2": "B", "A": "R"} {
+		if from := cards[f.Keys[name]].PriorityFrom; from == nil || *from != f.Keys[source] {
+			t.Errorf("%s priority_from=%v want %s", name, from, f.Keys[source])
+		}
 	}
 }
 
@@ -335,43 +323,39 @@ func TestIssueMapLoops(t *testing.T) {
 				f.Create(t, "T", "L", "")
 				f.WaitOn(t, "T", "q1")
 			}
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				t.Run(version, func(t *testing.T) {
-					answer := readIssueMap(t, f.Handler, version, f.Keys["R2"])
-					want := []nodes.IssueMapArrowForTest{{From: f.Keys["P"], To: f.Keys["Q"], Links: 1}, {From: f.Keys["P"], To: f.Keys["S"], Links: 1}, {From: f.Keys["Q"], To: f.Keys["P"], Links: 1}, {From: f.Keys["S"], To: f.Keys["Q"], Links: 1}}
-					if withT {
-						want = append(want, nodes.IssueMapArrowForTest{From: f.Keys["Q"], To: f.Keys["T"], Links: 1})
+			answer := readIssueMap(t, f.Handler, f.Keys["R2"])
+			want := []nodes.IssueMapArrowForTest{{From: f.Keys["P"], To: f.Keys["Q"], Links: 1}, {From: f.Keys["P"], To: f.Keys["S"], Links: 1}, {From: f.Keys["Q"], To: f.Keys["P"], Links: 1}, {From: f.Keys["S"], To: f.Keys["Q"], Links: 1}}
+			if withT {
+				want = append(want, nodes.IssueMapArrowForTest{From: f.Keys["Q"], To: f.Keys["T"], Links: 1})
+			}
+			slices.SortFunc(want, func(a, b nodes.IssueMapArrowForTest) int {
+				return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
+			})
+			if !reflect.DeepEqual(answer.Arrows, want) {
+				t.Errorf("arrows=%+v want=%+v", answer.Arrows, want)
+			}
+			if len(answer.Lanes) != 1 || answer.Lanes[0].Head == nil || answer.Lanes[0].Head.Key != f.Keys["L"] {
+				t.Fatalf("lanes=%+v", answer.Lanes)
+			}
+			cards := issueMapCards(answer)
+			for _, name := range []string{"P", "Q", "S"} {
+				card := cards[f.Keys[name]]
+				var group []string
+				for _, other := range []string{"P", "Q", "S"} {
+					if name != other {
+						group = append(group, f.Keys[other])
 					}
-					slices.SortFunc(want, func(a, b nodes.IssueMapArrowForTest) int {
-						return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
-					})
-					if !reflect.DeepEqual(answer.Arrows, want) {
-						t.Errorf("arrows=%+v want=%+v", answer.Arrows, want)
-					}
-					if len(answer.Lanes) != 1 || answer.Lanes[0].Head == nil || answer.Lanes[0].Head.Key != f.Keys["L"] {
-						t.Fatalf("lanes=%+v", answer.Lanes)
-					}
-					cards := issueMapCards(answer)
-					for _, name := range []string{"P", "Q", "S"} {
-						card := cards[f.Keys[name]]
-						var group []string
-						for _, other := range []string{"P", "Q", "S"} {
-							if name != other {
-								group = append(group, f.Keys[other])
-							}
-						}
-						slices.Sort(group)
-						if card.Column != 0 || !slices.Equal(card.Group, group) {
-							t.Errorf("%s card=%+v want group=%v column=0", name, card, group)
-						}
-					}
-					if withT {
-						card := cards[f.Keys["T"]]
-						if card.Column != 1 || len(card.Group) != 0 {
-							t.Errorf("dependent card=%+v", card)
-						}
-					}
-				})
+				}
+				slices.Sort(group)
+				if card.Column != 0 || !slices.Equal(card.Group, group) {
+					t.Errorf("%s card=%+v want group=%v column=0", name, card, group)
+				}
+			}
+			if withT {
+				card := cards[f.Keys["T"]]
+				if card.Column != 1 || len(card.Group) != 0 {
+					t.Errorf("dependent card=%+v", card)
+				}
 			}
 		})
 	}
@@ -391,35 +375,29 @@ func TestIssueMapTooManyCards(t *testing.T) {
 	f := newIssueMapFixture(t)
 	root := f.Create(t, "R", "", "")
 	seedIssueMapCards(t, f, root, 200)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		answer := readIssueMap(t, f.Handler, version, root)
-		if answer.TooMany != nil || len(issueMapCards(answer)) != 200 {
-			t.Fatalf("200 cards: too_many=%+v cards=%d", answer.TooMany, len(issueMapCards(answer)))
-		}
+	answer := readIssueMap(t, f.Handler, root)
+	if answer.TooMany != nil || len(issueMapCards(answer)) != 200 {
+		t.Fatalf("200 cards: too_many=%+v cards=%d", answer.TooMany, len(issueMapCards(answer)))
 	}
 	if _, err := f.Database.Pool.Exec(context.Background(), `insert into issues (key,project_key,number,title,parent_key,created_by,rank)
 		values ('MAP-1200','MAP',1200,'Card 201','MAP-1000','{"kind":"user","id":"alice"}','Z')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		answer := readIssueMap(t, f.Handler, version, root)
-		if answer.TooMany == nil || answer.TooMany.Cards != 201 || len(answer.Lanes)+len(answer.Arrows)+len(answer.Outside) != 0 {
-			t.Errorf("201 cards: %+v", answer)
-		}
+	answer = readIssueMap(t, f.Handler, root)
+	if answer.TooMany == nil || answer.TooMany.Cards != 201 || len(answer.Lanes)+len(answer.Arrows)+len(answer.Outside) != 0 {
+		t.Errorf("201 cards: %+v", answer)
 	}
 }
 
 func TestIssueMapUnknownIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/issues/NOPE-404/map", nil, "alice")
-		if response.Code != http.StatusNotFound {
-			t.Fatalf("missing map: %d %s", response.Code, response.Body.String())
-		}
-		if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, response); answer.Code != "ISSUE_NOT_FOUND" {
-			t.Errorf("missing map code=%s", answer.Code)
-		}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, issueMapPath("NOPE-404"), nil, "alice")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("missing map: %d %s", response.Code, response.Body.String())
+	}
+	if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, response); answer.Code != "ISSUE_NOT_FOUND" {
+		t.Errorf("missing map code=%s", answer.Code)
 	}
 }
 
@@ -428,25 +406,21 @@ func TestIssueMapWalkBound(t *testing.T) {
 	f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{IssueMapWalkLimit: 3})
 	root := f.Create(t, "R", "", "")
 	seedIssueMapCards(t, f, root, 3)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		if cards := issueMapCards(readIssueMap(t, f.Handler, version, root)); len(cards) != 3 {
-			t.Errorf("at the walk bound: cards=%d want 3", len(cards))
-		}
+	if cards := issueMapCards(readIssueMap(t, f.Handler, root)); len(cards) != 3 {
+		t.Errorf("at the walk bound: cards=%d want 3", len(cards))
 	}
 	if _, err := f.Database.Pool.Exec(context.Background(), `insert into issues (key,project_key,number,title,parent_key,created_by,rank)
 		select 'MAP-' || n, 'MAP', n, 'Extra card', $1, '{"kind":"user","id":"alice"}', lpad(n::text,8,'0')
 		from generate_series(1003, 1005) n`, root); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
-		if response.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("over the walk bound: %d %s", response.Code, response.Body.String())
-		}
-		answer := apitest.DecodeBody[nodes.IssueMapTooLargeForTest](t, response)
-		if answer.Code != "MAP_TOO_LARGE" || answer.Found != 4 || answer.Limit != 3 || answer.Error == "" {
-			t.Errorf("bounded refusal=%+v want MAP_TOO_LARGE found=4 limit=3", answer)
-		}
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, issueMapPath(root), nil, "alice")
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("over the walk bound: %d %s", response.Code, response.Body.String())
+	}
+	answer := apitest.DecodeBody[nodes.IssueMapTooLargeForTest](t, response)
+	if answer.Code != "MAP_TOO_LARGE" || answer.Found != 4 || answer.Limit != 3 || answer.Error == "" {
+		t.Errorf("bounded refusal=%+v want MAP_TOO_LARGE found=4 limit=3", answer)
 	}
 }
 
@@ -533,15 +507,13 @@ func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 			if _, err := f.Database.Pool.Exec(context.Background(), `update issues set parent_key = key where key = $1`, root); err != nil {
 				t.Fatal(err)
 			}
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				cards := issueMapCards(readIssueMap(t, f.Handler, version, root))
-				card := cards[child]
-				if len(cards) != 1 || card.SubtreeTotal != 1 {
-					t.Errorf("repeated walk keys counted twice: %+v", cards)
-				}
-				if card.ResolvedPriority == nil || *card.ResolvedPriority != 1 || card.PriorityFrom != nil {
-					t.Errorf("drawn priority overwritten by a repeated key: %+v", card)
-				}
+			cards := issueMapCards(readIssueMap(t, f.Handler, root))
+			card := cards[child]
+			if len(cards) != 1 || card.SubtreeTotal != 1 {
+				t.Errorf("repeated walk keys counted twice: %+v", cards)
+			}
+			if card.ResolvedPriority == nil || *card.ResolvedPriority != 1 || card.PriorityFrom != nil {
+				t.Errorf("drawn priority overwritten by a repeated key: %+v", card)
 			}
 		})
 	}
@@ -562,16 +534,13 @@ func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
 				`update issues set parent_key = $1 where key = $2`, f.Keys[cycleParent], root); err != nil {
 				t.Fatal(err)
 			}
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
-				if response.Code != http.StatusUnprocessableEntity {
-					t.Errorf("%s over the unique-descendant bound: %d %s", version, response.Code, response.Body.String())
-					continue
-				}
-				answer := apitest.DecodeBody[nodes.IssueMapTooLargeForTest](t, response)
-				if answer.Code != "MAP_TOO_LARGE" || answer.Found != 5 || answer.Limit != 4 || answer.Error == "" {
-					t.Errorf("%s bounded cycle refusal=%+v want MAP_TOO_LARGE found=5 limit=4", version, answer)
-				}
+			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, issueMapPath(root), nil, "alice")
+			if response.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("over the unique-descendant bound: %d %s", response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[nodes.IssueMapTooLargeForTest](t, response)
+			if answer.Code != "MAP_TOO_LARGE" || answer.Found != 5 || answer.Limit != 4 || answer.Error == "" {
+				t.Errorf("bounded cycle refusal=%+v want MAP_TOO_LARGE found=5 limit=4", answer)
 			}
 		})
 	}
@@ -607,50 +576,46 @@ func (mapReadChangeTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 
 func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{Tracer: mapReadChangeTracer{}})
-			root := f.Create(t, "R", "", "")
-			other := f.Create(t, "X", "", "")
-			child := f.Create(t, "A", "R", "")
-			blocker := f.Create(t, "B", "R", "")
-			f.Patch(t, "R", map[string]any{"priority": 0})
-			f.Patch(t, "X", map[string]any{"priority": 3})
-			f.WaitOn(t, "A", "B")
+	f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{Tracer: mapReadChangeTracer{}})
+	root := f.Create(t, "R", "", "")
+	other := f.Create(t, "X", "", "")
+	child := f.Create(t, "A", "R", "")
+	blocker := f.Create(t, "B", "R", "")
+	f.Patch(t, "R", map[string]any{"priority": 0})
+	f.Patch(t, "X", map[string]any{"priority": 3})
+	f.WaitOn(t, "A", "B")
 
-			changed := false
-			var changeErr error
-			change := func() {
-				changed = true
-				_, changeErr = f.Database.Pool.Exec(context.Background(), `
-					with moved as (update issues set parent_key = $1 where key = $2)
-					delete from issue_links where issue_key = $2 and kind = 'blocked_by'`, other, child)
-			}
-			request := apitest.NewDispatchRequest(t, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
-			request = request.WithContext(context.WithValue(request.Context(), mapReadChange{}, change))
-			response := httptest.NewRecorder()
-			f.Handler.ServeHTTP(response, request)
-			if changeErr != nil {
-				t.Fatal(changeErr)
-			}
-			if !changed {
-				t.Fatal("the competing reparent never ran")
-			}
-			if response.Code != http.StatusOK {
-				t.Fatalf("map read: %d %s", response.Code, response.Body.String())
-			}
-			answer := apitest.DecodeBody[nodes.IssueMapResponseForTest](t, response)
-			card := issueMapCards(answer)[child]
-			if card.ResolvedPriority == nil || *card.ResolvedPriority != 0 || card.PriorityFrom == nil || *card.PriorityFrom != root {
-				t.Errorf("map mixed the old tree with the new inherited priority: %+v", card)
-			}
-			requireMapArrows(t, answer, nodes.IssueMapArrowForTest{From: blocker, To: child, Links: 1})
+	changed := false
+	var changeErr error
+	change := func() {
+		changed = true
+		_, changeErr = f.Database.Pool.Exec(context.Background(), `
+			with moved as (update issues set parent_key = $1 where key = $2)
+			delete from issue_links where issue_key = $2 and kind = 'blocked_by'`, other, child)
+	}
+	request := apitest.NewDispatchRequest(t, http.MethodGet, issueMapPath(root), nil, "alice")
+	request = request.WithContext(context.WithValue(request.Context(), mapReadChange{}, change))
+	response := httptest.NewRecorder()
+	f.Handler.ServeHTTP(response, request)
+	if changeErr != nil {
+		t.Fatal(changeErr)
+	}
+	if !changed {
+		t.Fatal("the competing reparent never ran")
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("map read: %d %s", response.Code, response.Body.String())
+	}
+	answer := apitest.DecodeBody[nodes.IssueMapResponseForTest](t, response)
+	card := issueMapCards(answer)[child]
+	if card.ResolvedPriority == nil || *card.ResolvedPriority != 0 || card.PriorityFrom == nil || *card.PriorityFrom != root {
+		t.Errorf("map mixed the old tree with the new inherited priority: %+v", card)
+	}
+	requireMapArrows(t, answer, nodes.IssueMapArrowForTest{From: blocker, To: child, Links: 1})
 
-			after := readIssueMap(t, f.Handler, version, root)
-			if _, remains := issueMapCards(after)[child]; remains {
-				t.Error("a later map read still draws the reparented child")
-			}
-		})
+	after := readIssueMap(t, f.Handler, root)
+	if _, remains := issueMapCards(after)[child]; remains {
+		t.Error("a later map read still draws the reparented child")
 	}
 }
 
@@ -682,29 +647,27 @@ func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		answer := readIssueMap(t, f.Handler, version, root)
-		cards := issueMapCards(answer)
-		if len(cards) != 3 {
-			t.Fatalf("%s cross-project cards=%+v", version, cards)
+	answer := readIssueMap(t, f.Handler, root)
+	cards := issueMapCards(answer)
+	if len(cards) != 3 {
+		t.Fatalf("cross-project cards=%+v", cards)
+	}
+	for _, key := range []string{a, b, c} {
+		card, found := cards[key]
+		if !found || card.ResolvedPriority == nil || *card.ResolvedPriority != 1 || card.PriorityFrom == nil || *card.PriorityFrom != ancestor {
+			t.Errorf("priority across a project boundary: key=%s card=%+v", key, card)
 		}
-		for _, key := range []string{a, b, c} {
-			card, found := cards[key]
-			if !found || card.ResolvedPriority == nil || *card.ResolvedPriority != 1 || card.PriorityFrom == nil || *card.PriorityFrom != ancestor {
-				t.Errorf("%s priority across a project boundary: key=%s card=%+v", version, key, card)
-			}
-		}
-		if cards[b].SubtreeTotal != 3 || cards[c].SubtreeTotal != 2 {
-			t.Errorf("%s cross-project rollups: B=%+v C=%+v", version, cards[b], cards[c])
-		}
-		requireMapArrows(t, answer, nodes.IssueMapArrowForTest{From: a, To: c, Links: 1})
-		want := []nodes.IssueMapOutsideForTest{
-			{Key: ancestor, Title: "P", Status: "triage", WaitedOnBy: []string{c}},
-			{Key: root, Title: "R", Status: "triage", WaitedOnBy: []string{a}},
-		}
-		if !reflect.DeepEqual(answer.Outside, want) {
-			t.Errorf("%s ancestor blockers=%+v want=%+v", version, answer.Outside, want)
-		}
+	}
+	if cards[b].SubtreeTotal != 3 || cards[c].SubtreeTotal != 2 {
+		t.Errorf("cross-project rollups: B=%+v C=%+v", cards[b], cards[c])
+	}
+	requireMapArrows(t, answer, nodes.IssueMapArrowForTest{From: a, To: c, Links: 1})
+	want := []nodes.IssueMapOutsideForTest{
+		{Key: ancestor, Title: "P", Status: "triage", WaitedOnBy: []string{c}},
+		{Key: root, Title: "R", Status: "triage", WaitedOnBy: []string{a}},
+	}
+	if !reflect.DeepEqual(answer.Outside, want) {
+		t.Errorf("ancestor blockers=%+v want=%+v", answer.Outside, want)
 	}
 }
 
@@ -724,11 +687,9 @@ func TestIssueMapRefusesAPriorityForAnUnwalkedIssue(t *testing.T) {
 	f := testserver.NewIssueMapFixtureWithOptions(t, testserver.TestServerOptions{Tracer: mapUnexpectedPriorityTracer{}})
 	root := f.Create(t, "R", "", "")
 	f.Create(t, "A", "R", "")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
-		if response.Code != http.StatusInternalServerError {
-			t.Errorf("%s: unexpected priority row answered %d, want 500: %s", version, response.Code, response.Body.String())
-		}
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, issueMapPath(root), nil, "alice")
+	if response.Code != http.StatusInternalServerError {
+		t.Errorf("unexpected priority row answered %d, want 500: %s", response.Code, response.Body.String())
 	}
 }
 

@@ -2580,7 +2580,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
   A list without `continuation=true` keeps nothing between two pages: the `page_token` in its `next` holds the values of the last row in the list's order, and each page applies the rule anew to the rows behind them.
   That token is not signed, so an order holds only values that each reader of the list may see.
-  These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
+  These reads hold it too: under `/api/v1` the issue list, `issues/resolve`, and an issue's own read with its parent, its children and its blockers, and under `/api/internal` the issue map.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
 
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).

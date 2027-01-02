@@ -108,7 +108,7 @@ type graphMapOutside struct {
 func graphViewMap(t *testing.T, handler http.Handler, root, login string) ([]graphMapArrow, []graphMapOutside, string) {
 	t.Helper()
 	response := apitest.WantStatus(t, "read the map", apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v2/issues/"+root+"/map", nil, login), http.StatusOK)
+		issueMapPath(root), nil, login), http.StatusOK)
 	answer := apitest.DecodeBody[struct {
 		Arrows  []graphMapArrow   `json:"arrows"`
 		Outside []graphMapOutside `json:"outside"`
@@ -191,7 +191,7 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 			Arrows  []arrow   `json:"arrows"`
 			Outside []outside `json:"outside"`
 		}](t, apitest.WantStatus(t, "read the map", apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
-			"/api/v2/issues/"+root.Key+"/map", nil, "alice"), http.StatusOK))
+			issueMapPath(root.Key), nil, "alice"), http.StatusOK))
 		if want := (arrow{From: target.Issue.Key, To: waiter.Issue.Key, Links: 1, Kind: "plan_needs"}); !slices.Contains(answer.Arrows, want) {
 			t.Fatalf("map arrows = %+v, want %+v", answer.Arrows, want)
 		}

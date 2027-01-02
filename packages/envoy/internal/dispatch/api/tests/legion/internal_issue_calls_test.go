@@ -157,17 +157,6 @@ func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
 	})
 }
 
-func TestTheMapOfAMissingIssueIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
-	t.Parallel()
-	tour := testserver.NewRouteTour(t)
-	issue := tour.Issue(t)
-	callers := newIssueCallers(tour, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
-	callers.requireSame(t, issueTarget{missingIssueBeside(issue.Key), "/map", "/map", []addressedRequest{
-		{"a person, of an issue that does not exist", http.StatusNotFound, apicode.IssueNotFound.Name(),
-			callers.send(t, http.MethodGet, http.MethodGet, callers.person, nil, "")},
-	}})
-}
-
 func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewPeopleReviewFixture(t)

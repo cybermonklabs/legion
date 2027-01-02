@@ -57,12 +57,18 @@ function takes(urlPattern: string, url: string): boolean {
   return new RegExp(`^${literals.join(".*")}$`).test(url);
 }
 
-function fetchSession(origin: string) {
+interface Browser {
+  readonly page: Page;
+  readonly send: (asked: Asked) => Promise<string>;
+}
+
+function fetchingPage(origin: string): Browser {
   let handler: (event: PausedRequest) => Promise<void> = async () => undefined;
   let patterns: readonly string[] = [];
   let outcome = "";
   const session = {
-    on: (_event: string, paused: typeof handler) => {
+    on: (event: string, paused: typeof handler) => {
+      if (event !== "Fetch.requestPaused") throw new Error(`no answer to the event ${event}`);
       handler = paused;
     },
     send: async (command: string, sent: FetchCommand) => {
@@ -70,8 +76,12 @@ function fetchSession(origin: string) {
         patterns = (sent.patterns ?? []).map(({ urlPattern }) => urlPattern);
       } else if (command === "Fetch.fulfillRequest") {
         outcome = `${sent.responseCode} ${Buffer.from(sent.body ?? "", "base64")}`;
+      } else if (command === "Fetch.failRequest") {
+        outcome = "aborted";
+      } else if (command === "Fetch.continueRequest") {
+        outcome = "reached the static server";
       } else {
-        outcome = command === "Fetch.failRequest" ? "aborted" : "reached the static server";
+        throw new Error(`no answer to the command ${command}`);
       }
     },
   };
@@ -94,15 +104,14 @@ function fetchSession(origin: string) {
     });
     return outcome;
   };
-  return { send, session };
+  const page = { context: () => ({ newCDPSession: async () => session }) };
+  return { page: page as unknown as Page, send };
 }
 
-function routedPage(origin: string) {
+function routedPage(origin: string): Browser {
   type Handler = (route: Route) => Promise<unknown>;
   const handlers: { readonly handler: Handler; readonly matches: RegExp }[] = [];
-  const fetched = fetchSession(origin);
   const page = {
-    context: () => ({ newCDPSession: async () => fetched.session }),
     route: async (matches: RegExp, handler: Handler) => {
       handlers.unshift({ handler, matches });
     },
@@ -134,15 +143,15 @@ function routedPage(origin: string) {
     await handler(route as unknown as Route);
     return outcome;
   };
-  return { page: page as unknown as Page, send, sendFetched: fetched.send };
+  return { page: page as unknown as Page, send };
 }
 
 async function replayedBy(
   replay: typeof replayByFetch | typeof replayByRoute,
+  { page, send }: Browser,
   har: Har,
   asked: readonly Asked[]
 ) {
-  const { page, send, sendFetched } = routedPage(recordedOrigin);
   const unanswered: SentRequest[] = [];
   await replay(page, {
     har,
@@ -150,9 +159,7 @@ async function replayedBy(
     refuse: (sent) => unanswered.push(sent),
   });
   const outcomes: string[] = [];
-  for (const one of asked) {
-    outcomes.push(await (replay === replayByFetch ? sendFetched : send)(one));
-  }
+  for (const one of asked) outcomes.push(await send(one));
   return {
     outcomes,
     unanswered: unanswered.map(({ method, url }) => `${method} ${new URL(url).pathname}`),
@@ -160,10 +167,10 @@ async function replayedBy(
 }
 
 async function replayed(har: Har, asked: readonly Asked[]) {
-  const routed = await replayedBy(replayByRoute, har, asked);
+  const routed = await replayedBy(replayByRoute, routedPage(recordedOrigin), har, asked);
   const sent = asked.map(({ method, path }) => `${method} ${path}`).join(", ");
   expect(
-    await replayedBy(replayByFetch, har, asked),
+    await replayedBy(replayByFetch, fetchingPage(recordedOrigin), har, asked),
     `Chromium's replay of ${sent} answers as the other browsers' does`
   ).toEqual(routed);
   return routed;

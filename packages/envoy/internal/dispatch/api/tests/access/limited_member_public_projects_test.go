@@ -108,10 +108,9 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 
 	t.Run("read v1", func(t *testing.T) { requireRead(t, "/api/v1/issues/"+work) })
 	t.Run("read v2 with children", func(t *testing.T) { requireRead(t, "/api/v2/issues/"+work+"?include=children,blocks") })
-	t.Run("map v1", func(t *testing.T) { requireRead(t, "/api/v1/issues/"+work+"/map") })
-	t.Run("map v2", func(t *testing.T) { requireRead(t, "/api/v2/issues/"+work+"/map") })
+	t.Run("map", func(t *testing.T) { requireRead(t, "/api/internal/issues/"+work+"/map") })
 	t.Run("the seen child stays in the read and the map", func(t *testing.T) {
-		for _, path := range []string{"/api/v1/issues/" + work, "/api/v1/issues/" + work + "/map"} {
+		for _, path := range []string{"/api/v1/issues/" + work, "/api/internal/issues/" + work + "/map"} {
 			if body := send(t, limited, http.MethodGet, path, nil, http.StatusOK); !strings.Contains(body, seenChild) {
 				t.Errorf("GET %s leaves out %s: %.900s", path, seenChild, body)
 			}

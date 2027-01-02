@@ -793,10 +793,8 @@ func apiIssueMapRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	root := tree.Create(t, "Root", "", "")
 	tree.Create(t, "First child", "Root", "")
 	tree.Create(t, "Second child", "Root", "")
-	for _, version := range []string{"v1", "v2"} {
-		rows.Record(t, version+"/map-too-large", "MAP_TOO_LARGE", http.StatusUnprocessableEntity,
-			apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/"+version+"/issues/"+root+"/map", nil, "alice"))
-	}
+	rows.Record(t, "internal/map-too-large", "MAP_TOO_LARGE", http.StatusUnprocessableEntity,
+		apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/internal/issues/"+root+"/map", nil, "alice"))
 }
 
 func apiUploadPreconditionRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
