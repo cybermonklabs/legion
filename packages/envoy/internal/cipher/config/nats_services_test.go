@@ -597,6 +597,23 @@ func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	}
 }
 
+func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
+	const role = "arn:aws:iam::111122223333:role/example-service"
+	for entry, taken := range map[string]bool{
+		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true,
+		"capture-read/-/*": false, "audit-read/-/*": false, "audit-drill/-/*": false, "audit-drill-control/-/*": false,
+		"connection-cut/-/*": false, "session-watch/-/*": false, "proof-frontier/-/EXAMPLE": false,
+	} {
+		services, err := ParseNATSServices(entry+"="+role, noIssuers)
+		if !taken {
+			require.ErrorContains(t, err, "must name a Kubernetes ServiceAccount", entry)
+			continue
+		}
+		require.NoError(t, err, entry)
+		require.Equal(t, identity.Account{Kind: aws.Kind, Address: role}, services[0].Account, entry)
+	}
+}
+
 func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
 	const reader, pods = "system:serviceaccount:example-ns:audit-reader", "system:serviceaccount:example-ns:example-worker"
 	services, err := ParseNATSServices("audit-read/-/*="+reader+

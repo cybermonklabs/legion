@@ -14,5 +14,6 @@ func init() {
 		load:         func(getenv func(string) string) (identity.ProviderConfig, error) { return aws.LoadConfig(getenv) },
 		parseAccount: aws.ParseAccount,
 		accountForm:  aws.AccountForm,
+		taskRole:     true,
 	})
 }

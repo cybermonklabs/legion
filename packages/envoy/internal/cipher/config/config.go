@@ -1258,13 +1258,15 @@ type Config struct {
 	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
 	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
-	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
+	// * and either a Kubernetes ServiceAccount or an AWS role that only the tasks of the read service
+	// can take on, and a release from before them refuses to start on either;
 	// fanout and fanout-answer, the two logins of fan-out, whose one account has an entry of each: the
 	// first reads the stores and writes the copies (natsgrant.Fanout) and the second tells Dispatch who
 	// follows a topic (natsgrant.FanoutAnswer), each asked for by the CONNECT user of its kind's name
 	// (natscred.FanoutUser, natscred.FanoutAnswerUser). They take no machine id, no second entry of
-	// their kind and no other account than each other's, and require * and a Kubernetes ServiceAccount,
-	// and a release from before them refuses to start on either;
+	// their kind and no other account than each other's, and require * and either a Kubernetes
+	// ServiceAccount or an AWS role that only the tasks of fan-out can take on, and a release from
+	// before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
