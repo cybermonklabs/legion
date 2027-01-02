@@ -2824,6 +2824,8 @@ A listener that reads who serves a role needs these imports on every server befo
 It has no JetStream: each call of the login on a store (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds that store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
 Of `KV_envoy_fanout` and `KV_envoy_session_records` it imports the two leader reads alone, `STREAM.INFO` and `STREAM.MSG.GET`: the tool reads there how far a session's mail has gone on the new path.
 The records of moves, `KV_envoy_transfers`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, and their key writes, `$KV.envoy_transfers.>`, cross into `MOVETOOL` alone at each step.
+The store is made before the containment cut.
+Nobody deletes it to go back to an earlier release: a listener that has read it once can no longer tell without it on which path a session is.
 At the containment cut `CLIENTS` imports of them only the two leader reads of the listeners and of Dispatch, `$JS.API.STREAM.INFO.KV_envoy_transfers` and `$JS.API.STREAM.MSG.GET.KV_envoy_transfers`.
 `Measure`, whose grant holds `STREAM.INFO` for every stream, can list the bucket's keys through the first of these, which are session ids, as it can on a hub without a layout step, and it reads no record.
 At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
@@ -2902,7 +2904,9 @@ Role mail stands in the four numbered streams alone.
 The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
 Do not run the role service on such servers before that right names the four.
 
-Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
+Each of them also holds its operator user, and has a reader account, `READER_<account>`.
+There stand the two logins that only read: the diagnostic reader's, `jsread-<account>`, and the backup's, `backup-<account>`.
+The reader account takes only reads from its one store account, so no answer to these logins reaches a store or a session.
 
 The logins stand in eight accounts without stores:
 

@@ -108,7 +108,8 @@ delete the durable as a hand-written `permissions` user of the hub whose allow h
 The `backup/-/*=<account>` kind admits the job that copies the stores with exactly `natsgrant.Backup()`.
 Of each store that the job copies, the grant reads the stream's info, its list of consumers and each stored message by its number, and nothing else.
 It makes no consumer, and none of its calls writes, changes or deletes anything.
-NATS does not check the reply address of a request, so the job could still aim an answer at any subject that its account reaches: a store's, or the live subject of a session.
+NATS does not check the reply address of a request, so on today's servers, which have no accounts, the job could still aim an answer at a subject of a store, or at the live subject of a session.
+On the servers of the native layout each of its logins sits in the reader's account beside the stores, `READER_<account>`, and no answer leaves that account for a store or a session.
 Whoever runs as its account can read every stored message of those stores, those of private projects among them.
 It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
 It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.

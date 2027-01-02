@@ -180,8 +180,7 @@ func placementAccount(j *judge) {
 
 func storeOccupant(j *judge) {
 	for _, o := range j.occupants() {
-		backup := j.onNewServers() && o.Kind == natsgrant.KindBackup && o.User == natscred.BackupUserPrefix+natslayout.AccountWord(o.account)
-		if j.jetStream(o.account) && (o.Kind != natsgrant.KindOperator || o.User != natslayout.OperatorUser(o.account)) && !backup {
+		if j.jetStream(o.account) && (o.Kind != natsgrant.KindOperator || o.User != natslayout.OperatorUser(o.account)) {
 			j.refuse(RuleStoreOccupant, o.account, occupantName(o.Occupant), "a store account holds only its operator user %s", natslayout.OperatorUser(o.account))
 		}
 	}
@@ -393,7 +392,7 @@ func readerAccount(j *judge) {
 			j.refuse(RuleReaderAccount, o.account, occupantName(o.Occupant), "a diagnostic reader sits in a store account")
 		}
 	}
-	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
+	reads, stepDowns := j.readerCalls(), j.stepDownsBesideTheLog()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
 	readers := j.readerAccounts()
 	names := make([]string, 0, len(readers))
@@ -423,6 +422,15 @@ func readerAccount(j *judge) {
 			j.refuse(RuleReaderAccount, name, i.Subject, "a reader takes no stream import")
 		}
 	}
+}
+
+// readerCalls are the reads that a reader account may take from its store account. On the new servers the backup
+// sits there too.
+func (j *judge) readerCalls() []string {
+	if j.onNewServers() {
+		return slices.Concat(natsgrant.JSRead().Publish, natsgrant.Backup().Publish)
+	}
+	return natsgrant.JSRead().Publish
 }
 
 func (j *judge) stepDownsBesideTheLog() []string {
@@ -1042,7 +1050,7 @@ func fanoutCrossing(j *judge) {
 	holder := j.holder(fanoutStream)
 	readers := j.readerAccounts()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
-	reads, stepDowns, signCalls := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog(), natsgrant.FanoutSignCalls()
+	reads, stepDowns, signCalls := j.readerCalls(), j.stepDownsBesideTheLog(), natsgrant.FanoutSignCalls()
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if !crossesFanoutState(i.Subject, i.From == holder) {

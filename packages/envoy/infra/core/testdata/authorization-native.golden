@@ -1,11 +1,11 @@
 # Rendered by envoy-infra from hub-shaped placeholder inputs.
 # Public keys only.
 accounts {
-  # The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies delivered onto another's subjects, so only the repair's and the backup's users sit here.
+  # The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies delivered onto another's subjects, so only the repair's user sits here.
   MAILBOXES {
     jetstream: enabled
     exports: [
-      {"accounts": ["CLIENTS", "CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
+      {"accounts": ["CLIENTS", "CATCHUP_STORE", "FANOUT", "READER_MAILBOXES"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["CATCHUP_STORE", "TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
@@ -88,9 +88,9 @@ accounts {
       {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "TOPOLOGY", "STEPDOWN", "FANOUT", "MOVETOOL", "READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["CATCHUP_STORE"], "service": "$KV.envoy_session_records.>"}
       {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
-      {"accounts": ["CATCHUP_STORE", "FANOUT", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT", "MOVETOOL", "READER_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["CATCHUP_STORE", "FANOUT", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT", "MOVETOOL", "READER_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
@@ -391,6 +391,7 @@ accounts {
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.NAMES.*"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LIST.*"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.*.*"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}, "share": true}
     ]
   }
   # The diagnostic readers of ROLELEASES's streams, which import only that store account's read requests, so a reader reaches no other account's streams.
@@ -427,6 +428,8 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.*"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.*"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.*.*"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, "share": true}
     ]
   }
 }

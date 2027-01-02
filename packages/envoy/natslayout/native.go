@@ -79,7 +79,7 @@ var nativeProgramAccounts = []string{
 
 var nativeWhys = map[string]string{
 	MailboxesAccount: "The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies " +
-		"delivered onto another's subjects, so only the repair's and the backup's users sit here.",
+		"delivered onto another's subjects, so only the repair's user sits here.",
 	RoleLeasesAccount:     "The leases alone, which decide who holds a role: no reader made on another store can write one.",
 	RoleSuccessionAccount: "The succession of each role alone, apart from the leases, so a reader made on one reaches no key of the other.",
 	StoreAccount:          "The four buckets on which no program but the job that makes them may make a reader.",
@@ -143,6 +143,11 @@ func declareNative() (Layout, error) {
 			n.service(account, ReaderAccount(account), read, readResponse)
 		}
 	}
+	for _, st := range stores {
+		if get := jsAPI + "STREAM.MSG.GET." + st.stream; slices.Contains(natsgrant.Backup().Publish, get) {
+			n.service(st.account, ReaderAccount(st.account), get, Response{})
+		}
+	}
 
 	for _, subject := range SessionServices() {
 		n.service(SessionAccount, ClientsAccount, subject, Response{})
@@ -196,7 +201,7 @@ func nativePlacements() []Placement {
 	for _, account := range nativeStoreAccounts {
 		p = append(p,
 			place(natsgrant.KindOperator, OperatorUser(account), account),
-			place(natsgrant.KindBackup, natscred.BackupUserPrefix+AccountWord(account), account),
+			place(natsgrant.KindBackup, natscred.BackupUserPrefix+AccountWord(account), ReaderAccount(account)),
 			place(natsgrant.KindJSRead, readerUser(account), ReaderAccount(account)),
 		)
 	}

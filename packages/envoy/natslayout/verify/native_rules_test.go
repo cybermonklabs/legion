@@ -137,6 +137,7 @@ func nativeHoles() []nativeHole {
 
 		{"a-program-beside-a-store", storeOccupant, places(catchupStore, store), RuleStoreOccupant, "catchup-store/catchup-store"},
 		{"the-backup-of-another-store", storeOccupant, places(natslayout.Occupant{Kind: natsgrant.KindBackup, User: "backup-store"}, mailboxes), RuleStoreOccupant, "backup/backup-store"},
+		{"a-reader-takes-what-no-backup-copies", readerAccount, service(natslayout.ReaderAccount(store), store, "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"), RuleReaderAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"},
 		{"the-log", storePlaced, func(t *testing.T, in *Input) {
 			streams := mustAccount(t, &in.Layout, store).JetStream
 			streams.Streams = append(streams.Streams, bus.Stream)

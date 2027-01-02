@@ -353,7 +353,8 @@ func JSReadUsers() []string {
 	return users
 }
 
-// BackupUsers are the CONNECT users of the backup at StepNative, one in each account with stores.
+// BackupUsers are the CONNECT users of the backup at StepNative, one for each account with stores, in its reader
+// account.
 func BackupUsers() []string {
 	users := make([]string, len(nativeStoreAccounts))
 	for i, account := range nativeStoreAccounts {

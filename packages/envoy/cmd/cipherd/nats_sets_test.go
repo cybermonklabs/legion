@@ -55,7 +55,7 @@ func programsOnNewServers() []program {
 			return !slices.ContainsFunc(copied, func(stream string) bool { return strings.HasSuffix(call, "."+stream) })
 		})
 		programs = append(programs,
-			program{kind: config.NATSBackup, user: natscred.BackupUserPrefix + word, account: account, inbox: natsgrant.BackupInbox,
+			program{kind: config.NATSBackup, user: natscred.BackupUserPrefix + word, account: "READER_" + account, inbox: natsgrant.BackupInbox,
 				right: backup, describes: copied, reads: copied},
 			program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, account: "READER_" + account, inbox: natsgrant.JSReadInbox, describes: storesOf(account)},
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
