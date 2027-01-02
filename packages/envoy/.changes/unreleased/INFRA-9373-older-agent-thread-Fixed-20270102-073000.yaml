@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An Agent row of the Inbox opens its conversation again when more than fifty newer ones of the same
+  session exist: the page reads that conversation by itself, with its replies and the reply box. It showed
+  the row's subject alone, with no reply and no box. A conversation that is open stays on the page when
+  newer ones push it out of the list.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-9373

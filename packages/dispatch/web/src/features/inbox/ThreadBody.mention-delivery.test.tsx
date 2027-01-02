@@ -408,6 +408,26 @@ for (const [place, failed, thread] of [
   });
 }
 
+test("Retry in a direct thread that its agent's list does not hold takes the line away once the server says the attempt was taken", async () => {
+  const user = userEvent.setup();
+  answerStatesRequests([marlin]);
+  const retry = spyOn(api, "createCommentDelivery").mockResolvedValue(
+    mentionAttempt(ROOT, { attempt: 2 })
+  );
+  restores.push(
+    retry,
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
+    spyOn(api, "getComment")
+      .mockResolvedValueOnce({ comment: firstPost(refusedMention(ROOT)), replies: [] })
+      .mockReturnValue(new Promise(() => {}))
+  );
+  openPage(<ThreadBody thread={directRow} />);
+  const list = await drawnDeliveries(() => turnOf(ROOT));
+  await user.click(within(list).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(deliveriesOf(turnOf(ROOT))).toBeNull());
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
 test("a post of a direct thread that arrived draws no line beside one whose send failed", async () => {
   openDirectThread([firstPost(refusedMention(ROOT)), laterPost(mentionAttempt(REPLY))]);
   await drawnDeliveries(() => turnOf(ROOT));

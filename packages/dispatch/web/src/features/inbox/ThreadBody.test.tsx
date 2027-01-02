@@ -2112,9 +2112,72 @@ test("an agent conversation whose session's list is cached without it draws its 
   );
 });
 
-test("an agent conversation's reply box drawn on a cached list goes when the list comes back without the conversation, and gives the focus to the first turn", async () => {
+function conversationReadHeld() {
+  const held = Promise.withResolvers<CommentRead>();
+  const read = spyOn(api, "getComment").mockReturnValue(held.promise);
+  restores.push(read);
+  return { ...held, read };
+}
+
+test("an agent conversation's reply box drawn on a cached list keeps its element, words and caret when the list comes back without the conversation, and sends once the conversation is read by its id", async () => {
+  const own = conversationReadHeld();
+  const { body, box, list } = await lettersOnWarmList();
+  await act(async () => list.resolve([EARLIER_READ]));
+  await waitFor(() => expect(own.read.mock.calls.map(([id]) => id)).toEqual(["message-1"]));
+  expect(within(body).getByText(SEND_WAITS)).toBeVisible();
+  await act(async () => own.resolve({ comment: NEWER_READ, replies: NEWER_READ.replies }));
+  await waitFor(() => expect(within(body).queryByText(SEND_WAITS)).toBeNull());
+  expect(body.textContent).toContain("Looked at it.");
+  expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(body).getByRole("button", { name: "Send" })).not.toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+});
+
+test("an agent conversation that its session's list drops stays on screen while it is read by its id, and then shows what that read holds", async () => {
+  listed([session]);
+  const own = conversationReadHeld();
+  const list = spyOn(api, "listAgentComments").mockResolvedValue([NEWER_READ]);
+  restores.push(list);
+  const client = renderCard(plannerAgentRow());
+  const body = await screen.findByTestId("inbox-thread-agent");
+  const turns = () =>
+    [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) =>
+      turn.getAttribute("data-inbox-thread-turn")
+    );
+  await waitFor(() => expect(turns()).toEqual(["message-1", "reply-1"]));
+
+  list.mockResolvedValue([EARLIER_READ]);
+  await act(async () => {
+    await client.refetchQueries({ queryKey: agentCommentsQuery("planner").queryKey });
+  });
+  await waitFor(() => expect(own.read).toHaveBeenCalledTimes(1));
+  expect(turns()).toEqual(["message-1", "reply-1"]);
+  expect(within(body).queryByRole("status", { name: "Opening the conversation" })).toBeNull();
+
+  const later = comment("reply-2", "And one more thing.", {
+    answers: "message-1",
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T02:00:00Z",
+    direct_session_id: "planner",
+    issue_key: null,
+    reply_to: "message-1",
+  });
+  await act(async () =>
+    own.resolve({ comment: NEWER_READ, replies: [...(NEWER_READ.replies ?? []), later] })
+  );
+  await waitFor(() => expect(turns()).toEqual(["message-1", "reply-1", "reply-2"]));
+});
+
+test("an agent conversation's reply box drawn on a cached list goes when the list comes back without the conversation and its own read is refused with 404, and gives the focus to the first turn", async () => {
+  const own = conversationReadHeld();
   const { body, list } = await lettersOnWarmList();
   await act(async () => list.resolve([EARLIER_READ]));
+  await waitFor(() => expect(own.read).toHaveBeenCalledTimes(1));
+  await act(async () => own.reject(new ApiError(404, {})));
   await waitFor(() =>
     expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBeNull()
   );
