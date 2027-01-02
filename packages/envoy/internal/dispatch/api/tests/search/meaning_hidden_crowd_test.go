@@ -136,6 +136,8 @@ func TestMeaningHitsHiddenFromTheCallerTakeNoPlaceOfHitsSheSees(t *testing.T) {
 			if !crowded.same(plain) {
 				t.Errorf("with the hidden crowd carol's page is %+v, without it %+v; want the same page, order, total and reach", crowded, plain)
 			}
+			t.Logf("meaning screen: with the crowd %d rounds, %d keys dropped; without it %d rounds, %d keys dropped",
+				crowded.rounds, crowded.dropped, plain.rounds, plain.dropped)
 			if crowded.rounds < 2 || crowded.dropped == 0 {
 				t.Errorf("with the crowd the meaning screen took %d rounds and dropped %d keys (without it %d rounds, %d keys); want a round past the first",
 					crowded.rounds, crowded.dropped, plain.rounds, plain.dropped)
