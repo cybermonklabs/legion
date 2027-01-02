@@ -620,11 +620,7 @@ func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, sele
 			continue
 		}
 		if write.EndCommit == nil {
-			if !pendingWrite {
-				if !current {
-					continue
-				}
-			} else if !retry.hasMatch(func(candidate legacyStepCompletion) bool {
+			if pendingWrite && !retry.hasMatch(func(candidate legacyStepCompletion) bool {
 				return candidate.matchesRun(original) && candidate.sameCompletionFacts(write)
 			}) {
 				if !current && run.Record.Result == "failed" {

@@ -130,13 +130,14 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 		retainedPass    bool
 	}{
 		{name: "published-without-any-retry"},
-		{name: "earlier-published-without-any-retry", earlier: true, oldResult: true},
+		{name: "earlier-published-without-any-retry", earlier: true},
 		{name: "earlier-retained-pass-disagrees-with-published-failure", ends: []time.Time{exact}, earlier: true, retainedPass: true},
 		{name: "earlier-published-with-exact-retry", ends: []time.Time{exact}, earlier: true},
 		{name: "earlier-published-with-wrong-time-retry", ends: []time.Time{otherEnd}, earlier: true, oldResult: true},
 		{name: "retained-failure-with-published-pass", ends: []time.Time{exact}, publishedPass: true},
 		{name: "retained-failure-with-unrelated-published-step", ends: []time.Time{exact}, wrongStepAuthor: true},
 		{name: "unrelated-published-step-without-retained-failure", wrongStepAuthor: true, oldResult: true},
+		{name: "earlier-unrelated-published-step-without-retained-failure", earlier: true, wrongStepAuthor: true, oldResult: true},
 		{name: "retained-failure-not-yet-published", ends: []time.Time{exact}, unpublished: true},
 		{name: "retained-failure-across-confirmed-rename", ends: []time.Time{exact}, unpublished: true, retryRepo: previousRepo, confirmRename: true},
 		{name: "earlier-retained-failure-across-confirmed-rename", ends: []time.Time{exact}, unpublished: true, retryRepo: previousRepo, confirmRename: true, earlier: true},
