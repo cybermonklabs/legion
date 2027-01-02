@@ -92,7 +92,7 @@ class Project {
     if (path.endsWith(".sh")) chmodSync(at, 0o755);
   }
 
-  #engine(what: "run" | "status", variables: Record<string, string>) {
+  #engine(what: "run" | "status" | "check", variables: Record<string, string>) {
     const at = (name: string) => join(this.#above, name);
     const given = ["HOME", "TMPDIR"].flatMap((name) => ["--give", name, "--plain", name]);
     for (const name of Object.keys(variables)) given.push("--give", name);
@@ -116,7 +116,8 @@ class Project {
         at("store"),
         "--root",
         this.root,
-        ...(what === "run" ? ["--watch"] : []),
+        ...(what === "status" ? [] : ["--watch"]),
+        ...(what === "check" ? ["--rerun", "99"] : []),
         "--accept",
         "plug-in",
         ...given,
@@ -144,6 +145,11 @@ class Project {
       said,
       exitCode,
     };
+  }
+
+  /** Runs each test file again whose result holds, and gives what the engine says of the differences. */
+  check() {
+    return this.#engine("check", {});
   }
 
   /** The test files whose results hold now, and all that the engine says. Runs nothing. */
@@ -594,6 +600,42 @@ describe("files that come and go", () => {
     60_000
   );
 });
+
+test.each([
+  [1, ["many", "more"]],
+  [2, ["many", "more"]],
+  [2, ["many"]],
+])("with --parallel=%d, the tests of %j stay shuffled and give the same result when they run again", (workers, files) => {
+  const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
+  const project = new Project(
+    {
+      "package.json": "{}",
+      "app/package.json": "{}",
+      "app/bunfig.toml": "[test]\nrandomize = true\n",
+      ...Object.fromEntries(
+        files.map((file) => [`app/test/${file}.test.ts`, `${imports}${tests.join("")}`])
+      ),
+    },
+    workers
+  );
+  try {
+    const { ran, said } = project.run();
+    expect(ran).toEqual(files);
+    for (const file of files) {
+      const [shown = ""] = said.split(`test/${file}.test.ts:\n`)[1]!.split("\n\n");
+      const order = [...shown.matchAll(/^\(pass\) (\w)/gm)].map(([, name]) => name).join("");
+      expect(order).toHaveLength(tests.length);
+      expect(order).not.toBe("abcdefgh");
+    }
+    const again = project.check();
+    expect(again.said).toContain(
+      `${files.length} units that hold ran again, and 0 gave something else`
+    );
+    expect(again.exitCode).toBe(0);
+  } finally {
+    project.remove();
+  }
+}, 60_000);
 
 test("the slowest file is the second of its worker and tests stay shuffled where the project shuffles both", () => {
   const quick = Array.from({ length: 16 }, (_, i) => `quick${i}`);

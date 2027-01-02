@@ -441,8 +441,12 @@ const times = new Times();
 
 /** The flags of this run, and the variables. Bun loads the preloads of its settings first, so these go without them, and ours comes before
  *  all. Where the settings shuffle, Bun shuffles the files too, and then has no ear for how long each took. So there are two settings: what
- *  `--config` names says how the files are handed out, and the workers obey this variable alone, which `begin.ts` takes back. */
-function start(scratch: string): { flags: string[]; variables: Record<string, string> } {
+ *  `--config` names says how the files are handed out, and the workers obey this variable alone, which `begin.ts` takes back. With one file
+ *  or one worker Bun starts no worker and hands nothing out: what `--config` names shuffles the tests then. */
+function start(
+  scratch: string,
+  hasWorkers: boolean
+): { flags: string[]; variables: Record<string, string> } {
   const { test, others } = settings();
   const { preload, ...kept } = test;
   const isTaken = preload !== undefined || kept.randomize === true;
@@ -471,7 +475,7 @@ function start(scratch: string): { flags: string[]; variables: Record<string, st
   return {
     flags: [
       ...rest.flat(),
-      `--config=${write("files.toml", { ...kept, randomize: false })}`,
+      `--config=${write("files.toml", hasWorkers ? { ...kept, randomize: false } : kept)}`,
       ...loads,
     ],
     variables,
@@ -490,7 +494,7 @@ async function run(id: number, units: string[]) {
   const marked = project.writeMarked(units, join(scratch, "marked"));
   const umask = process.umask();
   const workers = Number(valuesOf("--parallel").at(-1)) || Math.min(4, availableParallelism());
-  const { flags: given, variables } = start(scratch);
+  const { flags: given, variables } = start(scratch, workers > 1 && units.length > 1);
   const command = ["bun", "test", ...given, `--parallel=${workers}`];
   command.push(
     ...times.flags(join(scratch, "times.json"), units, workers),
@@ -588,7 +592,13 @@ async function run(id: number, units: string[]) {
         unit,
         ended: failed.has(unit) ? "failed" : "done",
         outputs: {
-          report: { text: cases.map(({ name, ended }) => `(${ended}) ${name}\n`).join("") },
+          // Where the project shuffles its tests, each run has another order, and the same result has to be the same text.
+          report: {
+            text: cases
+              .map(({ name, ended }) => `(${ended}) ${name}\n`)
+              .sort()
+              .join(""),
+          },
         },
         asked: [
           counts,
@@ -641,7 +651,7 @@ async function work() {
   isBusy = false;
 }
 
-send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `3 ${FACTS_VERSION}` } });
+send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `4 ${FACTS_VERSION}` } });
 for await (const line of console) {
   if (!line.trim()) continue;
   const message: Message = JSON.parse(line);
