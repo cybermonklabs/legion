@@ -13,7 +13,11 @@ body: |-
   not posted again, and a success is not posted where a newer decision superseded it or the pull
   request left that head. At boot the writer marks each head that has no run of its App carrying
   the newest decision. Each post logs `dispatch: verification: posted the check run` with
-  `repository`, `pr`, `head`, `check_run_id`, `conclusion` and `revision`.
+  `repository`, `pr`, `head`, `check_run_id`, `conclusion` and `revision`. Each run's summary links
+  each pull request's stored decision on Dispatch's canonical address (`DISPATCH_SERVER_URL`), at
+  `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`, beside the
+  `dispatch verification` command that prints it; with no server URL it names the command alone.
+  Neither names anything of an issue of a private project.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843
