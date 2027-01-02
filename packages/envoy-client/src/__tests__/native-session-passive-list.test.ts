@@ -93,7 +93,7 @@ test("FO24.5: mail, reads and receipts go on long after the deadline while the t
 test("FO24.6: mail, reads and receipts go on while the due list has no answer, and it goes again with its one token", () => {
   const rig = signedIn(contended().advance(10 * MINUTE));
   const lists = rig.calls("list").length;
-  rig.advance(rig.now + 4_999);
+  rig.advance(rig.now + 9_999);
   expect(rig.calls("list")).toHaveLength(lists);
   rig.advance(rig.now + 1);
   expect(rig.calls("list")).toHaveLength(lists + 1);

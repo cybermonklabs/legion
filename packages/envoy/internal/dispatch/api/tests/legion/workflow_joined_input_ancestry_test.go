@@ -100,10 +100,20 @@ func (r joinedInputRig) Run(t *testing.T, task, session, head string, number int
 // every fact before it.
 func (r joinedInputRig) writeFact(t *testing.T, number int, branch, head, state, merge string) {
 	t.Helper()
+	r.writeFactAt(t, number, branch, head, state, merge, r.clock(t))
+}
+
+func (r joinedInputRig) clock(t *testing.T) time.Time {
+	t.Helper()
 	var at time.Time
 	if err := r.Database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
+	return at
+}
+
+func (r joinedInputRig) writeFactAt(t *testing.T, number int, branch, head, state, merge string, at time.Time) {
+	t.Helper()
 	fact := delivery.PullRequestHead{
 		Repo: mergewindowtest.Repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main",
 		PullRepositoryID: mergewindowtest.RepositoryID, PullRequestID: mergewindowtest.PullRequestID(number),
@@ -266,74 +276,169 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 	}
 }
 
-func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
+type approvedJoin struct {
+	joinedInputRig
+	input, head   string
+	inputReceipt  report.Receipt
+	join, receipt string
+	gate          *apidelivery.GateReader
+}
+
+const joinInputPull, joinOutputPull = 71, 72
+
+func newApprovedJoin(t *testing.T) approvedJoin {
+	t.Helper()
 	r := newJoinedInputRig(t)
-	ctx := t.Context()
-	const repo, inputPull, outputPull = mergewindowtest.Repo, 71, 72
+	const repo = mergewindowtest.Repo
 	input := r.Commit(t, r.base, "Write the input", map[string]string{"input.txt": "input\n"})
 	head := r.Commit(t, input, "Join the checked input", map[string]string{"joined.txt": "joined\n"})
-	r.Open(t, inputPull, "input", input)
-	r.Open(t, outputPull, "output", head)
+	r.Open(t, joinInputPull, "input", input)
+	r.Open(t, joinOutputPull, "output", head)
 	r.SetPlan(t, map[string]any{"id": "input", "role": "implementer", "merges": false},
 		map[string]any{"id": "join", "role": "joiner", "attests": []string{"input"}, "merges": true,
-			"repository": repo, "pull_request": outputPull},
+			"repository": repo, "pull_request": joinOutputPull},
 		map[string]any{"id": "follow", "role": "reviewer", "attests": []string{"join"}})
-	r.Run(t, "input", "session-input", input, inputPull, "{}")
+	inputReceipt := r.Run(t, "input", "session-input", input, joinInputPull, "{}")
 	join := r.Take(t, "join", r.Team)
 	worker, binding := r.Worker(t, "session-join"), uuid.NewString()
 	apitest.WantStatus(t, "confirm the joining attester as review", r.Call(t, http.MethodPut,
 		"/runs/"+join+"/launches/1"+apitest.DurableReportBind, r.Daemon, report.Binding{
 			TeamRun: r.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding, RoleType: "review",
-			Repository: repo, PullRequest: outputPull, Revision: head, ReadinessRevision: r.LaunchRevision(t, join),
+			Repository: repo, PullRequest: joinOutputPull, Revision: head, ReadinessRevision: r.LaunchRevision(t, join),
 		}), http.StatusOK)
 	receipt := r.ReportFor(t, join, binding, worker, report.Facts{
 		Summary: "Checked the input and published the join", Commit: head, Verdict: "pass", Body: "{}",
-		PullRequest: &report.ResultPullRequest{Repository: repo, Number: outputPull, RepositoryID: mergewindowtest.RepositoryID,
-			PullID: mergewindowtest.PullRequestID(outputPull)},
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: joinOutputPull, RepositoryID: mergewindowtest.RepositoryID,
+			PullID: mergewindowtest.PullRequestID(joinOutputPull)},
 	})
-	r.Run(t, "follow", "session-follow", head, outputPull, "{}")
-	gate := apidelivery.NewGateReader(r.deps, nil)
-	if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, r.Issue.Key); err != nil {
+	r.Run(t, "follow", "session-follow", head, joinOutputPull, "{}")
+	return approvedJoin{joinedInputRig: r, input: input, head: head, inputReceipt: inputReceipt,
+		join: join, receipt: receipt.ID, gate: apidelivery.NewGateReader(r.deps, nil)}
+}
+
+func (r approvedJoin) settle(t *testing.T) {
+	t.Helper()
+	if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(r.gate, t.Context(), r.Issue.Key); err != nil {
 		t.Fatal(err)
 	}
-	read := func() *workflowstore.TaskWorkflow {
-		t.Helper()
-		w, err := workflowstore.ReadTaskWorkflow(ctx, r.Database.Pool, r.Issue.Key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return w
+}
+
+func (r approvedJoin) read(t *testing.T) *workflowstore.TaskWorkflow {
+	t.Helper()
+	w, err := workflowstore.ReadTaskWorkflow(t.Context(), r.Database.Pool, r.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	before := read()
-	if !before.HasJoinedApproval(before.Pull(repo, outputPull), receipt.ID) {
+	return w
+}
+
+func (r approvedJoin) approve(t *testing.T) {
+	t.Helper()
+	const repo = mergewindowtest.Repo
+	r.settle(t)
+	before := r.read(t)
+	if !before.HasJoinedApproval(before.Pull(repo, joinOutputPull), r.receipt) {
 		t.Error("the gate's scan did not approve the distinct input in the attester's output")
-		if results, err := gate.ResultsAt(ctx, r.Issue.Key, head, repo, r.base, outputPull); err != nil || !results.AcceptancePassed {
+		if results, err := r.gate.ResultsAt(t.Context(), r.Issue.Key, r.head, repo, r.base, joinOutputPull); err != nil || !results.AcceptancePassed {
 			t.Fatalf("the exact pull's gate could not approve the joined content either: %+v, %v", results, err)
 		}
-		before = read()
+		before = r.read(t)
 	}
-	if !before.HasJoinedApproval(before.Pull(repo, outputPull), receipt.ID) {
+	if !before.HasJoinedApproval(before.Pull(repo, joinOutputPull), r.receipt) {
 		t.Fatal("the exact pull has no joined approval to settle after the merge")
 	}
-	tree := r.git(t, "rev-parse", head+"^{tree}")
-	merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", head, "-m", "Merge the checked join")
+}
+
+func (r approvedJoin) merge(t *testing.T, tree string) string {
+	t.Helper()
+	merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", r.head, "-m", "Merge the checked join")
 	r.git(t, "push", "--quiet", "origin", merge+":refs/heads/main")
+	return merge
+}
+
+func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
+	t.Parallel()
+	r := newApprovedJoin(t)
+	const repo = mergewindowtest.Repo
+	r.approve(t)
+	merge := r.merge(t, r.git(t, "rev-parse", r.head+"^{tree}"))
 	r.h.PushMain(r.base, merge)
-	r.writeFact(t, outputPull, "output", head, "merged", merge)
-	r.writeFact(t, inputPull, "input", input, "closed", "")
-	unsettled := read()
-	if !unsettled.JoinedDeliveryOwed(unsettled.Pull(repo, outputPull), unsettled.Attempt(join).Report) {
+	r.writeFact(t, joinOutputPull, "output", r.head, "merged", merge)
+	r.writeFact(t, joinInputPull, "input", r.input, "closed", "")
+	unsettled := r.read(t)
+	if !unsettled.JoinedDeliveryOwed(unsettled.Pull(repo, joinOutputPull), unsettled.Attempt(r.join).Report) {
 		t.Fatal("the protected merge did not leave the checked joined approval to settle")
 	}
-	if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, r.Issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	landed := read()
-	if landed.JoinedDeliveryOwed(landed.Pull(repo, outputPull), landed.Attempt(join).Report) ||
-		landed.AttemptDeliveryMerge(landed.Attempt(join)) != merge {
-		t.Fatalf("the approved tree landed, but the joiner's delivery is still held: %+v", landed.Attempt(join))
+	r.settle(t)
+	landed := r.read(t)
+	if landed.JoinedDeliveryOwed(landed.Pull(repo, joinOutputPull), landed.Attempt(r.join).Report) ||
+		landed.AttemptDeliveryMerge(landed.Attempt(r.join)) != merge {
+		t.Fatalf("the approved tree landed, but the joiner's delivery is still held: %+v", landed.Attempt(r.join))
 	}
 	testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon}.RequireVerifiedCloseOnce(t)
+}
+
+// TestAJoinMergedBeforeItsApprovalIsProvedAtTheMerge: GitHub merges the joined pull request, and
+// Dispatch, which still reads it as open, approves the join before it hears of the merge. That
+// approval did not hold at the merge, so its landing can never verify it. The join stands as one the
+// gate never approved: it is not delivered on the approval's word, the read of the merge commit
+// proves its input, and the issue closes. Where the landed tree lacks the input, the delivery stays
+// held.
+func TestAJoinMergedBeforeItsApprovalIsProvedAtTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unconfirmed bool
+		drops       bool
+	}{
+		{name: "the approval is confirmed after the merge"},
+		{name: "Dispatch records the merge before the approval is confirmed", unconfirmed: true},
+		{name: "the landed tree drops the input", drops: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovedJoin(t)
+			tree := r.git(t, "rev-parse", r.head+"^{tree}")
+			if tc.drops {
+				tree = r.git(t, "rev-parse", r.base+"^{tree}")
+			}
+			var merge string
+			var mergedAt time.Time
+			land := func() { merge, mergedAt = r.merge(t, tree), r.clock(t) }
+			if !tc.unconfirmed {
+				land()
+			}
+			r.approve(t)
+			if tc.unconfirmed {
+				apitest.SeedExec(t, r.Database, "stop the gate between an approval and its confirmation", `
+					update workflow_task_carried_heads
+					set joined_approvals = joined_approvals #- '{-1,confirmed_at}' where issue_key = $1`, r.Issue.Key)
+				land()
+			}
+			r.h.PushMain(r.base, merge)
+			r.writeFactAt(t, joinOutputPull, "output", r.head, "merged", merge, mergedAt)
+			r.writeFact(t, joinInputPull, "input", r.input, "closed", "")
+			if got := r.read(t).Attempt(r.join); got.Delivered {
+				t.Fatalf("a merge that no approval held at and no read proved counts as delivered: %+v", got)
+			}
+
+			r.settle(t)
+			got, carried := r.read(t).Attempt(r.join), r.mergeCarries(t, joinOutputPull, r.head, merge)
+			closer := testserver.CloseRig{RouteTour: r.RouteTour, Project: core.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
+			if tc.drops {
+				if got.Delivered || len(carried) != 0 {
+					t.Fatalf("the protected merge %s lacks the input, yet delivered=%t and carried=%v", merge, got.Delivered, carried)
+				}
+				testserver.WantCloseRefused(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), apicode.CloseDeliveryMissing, "join")
+				return
+			}
+			if !got.Delivered || !slices.Equal(carried, []string{r.inputReceipt.ID}) {
+				t.Fatalf("the protected merge %s holds the input, yet delivered=%t and carried=%v, want the input's receipt %s",
+					merge, got.Delivered, carried, r.inputReceipt.ID)
+			}
+			closer.RequireVerifiedCloseOnce(t)
+		})
+	}
 }
 
 type joinedReviewReadinessCase struct {

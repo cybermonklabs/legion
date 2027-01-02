@@ -20,7 +20,7 @@ type GoingRouteMutationForTest = GoingRouteMutation
 
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
-var LockProvenSessionsSharedForTest = lockProvenSessionsShared
+var LockDirectPostForTest = LockDirectPost
 
 var LockSpecTermsForTest = lockSpecTerms
 
@@ -58,10 +58,6 @@ var ParseEventListOptionsForTest = ParseEventListOptions
 
 type PersonMarksLockForTest = personMarksLock
 
-type ProjectResolverForTest = ProjectResolver
-
-var ProofStoreFaultForTest = proofStoreFault
-
 var ReadJSONBodyForTest = ReadJSONBody
 
 var RouteRowPolicyForTest = RouteRow.policy
@@ -87,8 +83,6 @@ const TestHookTimeoutForTest = testHookTimeout
 type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
-
-var UnaddressedForTest = Unaddressed
 
 var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
 

@@ -4,8 +4,10 @@ package conversations_test
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,17 +32,19 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	listener := apitest.StartTakeOverListener(t)
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
-	})
 	var reads atomic.Int64
-	testserver.ServeThroughDirect(t, served, &apitest.EnvoySessions{Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
+	sessions := &apitest.EnvoySessions{Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
 		defer listener.Calls.Took()()
 		if reads.Add(1) == 1 {
 			return listenerwire.ResolvedSession{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
 		}
 		return listenerwire.ResolvedSession{SessionID: sessionID, State: listenerwire.ResolvedLive, Title: "planner", Capabilities: []string{"steer"}}, nil
-	}})
+	}}
+	publisher := &apitest.EnvoyPublisher{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short outage", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -54,18 +58,64 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	if len(settled) != 1 || settled[0].State != "sent" {
 		t.Errorf("the mention settled as %+v, want one attempt that is sent", settled)
 	}
-	if sends := listener.Published(); len(sends) != 1 || sends[0].Target != "s1" {
-		t.Errorf("the sends were %+v, want one to s1", sends)
+	if stored, routed := publisher.Stored(), listener.Published(); len(routed) != 0 || len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
+		t.Errorf("the stream stored %+v, and the listener's route took %+v, want the message once on the stream", stored, routed)
+	}
+}
+
+func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
+	t.Parallel()
+	listener := apitest.StartTakeOverListener(t)
+	clock := clocktest.New(time.Now())
+	listener.Calls.On(clock)
+	var refused atomic.Int64
+	sessions := &apitest.EnvoySessions{
+		Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
+			return listenerwire.ResolvedSession{SessionID: sessionID, State: listenerwire.ResolvedLive, Capabilities: []string{"steer"}}, nil
+		},
+		Resolved: func(request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+			defer listener.Calls.Took()()
+			if request.Project != nil && *request.Project == "TEST" && request.SessionID == "s2" {
+				refused.Add(1)
+				return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOutsideProjects}, nil
+			}
+			return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeConnected}, nil
+		},
+	}
+	publisher := &apitest.EnvoyPublisher{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+	})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A private issue", "before")
+	if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'TEST'`); err != nil {
+		t.Fatalf("make the project private: %v", err)
+	}
+
+	created := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "@s1 and @s2, please look.", "mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s2"}},
+	}, "alice"))
+	ended := map[string]string{}
+	for _, attempt := range settledCommentDeliveriesOn(t, database, created.ID, clock, &listener.Calls) {
+		ended[attempt.Target] = attempt.State
+		if attempt.Target == "session:s2" && (attempt.Error == nil || !strings.HasPrefix(*attempt.Error, "outside_projects")) {
+			t.Errorf("the mention of the session without the project ended with %v, want outside_projects", attempt.Error)
+		}
+	}
+	if want := map[string]string{"session:s1": "sent", "session:s2": "failed"}; !maps.Equal(ended, want) || refused.Load() != 1 {
+		t.Errorf("the mentions ended %v after %d refusals, want %v after one", ended, refused.Load(), want)
+	}
+	if stored := publisher.Stored(); len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
+		t.Errorf("the stream stored %+v, want the comment for the session with the project alone", stored)
 	}
 }
 
 func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 	t.Parallel()
 	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
-	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
+	var topic string
 	const live, silent, unrecorded = "follows-live", "follows-silent", "follows-unrecorded"
-	topic, now := contracts.LegacyDispatchIssueSubject(key, ">"), time.Now()
+	now := time.Now()
 	ages := map[string]time.Duration{live: time.Minute, silent: 10 * time.Minute}
 	sessions := &apitest.EnvoySessions{
 		Following: func(subject string) []listenerwire.InterestRow {
@@ -86,7 +136,9 @@ func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 			return []presence.PresenceEntry{{StoredAt: now.Add(-age), Record: &native.Presence{SessionID: sessionID, Title: "the title of " + sessionID}}}
 		},
 	}
-	testserver.ServeThroughDirect(t, served, sessions)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, EnvoyDirectory: testserver.Direct(sessions, nil)})
+	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
+	topic = contracts.LegacyDispatchIssueSubject(key, ">")
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -118,7 +170,7 @@ func TestNoListenerMeansNoDirectory(t *testing.T) {
 	}
 	key := testserver.CreateTestIssue(t, handler, "TEST", "An issue")
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
-	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
 		t.Fatalf("the subscribers with no listener: status=%d body=%s, want 503 %s", response.Code, response.Body.String(), apicode.EnvoyUnavailable.Name())
 	}
 }

@@ -10,6 +10,7 @@ import {
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { cipherTokenResponse, unregisteredPodResponse } from "@legion/test-fixtures/cipher-exchange"
@@ -48,6 +49,7 @@ import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-
 import type { NativeSettings } from "./codex-native-entry"
 import { NativeLink } from "./codex-native-link"
 import { queueAppServer, queuedCalls } from "./codex-queue-standin"
+import type { TokenRequest } from "./codex-record-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -152,9 +154,14 @@ function standbysOf(pid: number, started: string): Owned[] {
   })
 }
 
+interface PathBroker {
+  readonly nativeUrl: string
+  readonly onNative: string
+  readonly trades: TokenRequest[]
+}
+
 interface CodexServices {
   readonly ENVOY_NATS_URL: string
-  readonly ENVOY_NATIVE_NATS_URL: string
   readonly ENVOY_URL: string
   readonly [name: string]: string
 }
@@ -183,14 +190,15 @@ async function startSharedAppServer(
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
     readonly dispatch?: (request: Request) => Promise<Response>
+    readonly dispatchTurns?: true
     readonly native?: NativeSettings
-    readonly trades?: URLSearchParams[]
+    readonly paths?: PathBroker
   } = {},
 ) {
   const root = makeDirectory()
   const podSession = options.podSession
-  const { trades } = options
-  const signsIn = podSession !== undefined || options.native !== undefined || trades !== undefined
+  const { paths } = options
+  const signsIn = podSession !== undefined || options.native !== undefined || paths !== undefined
   const hub = new FakeNatsServer({
     host: loopbackHost(),
     ...(signsIn ? { nonce: "pod-nonce" } : {}),
@@ -208,6 +216,8 @@ async function startSharedAppServer(
   }
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
+  const dispatchReplies: Array<{ messageId: string; body: Record<string, unknown> }> = []
+  const acceptances: Array<{ messageId: string; attempt: number; hasBody: boolean }> = []
   const listener = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
@@ -217,9 +227,13 @@ async function startSharedAppServer(
       if (options.native !== undefined && url.pathname === "/v1/oauth/token") {
         return cipherTokenResponse(fixtureSecret("cipher"), 900, { credential_id: "shared" })
       }
-      if (trades !== undefined && url.pathname === "/v1/oauth/token") {
-        trades.push(new URLSearchParams(await request.text()))
-        return cipherTokenResponse(fixtureSecret("cipher"), 900, { envoy_path: "native" })
+      if (paths !== undefined && url.pathname === "/v1/oauth/token") {
+        const form = new URLSearchParams(await request.text())
+        const session = form.get("session")
+        const trade = { session, paths: form.get("envoy_paths"), token: fixtureSecret("cipher") }
+        paths.trades.push(trade)
+        const envoy_path = session === paths.onNative ? "native" : "legacy"
+        return Response.json(pathGrant(trade.token, trade.paths === null ? {} : { envoy_path }))
       }
       const proved =
         tradedSession !== null &&
@@ -308,6 +322,33 @@ async function startSharedAppServer(
           delivery: consumerDelivery(body.session_id),
         })
       }
+      const acceptRoute = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(
+        url.pathname,
+      )
+      if (options.dispatchTurns && request.method === "POST" && acceptRoute !== null) {
+        const messageId = decodeURIComponent(acceptRoute[1] ?? "")
+        const body = sentBodies.get(messageId) ?? ""
+        const attempt = Number(acceptRoute[2])
+        const key = request.headers.get("Idempotency-Key")
+        acceptances.push({ messageId, attempt, hasBody: body !== "" })
+        const headers: Record<string, string> = key !== null ? { "Idempotency-Key": key } : {}
+        return Response.json(
+          { message_id: messageId, attempt, body, delivery: "steer", accepted_as: "user_turn" },
+          { headers },
+        )
+      }
+      const replyRoute =
+        /^\/api\/v1\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/.exec(url.pathname)
+      if (options.dispatchTurns && request.method === "POST" && replyRoute !== null) {
+        const replyBody = (await request.json()) as Record<string, unknown>
+        const key = request.headers.get("Idempotency-Key")
+        dispatchReplies.push({
+          messageId: decodeURIComponent(replyRoute[1] ?? ""),
+          body: replyBody,
+        })
+        const headers: Record<string, string> = key !== null ? { "Idempotency-Key": key } : {}
+        return Response.json({ id: crypto.randomUUID() }, { headers })
+      }
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
         const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
         if (podSession !== undefined && (!proved || session !== tradedSession)) {
@@ -357,9 +398,10 @@ async function startSharedAppServer(
     : {}
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
-    ENVOY_NATIVE_NATS_URL: hub.url,
+    ...(options.native === undefined ? {} : { ENVOY_NATIVE_NATS_URL: hub.url }),
+    ...(paths === undefined ? {} : { ENVOY_NATIVE_NATS_URL: paths.nativeUrl }),
     ENVOY_URL: listener.url.origin,
-    ...(options.dispatch === undefined
+    ...(options.dispatch === undefined && !options.dispatchTurns
       ? {}
       : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
     ...podEnv,
@@ -372,13 +414,17 @@ async function startSharedAppServer(
     describeServices,
   )
   const codex = start(root, servers, services, options)
+  const sentBodies = new Map<string, string>()
+  const sentAt = new Map<string, number>()
   const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
+    const eventId = `evt-${reply}`
+    sentBodies.set(eventId, text)
     hub.deliverRelay(thread, {
       delivered,
       subject: legacyAgentSubject(thread),
       seq,
       payload: JSON.stringify({
-        event_id: `evt-${reply}`,
+        event_id: eventId,
         source: "agent",
         source_session: "ses_peer",
         topic: legacyAgentSubject(thread),
@@ -389,13 +435,62 @@ async function startSharedAppServer(
       reply,
     })
   }
+  const sendDispatchTurn = (
+    thread: string,
+    seq: number,
+    messageId: string,
+    body: string,
+    reply: string,
+    delivered = 1,
+  ): void => {
+    const issued = sentAt.get(messageId) ?? Date.now()
+    sentAt.set(messageId, issued)
+    sentBodies.set(messageId, body)
+    const topic = legacyAgentSubject(thread)
+    hub.deliverRelay(thread, {
+      delivered,
+      subject: topic,
+      seq,
+      payload: JSON.stringify({
+        event_id: `evt-${reply}`,
+        source: "dispatch",
+        source_event_id: `src-${reply}`,
+        topic,
+        dedupe_key: `agent.${thread}.${messageId}:steer`,
+        issued_at: issued,
+        payload_summary: body,
+        payload: JSON.stringify({
+          event: {
+            actor: { id: "alice", kind: "user" },
+            issue_key: null,
+            payload: {
+              author: { id: "alice", kind: "user" },
+              body,
+              created_at: new Date(issued).toISOString(),
+              deliveries: [],
+              id: messageId,
+              in_reply_to: null,
+              issue_key: null,
+              target: `session:${thread}`,
+            },
+            type: "message.created",
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+        trace_id: `trace-${reply}`,
+      }),
+      reply,
+    })
+  }
   const relaySubscribed = (thread: string): boolean =>
     hub.subscribed.includes(deliverSubject(thread))
   const live = (thread: string): boolean =>
     relaySubscribed(thread) && registrations.some((each) => each.session === thread)
   return {
     ...codex,
+    acceptances,
     deregistrations,
+    dispatchReplies,
     lookups,
     exchangeAttempts: () => exchangeAttempts,
     exchangeResponses,
@@ -407,6 +502,7 @@ async function startSharedAppServer(
     accessToken,
     relaySubscribed,
     send,
+    sendDispatchTurn,
     startSecondCodex: (second: { readonly legacy?: boolean } = {}) =>
       start(
         makeDirectory(),
@@ -521,7 +617,7 @@ function startCodex(
   )
   const app = Bun.spawn(
     [
-      "sh",
+      "/bin/sh",
       "-c",
       bindAppPid +
         (options.standby === true
@@ -538,7 +634,7 @@ function startCodex(
     ],
     {
       cwd: state,
-      env: mcpEnv,
+      env: { ...mcpEnv, SHELL_APP_SOURCE: "active-codex" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

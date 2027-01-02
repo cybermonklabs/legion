@@ -2,7 +2,9 @@ package issues
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
+func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
 	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
@@ -61,6 +63,17 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if input.Start != 0 || input.Session != "" && !text.IsSessionID(input.Session) ||
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
 		return nil, core.Errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
+	}
+	route := core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute
+	keyRequired := route != nil && *route == report.WorkerKeyWriteRoute
+	if keyRequired && input.WorkerKey == nil {
+		return nil, core.Errorf(apicode.RunReportInput, "this confirmation requires a task worker key")
+	}
+	if input.WorkerKey != nil {
+		thumbprint, err := base64.RawURLEncoding.Strict().DecodeString(*input.WorkerKey)
+		if err != nil || len(thumbprint) != 32 || len(*input.WorkerKey) != 43 || input.Session == "" {
+			return nil, core.Errorf(apicode.RunReportInput, "a task launch's worker key requires a session and a valid thumbprint")
+		}
 	}
 	turn, err := workflow.LaunchTurn(ctx, write.tx, a, number)
 	if err != nil {
@@ -120,11 +133,31 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
-		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
-		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
+		Placement: placement, ReadinessRevision: slot.ReadinessRevision, DefaultHead: write.launchDefaultHead(placement), WorkerKey: input.WorkerKey,
+		DurableReports: route != nil, RequireWorkerKey: keyRequired}
+	if workflow.LaunchNeedsAssignedChecker(a, task, launch) {
+		// Check the exact binding, but commit only the notice when the launch is refused.
+		probe, err := write.tx.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, err = workflow.ConfirmTaskLaunch(ctx, probe, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
+		if rollbackErr := probe.Rollback(ctx); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		if err != nil {
+			return nil, legionkit.TaskWriteError(err)
+		}
+		return s.refuseUncheckedTaskLaunch(ctx, write, a.ID, slot.ID)
+	}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
+	}
+	if input.Session != "" && !legionkit.HasBoundTaskSession(a, number) && workflow.StandaloneTestingBasis(a, placement) {
+		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+			return nil, err
+		}
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, legionkit.TaskWriteError(err)
@@ -142,6 +175,35 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, err
 	}
 	return confirmation, nil
+}
+
+func (s *Server) refuseUncheckedTaskLaunch(ctx context.Context, write *runReportWrite, attempt, task string) (any, error) {
+	reason := fmt.Sprintf("Cannot launch task %s: no task checks %s. Add a task whose attests names %s.", task, task, task)
+	refused := runReportRefusal{code: apicode.RunReportConflict, message: reason}
+	holder, err := core.ReadTaskPlanHolder(ctx, write.tx, write.Issue)
+	if err != nil {
+		return nil, err
+	}
+	issue := write.Issue
+	if holder.Recorded {
+		if !holder.Current {
+			return refused, nil
+		}
+		issue = holder.TeamIssue
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, write.tx, issue)
+	if err != nil || architect == "" {
+		return refused, err
+	}
+	key := "task-launch-check:" + attempt + ":" + architect
+	var sent bool
+	if err := write.tx.QueryRow(ctx, `select exists(select 1 from delivery_intents where dedupe_id = $1)`, key).Scan(&sent); err != nil || sent {
+		return refused, err
+	}
+	notices := []legionkit.TaskNoticeMessage{{Session: architect, Body: reason, DedupeID: key}}
+	write.events, err = legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue,
+		legionkit.TaskWorkflowActor.After(write.writer.Actor), notices)
+	return refused, err
 }
 
 type taskPullHeadReader func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error)

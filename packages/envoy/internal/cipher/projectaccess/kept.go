@@ -141,26 +141,39 @@ func KeptWithin(clk clock.Timeouts, ctx, whole context.Context) context.Context 
 	return context.WithValue(ctx, keptWithinKey{}, keptWithin{whole: whole, clock: clk})
 }
 
-func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// KeptUntil is the context whose end ends the reads of the kept answers on ctx: KeptWithin's whole, and ctx
+// where its caller named none.
+func KeptUntil(ctx context.Context) context.Context {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.whole
+	}
+	return ctx
+}
+
+// keptCallerContext is the context of a read of a kept answer on its caller's time: the whole time of
+// the caller that gave ctx KeptWithin, else a second of real time of its own. keptKind reads a person's
+// kept member kind within it, and keptReadContext gives it where ctx has no KeptWithin.
+func keptCallerContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
 		return within.whole, func() {}
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
 }
 
-// keptClock is the clock that the second of a read of one project's kept answer runs on (keptProject):
-// that of the caller that gave ctx KeptWithin, else real time.
-func keptClock(ctx context.Context) clock.Timeouts {
+// keptReadContext is the context of a read of one project's kept answer (keptProject): a second of the
+// clock of the caller that gave ctx KeptWithin, within that caller's whole time, else keptCallerContext's
+// second of real time.
+func keptReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
-		return within.clock
+		return within.clock.WithTimeout(within.whole, keptReadTimeout)
 	}
-	return clock.Real()
+	return keptCallerContext(ctx)
 }
 
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := keptContext(ctx)
+	readCtx, cancel := keptCallerContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -273,6 +286,10 @@ func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, hel
 // The process's stop needs it before the store closes: a write that still waits for its turn would be lost.
 func (c *Client) AwaitKept(ctx context.Context) error {
 	if c == nil || c.kept == nil {
+		return nil
+	}
+	if c.kept.unstored.TryAcquire(maxCached) {
+		c.kept.unstored.Release(maxCached)
 		return nil
 	}
 	if err := c.kept.unstored.Acquire(ctx, maxCached); err != nil {
@@ -472,12 +489,9 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 
 func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
 	// One slow read is not to take the time of a list's other rows, whose whole time can be longer.
-	// The second is on the clock of the list's whole time (KeptWithin).
-	whole, cancelWhole := keptContext(ctx)
-	readCtx, cancel := keptClock(ctx).WithTimeout(whole, keptReadTimeout)
+	readCtx, cancel := keptReadContext(ctx)
 	standing, kept, readErr := c.keptProjectStanding(readCtx, key)
 	cancel()
-	cancelWhole()
 	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
 		kept = keptStale
 	}

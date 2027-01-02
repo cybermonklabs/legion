@@ -27,11 +27,6 @@ import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-} from "../../components/list-pane/own-send-landing";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
@@ -39,6 +34,7 @@ import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/
 import { ownWords } from "../../lib/own-words";
 import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { valueStore } from "../../lib/value-store";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -123,6 +119,7 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-forms";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -266,22 +263,11 @@ function useWordsFact<T extends boolean | string | null>(
 }
 
 function changeAnswerWords(): AnswerWords {
-  let text = "";
-  const listeners = new Set<() => void>();
+  const { get, set, subscribe } = valueStore("");
   return {
-    read: () => text,
-    set: (next) => {
-      const value = typeof next === "function" ? next(text) : next;
-      if (value === text) return;
-      text = value;
-      for (const listener of [...listeners]) listener();
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    read: get,
+    set: (next) => set(typeof next === "function" ? next(get()) : next),
+    subscribe,
   };
 }
 

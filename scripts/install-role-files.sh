@@ -11,6 +11,7 @@ roles_source=""
 role_dest=""
 skill_table=""
 target_dir=""
+shared_skills=""
 declare -A community_roots
 
 while [ $# -gt 0 ]; do
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
     --roles-source) roles_source="$2"; shift 2 ;;
     --role-dest) role_dest="$2"; shift 2 ;;
     --skill-table) skill_table="$2"; shift 2 ;;
+    --shared-skills) shared_skills="$2"; shift 2 ;;
     --community-root)
       key="${2%%=*}"
       value="${2#*=}"
@@ -103,9 +105,29 @@ while read -r source_key listed; do
   done
 done <<< "$row_skills"
 
+if [ -n "$shared_skills" ]; then
+  [ -d "$shared_skills" ] || refuse "no directory of shared skills at $shared_skills"
+  row_names=" ${skill_names[*]} "
+  for entry in "$shared_skills"/*/; do
+    [ -d "$entry" ] || refuse "$shared_skills holds no skill"
+    name=${entry%/}
+    name=${name##*/}
+    case "$role/$name" in
+      reviewer/*) ;;
+      */thermonuclear-*) continue ;;
+    esac
+    [[ "$row_names" != *" $name "* ]] || refuse "the shared skill $name has the name of a skill in the row of $role"
+    [ -f "$shared_skills/$name/SKILL.md" ] || refuse "$shared_skills/$name/SKILL.md is missing"
+    skill_keys+=(shared)
+    skill_names+=("$name")
+    skill_sources+=("$shared_skills/$name")
+    installed+=("$target_dir/$name")
+  done
+fi
+
 if [ "${#installed[@]}" -gt 0 ]; then
   mkdir -p "${installed[@]}"
-  for source_key in legion superpowers compound-engineering; do
+  for source_key in legion superpowers compound-engineering shared; do
     copies=()
     declare -A copied=()
     for i in "${!skill_keys[@]}"; do

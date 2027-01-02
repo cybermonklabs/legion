@@ -228,6 +228,53 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	}
 }
 
+func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	natsClient := intakeTestClient(t)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.windowRepos = []string{"acme/widgets"}
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	before := deliveryConsumerInfo(t, natsClient).AckFloor.Consumer
+
+	// An intake that applies a check run waits at this lock until its write deadline, and the pull
+	// request behind it waits too.
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the check runs' table: %v", err)
+	}
+	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
+	if _, err := held.Exec(ctx, `lock table merge_window_readiness_check_runs in access exclusive mode`); err != nil {
+		t.Fatalf("hold the check runs' table: %v", err)
+	}
+	var holder int64
+	if err := held.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatalf("read the connection that holds the check runs' table: %v", err)
+	}
+	for id := range intakeMaxAckPending {
+		run := readinessQueuedRun(t, id+1, "pr-title", 15368)
+		publishGitHubEnvelope(t, natsClient, run.Topic, run.Payload)
+	}
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 7, map[string]string{
+		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
+	})
+	waitFor(t, func() bool {
+		var waits bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waits); err != nil {
+			t.Fatalf("read whether the intake waits at the lock: %v", err)
+		}
+		if waits {
+			t.Fatalf("the intake applies a check run's readiness, and the pull request waits behind it: %s", consumerState(natsClient))
+		}
+		return deliveryConsumerInfo(t, natsClient).AckFloor.Consumer-before == intakeMaxAckPending+1
+	}, func() string {
+		return "the pull request is not acknowledged: " + consumerState(natsClient)
+	})
+}
+
 func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -733,7 +780,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		checksPayload     = `{"kind":"checks","repo":"cybermonklabs/legion","number":"42","sha":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",` +
 			`"check_runs":[{"name":"go-checks","id":901,"conclusion":"success"}],"generation":1,` +
 			`"passed":{"count":1,"checks":["go-checks"]},"failed":{"count":0,"checks":[]},"failing_checks":[]}`
-		readinessPayload = `{"kind":"readiness_status","repo":"cybermonklabs/legion","sha":"head","context":"ci","state":"pending"}`
+		readinessPayload = `{"kind":"ruleset","repo":"cybermonklabs/legion","action":"edited","ruleset_id":"71"}`
 	)
 	for _, tc := range []struct {
 		name      string
@@ -765,7 +812,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		},
 		{name: "a readiness event with the window off", subject: "notifications.github.cybermonklabs.legion.readiness", payload: readinessPayload, windowOff: true},
 		{name: "a readiness event under another repository's subject", subject: "notifications.github.acme.widgets.readiness", payload: readinessPayload},
-		{name: "a readiness event whose payload names another repository", subject: "notifications.github.cybermonklabs.legion.readiness", payload: `{"kind":"readiness_status","repo":"acme/widgets"}`},
+		{name: "a readiness event whose payload names another repository", subject: "notifications.github.cybermonklabs.legion.readiness", payload: `{"kind":"ruleset","repo":"acme/widgets"}`},
 		{name: "a subject past the readiness kind", subject: "notifications.github.cybermonklabs.legion.readiness.more", payload: readinessPayload},
 		{
 			name:    "an organization's ruleset change that reaches a window repository",

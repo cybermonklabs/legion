@@ -22,7 +22,7 @@ import {
 import { FieldChoices } from "./FieldChoices";
 import { type FieldGroup, fieldValue, type MenuField } from "./field-menu";
 
-const ROW = `grid w-full grid-cols-[88px_140px_16px] items-center gap-x-2 rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`;
+const ROW = `grid w-full grid-cols-[88px_140px_16px] items-center gap-x-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`;
 
 const OPEN_ROW = "bg-surface-muted";
 
@@ -148,9 +148,7 @@ function FieldRow({
         label={field.label}
         value={field.kind === "many" && shown === undefined ? field.none : shown}
       >
-        <span className={open ? "rotate-180" : undefined}>
-          <Icon name="chevron-down" />
-        </span>
+        <Icon name={open ? "chevron-up" : "chevron-down"} />
       </Face>
     </ListboxAction>
   );
@@ -181,7 +179,7 @@ function GroupBox({
   return (
     <fieldset aria-labelledby={headingId} className={`min-w-0 ${className}`}>
       <p
-        className={`flex h-7 items-end px-3 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
+        className={`flex h-7 items-end px-2 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
         id={headingId}
       >
         {heading}

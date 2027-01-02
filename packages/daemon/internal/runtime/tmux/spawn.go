@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -75,7 +76,7 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true}
 
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
-var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true, shimwire.ProcessKeyFileVariable: true}
 
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
@@ -399,6 +400,10 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		return runtime.Locator{}, fmt.Errorf("resume: %w", err)
 	}
 	if prev != nil && prev.Tmux != nil && spec.AgentProgram != "" && r.knewNoConversation(*prev) {
+		if runtime.Of(spec.Backend) == runtime.BackendOmp {
+			return runtime.Locator{}, fmt.Errorf("resume %s: Oh My Pi does not have its conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
+				spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
+		}
 		return runtime.Locator{}, runtime.ErrSessionFileMissing
 	}
 	takenOver := prev != nil && r.foreign(*prev)
@@ -496,6 +501,9 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	} else if spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "" {
+		if backend == runtime.BackendClaude {
+			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+		}
 		var found string
 		if r.sessionInDatabase(backend) {
 			found, err = r.resumedRow(ctx, spec)
@@ -508,21 +516,21 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
 	var identity *paneIdentity
-	if r.paneBroker != nil && backend == runtime.BackendOmp {
+	if r.paneBroker != nil && backend == runtime.BackendOmp && spec.AgentProgram == "" {
 		made, err := newPaneIdentity(spec, resumedByID)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 		identity = &made
 	}
-	credential, err := r.mintGitHubCredential(ctx, spec)
-	if err != nil {
-		return runtime.Locator{}, err
-	}
+	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
+	}
+	if mintErr != nil {
+		return runtime.Locator{}, runtime.NoProcessStarted(mintErr)
 	}
 	var broker []string
 	if backend == runtime.BackendCodex {
@@ -533,26 +541,26 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 	}
 	settingsFile, err := runtime.WriteOMPWorkerSettings(r.stateDir, spec, r.pane.Modes())
 	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 	}
 	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.pane.Modes())
 	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 	}
 	ghDefault, err := r.writeGitHubCredential(spec, credential)
 	if err != nil {
-		return runtime.Locator{}, err
+		return runtime.Locator{}, runtime.NoProcessStarted(err)
 	}
 	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
 	if identity != nil {
 		r.endPaneSession(spec.Claim, "")
 		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 		}
 		broker = r.paneBroker.pairs(registrar, keyDir)
 		if identity.fresh {
@@ -564,8 +572,9 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	var backendPairs []string
 	if spec.AgentProgram == "" {
 		inner, backendPairs, err = launcher.Launch(spec, host, promptFile)
-	} else if claude, ok := launcher.(claudeLauncher); ok {
-		*start, err = claude.agentRun(spec, host, promptFile, workDir, r.providerEnvDir)
+	} else if runner, ok := launcher.(agentRunner); ok {
+		*start, err = runner.agentRun(spec, host, paneRun{promptFile: promptFile, workDir: workDir, providerEnvDir: r.providerEnvDir,
+			stateHome: r.paneEnvironment()["XDG_STATE_HOME"], sessionDatabase: r.sessionInDatabase(backend)})
 	} else {
 		err = fmt.Errorf("spawn %s: its launcher runs no agent program on %s", spec.Claim, backend)
 	}
@@ -577,7 +586,8 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
 		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			r.releaseUnopened(spec.Claim, identity)
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
 		}
 		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
@@ -958,7 +968,7 @@ func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv [
 	res, err := r.run(creating, r.conditionalPane(argv, permit))
 	if errors.Is(context.Cause(creating), runtime.ErrProcessStartStopped) ||
 		err == nil && res.exitCode == 0 && strings.TrimSpace(res.stdout) == "legion-start-refused" {
-		return paneReport{}, runtime.ErrProcessStartStopped
+		return paneReport{}, runtime.NoProcessStarted(runtime.ErrProcessStartStopped)
 	}
 	if err == nil {
 		var report paneReport

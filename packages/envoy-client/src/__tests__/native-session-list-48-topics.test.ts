@@ -141,7 +141,7 @@ test.each([true, false])(
     expect(asks(rig).remove).toEqual(["C"]);
     run.lists("V");
     host.change(rig, [follow("C")]);
-    rig.advance(rig.now + 5_000);
+    rig.advance(rig.now + 10_000);
     for (let n = 0; n < 4; n += 1) {
       run.settle();
       rig.advance(rig.now + 30_000);
@@ -313,7 +313,7 @@ test.each(["changed", "no_list"])(
   }
 );
 
-test("FO37: after other rights the first list goes at once, and its pauses begin at 5 seconds", () => {
+test("FO37: after other rights the first list goes at once, and the pauses after changed begin at 5 seconds", () => {
   const rig = signedIn(contended().advance(TEN_MINUTES));
   saveAll(rig.answer("list", changedTo(5n)));
   saveAll(rig.advance(rig.now + 5_000).answer("list", changedTo(6n)));
@@ -332,7 +332,7 @@ test("FO37: after other rights the first list goes at once, and its pauses begin
     signedIn(rig.answer("list", changedTo(seq++, other)));
     saveAll(rig);
   }
-  expect(times.slice(0, 7)).toEqual([0, 5, 10, 20, 40, 70, 100]);
+  expect(times.slice(0, 7)).toEqual([0, 10, 15, 25, 45, 75, 105]);
   const pauses = times.slice(5).map((time, n) => time - (times[n + 4] ?? 0));
   expect(new Set(pauses)).toEqual(new Set([30]));
   expect(tokens() - before).toBeLessThanOrEqual(times.length);

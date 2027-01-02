@@ -14,10 +14,12 @@ const (
 )
 
 const (
-	SessionWriterDirName   = "session-writer"
-	SessionWriterTokenFile = "token"
-	AgentSecretsTokenDir   = FixedRoot + "/agent-secrets-token"
-	AgentSecretsTokenFile  = "token"
+	SessionWriterDirName     = "session-writer"
+	SessionWriterTokenFile   = "token"
+	AgentSecretsTokenDir     = FixedRoot + "/agent-secrets-token"
+	AgentSecretsTokenFile    = "token"
+	AgentSecretsExchangeDir  = FixedRoot + "/agent-secrets-exchange"
+	AgentSecretsExchangeFile = "token"
 )
 
 const (

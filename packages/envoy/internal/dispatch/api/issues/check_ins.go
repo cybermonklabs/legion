@@ -26,7 +26,7 @@ type CheckInView struct {
 	SessionID     string            `json:"session_id"`
 	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
 	State         string            `json:"state" enum:"active,paused"`
-	IntervalHours int               `json:"interval_hours" enum:"[1,2,4,12,24]"`
+	IntervalHours int               `json:"interval_hours" enum:"1,2,4,12,24"`
 	Prompt        string            `json:"prompt"`
 	NextDueAt     *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
 	Now           time.Time         `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
@@ -130,7 +130,7 @@ func (s *Server) IssueCheckIns(ctx context.Context, q core.Queryer, keys []strin
 func (s *Server) IssueCheckInParts(ctx context.Context, key string, checkIn, reminders bool) (json.RawMessage, *[]CheckInReminderView, error) {
 	var member json.RawMessage
 	var history *[]CheckInReminderView
-	err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		if checkIn {
 			if member, err = s.IssueCheckInMember(ctx, tx, key); err != nil {

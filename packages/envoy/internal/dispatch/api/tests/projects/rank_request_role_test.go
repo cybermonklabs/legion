@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -81,6 +83,10 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
+		if reader.login == rankLimited {
+			apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RestrictedMember.Name())
+			continue
+		}
 		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
 		read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
 		if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {
@@ -339,6 +345,56 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 				t.Fatalf("the merge published %+v for the private project, want one order %v", published, want)
 			}
 		})
+	}
+}
+
+// TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee ends an issue that a hidden issue blocks, as
+// somebody who does not see the hidden issue's project. That project gets its new order all the same, and the writer's own
+// project gets its own.
+func TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newRankRig(t)
+	first := rig.Issue(t, apitest.PrivateTestProject, "Hidden and blocks the public issue", nil)
+	second := rig.Issue(t, apitest.PrivateTestProject, "Hidden and ranked before it", nil)
+	waiting := rig.Issue(t, apitest.BrokerTestProject, "Waits for a hidden issue", map[string]any{"blocked_by": []string{first}})
+	for key, rank := range map[string]string{waiting: "a", second: "b", first: "c"} {
+		apitest.SetBoardRank(t, rig.Database, key, rank)
+	}
+	apitest.SeedExec(t, rig.Database, "three issues to do", `update issues set status = 'todo' where key = any($1)`, []string{first, second, waiting})
+	rig.MakePrivate(t)
+	published := func(project string) int { return len(apitest.RankOrderPublications(t, rig.Database, project)) }
+	before, ownBefore := published(apitest.PrivateTestProject), published(apitest.BrokerTestProject)
+
+	requests, outsider := rankOutsiderOn(t, rig)
+	ctx, actor := store.WithViewer(t.Context(), outsider), model.Actor{Kind: "user", ID: rankOutsider}
+	tx, err := requests.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	_, ledger := rig.Served.Deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	writer := issuekit.Of(rig.Served.Server)
+	orders, err := writer.LockRankOrders(ctx, tx, []string{waiting}, actor)
+	if err != nil {
+		t.Fatalf("read the orders before the write: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, waiting); err != nil {
+		t.Fatalf("end the issue as the request: %v", err)
+	}
+	var appended []*model.Event
+	if err := writer.QueueRankOrderChanges(ctx, tx, ledger, actor, orders, &appended); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the write with its orders: %v", err)
+	}
+	hidden := apitest.RankOrderPublications(t, rig.Database, apitest.PrivateTestProject)[before:]
+	if want := []string{second, first}; len(hidden) != 1 || !slices.Equal(hidden[0].Payload.RankOrder.Keys, want) {
+		t.Errorf("the write published %+v for the private project, want one order %v", hidden, want)
+	}
+	if own := published(apitest.BrokerTestProject) - ownBefore; own != 1 || len(appended) != 2 {
+		t.Errorf("the write published %d orders of its own project and appended %d events, want 1 and 2", own, len(appended))
 	}
 }
 

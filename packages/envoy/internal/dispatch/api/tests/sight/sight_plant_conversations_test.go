@@ -24,28 +24,31 @@ func (p sightPlanter) plantSession() {
 	session := p.f.HiddenSession
 	p.tour.Listener.Mu.Lock()
 	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-		"session_id": session, "title": testserver.SightHiddenSessionTitle, "dir": "/w/hidden", "machine_id": "m2", "roles": []string{},
+		"session_id": session, "title": testserver.SightHiddenSessionTitle,
+		"dir": testserver.SightHiddenSessionFolder, "machine_id": testserver.SightHiddenSessionMachine, "roles": []string{},
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
 	p.exec("the tie of the hidden agent to the member", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.SightControl)
 	p.f.Plant("planted05sessiontitle", "the title of the hidden agent's session", "the listener's session list (route_roster)")
+	p.f.Plant("planted05sessionfolder", "the folder that the hidden agent works in", "the listener's session list (route_roster)")
+	p.f.Plant("planted05sessionmachine", "the machine that the hidden agent works on", "the listener's session list (route_roster)")
 }
 
 func (p sightPlanter) plantConversation() {
 	p.t.Helper()
 	session := p.f.HiddenSession
 	message, sent := p.wrote("alice's message to the hidden agent", p.as("alice", http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
-		"body": "To the agent." + p.f.Plant("planted01message", "a direct message by alice to the hidden agent", "messages, session "+session), "delivery": "btw",
+		"body": "To the agent." + p.f.Plant("planted01message", "a direct message by alice to the hidden agent", "comments, session "+session), "delivery": "btw",
 	}), http.StatusCreated, "planted01message")
 	if sent {
 		p.keep("message", message.ID)
 		reply, _ := p.wrote("the hidden agent's reply", p.agent(http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", map[string]any{
-			"attempt": 1, "body": "From the agent." + p.f.Plant("planted01reply", "the hidden agent's reply to it", "messages, session "+session),
+			"attempt": 1, "body": "From the agent." + p.f.Plant("planted01reply", "the hidden agent's reply to it", "comments, session "+session),
 		}), http.StatusCreated, "planted01reply")
 		p.keep("message", reply.ID)
 	}
-	broadcast, sent := p.wrote("a broadcast to the hidden agent", p.as("alice", http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	broadcast, sent := p.wrote("a broadcast to the hidden agent", p.as("alice", http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "To every agent." + p.f.Plant("planted02broadcast", "a broadcast by alice whose one recipient is the hidden agent", "broadcasts"), "delivery": "btw", "session_ids": []string{session},
 	}), http.StatusCreated, "planted02broadcast")
 	if sent {
@@ -56,7 +59,7 @@ func (p sightPlanter) plantConversation() {
 		} else {
 			p.keep("message", broadcast.Recipients[0].Message.ID)
 			p.wrote("the hidden agent's reply to the broadcast", p.agent(http.MethodPost, "/api/v1/messages/"+broadcast.Recipients[0].Message.ID+"/reply", map[string]any{
-				"attempt": 1, "body": "To the broadcast." + p.f.Plant("planted02broadcastreply", "the hidden agent's reply to the broadcast", "messages, session "+session),
+				"attempt": 1, "body": "To the broadcast." + p.f.Plant("planted02broadcastreply", "the hidden agent's reply to the broadcast", "comments, session "+session),
 			}), http.StatusCreated, "planted02broadcastreply")
 		}
 	}
@@ -279,11 +282,13 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	}
 
 	p.f.Plant("planted17sessiontitle", "the session title that the hidden agent's write on a visible issue carries", "the author's origin and session_titles")
+	p.f.Plant("planted17sessionfolder", "the folder that the same write carries", "the author's origin")
+	p.f.Plant("planted17sessionmachine", "the machine that the same write carries", "the author's origin")
 	p.wrote("a public comment by the hidden agent", p.agent(http.MethodPost, on+"/comments", map[string]any{
 		"body": "A public word by an agent.",
 		"actor": map[string]any{"kind": "session", "id": p.f.HiddenSession,
-			"origin": map[string]any{"session_title": "At work planted17sessiontitle"}},
-	}), http.StatusCreated, "planted17sessiontitle")
+			"origin": map[string]any{"session_title": "At work planted17sessiontitle", "cwd": "/w/planted17sessionfolder", "machine": "planted17sessionmachine"}},
+	}), http.StatusCreated, "planted17sessiontitle", "planted17sessionfolder", "planted17sessionmachine")
 	return visible
 }
 
@@ -298,15 +303,17 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 	p.settled(issue.Document)
 	acted.Issue, undone.Issue, replied.Issue, acted.Document = issue.Key, issue.Key, issue.Key, issue.Document
 	on, session := "/api/v1/issues/"+issue.Key, p.f.HiddenSession
+	p.f.Plant("planted70folder", "the folder that a hidden agent's acts on a visible issue carry", issue.Key)
+	p.f.Plant("planted70machine", "the machine that a hidden agent's acts on a visible issue carry", issue.Key)
 	act := func(word, what, method, path string, body map[string]any, status int) sightSeeded {
 		p.t.Helper()
 		if body == nil {
 			body = map[string]any{}
 		}
-		body["actor"] = map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": "An agent at work " + word}}
+		body["actor"] = map[string]any{"kind": "session", "id": session,
+			"origin": map[string]any{"session_title": "An agent at work " + word, "cwd": "/w/planted70folder", "machine": "planted70machine"}}
 		p.f.Plant(word, "the session title a hidden agent carried when it "+what+" on a visible issue", issue.Key)
 		seeded, _ := p.wrote("a hidden agent that "+what, p.agent(method, path, body), status, word)
-		p.f.IsOf(sightAgentWordKind, word)
 		return seeded
 	}
 	alice := func(what, path string, body map[string]any) sightSeeded {
@@ -345,11 +352,15 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 		undone.Ask = of.ID
 	}
 
-	if message := act("planted80messaged", "posted a message", http.MethodPost, on+"/messages", map[string]any{"body": "A note."}, created); message.ID != "" {
+	note := func(body string) map[string]any {
+		return map[string]any{"body": body, "target": "session:" + testserver.SightSeenAgentSession, "delivery": "btw"}
+	}
+	if message := act("planted80messaged", "posted a message", http.MethodPost, on+"/messages", note("A note."), created); message.ID != "" {
 		act("planted81correctedmessage", "corrected its message", http.MethodPatch, "/api/v1/messages/"+message.ID, map[string]any{"body": "A note, corrected."}, http.StatusOK)
 		acted.Message = message.ID
 	}
-	if gone := act("planted82wrotethedeletedmessage", "posted a message it later deleted", http.MethodPost, on+"/messages", map[string]any{"body": "A note too many."}, created); gone.ID != "" {
+	if gone := act("planted82wrotethedeletedmessage", "posted a message it later deleted", http.MethodPost, on+"/messages", note("A note too many."), created); gone.ID != "" {
+		p.delivered()
 		act("planted83deletedmessage", "deleted a message", http.MethodDelete, "/api/v1/messages/"+gone.ID, nil, http.StatusOK)
 		undone.Message = gone.ID
 	}

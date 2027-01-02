@@ -177,6 +177,63 @@ await Promise.all(
   )
 );
 
+async function stageShared(base: string, role: string, host: Host, shared: string) {
+  mkdirSync(base, { recursive: true });
+  const table = join(base, "role-skills.json");
+  writeFileSync(table, JSON.stringify(SKILL_TABLE));
+  const stagedRoot = join(base, "staged");
+  const dest = join(stagedRoot, role, host, "skills");
+  mkdirSync(dest, { recursive: true });
+  const proc = Bun.spawn(
+    [
+      "bash",
+      INSTALL_SCRIPT,
+      "--role",
+      role,
+      "--host",
+      host,
+      "--target-dir",
+      dest,
+      "--skill-table",
+      table,
+      "--roles-source",
+      "/nonexistent",
+      "--community-root",
+      `superpowers=${stageSpDir}`,
+      "--community-root",
+      `compound-engineering=${stageCeDir}`,
+      "--shared-skills",
+      shared,
+    ],
+    { stdout: "ignore", stderr: "pipe" }
+  );
+  const [exit, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  if (exit !== 0) throw new Error(`staging failed for ${role}/${host} (exit ${exit}): ${stderr}`);
+  stageTaskAgents(stagedRoot, role);
+  return stagedRoot;
+}
+
+const sharedSkills = join(work, "probe-shared-skills");
+for (const name of ["using-dispatch", "envoy", "thermonuclear-code-quality"]) {
+  mkdirSync(join(sharedSkills, name, "references"), { recursive: true });
+  writeFileSync(
+    join(sharedSkills, name, "SKILL.md"),
+    `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+  );
+  writeFileSync(join(sharedSkills, name, "references", "more.md"), "more\n");
+}
+
+const sharedStaged = new Map<string, Promise<string>>();
+for (const role of Object.keys(SKILL_TABLE)) {
+  for (const host of ["claude", "codex"] as const) {
+    sharedStaged.set(
+      `${role}/${host}`,
+      stageShared(join(work, `probe-shared-${role}-${host}`), role, host, sharedSkills)
+    );
+  }
+}
+await Promise.allSettled(sharedStaged.values());
+
 describe("per-role equivalence", () => {
   let skillRoots: SkillRoots;
   let outDir: string;
@@ -2354,6 +2411,47 @@ describe("worker staging acceptance probe", () => {
       });
     }
   }
+
+  for (const role of ALL_ROLES) {
+    for (const host of ["claude", "codex"] as const) {
+      test(`${role}/${host} finds the shared skills beside its row`, async () => {
+        const base = join(work, `probe-shared-${role}-${host}`);
+        const stagedRoot = await sharedStaged.get(`${role}/${host}`)!;
+        const reviewSkills = role === "reviewer" ? ["thermonuclear-code-quality"] : [];
+        const expected = [...expectedSkillNames(role), "using-dispatch", "envoy", ...reviewSkills].sort();
+        expect(stagedSkillNames(stagedRoot, role, host)).toEqual(expected);
+
+        const target = join(base, "home", "skills");
+        const proc = activate([
+          "--role",
+          role,
+          "--host",
+          host,
+          "--staged-root",
+          stagedRoot,
+          "--target",
+          target,
+        ]);
+        expect(await proc.exited).toBe(0);
+        expect(readdirSync(target).sort()).toEqual(expected);
+        expect(readFileSync(join(target, "envoy", "references", "more.md"), "utf8")).toBe("more\n");
+      });
+    }
+  }
+
+  test("a directory of shared skills that is missing, empty or names a skill of the row is refused", async () => {
+    const base = join(work, "probe-shared-refused");
+    const empty = join(base, "empty");
+    mkdirSync(empty, { recursive: true });
+    const stage = (shared: string) => stageShared(join(base, "run"), "tester", "claude", shared);
+    await expect(stage(join(base, "missing"))).rejects.toThrow("no directory of shared skills");
+    await expect(stage(empty)).rejects.toThrow("holds no skill");
+    const [taken] = expectedSkillNames("tester");
+    const clash = join(base, "clash");
+    mkdirSync(join(clash, taken), { recursive: true });
+    writeFileSync(join(clash, taken, "SKILL.md"), `---\nname: ${taken}\n---\n`);
+    await expect(stage(clash)).rejects.toThrow(`the shared skill ${taken} has the name of a skill`);
+  });
 
   for (const role of ALL_ROLES) {
     test(`no duplicate skill names in ${role}`, () => {
