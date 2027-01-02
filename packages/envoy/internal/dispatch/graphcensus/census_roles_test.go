@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // censusRoleHolder is the session that holds every role this file's outbox resolves.
@@ -34,20 +32,20 @@ const censusRoleHolder = "ses_census_role_holder"
 // the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
 // users take that moment once from the wall clock as they build it (newCensusRoles), and no
 // verdict compares it with another clock.
-type censusRoles struct{ roles.Windows }
+type censusRoles struct{ roleresolution.Windows }
 
 // newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
 // moment, and the record is stamped at it.
 func newCensusRoles(at time.Time) censusRoles {
-	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
+	return censusRoles{roleresolution.Windows{Now: func() time.Time { return at }}}
 }
 
-func (censusRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: censusRoleHolder}, nil
+func (censusRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: censusRoleHolder}, nil
 }
 
-func (holders censusRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
+func (holders censusRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
 }
 
 func (censusRoles) LastSeen(string) int64 { return 0 }
@@ -55,9 +53,9 @@ func (censusRoles) LastSeen(string) int64 { return 0 }
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
 // the window of each batch is that same stream: what this file reads is what the outbox records
 // once its sends are answered, not the sends.
-type censusStream struct{}
+type censusStream struct{ envoybustest.NoBatches }
 
-func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
+func (censusStream) WindowUntil(func() time.Time) envoybustest.Sender { return censusStream{} }
 
 func (censusStream) Connected() bool { return true }
 
@@ -69,7 +67,7 @@ func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-cha
 	return acknowledged()
 }
 
-func (censusStream) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return acknowledged()
 }
 

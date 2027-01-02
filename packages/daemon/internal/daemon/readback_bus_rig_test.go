@@ -199,6 +199,13 @@ func (r *busRig) gatedRoot(key, artifact string, version int) {
 	r.seedRoot(r.rootAt(key, phase.Admitted), record.DesignGate{Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: version})
 }
 
+func (r *busRig) serveStoredHistory(keys ...string) {
+	r.t.Helper()
+	for _, key := range keys {
+		r.board.feed(key, r.recorded(key).LastDispatchSeq)
+	}
+}
+
 func (r *busRig) showDraft(artifact string, latest int) {
 	r.board.approvals.showBody(artifact, fmt.Sprintf(`{"approval":{"state":"draft","latest_version":%d}}`, latest))
 }

@@ -1,4 +1,5 @@
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
@@ -25,7 +26,6 @@ export interface GitHubLineLink {
 }
 
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
 
 function nameOf(segment: string): string | undefined {
@@ -97,7 +97,9 @@ function loneAnchor(
     if (blank(node)) continue;
     if (found !== undefined) return undefined;
     if (node.nodeName === "A") {
-      found = { anchor: node as HTMLAnchorElement, outer: node as HTMLElement };
+      const anchor = node as HTMLAnchorElement;
+      if (anchor.querySelector("img, [data-dispatch-picture]") !== null) return undefined;
+      found = { anchor, outer: anchor };
     } else if (EMPHASIS.has(node.nodeName)) {
       const inner = loneAnchor(node.childNodes);
       if (inner === undefined) return undefined;
@@ -344,7 +346,9 @@ function startSnippet(drawing: SnippetDraw): void {
             metadata !== undefined &&
             Date.now() < metadata.deadline &&
             !invalidated;
-          const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
+          const atACommit = COMMIT_ID_PATTERN.test(
+            link.blob.slice(0, link.blob.indexOf("/")).toLowerCase()
+          );
           const deadline =
             snippet === null
               ? requestStart + BRANCH_ANSWER_MS

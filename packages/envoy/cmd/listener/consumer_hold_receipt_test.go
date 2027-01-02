@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -107,7 +108,8 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 			t.Fatalf("%s's consumer delivered %d (%v), want the frame at %d", holder, msg.StreamSeq, err, rig.seq)
 		}
 		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger}
-		if taken := relays.takeOverFrame(ctx, holder, msg, nil); !taken.handled {
+		frame, _ := roleframe.Read(msg.Data)
+		if taken := relays.takeOverFrame(ctx, holder, "stream-1", msg, frame, nil); !taken.handled {
 			t.Fatalf("the relay did not copy the frame of %s away though the role's claim names %s", role, next)
 		}
 		awaitAcked(t, rig.consumers, holder, rig.seq)

@@ -136,7 +136,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		}
 	}
 	stampAskBlockIDs(start.node)
-	batch, err := applyBatch(start, ops, nil, "")
+	batch, err := skillScenariosBatch(start, ops)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}

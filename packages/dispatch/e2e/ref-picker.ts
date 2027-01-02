@@ -15,6 +15,7 @@ export const rowKinds: Record<RefPickerKind, string> = {
   agent: "Agents",
   ask: "Asks",
   "ask-part": "Ask parts",
+  check: "Checks",
   comment: "Comments",
   "comment-block": "Comment blocks",
   component: "Components",
@@ -24,6 +25,7 @@ export const rowKinds: Record<RefPickerKind, string> = {
   message: "Messages",
   "message-block": "Message blocks",
   person: "People",
+  requirement: "Requirements",
   role: "Roles",
 };
 

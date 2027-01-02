@@ -822,20 +822,19 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
       edge: words.parentElement?.className.split(" ").includes("justify-end"),
       name,
       width: header.style.width,
-      words: words.className,
+      words: words.className.split(" ").includes("text-right"),
     }).toEqual({
       cell: ["block", "text-right"],
       edge: true,
       name,
       width: "76px",
-      words: "flex min-w-0 items-center gap-1 text-right",
+      words: true,
     });
   }
   const newest = screen.getByRole("columnheader", { name: /^Newest event/ });
-  expect([
-    newest.style.width,
-    within(newest).getByRole("button", { name: "Newest event" }).className,
-  ]).toEqual(["104px", "flex min-w-0 items-center gap-1 text-left"]);
+  expect(newest.style.width).toBe("104px");
+  expect(within(newest).getByRole("button", { name: "Newest event" })).toHaveClass("text-left");
+  expect(within(newest).getByText("Newest event")).not.toHaveClass("truncate");
 
   await user.click(
     within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
@@ -1084,9 +1083,10 @@ test("a blank title keeps the New priority form open and the focus in its title 
   const submits = mock();
   form.addEventListener("submit", submits);
   await user.tab();
+  expect(within(form).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.click(add);
   expect(add).toHaveFocus();
   await user.keyboard("{Enter}");
-  await user.click(add);
   expect(submits).not.toHaveBeenCalled();
   expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
   expect(create).not.toHaveBeenCalled();
@@ -1095,6 +1095,8 @@ test("a blank title keeps the New priority form open and the focus in its title 
   expect(add).not.toHaveAttribute("aria-disabled");
   expect(add).toHaveAccessibleDescription("");
   expect(add).not.toHaveAttribute("title");
+  await user.tab();
+  expect(add).toHaveFocus();
   await user.click(add);
   expect(submits).toHaveBeenCalledTimes(1);
 });

@@ -330,7 +330,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	})
 }
 
-func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
+func TestStepAgentClaimsAreTheIssuesOwnClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
@@ -357,14 +357,14 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 			putAgentClaim(t, tx, c)
 		}
 		for issue, want := range map[string][]claim.Token{
-			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner", "legion-legion-legion-209-tester"},
-			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer", "legion-legion-legion-209-architect"},
+			"LEGION-209": {"legion-legion-legion-209-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner", "legion-legion-legion-209-tester"},
+			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer"},
+			"LEGION-211": nil,
 			"LEGION-404": {"legion-legion-legion-404-implementer"},
 			"LEGION-405": nil,
 		} {
 			got, err := store.StepAgentClaims(t.Context(), tx, issue)
 			must(t, err)
-			slices.Sort(got)
 			if !slices.Equal(got, want) {
 				t.Errorf("StepAgentClaims(%s) = %v, want %v", issue, got, want)
 			}

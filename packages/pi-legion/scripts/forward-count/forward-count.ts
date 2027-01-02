@@ -9,6 +9,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
   mapLimit,
@@ -19,6 +20,11 @@ import {
 
 const DAY_MS = 86_400_000;
 const STORE_RESULT_BYTES = 40_000;
+
+const COMMIT_ID = COMMIT_ID_PATTERN.source.slice(1, -1);
+const MATCH_HEAD_COMMIT = new RegExp(String.raw`--match-head-commit[= ]+(${COMMIT_ID})\b`);
+const HEAD_REF_OID = new RegExp(String.raw`"headRefOid"\s*:\s*"(${COMMIT_ID})"`);
+const HEAD_SHA = new RegExp(String.raw`"head"\s*:\s*\{[^}]*"sha"\s*:\s*"(${COMMIT_ID})"`);
 
 type Phase = "retro" | "merge";
 type ReadState = "read" | "unread";
@@ -311,7 +317,7 @@ function githubRead(
     const after = words.slice(1);
     if (after[0] === "api") return { place: "gh api", merge: null };
     if (after[0] === "pr" && after[1] === "merge") {
-      const head = /--match-head-commit[= ]+([0-9a-f]{40})/.exec(command)?.[1] ?? null;
+      const head = MATCH_HEAD_COMMIT.exec(command)?.[1] ?? null;
       return { place: "gh pr merge --match-head-commit", merge: head };
     }
     if (after[0] === "pr" && after[1] !== undefined)
@@ -334,10 +340,7 @@ function answerOfPayload(text: string): { value: AnswerValue; head: string | nul
     /"mergeStateStatus"\s*:\s*"([A-Za-z_]+)"/.exec(text)?.[1] ??
     /"mergeable_state"\s*:\s*"([A-Za-z_]+)"/.exec(text)?.[1];
   if (mergeable === undefined && status === undefined) return null;
-  const head =
-    /"headRefOid"\s*:\s*"([0-9a-f]{40})"/.exec(text)?.[1] ??
-    /"head"\s*:\s*\{[^}]*"sha"\s*:\s*"([0-9a-f]{40})"/.exec(text)?.[1] ??
-    null;
+  const head = HEAD_REF_OID.exec(text)?.[1] ?? HEAD_SHA.exec(text)?.[1] ?? null;
   const state = (status ?? "").toUpperCase();
   const merge = (mergeable ?? "").toUpperCase();
   const blocked =
@@ -1515,8 +1518,9 @@ export async function headOf(
   if (record.report !== null && record.report !== "") {
     try {
       const handoff = await dispatch.get<{ body: string }>(`/api/v1/handoffs/${record.report}`);
-      const head = /"head"\s*:\s*"([0-9a-f]{40})"/.exec(handoff.body)?.[1];
-      if (head !== undefined) return head;
+      const report: unknown = JSON.parse(handoff.body);
+      const head = isObject(report) ? report.head : undefined;
+      if (typeof head === "string" && COMMIT_ID_PATTERN.test(head)) return head;
     } catch {}
   }
   if (pull === null) return null;

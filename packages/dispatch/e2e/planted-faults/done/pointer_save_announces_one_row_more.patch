@@ -6,10 +6,11 @@ whole loaded list after the pointer save (the step "walk Done's loaded list" of 
 the pointer save Done lists every loaded row once, in its order"), at the walk's first check,
 the list's announced total (`loadedDoneIds`, e2e/inbox-window.ts): the place check before it
 reads only the drawn window, which this keeps.
-
+diff --git a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
+index 7e04fb2357bd..a29b36b90a89 100644
 --- a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
 +++ b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
-@@ -59,7 +59,12 @@
+@@ -47,7 +47,12 @@ export function InboxRowShell({
      <li
        aria-current={selected ? "true" : undefined}
        aria-posinset={slot === undefined ? undefined : slot.index + 1}
@@ -20,12 +21,14 @@ reads only the drawn window, which this keeps.
 +          : slot.count +
 +            ((window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave ? 1 : 0)
 +      }
+       // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
        className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
        data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
-       data-inbox-group={groupKey}
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 338747d6a915..7c0ad26015cc 100644
 --- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
 +++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -2064,6 +2064,11 @@
+@@ -2251,6 +2251,9 @@ function InboxBody({
        true,
        (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
      );

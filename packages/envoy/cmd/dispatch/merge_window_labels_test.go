@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -23,7 +23,7 @@ import (
 )
 
 type labelStand struct {
-	rig    *accountsessiontest.Rig
+	rig    *ciphertest.AccountSessionRig
 	mu     sync.Mutex
 	labels map[string][]string
 	writes []string
@@ -75,15 +75,15 @@ func (s *labelStand) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-func labelRig(t *testing.T) (*accountsessiontest.Rig, *labelStand, *brokertokens.Client) {
+func labelRig(t *testing.T) (*ciphertest.AccountSessionRig, *labelStand, *brokertokens.Client) {
 	t.Helper()
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
 	stand := &labelStand{rig: rig, labels: map[string][]string{"acme/widgets/issues/7": {"priority"}}}
 	rig.Upstream("api.github.test", stand)
 	return rig, stand, rigBroker(t, rig)
 }
 
-func rigBroker(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
+func rigBroker(t *testing.T, rig *ciphertest.AccountSessionRig) *brokertokens.Client {
 	t.Helper()
 	return brokerOf(t, bootConfig{MergeBotBroker: brokertokens.Config{
 		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
@@ -91,7 +91,7 @@ func rigBroker(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 }
 
 func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
-	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	_, stand, broker := labelRig(t)
 	labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", []string{"acme/widgets"})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
 }
 
 func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
-	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	if _, err := newMergeWindowLabels(t.Context(), nil, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
 		!strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
 		t.Fatalf("a gate with no broker = %v; want a refusal naming DISPATCH_BROKER_URL", err)
@@ -131,6 +131,21 @@ func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
 	if _, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err != nil {
 		t.Fatalf("a gate whose profile the broker serves = %v; want a writer", err)
 	}
+	asked := make(chan struct{}, 1)
+	resume := rig.StopAnswering(func(w http.ResponseWriter) {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	go func() {
+		<-asked
+		resume()
+	}()
+	if _, err := newMergeWindowLabels(t.Context(), rigBroker(t, rig), brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err != nil {
+		t.Fatalf("a gate whose broker answers only after the first ask = %v; want a writer", err)
+	}
 	rig.Refuse(brokertokens.GITHUB_MERGE_WINDOW_LABEL, "requester-not-listed")
 	if _, err := newMergeWindowLabels(t.Context(), rigBroker(t, rig), brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
 		!strings.Contains(err.Error(), brokertokens.GITHUB_MERGE_WINDOW_LABEL) || !strings.Contains(err.Error(), "requester-not-listed") {
@@ -139,7 +154,7 @@ func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
 }
 
 func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
-	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	_, _, broker := labelRig(t)
 	var mu sync.Mutex
 	var calls []githubrate.Call
@@ -175,8 +190,8 @@ func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
 }
 
 func TestMergeWindowLabelWriteErrorsCarryNoGrantCredential(t *testing.T) {
-	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
+	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
 	proxy := &echoingProxy{seen: map[string]bool{}}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)

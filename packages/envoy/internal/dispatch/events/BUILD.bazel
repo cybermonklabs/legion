@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "events",
     srcs = [
@@ -8,18 +10,21 @@ go_library(
         "horizon_sharing.go",
         "horizon_writers.go",
         "identity.go",
+        "nohooks.go",
         "observer.go",
         "owner_rows.go",
         "raise_ids.go",
         "repository_projects.go",
         "reset.go",
         "stream.go",
+        "testhooks.go",
         "thread_logins.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
@@ -34,11 +39,13 @@ go_library(
 go_test(
     name = "events_test",
     srcs = [
+        "broker_hooks_test.go",
         "broker_revisions_test.go",
         "broker_test.go",
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "horizon_hooks_test.go",
         "horizon_lag_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",
@@ -48,6 +55,7 @@ go_test(
         "raise_ids_test.go",
         "reset_test.go",
         "stream_test.go",
+        "typed_payload_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/events/events_test.tsv",
     embed = [":events"],

@@ -59,9 +59,72 @@ var httpRoot = []string{
 
 func request(frames ...string) []string { return append(slices.Clone(httpRoot), frames...) }
 
+func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
+	for _, tc := range []struct {
+		symbol string
+		want   string
+	}{
+		{"api/core.(*Server).GetArtifactText", "GetArtifactText"},
+		{"api/github.(*Server).getGitHubAccount-fm", "getGitHubAccount"},
+		{"api.(*server).getArtifactText-fm", "getArtifactText"},
+		{"apitest.DispatchRequest", ""},
+		{"api/apitest.DispatchRequest", ""},
+		{"api/coretest.(*Server).GetArtifactText", ""},
+		{"api/githubtest.(*Server).getGitHubAccount", ""},
+	} {
+		stack := request(dispatchPkg + tc.symbol)
+		slices.Reverse(stack)
+		if got := handlerOf(stack); got != tc.want {
+			t.Errorf("handlerOf(%q) = %q, want %q", tc.symbol, got, tc.want)
+		}
+	}
+}
+
+func TestCodepathsCountsSplitAPISubsystemFrames(t *testing.T) {
+	p := cpProfile(cpuTypes,
+		cpuStack(1, dispatchPkg+"api/core.(*Server).GetArtifactText"),
+		cpuStack(2, dispatchPkg+"api/github.(*Server).getGitHubAccount"),
+		cpuStack(4, dispatchPkg+"api.(*server).getArtifactText"),
+		cpuStack(8, dispatchPkg+"api/apitest.DispatchRequest"),
+		cpuStack(16, dispatchPkg+"api/coretest.(*Server).GetArtifactText"),
+		cpuStack(32, dispatchPkg+"api/githubtest.(*Server).getGitHubAccount"),
+	)
+	rows, err := subsystems(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "API handlers (dispatch/api)"
+	for _, row := range rows {
+		if row.Row == name {
+			if row.Samples != 7 {
+				t.Errorf("%s: %d samples, want 7", name, row.Samples)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing %q row", name)
+}
+
+func TestCodepathsKeepsEventStreamsInSSERow(t *testing.T) {
+	for _, tc := range []struct {
+		stack []string
+		want  string
+	}{
+		{[]string{"runtime.goexit", dispatchPkg + "api/core.(*EventStreamRelay).run"}, entrySSE},
+		{[]string{"runtime.goexit", dispatchPkg + "api.(*eventStreamRelay).run"}, entrySSE},
+		{request(dispatchPkg+"api.(*server).streamEvents-fm", dispatchPkg+"api.(*server).streamEvents"), entrySSE},
+		{[]string{"runtime.goexit", dispatchPkg + "api/apitest.(*EventStreamRelay).run"}, entryOther},
+	} {
+		slices.Reverse(tc.stack)
+		if got := entryPoint(tc.stack); got != tc.want {
+			t.Errorf("entryPoint(%q) = %q, want %q", tc.stack, got, tc.want)
+		}
+	}
+}
+
 func cpuFixture() (*profile.Profile, map[string]int64) {
 	p := cpProfile(cpuTypes,
-		cpuStack(7, request(apiPkg+"(*server).getIssueReferences-fm", apiPkg+"(*server).getIssueReferences",
+		cpuStack(7, request(apiPkg+"(*server).getIssueReferences",
 			apiPkg+"(*server).loadArtifactsByRefKey", "encoding/json.Unmarshal", "runtime.mallocgc")...),
 		cpuStack(11, "runtime.goexit", "golang.org/x/sync/singleflight.(*Group).doCall", docsPkg+"(*Service).coldRead.func1",
 			docsPkg+"(*Service).foldDocument", dispatchPkg+"pmdoc.WriteTokenJSON", "crypto/sha256.Sum256"),
@@ -73,15 +136,15 @@ func cpuFixture() (*profile.Profile, map[string]int64) {
 		cpuStack(1, "runtime.goexit", dispatchPkg+"outbox.Run", dispatchPkg+"outbox.publishWindow",
 			"github.com/nats-io/nats%2ego.(*Conn).publish"),
 		cpuStack(2, "runtime.goexit", "net/http.(*conn).serve", "net/http.(*conn).readRequest"),
-		cpuStack(4, request(apiPkg+"(*server).streamEvents-fm", apiPkg+"(*server).streamEvents", "net/http.(*response).Write")...),
+		cpuStack(4, "runtime.goexit", dispatchPkg+"api/core.(*EventStreamRelay).run"),
 		cpuStack(6, "runtime.mcall", "runtime.park_m", "runtime.schedule", "runtime.findRunnable", "runtime.netpoll"),
 		cpuStack(1, "runtime.goexit", "example.com/mystery.run", "example.com/mystery.spin"),
-		cpuStack(9, request(apiPkg+"(*server).getArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
+		cpuStack(9, request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
 			dispatchPkg+"pmdoc.walkNode", dispatchPkg+"pmdoc.len16")...),
 	)
 	return p, map[string]int64{
 		"HTTP getIssueReferences": 7, entryFold: 11, entryGCMark: 5, entryGCSweep: 3, entryOutbox: 4, entrySSE: 4,
-		entryHTTPServer: 2, entryScheduler: 6, entryOther: 1, "HTTP getArtifactText": 9,
+		entryHTTPServer: 2, entryScheduler: 6, entryOther: 1, "HTTP GetArtifactText": 9,
 	}
 }
 
@@ -124,7 +187,7 @@ func TestCodepathsAssignsEverySampleToOneEntryPoint(t *testing.T) {
 	for _, r := range c.Rows {
 		labels = append(labels, r.Row)
 	}
-	wantHandlers := []string{"HTTP getArtifactText", "HTTP getIssueReferences"}
+	wantHandlers := []string{"HTTP GetArtifactText", "HTTP getIssueReferences"}
 	if len(labels) < 4 || !slices.Equal(labels[:2], wantHandlers) || labels[len(labels)-1] != "other" {
 		t.Errorf("rows %q, want %q first and other last", labels, wantHandlers)
 	}
@@ -142,17 +205,17 @@ func TestCodepathsPrecedence(t *testing.T) {
 		stack []string
 		want  string
 	}{
-		{"a handler frame above a fold frame", request(apiPkg+"(*server).getArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP getArtifactText"},
+		{"a handler frame above a fold frame", request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP GetArtifactText"},
 		{"a handler loading a room", request(apiPkg+"(*server).uploadArtifact", docsPkg+"(*Service).publishLiveWrite", ygoWebsocketPkg+"(*Server).loadRoom", docsPkg+"(*roomRendering).observe"), "HTTP uploadArtifact"},
-		{"the document websocket", request(apiPkg+"(*server).refuseUnstorableActor.func1", docsPkg+"(*Service).ServeHTTP", ygoWebsocketPkg+"(*Server).ServeHTTP", docsPkg+"(*roomRendering).observe"), "HTTP " + docWebsocketHandler},
-		{"an API function outside a request", []string{"runtime.goexit", apiPkg + "(*deliveryHub).run", "encoding/json.Marshal"}, entryOther},
+		{"the document websocket", request(docsPkg+"(*Service).ServeHTTP", ygoWebsocketPkg+"(*Server).ServeHTTP", docsPkg+"(*roomRendering).observe"), "HTTP " + docWebsocketHandler},
+		{"an API function outside a request", []string{"runtime.goexit", dispatchPkg + "api/core.(*DeliveryHub).work", "encoding/json.Marshal"}, entryOther},
 		{"the room observer on a persistence worker", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*roomRendering).observe"}, entryObserver},
 		{"the rendered-replica observer on a persistence worker", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*renderedReplica).observe"}, entryObserver},
 		{"the settle timer", []string{"runtime.goexit", "time.goFunc", docsPkg + "(*Service).scheduleSettleAfterLocked.func1", docsPkg + "(*Service).settleRoom", docsPkg + "(*PgVersioned).Compact"}, entrySettlement},
 		{"a persistence worker compacting", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*servicePersistenceAdapter).Compact", docsPkg + "(*PgVersioned).Compact"}, entryCompaction},
 		{"the idle sweep", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).idleSweepLoop"}, entryRoomsOther},
 		{"the outbox compacting documents", []string{"runtime.goexit", dispatchPkg + "outbox.compactDaily", dispatchPkg + "outbox.compactDocuments", docsPkg + "(*Service).CompactAll"}, entryCompaction},
-		{"the event stream relay", []string{"runtime.goexit", apiPkg + "(*eventStreamRelay).start.func2", apiPkg + "(*eventStreamRelay).run"}, entrySSE},
+		{"the event stream relay goroutine", []string{"runtime.goexit", dispatchPkg + "api/core.(*EventStreamRelay).run", dispatchPkg + "api/core.(*EventStreamRelay).read"}, entrySSE},
 		{"the HTTP server reading a request", []string{"runtime.goexit", "net/http.(*conn).serve", "net/http.(*conn).readRequest"}, entryHTTPServer},
 		{"the pprof endpoint", []string{"runtime.goexit", "net/http.(*conn).serve", "net/http.HandlerFunc.ServeHTTP", "net/http/pprof.Index", "runtime/pprof.writeHeap"}, entryProfiling},
 		{"the CPU profiler", []string{"runtime.goexit", "runtime/pprof.profileWriter", "runtime/pprof.(*profileBuilder).addCPUData"}, entryProfiling},

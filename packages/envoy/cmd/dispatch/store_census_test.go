@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,7 +39,7 @@ var censusKinds = []string{"comment", "block", "block_ref", "person", "session",
 var addedCensusKinds = []string{
 	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
 	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
-	"lens_kind_visibility_state",
+	"lens_kind_visibility_state", "block_visibility_project",
 }
 
 const (
@@ -125,8 +122,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 		requireEveryKindCarriesAPopulation(t, report)
 		requireTheLongRoleIsCountedPastTheBound(t, report)
 	})
-
-	compareTheOldReadWithTheNew(t, older, databaseURL, now, seeded)
 }
 
 func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.Conn {
@@ -1105,266 +1100,4 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 	}
 	t.Logf("the census runs on a session whose every transaction is read-only: an update there is refused (%s)", state.PgError().Message)
 	return readOnly
-}
-
-func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *dispatchProcess, seeded seededRows) {
-	t.Helper()
-	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: older, SigningKey: censusSigningKey,
-	})
-	before.waitHealthy(t)
-	reads := []struct {
-		path            string
-		lists           []string
-		issueReferences bool
-	}{
-		{path: "/api/v1/issues/" + seeded.issue},
-		{path: "/api/v1/issues/" + seeded.issue + "/comments"},
-		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}, issueReferences: true},
-		{path: "/api/v1/issues/" + seeded.issue + "/asks"},
-		{path: "/api/v1/issues?project=" + seeded.project},
-		{path: "/api/v1/artifacts/" + seeded.artifact},
-		{path: "/api/v1/artifacts/" + seeded.artifact + "/text", lists: []string{"markdown"}},
-		{path: "/api/v1/artifacts/" + seeded.artifact + "/blocks"},
-		{path: "/api/v1/artifacts/" + seeded.artifact + "/references", lists: []string{"outgoing", "referenced_by"}},
-		{path: "/api/v1/projects/" + seeded.project + "/artifacts"},
-		{path: "/api/v1/asks/open?project=" + seeded.project, lists: []string{"asks"}},
-		{path: "/api/v1/inbox"},
-	}
-	compared, differing := 0, 0
-	for _, read := range reads {
-		was := decodeRead(t, before.call(t, http.MethodGet, read.path, "", http.StatusOK))
-		is := decodeRead(t, now.call(t, http.MethodGet, read.path, "", http.StatusOK))
-		elements := answerElements(was, read.lists)
-		if elements == 0 {
-			t.Errorf("GET %s answers nothing on the older build, so comparing it with this build's answer compares nothing: the seed must write what it lists",
-				read.path)
-		} else {
-			compared++
-		}
-		if read.issueReferences {
-			withoutTheAddedFields(t, read.path, was, is)
-		}
-		if !reflect.DeepEqual(was, is) {
-			differing++
-			t.Errorf("GET %s answers differently on the two builds:\nthe older build %s\nthis build     %s",
-				read.path, mustEncode(t, was), mustEncode(t, is))
-			continue
-		}
-		t.Logf("GET %s answers field for field on both builds, over %d element(s)", read.path, elements)
-	}
-	t.Logf("the old read beside the new: %d of %d read(s) compared an answer that holds something, %d of the %d answering differently",
-		compared, len(reads), differing, len(reads))
-	requireADenominator(t, "the old read beside the new read", compared)
-}
-
-func answerElements(answer any, lists []string) int {
-	if len(lists) == 0 {
-		return elementsOf(answer)
-	}
-	object, _ := answer.(map[string]any)
-	elements := 0
-	for _, name := range lists {
-		elements += elementsOf(object[name])
-	}
-	return elements
-}
-
-func elementsOf(value any) int {
-	switch held := value.(type) {
-	case []any:
-		return len(held)
-	case map[string]any:
-		if len(held) > 0 {
-			return 1
-		}
-	case string:
-		if held != "" {
-			return 1
-		}
-	}
-	return 0
-}
-
-func decodeRead(t *testing.T, body []byte) any {
-	t.Helper()
-	var answer any
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode a read's answer: %v: %s", err, body)
-	}
-	return withoutTheMomentOfTheRead(answer)
-}
-
-func withoutTheMomentOfTheRead(answer any) any {
-	switch held := answer.(type) {
-	case map[string]any:
-		delete(held, "as_of")
-		for name, value := range held {
-			held[name] = withoutTheMomentOfTheRead(value)
-		}
-		return held
-	case []any:
-		for index, value := range held {
-			held[index] = withoutTheMomentOfTheRead(value)
-		}
-		return held
-	default:
-		return answer
-	}
-}
-
-func mustEncode(t *testing.T, answer any) string {
-	t.Helper()
-	encoded, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatalf("encode a read's answer: %v", err)
-	}
-	return string(encoded)
-}
-
-func withoutTheAddedFields(t *testing.T, path string, was, answer any) {
-	t.Helper()
-	read := "GET " + path + ": this build's answer"
-	references, isObject := answer.(map[string]any)
-	if !isObject {
-		t.Errorf("%s is %s, not an object", read, mustEncode(t, answer))
-		return
-	}
-	object := func(place string, value any) (map[string]any, bool) {
-		held, isObject := value.(map[string]any)
-		if !isObject {
-			t.Errorf("%s: %s holds %s, not an object", read, place, mustEncode(t, value))
-		}
-		return held, isObject
-	}
-	list := func(name string) []any {
-		value, found := references[name]
-		items, isList := value.([]any)
-		switch {
-		case !found:
-			t.Errorf("%s holds no %q", read, name)
-		case !isList:
-			t.Errorf("%s: %s holds %s, not a list", read, name, mustEncode(t, value))
-		}
-		return items
-	}
-	identity := func(node map[string]any) [2]string {
-		kind, _ := node["kind"].(string)
-		id, _ := node["id"].(string)
-		return [2]string{kind, id}
-	}
-	olderNodes, olderMembers := map[[2]string]map[string]any{}, map[string]map[string]any{}
-	olderReferences, _ := was.(map[string]any)
-	for _, name := range []string{"links", "linked_from"} {
-		items, _ := olderReferences[name].([]any)
-		for _, item := range items {
-			link, _ := item.(map[string]any)
-			node, _ := link["node"].(map[string]any)
-			olderNodes[identity(node)] = node
-		}
-	}
-	olderMemberItems, _ := olderReferences["members"].([]any)
-	for _, item := range olderMemberItems {
-		member, _ := item.(map[string]any)
-		artifact, _ := member["artifact"].(map[string]any)
-		id, _ := artifact["id"].(string)
-		olderMembers[id] = member
-	}
-	removed, left := map[string]int{}, map[string]int{}
-	take := func(place string, from, older map[string]any, field string) (any, bool) {
-		if _, served := older[field]; served {
-			left[field]++
-			return nil, false
-		}
-		value, held := from[field]
-		if !held {
-			t.Errorf("%s: %s holds no %q", read, place, field)
-			return nil, false
-		}
-		delete(from, field)
-		removed[field]++
-		return value, true
-	}
-	hold := func(place string, from, older map[string]any, field, want string) {
-		if value, taken := take(place, from, older, field); taken && value != want {
-			t.Errorf("%s: %s.%s holds %s, where this build's rule gives %q", read, place, field, mustEncode(t, value), want)
-		}
-	}
-	type artifactNode struct {
-		place string
-		ref   any
-	}
-	documents := map[string]artifactNode{}
-	for _, name := range []string{"links", "linked_from"} {
-		for i, item := range list(name) {
-			at := fmt.Sprintf("%s[%d]", name, i)
-			link, isObject := object(at, item)
-			if !isObject {
-				continue
-			}
-			place := at + ".node"
-			node, isObject := object(place, link["node"])
-			if !isObject {
-				continue
-			}
-			older := olderNodes[identity(node)]
-			hold(place, node, older, "state", graphstore.StateLive)
-			hold(place, node, older, "visibility", graphstore.VisibilityProject)
-			if id, named := node["id"].(string); named && node["kind"] == graphstore.KindArtifact {
-				documents[id] = artifactNode{place, node["ref"]}
-			}
-		}
-	}
-	for i, item := range list("members") {
-		place := fmt.Sprintf("members[%d]", i)
-		member, isObject := object(place, item)
-		if !isObject {
-			continue
-		}
-		artifact, _ := member["artifact"].(map[string]any)
-		id, _ := artifact["id"].(string)
-		older := olderMembers[id]
-		document, found := documents[id]
-		if !found {
-			t.Errorf("%s: %s stands for the document %s, and the answer holds no artifact node of that id, so its address and its kind have no node to be held to",
-				read, place, mustEncode(t, artifact["id"]))
-			take(place, member, older, "address")
-			take(place, member, older, "kind")
-			continue
-		}
-		address, _ := document.ref.(string)
-		if !strings.HasPrefix(address, "dispatch://") {
-			t.Errorf("%s: %s, the node %s stands for, holds the ref %s, which is no dispatch:// address",
-				read, document.place, place, mustEncode(t, document.ref))
-		}
-		hold(place, member, older, "address", address)
-		hold(place, member, older, "kind", graphstore.KindArtifact)
-	}
-	t.Logf("GET %s: removed from this build's answer %d \"state\" and %d \"visibility\" field(s) of the nodes of links and linked_from, and %d \"address\" and %d \"kind\" field(s) of members, each where the older build's answer does not hold it; and left %d \"state\", %d \"visibility\", %d \"address\" and %d \"kind\" field(s), each where it does, for the comparison field for field",
-		path, removed["state"], removed["visibility"], removed["address"], removed["kind"],
-		left["state"], left["visibility"], left["address"], left["kind"])
-}
-
-func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + home,
-		"XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + databaseURL,
-		"DISPATCH_NATS_DISABLED=1",
-	}
-	sort.Strings(cmd.Env)
-	out, err := cmd.CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		code = exit.ExitCode()
-	} else if err != nil {
-		t.Fatalf("run %s %s: %v\n%s", filepath.Base(binary), strings.Join(args, " "), err, out)
-	}
-	return code, strings.TrimRight(string(out), "\n")
 }

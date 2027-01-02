@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,14 +35,14 @@ type MarkSpec struct {
 }
 
 type MarkReply struct {
-	By   string `json:"by"`
-	Text string `json:"text"`
-	At   string `json:"at"`
+	By   MarkAuthor `json:"by"`
+	Text string     `json:"text"`
+	At   string     `json:"at"`
 }
 
 type MarkRecord struct {
 	Kind      string      `json:"kind"`
-	By        string      `json:"by"`
+	By        MarkAuthor  `json:"by"`
 	CreatedAt string      `json:"createdAt"`
 	Text      string      `json:"text"`
 	Resolved  bool        `json:"resolved"`
@@ -62,20 +63,24 @@ func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
-// MarkWriter names the writer of a mark or of its record. Everybody who opens the document gets both as they are
-// stored, and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
-func MarkWriter(actor model.Actor) string {
+// MarkAuthor names who wrote a mark or its record. It is a type of its own so that ActorRef, which names an agent,
+// cannot be stored in its place.
+type MarkAuthor string
+
+// MarkAuthorOf names actor for a mark or its record. Everybody who opens the document gets both as they are stored,
+// and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
+func MarkAuthorOf(actor model.Actor) MarkAuthor {
 	if actor.Kind == "session" {
 		return "unknown"
 	}
-	return ActorRef(actor)
+	return MarkAuthor(ActorRef(actor))
 }
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
 		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	id, by := pmdoc.Some(m.ID), pmdoc.Some(MarkWriter(m.By))
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(string(MarkAuthorOf(m.By)))
 	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
 		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
@@ -159,12 +164,14 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 	updates := make(chan struct{}, 1)
 	var unsubscribe func()
-	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		unsubscribe = doc.OnUpdate(func(_ []byte, _ any) {
-			select {
-			case updates <- struct{}{}:
-			default:
-			}
+	err = s.whileRoomLoads(ctx, artifactID, func() error {
+		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			unsubscribe = doc.OnUpdate(func(_ []byte, _ any) {
+				select {
+				case updates <- struct{}{}:
+				default:
+				}
+			})
 		})
 	})
 	if unsubscribe != nil {
@@ -413,14 +420,10 @@ func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, re
 	if retired, err := retiredOutsideLiveWrite(ctx, artifactID); err != nil || retired {
 		return err
 	}
-	plain, err := toPlain(record)
-	if err != nil {
-		return err
-	}
-	return s.applyMargin(commentMarkOperation(ctx), artifactID, actor, markID, plain)
+	return s.applyMargin(commentMarkOperation(ctx), artifactID, actor, markID, record)
 }
 
-func toPlain(record MarkRecord) (map[string]any, error) {
+func toPlain(record MarkRecord) (any, error) {
 	if record.Replies == nil {
 		record.Replies = []MarkReply{}
 	}
@@ -428,7 +431,7 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var plain map[string]any
+	var plain any
 	if err := json.Unmarshal(encoded, &plain); err != nil {
 		return nil, err
 	}
@@ -437,14 +440,15 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 
 type anchorTarget struct {
 	table      string
+	from       string
 	artifactID string
 	index      string
 	open       string
 }
 
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "state = 'open'"}
-	commentsAnchorTarget = anchorTarget{table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
+	asksAnchorTarget     = anchorTarget{table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`, artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "row_open"}
+	commentsAnchorTarget = anchorTarget{table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
@@ -456,12 +460,12 @@ func (t anchorTarget) anchoredOn() string {
 var (
 	recordedAskMarksQuery = `
 		select anchor, ` + commentMarkType(asksAnchorTarget.table) + `
-		from ` + asksAnchorTarget.table + `
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + `
 	`
 	recordedCommentMarksQuery = `
 		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
-		from ` + commentsAnchorTarget.table + `
+		from ` + commentsAnchorTarget.from + `
 		where ` + commentsAnchorTarget.anchoredOn() + `
 	`
 )

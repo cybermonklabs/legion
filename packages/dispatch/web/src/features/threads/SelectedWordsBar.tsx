@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { floatLayer } from "../../components/float-layer";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -170,7 +171,8 @@ export function SelectedWordsBar(): ReactNode {
   return createPortal(
     <div
       aria-label="Selected words"
-      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
+      // biome-ignore lint/plugin: the bar keeps its 6 px padding and gap; the scale has no such step
+      className={`fixed ${floatLayer("selection", selection.words)} flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
           ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
           : ""

@@ -4,10 +4,10 @@
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
 @@ -64,7 +64,6 @@
- 		family(bus.RoleDeadLetterSubjects, writerRoleService),
+ 		family(bus.RoleDeadLetterSubjects),
  		family(native.CatchupVisibilitySubject, writerCatchupStore),
  		family(envoyLane+"catchup.witness", writerCatchupStore),
 -		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
  		family(envoyLane+"brokerwake.>", writerBrokerWake),
- 		family(envoyLane+"mark.owner.>", writerOwner),
+ 		family(envoyLane + "mark.owner.>"),
  		family(envoyLane + "mark.*.*"),

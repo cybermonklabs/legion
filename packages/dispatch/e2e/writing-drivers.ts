@@ -18,7 +18,7 @@ import {
   barAction,
   composer,
   documentEditor,
-  marginCard,
+  openMarginCard,
   openSpec,
   selectEditorText,
 } from "./editor";
@@ -38,7 +38,6 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
-import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
@@ -100,13 +99,6 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
   await selectEditorText(page, ANCHOR);
   await barAction(page, kind);
   return composer(page);
-}
-
-async function openMarginCard(page: Page, id: string): Promise<Locator> {
-  const card = marginCard(page, id);
-  const toggle = card.getByRole("button", { expanded: false }).first();
-  await setExpanded("the margin thread", toggle, "open", card);
-  return card;
 }
 
 function composerSend(

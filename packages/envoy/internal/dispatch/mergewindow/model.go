@@ -58,9 +58,8 @@ const (
 )
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
-// require a code owner's review and the code owners of the pull request's change were not read:
-// the base's CODEOWNERS file or the pull request's changed files at its head and base. No facts
-// row stores it.
+// require a code owner's review and the base's CODEOWNERS data or the pull request's changed
+// files at its head and base are missing or unread. No pull request facts row stores it.
 const UnreadCodeOwners = "code_owners"
 
 // UnreadReviewRules is a PullRequest.Unread entry the snapshot derives while no complete read of
@@ -204,7 +203,8 @@ type PullRequest struct {
 	RunningChecks                     []string
 	NotPassedChecks                   map[string]string `json:",omitempty"`
 	SuccessfulChecks                  []string
-	CheckRuns                         []CheckRun `json:",omitempty"`
+	CheckRuns                         []CheckRun     `json:",omitempty"`
+	Statuses                          []CommitStatus `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -221,7 +221,13 @@ type PullRequest struct {
 	ReviewDecision                    string
 	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	Labels                            []string
-	CrossRepository                   bool `json:",omitempty"`
+	CrossRepository                   bool      `json:",omitempty"`
+	RequiredCheckStart                time.Time `json:",omitzero"`
+	RunningHolderEnded                bool      `json:",omitempty"`
+}
+
+type CommitStatus struct {
+	Context, State string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
@@ -234,6 +240,7 @@ type CheckRun struct {
 	Name, Conclusion string
 	App              int64
 	Failed           bool
+	Running          bool `json:",omitempty"`
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
@@ -249,8 +256,10 @@ type CheckRun struct {
 // mode the time the approval check's run completed; zero on the queued basis or where no such time
 // is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
+// Copied is whether Basis, Unread or Reason copies text that others choose: the name of a check or
+// a branch, or a path or an owner of the CODEOWNERS file. Such text can name any pull request.
 type Readiness struct {
-	Ready                              bool
+	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
 	Since                              time.Time

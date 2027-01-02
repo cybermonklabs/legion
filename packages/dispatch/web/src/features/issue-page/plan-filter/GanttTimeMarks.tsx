@@ -35,8 +35,7 @@ export function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties {
 }
 
 function lineStyle(axis: GanttAxis, at: number): CSSProperties {
-  const left = placeOn(axis, at);
-  return left >= 100 ? { right: 0 } : { left: `${left}%` };
+  return { left: `min(${placeOn(axis, at)}%, calc(100% - 1px))` };
 }
 
 function endsAt(axis: GanttAxis, at: number): CSSProperties {

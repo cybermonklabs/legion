@@ -52,3 +52,16 @@ func CloseRequest(observed, reason string, generation uint64) StatusWrite {
 	return StatusWrite{Kind: CloseStatusRow, Status: DoneStatus, ObservedStatus: observed, Reason: reason,
 		CloseGeneration: generation}
 }
+
+// CloseLook is what stays of a close request that a newer write of its issue dropped. It asks
+// Dispatch for nothing: its reason is posted only if that request had closed the issue before.
+func CloseLook(reason string, generation uint64) StatusWrite {
+	return CloseRequest(DoneStatus, reason, generation)
+}
+
+// OnlyLooks reports whether a close row is a CloseLook. A close is never requested over done.
+func (w StatusWrite) OnlyLooks() bool {
+	return w.Kind == CloseStatusRow && w.ObservedStatus == DoneStatus
+}
+
+const onlyLooksSQL = `payload->>'kind' = '` + string(CloseStatusRow) + `' and payload->>'observedStatus' = '` + DoneStatus + `'`

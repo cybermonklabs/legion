@@ -514,6 +514,7 @@ export async function readFootElements(): Promise<FootElements> {
       )) {
         const rect = control.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
+        if (getComputedStyle(control).clipPath === "inset(50%)") continue;
         const x = rect.left + rect.width / 2;
         const y = rect.top + rect.height / 2;
         if (y < 0 || y >= innerHeight || x < 0 || x >= innerWidth) continue;

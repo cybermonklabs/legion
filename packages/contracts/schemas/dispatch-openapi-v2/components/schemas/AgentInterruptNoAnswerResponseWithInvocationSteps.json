@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cause": {
+      "enum": [
+        "no_responder",
+        "timeout",
+        "unreadable"
+      ],
+      "type": "string"
+    },
+    "code": {
+      "enum": [
+        "AGENT_NO_ANSWER"
+      ],
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

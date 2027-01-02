@@ -93,6 +93,8 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			bounded, cancel := context.WithTimeout(cmd.Context(), budget)
 			defer cancel()
 			started := time.Now()
+			start.Clock, start.Deadline = ws.clock, ws.clock.Now().Add(budget)
+			start.Log = func(line string) { _, _ = fmt.Fprintln(cmd.ErrOrStderr(), line) }
 			run := func(args ...string) (string, error) {
 				if !start.AuthorizedRepository.IsZero() && args[0] == jj {
 					args = slices.Concat(args[:1], []string{"--config=git.executable-path=" + workspace.TOMLString(git)}, args[1:])
@@ -114,7 +116,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				}
 				return false, err
 			}
-			at, err := start.Prepare(run, create, tools["git"], tools["jj"], dir)
+			at, err := start.Prepare(bounded, run, create, tools["git"], tools["jj"], dir)
 			if err != nil {
 				return err
 			}

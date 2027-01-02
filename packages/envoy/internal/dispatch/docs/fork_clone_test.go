@@ -142,7 +142,6 @@ func describeMarkdown(markdown *string) string {
 	return fmt.Sprintf("a %d-byte rendering: %q", len(*markdown), *markdown)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0
@@ -238,7 +237,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 		t.Fatal("the fork holds no paragraph to write into")
 	}
 	write.updates = append(write.updates, typed(t, fork))
-	rebuilt, err := service.rebuildFork(context.Background(), write)
+	rebuilt, err := service.rebuildFork(context.Background(), write, nil)
 	if err != nil {
 		t.Fatalf("rebuild the write's fork: %v", err)
 	}

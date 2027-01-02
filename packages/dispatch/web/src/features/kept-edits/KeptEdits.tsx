@@ -256,6 +256,7 @@ function useCurrentDocument({
   const writerDocument = useRef(document);
   writerDocument.current = document;
   const opens = login !== undefined && (wanted || sending);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `opened` is the trigger: each apply (`applied`) closes this connection and opens the document again, and the effect reads nothing of the count
   useEffect(() => {
     if (!opens) {
       return;
@@ -412,6 +413,7 @@ export function KeptEditsPanel({
     if (current === undefined || transportModule === undefined) return;
     return transportModule.watchDocument(current, () => setDocumentRevision((count) => count + 1));
   }, [current, transport.data]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `documentRevision` is the trigger: the live document changes in place, and each change it reports reads the entries against it again
   const grouped = useMemo(() => {
     const transportModule = transport.data;
     if (transportModule === undefined) {

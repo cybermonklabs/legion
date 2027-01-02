@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,27 +59,27 @@ func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	from, fromValid := parseVersionNumber(query.Get("from"))
-	to, toValid := parseVersionNumber(query.Get("to"))
+	from, fromValid := core.ParseVersionNumber(query.Get("from"))
+	to, toValid := core.ParseVersionNumber(query.Get("to"))
 	if !fromValid || !toValid {
-		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("from and to must be version numbers from 1 to %d", maxIntegerColumn))
+		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from and to must be version numbers from 1 to %d", core.MaxIntegerColumn))
 		return
 	}
 	if from >= to {
-		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
+		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
 		return
 	}
 	s.writeArtifactChanges(w, r, artifact.ID, from, to)
 }
 
 func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
 	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return model.Artifact{}, false
 	}
 	return artifact, true
@@ -87,26 +88,26 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
 	before, after, err := s.twoVersions(r.Context(), artifactID, from, to)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	changes, err := compareVersions(before, after, nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
-	WriteJSON(w, http.StatusOK, changes)
+	core.WriteJSON(w, http.StatusOK, changes)
 }
 
 func (s *server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
-	stored, err := versions.Texts(ctx, s.deps.Store.Pool, artifactID, []int{from, to})
+	stored, err := versions.Texts(ctx, s.Deps.Store.Pool, artifactID, []int{from, to})
 	if err != nil {
 		return versions.Stored{}, versions.Stored{}, err
 	}
 	for _, number := range []int{from, to} {
 		if _, held := stored[number]; !held {
-			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotFound, "the document has no version %d", number)
+			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotFound, "the document has no version %d", number)
 		}
 	}
 	for _, number := range []int{from, to} {
@@ -118,9 +119,9 @@ func (s *server) twoVersions(ctx context.Context, artifactID string, from, to in
 			return versions.Stored{}, versions.Stored{}, err
 		}
 		if holdsBytes {
-			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
-		return versions.Stored{}, versions.Stored{}, s.bytelessVersionRefusal(artifactID, number, nil)
+		return versions.Stored{}, versions.Stored{}, s.BytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored[from], stored[to], nil
 }
@@ -174,14 +175,18 @@ type cutBlock struct {
 func compareVersions(before, after versions.Stored, reads func(bytes int)) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
 	if before.Text != after.Text {
-		earlier, err := readCutVersion(before, reads)
+		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
+			earlier, err := readCutVersion(before, reads)
+			if err != nil {
+				return [2]cutVersion{}, err
+			}
+			later, err := readCutVersion(after, reads)
+			return [2]cutVersion{earlier, later}, err
+		})
 		if err != nil {
 			return artifactChanges{}, err
 		}
-		later, err := readCutVersion(after, reads)
-		if err != nil {
-			return artifactChanges{}, err
-		}
+		earlier, later := read[0], read[1]
 		if earlier.text == later.text {
 			changes.DecisionOnly = true
 		} else {

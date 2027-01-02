@@ -83,7 +83,7 @@ func forcedSessionNames(t *testing.T, consumers *SessionConsumers, sessionID str
 	ctx := testwait.Context(t)
 	var sets map[string][]*jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		sets, err = consumers.SessionConsumerSets(ctx)
+		sets, _, err = consumers.SessionConsumerSets(ctx)
 		return err
 	}); err != nil {
 		t.Fatalf("list the session consumers: %v", err)

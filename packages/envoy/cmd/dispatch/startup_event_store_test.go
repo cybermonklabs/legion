@@ -177,7 +177,11 @@ type recordedProjects struct {
 	updates [][]telemetry.Visibility
 }
 
-func (r *recordedProjects) Update(_ context.Context, current []telemetry.Visibility) (int, error) {
+func (r *recordedProjects) Update(ctx context.Context, read func(context.Context) ([]telemetry.Visibility, error)) (int, error) {
+	current, err := read(ctx)
+	if err != nil {
+		return 0, err
+	}
 	r.updates = append(r.updates, current)
 	return len(current), nil
 }

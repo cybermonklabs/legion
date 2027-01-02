@@ -6,6 +6,7 @@ import {
   describe,
   expect,
   jest,
+  onTestFinished,
   setSystemTime,
   test,
 } from "bun:test";
@@ -3551,7 +3552,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -4308,10 +4309,33 @@ describe("the dispatch CLI's envoy.json", () => {
 describe("the dispatch CLI's subscription note", () => {
   const note =
     "(not subscribed to DSP-1; envoy_subscribe notifications.dispatch.issue.DSP.DSP-1.> for every event on it)";
-  const withListener = { ...omp, ENVOY_URL: `http://127.0.0.1:${server.port}` };
-  const post = () => run(["message", "--issue", "DSP-1", "--body", "hello"], withListener);
+  const LISTENER_TOKEN = fixtureSecret("envoy");
+  const withListener = {
+    ...omp,
+    ENVOY_URL: `http://127.0.0.1:${server.port}`,
+    ENVOY_TOKEN: LISTENER_TOKEN,
+  };
+  const message = ["message", "--issue", "DSP-1", "--body", "hello"];
   const listed = (topics: readonly string[]) => () =>
     Response.json({ session_id: "ses-1", machine_id: "m", dir: "/", topics });
+  const recordingListener = (answer: () => Response) => {
+    const heard: { path: string; authorization: string | null }[] = [];
+    const listener = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        heard.push({
+          path: new URL(request.url).pathname,
+          authorization: request.headers.get("Authorization"),
+        });
+        return answer();
+      },
+    });
+    onTestFinished(() => {
+      listener.stop(true);
+    });
+    return { url: `http://127.0.0.1:${listener.port}`, heard };
+  };
 
   test("a write names its issue only when the listener says none of the session's topics covers it", async () => {
     for (const [label, answer, noted] of [
@@ -4327,7 +4351,7 @@ describe("the dispatch CLI's subscription note", () => {
     ] as const) {
       interests = answer;
       requests.length = 0;
-      const { code, stdout } = await post();
+      const { code, stdout } = await run(message, withListener);
       expect(code).toBe(0);
       expect([label, stdout.includes(note), stdout.includes("not subscribed")]).toEqual([
         label,
@@ -4339,10 +4363,53 @@ describe("the dispatch CLI's subscription note", () => {
   });
 
   test("with Envoy off, a write says nothing about subscriptions and asks no listener", async () => {
-    const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "hello"], omp);
+    const { code, stdout } = await run(message, omp);
     expect(code).toBe(0);
     expect(stdout).not.toContain("not subscribed");
     expect(requests.some((request) => request.path.startsWith("/v1/interests/"))).toBe(false);
+  });
+
+  test("with no login for the listener, a write lands without the note and sends the listener nothing", async () => {
+    const listener = recordingListener(listed([]));
+    const { code, stdout } = await run(message, { ...omp, ENVOY_URL: listener.url });
+    expect(listener.heard).toEqual([]);
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("Posted message message-1");
+    expect(stdout).not.toContain("not subscribed");
+  });
+
+  test("with a login that cannot be minted, a write lands without the note and sends the listener nothing", async () => {
+    onTestFinished(forgetBrokerClients);
+    const listener = recordingListener(listed([]));
+    const { code, stdout } = await run(message, {
+      ...omp,
+      ENVOY_URL: listener.url,
+      AGENT_SECRETS_URL: "http://broker.test",
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: join(stateDir, "absent"),
+    });
+    expect(listener.heard).toEqual([]);
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("Posted message message-1");
+    expect(stdout).not.toContain("not subscribed");
+  });
+
+  test("a listener that refuses the session's login leaves the write reported as written, without the note", async () => {
+    for (const status of [401, 403]) {
+      const listener = recordingListener(() =>
+        Response.json({ error: "unauthorized" }, { status })
+      );
+      const { code, stdout } = await run(message, { ...withListener, ENVOY_URL: listener.url });
+      expect([status, code, stdout]).toEqual([
+        status,
+        0,
+        expect.stringMatching(/^Posted message message-1/),
+      ]);
+      expect(stdout).not.toContain("not subscribed");
+      expect(listener.heard).toEqual([
+        { path: "/v1/interests/ses-1", authorization: `Bearer ${LISTENER_TOKEN}` },
+      ]);
+    }
   });
 
   test("an ask names the subscribe line, in its result and its follow notice, only when no subscription covers the issue, reading the listener once", async () => {

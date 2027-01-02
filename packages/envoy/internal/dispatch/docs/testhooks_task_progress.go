@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,19 +15,6 @@ var (
 	// ErrTaskProgressPauseNotArmed refuses a resume of a task progress worker no pause is asked of
 	// or holds, and answers the pause a resume withdrew before the worker came to rest under it.
 	ErrTaskProgressPauseNotArmed = errors.New("no pause of the task progress worker is asked or held")
-)
-
-// TaskProgressCause is what started a round of the task progress reconciliation's loop
-// (RunTaskProgressReconciliation).
-type TaskProgressCause string
-
-const (
-	// TaskProgressBoot is the round the loop runs as it starts.
-	TaskProgressBoot TaskProgressCause = "boot"
-	// TaskProgressOwed is a round a wake or a due time started: a notification that a commit owed
-	// an issue its count, a change of the registry's membership, the listener hub's signal after a
-	// LISTEN, or the retry of an issue a round could not lock or record.
-	TaskProgressOwed TaskProgressCause = "owed"
 )
 
 // TaskProgressPause is where a pause of the task progress worker stands.

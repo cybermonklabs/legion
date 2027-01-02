@@ -21,6 +21,8 @@ const (
 	barrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
 	barrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
 	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	barrierPresenceObserverBeforeExit            = "presence-observer-before-exit"
+	barrierListenerBeforeDrain                   = "listener-before-drain"
 )
 
 var observationBarrierNames = []string{
@@ -33,6 +35,8 @@ var observationBarrierNames = []string{
 	barrierListenerBeforeOwnershipDrain,
 	barrierRelayStartAfterJudgmentBeforeRecord,
 	barrierRegistrationAfterMarkBeforeEntryWrite,
+	barrierPresenceObserverBeforeExit,
+	barrierListenerBeforeDrain,
 }
 
 func processBarrier(barrier string) bool {
@@ -41,6 +45,11 @@ func processBarrier(barrier string) bool {
 		return true
 	}
 	return false
+}
+
+// outlivesStop names the barriers that only a stopping listener reaches, so the stop does not release their holds.
+func outlivesStop(barrier string) bool {
+	return barrier == barrierPresenceObserverBeforeExit || barrier == barrierListenerBeforeDrain
 }
 
 const (
@@ -58,6 +67,7 @@ const (
 	observationPullRequest    = "pull-request"
 	observationRunExit        = "run-exit"
 	observationBindHolderRead = "bind-holder-read"
+	observationKVLoopsWait    = "kv-loops-wait"
 )
 
 type observationPoint struct {
@@ -188,10 +198,13 @@ func (o *observation) stop() {
 	default:
 	}
 	close(o.stopped)
-	for _, hold := range o.holds {
+	o.holds = slices.DeleteFunc(o.holds, func(hold *observationHold) bool {
+		if outlivesStop(hold.Barrier) {
+			return false
+		}
 		close(hold.released)
-	}
-	o.holds = nil
+		return true
+	})
 }
 
 func (o *observation) record(event observationEvent) {

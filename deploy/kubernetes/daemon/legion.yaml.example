@@ -60,10 +60,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
-#                                      # state (GET /legion/v1/state); it opens that route, an issue's
-#                                      # record and the issue's pod release records, and no other
-#                                      # route. The same value goes in Dispatch's legionStateTokens
-#                                      # for this project, with this daemon's URL as its stateUrl.
+#                                      # state (GET /legion/v1/state); it opens that route and an
+#                                      # issue's record, and no other route. The same value goes in
+#                                      # Dispatch's legionStateTokens for this project, with this
+#                                      # daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
 dispatch_token_broker: true           # required beside dispatch_url: the daemon trades its pod identity
                                       # at the secrets broker for its own Dispatch token, and each role
@@ -481,7 +481,8 @@ runtime:
     #                                  # would otherwise give a rise up and that agent grew by floor_percent or
     #                                  # more. After a kill it waits for the processes it killed to exit, at most
     #                                  # wait_seconds (1 to 60), and it reads every interval_milliseconds (50 to
-    #                                  # 5000). controller_pod is the same guard in the controller's pod
+    #                                  # 5000), and less often far below act_percent, up to 1 second apart.
+    #                                  # controller_pod is the same guard in the controller's pod
     #                                  # (controller: daemon), which acts at 85 and waits at most 1 second after
     #                                  # a kill. Issue pods act at 75, below every kill point read in gVisor
     #                                  # issue pods (85.24% to 89.65% of the limit or above); a project with

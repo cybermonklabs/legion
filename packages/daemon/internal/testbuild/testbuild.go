@@ -260,8 +260,18 @@ func envoyCheckout(dir string) bool {
 
 func ProvisionFixtureBuckets(t testing.TB, natsURL string, flags ...string) {
 	t.Helper()
-	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-	if output, err := exec.Command(binary, append([]string{"-url", natsURL}, flags...)...).CombinedOutput(); err != nil {
+	ProvisionFixtureBucketsAs(t, natsURL, "", flags...)
+}
+
+// ProvisionFixtureBucketsAs provisions them on a server that takes no login but one of its users': seedFile names the
+// file of that user's seed.
+func ProvisionFixtureBucketsAs(t testing.TB, natsURL, seedFile string, flags ...string) {
+	t.Helper()
+	command := exec.Command(EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"), append([]string{"-url", natsURL}, flags...)...)
+	if seedFile != "" {
+		command.Env = append(os.Environ(), "FIXTUREBUCKETS_NKEY_SEED_FILE="+seedFile)
+	}
+	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
 	}
 }

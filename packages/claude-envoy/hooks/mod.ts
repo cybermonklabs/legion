@@ -33,6 +33,7 @@ import {
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
@@ -42,6 +43,7 @@ import {
   type ModAppendDoor,
   type ModAppendMessage,
   type ModAppendOrigin,
+  type ModContentBlock,
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
@@ -76,6 +78,57 @@ const SESSION_ID_WAIT_MS = 30
 const SESSION_ID_FOLLOW_MS = 5_000
 
 const EVENT_QUEUE_MAX = 2048
+
+const LONG_TEXT_HEAD_CHARS = 65_536
+
+const LONG_TEXT_TAIL_CHARS = 1_024
+
+const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
+
+function withoutBytes(block: ModContentBlock): ModContentBlock {
+  const { content, source } = block
+  if (Array.isArray(content)) return { ...block, content: content.map(withoutBytes) }
+  if (typeof source !== "object" || source === null || !("data" in source)) return block
+  const { data } = source
+  if (typeof data !== "string") return block
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
+  const bytes = Math.floor((data.length * 3) / 4) - padding
+  return { ...block, source: { ...source, data: undefined, bytes } }
+}
+
+const leftOut = (chars: number): string => `[${chars} characters left out]`
+
+function shortened(_key: string, value: unknown): unknown {
+  if (typeof value !== "string") return value
+  const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
+  if (cut <= 0) return value
+  return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
+}
+
+function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
+  const note = { type: "text", text: leftOut(chars) } as const
+  if (event.kind === "step") return [event, { ...event, parts: [note] }]
+  if (event.kind !== "append") return [event]
+  const holding = (content: readonly ModContentBlock[]): ModEvent => ({
+    ...event,
+    message: { ...event.message, content },
+  })
+  const light = holding(event.message.content.map(withoutBytes))
+  return [light, holding([note])]
+}
+
+function postedEvent(event: ModEvent): string {
+  const fits = (text: string) => EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX
+  let text = JSON.stringify(event)
+  if (fits(text)) return text
+  for (const form of smallerForms(event, text.length)) {
+    text = JSON.stringify(form)
+    if (fits(text)) return text
+    text = JSON.stringify(form, shortened)
+    if (fits(text)) return text
+  }
+  return text
+}
 
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
@@ -284,9 +337,16 @@ function createLink(): SessionLink {
         wakeEvents = undefined
         continue
       }
-      const events = queued.splice(0, queued.length)
-      const body = { events } satisfies ModEventsBody
-      if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
+      const texts: string[] = []
+      let chars = EVENTS_BODY_CHARS
+      for (const event of queued) {
+        const text = postedEvent(event)
+        chars += text.length + (texts.length === 0 ? 0 : 1)
+        if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
+        texts.push(text)
+      }
+      queued.splice(0, texts.length)
+      if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
         connected = false
       }
     }
@@ -488,6 +548,8 @@ function createLink(): SessionLink {
 
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
+      case "session.recorded":
+        return {}
       case "session.message": {
         const { eventId } = request.args
         const writing =

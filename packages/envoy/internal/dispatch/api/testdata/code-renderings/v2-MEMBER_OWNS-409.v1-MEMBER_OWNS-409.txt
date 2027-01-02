@@ -1,0 +1,3 @@
+v1 v2 MEMBER_OWNS 409, v1 MEMBER_OWNS 409	409	application/json	{}	{"code":"MEMBER_OWNS","error":"m"}
+v2 problem v2 MEMBER_OWNS 409, v1 MEMBER_OWNS 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#member_owns","title":"Conflict","status":409,"detail":"m","code":"MEMBER_OWNS","error":"m"}
+v2 v2 MEMBER_OWNS 409, v1 MEMBER_OWNS 409	409	application/json	{}	{"code":"MEMBER_OWNS","error":"m"}

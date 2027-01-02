@@ -342,6 +342,7 @@ func newLeftRig(t *testing.T) *leftRig {
 		Handlers: handlers, Log: quietLogger(),
 		State: &source{store: st, records: records, project: "LEGION", projectToken: "legion", runtime: "tmux", admissionCap: 4,
 			startedAt:  time.Now(),
+			standalone: true,
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 			reports:    func() map[claim.Token]capabilities.Report { return nil }},
 		StateTransactions: pool,
@@ -382,8 +383,8 @@ func (r *leftRig) issue(key string) record.Issue {
 func (r *leftRig) move(key, status string) {
 	r.t.Helper()
 	recorded := r.issue(key)
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated", Status: status,
-		Title: recorded.Title, Rank: recorded.Rank, HandedOver: recorded.HandedOver}
+	fact := asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
+		Status: status, Title: recorded.Title, Rank: recorded.Rank, HandedOver: recorded.HandedOver})
 	if recorded.Parent != nil {
 		fact.Parent = *recorded.Parent
 	}
@@ -779,7 +780,7 @@ func (r *leftRig) addChild(session string) claim.Token {
 	parent := leftRoot
 	r.put(record.Issue{Key: leftChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Parent: &parent, Title: "child", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B",
-		LastDispatchSeq: 5})
+		HandedOver: true, LastDispatchSeq: 5})
 	holdSlot(r.t, r.pool, leftChild)
 	token := r.launch(leftChild, leftRoot, claim.RoleArchitect)
 	r.bringUp(token, session)

@@ -1,13 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
+import type { CredentialPendingResponse } from "../../api/types";
+import { appClient, refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { useCredentialRequests } from "./pending";
 
-function renderPending() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPending(
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const view = renderHook(() => useCredentialRequests(), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -46,5 +49,27 @@ test("a poll that fails after a list already loaded keeps showing that list, not
   } finally {
     view.unmount();
     getCredentialPending.mockRestore();
+  }
+});
+
+test("a return to the tab reads a held list again however fresh it is, and never asks a Dispatch with no broker again", async () => {
+  for (const { held, reads } of [
+    { held: { pending: [] }, reads: 2 },
+    { held: null, reads: 1 },
+  ] satisfies { held: CredentialPendingResponse | null; reads: number }[]) {
+    const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(held);
+    const { queryClient, view } = renderPending(appClient());
+    try {
+      await waitFor(() => expect(view.result.current.status).toBe("listed"));
+      expect(getCredentialPending).toHaveBeenCalledTimes(1);
+
+      await act(() => refocus(queryClient));
+
+      expect(getCredentialPending).toHaveBeenCalledTimes(reads);
+    } finally {
+      view.unmount();
+      getCredentialPending.mockRestore();
+      restoreWindowFocus();
+    }
   }
 });

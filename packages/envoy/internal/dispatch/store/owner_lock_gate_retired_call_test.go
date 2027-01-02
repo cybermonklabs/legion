@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -150,7 +151,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	}
 	state := func(err error) string {
 		if err == nil {
-			return "00000"
+			return pgerrcode.SuccessfulCompletion
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {

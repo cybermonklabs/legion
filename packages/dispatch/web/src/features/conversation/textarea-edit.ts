@@ -14,6 +14,20 @@ export function selectionOf(field: HTMLTextAreaElement): TextRange {
   return direction !== "none" && start < end ? { direction, end, start } : { end, start };
 }
 
+export function takeNormalized(
+  field: HTMLTextAreaElement,
+  normalize: (text: string) => string
+): string {
+  const { value } = field;
+  const text = normalize(value);
+  if (text === value) return text;
+  const { direction, end, start } = selectionOf(field);
+  const [from, to] = [start, end].map((offset) => normalize(value.slice(0, offset)).length);
+  field.value = text;
+  field.setSelectionRange(from, to, direction);
+  return text;
+}
+
 interface NativeEdit {
   readonly found: TextRange;
   readonly settled?: TextRange;
@@ -203,8 +217,7 @@ function takesFocusedAppend(
   next: string
 ): field is HTMLTextAreaElement {
   return (
-    field !== null &&
-    field.isConnected &&
+    field?.isConnected === true &&
     field.ownerDocument.activeElement === field &&
     field.ownerDocument.hasFocus() &&
     field.ownerDocument.visibilityState !== "hidden" &&

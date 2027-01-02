@@ -40,6 +40,7 @@ test.each([
   ["[background-image:linear-gradient(var(--color-text)_40%,transparent)]", ["text"]],
   ["bg-(--color-accent)", ["accent"]],
   ["text-sm border-t border-text-x", []],
+  ["content-[attr(data-text)]", []],
 ])("%s reads the roles %j", (classes, read) => {
   expect(rolesReadIn(classes, roles)).toEqual(read);
 });

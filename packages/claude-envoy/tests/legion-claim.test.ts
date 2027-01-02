@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import {
   createEnvoyClient,
   type SetRoleInput,
@@ -791,6 +792,161 @@ async function bootOn(
   })
   return { posted, transcript, booted: claim.booted }
 }
+
+async function coldClaim(env: NodeJS.ProcessEnv) {
+  const configDir = await tempDir()
+  const pane = await legionPane({
+    LEGION_BOOT_TOKEN: "boot-1",
+    LEGION_DAEMON_URL: "http://daemon.test",
+    CLAUDE_CONFIG_DIR: configDir,
+    ...env,
+  })
+  if (pane === undefined) throw new Error("no Legion pane")
+  const { posted, fetch } = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(registeredClaim)
+      : new Response(null, { status: 204 }),
+  )
+  const polls: PromiseWithResolvers<void>[] = []
+  const roles: SetRoleInput[] = []
+  const stop = new AbortController()
+  const lines: string[] = []
+  let stopped = false
+  let firstTurn: (() => void) | undefined
+  const claim = startLegionClaim({
+    pane,
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client: {
+      setRole: async (input): Promise<SetRoleResult> => {
+        roles.push(input)
+        return {
+          claimed: true,
+          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
+          warnings: [],
+        }
+      },
+    },
+    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    signal: stop.signal,
+    log: (line) => lines.push(line),
+    stop: () => {
+      stopped = true
+    },
+    onFirstTurn: (started) => {
+      firstTurn = started
+    },
+    env,
+    delay: async () => {
+      const poll = Promise.withResolvers<void>()
+      polls.push(poll)
+      await poll.promise
+    },
+  })
+  const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
+  return {
+    claim,
+    posted,
+    polls,
+    roles,
+    lines,
+    transcript,
+    stopped: () => stopped,
+    submit: () => firstTurn?.(),
+    close: async () => {
+      stop.abort()
+      for (const poll of polls) poll.resolve()
+      await claim.booted
+    },
+  }
+}
+
+test("a launcher socket registers and readies a cold session without a transcript or a first turn", async () => {
+  jest.useFakeTimers()
+  const pane = await coldClaim({
+    [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock",
+    LEGION_CLAUDE_SESSION_ID: "an-old-launcher-id",
+    LEGION_CLAIM_FIRST_TURN_BOUND_MS: "25",
+  })
+  try {
+    await turnsUntil(
+      "registration or a transcript wait",
+      () => pane.posted.length > 0 || pane.polls.length > 0,
+    )
+    expect(pane.posted[0]).toEqual({
+      path: "/legion/v1/claims/register",
+      body: {
+        bootToken: "boot-1",
+        sessionId: SESSION,
+        agentId: SESSION,
+        pluginContract: PLUGIN_CONTRACT,
+      },
+    })
+    await pane.claim.booted
+    expect(pane.posted[1]).toEqual({
+      path: "/legion/v1/claims/ready",
+      body: {
+        claimToken: registeredClaim["claimToken"],
+        sessionId: SESSION,
+        secret: registeredClaim["secret"],
+        generation: registeredClaim["generation"],
+      },
+    })
+    expect(pane.roles).toEqual([])
+    await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    jest.advanceTimersByTime(24)
+    await turn()
+    expect(pane.roles).toEqual([])
+    jest.advanceTimersByTime(1)
+    await pane.claim.claimed
+    expect(pane.roles.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: String(registeredClaim["claimToken"]), sessionID: SESSION },
+    ])
+    await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(pane.stopped()).toBe(false)
+    expect(pane.lines).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+test.each([undefined, "", " "] as const)(
+  "without a configured launcher socket (%s), registration waits for both the transcript and its saved marker",
+  async (socket) => {
+    const pane = await coldClaim({
+      [LAUNCHER_SOCKET_VARIABLE]: socket,
+      LEGION_CLAUDE_SESSION_ID: SESSION,
+    })
+    try {
+      await turnsUntil("the missing transcript wait", () => pane.polls.length === 1)
+      expect(pane.posted).toEqual([])
+      await mkdir(join(pane.transcript, ".."), { recursive: true })
+      await writeFile(pane.transcript, "{}\n")
+      pane.polls[0]?.resolve()
+      await turnsUntil(
+        "the saved marker wait",
+        () => pane.polls.length === 2 || pane.posted.length > 0,
+      )
+      expect(pane.posted).toEqual([])
+      await writeFile(`${pane.transcript}${SAVED_MARKER_SUFFIX}`, "")
+      pane.polls[1]?.resolve()
+      await pane.claim.booted
+      expect(pane.posted.map(({ path }) => path)).toEqual([
+        "/legion/v1/claims/register",
+        "/legion/v1/claims/ready",
+      ])
+      expect(pane.posted[0]?.body["ompSessionFile"]).toBe(pane.transcript)
+      pane.submit()
+      await pane.claim.claimed
+    } finally {
+      await pane.close()
+    }
+  },
+)
 
 test("in a pod whose launcher keeps the transcript, the registration waits for the launcher's first save", async () => {
   const polls: PromiseWithResolvers<void>[] = []

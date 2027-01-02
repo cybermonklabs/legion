@@ -89,6 +89,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		ProofSkew:       time.Minute,
 		VerificationURL: "https://dispatch.example/credentials/machine",
 		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
+		Paths:           oauth.PathSettings{ListDiffers: new(listQuestion).ask},
 	}
 	adjust(&cfg)
 	provider, err := oauth.New(cfg, store)

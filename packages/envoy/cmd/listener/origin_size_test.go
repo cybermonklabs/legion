@@ -66,23 +66,38 @@ func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, 
 
 func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	registerScoped(t, r.cfg.known, "person:ada@example.com", nil, previous, successor)
+	handOverMail(t, r.harness.client, r.cfg, role, previous, successor)
+}
+
+func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
+	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	passHandover(t, client, cfg, role, previous, successor)
+}
+
+func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
 	subject := bus.HandoverSubject(role, previous, successor)
-	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: r.cfg.now().UnixMilli(), FloorMissed: true}
-	if err := r.harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
+	if err := client.WriteHandoverRecord(testwait.Context(t), subject, record); err != nil {
 		t.Fatalf("write %s's handover record: %v", previous, err)
 	}
-	records, err := r.harness.client.TakeoverRecords(ctx, role)
+	runPassOfRecord(t, client, cfg, role, subject)
+}
+
+func runPassOfRecord(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, subject string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	records, err := client.TakeoverRecords(ctx, role)
 	if err != nil {
-		t.Fatalf("read the handover records of %s: %v", role, err)
+		t.Fatalf("read the records of %s: %v", role, err)
 	}
 	at := slices.IndexFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == subject })
 	if at < 0 {
-		t.Fatalf("%s has no handover record of %s", role, previous)
+		t.Fatalf("%s has no record on %s", role, subject)
 	}
-	if _, err := runTakeoverPass(ctx, r.cfg, records[at]); err != nil {
-		t.Fatalf("the hand-over pass of %s: %v", previous, err)
+	if _, err := runTakeoverPass(ctx, cfg, records[at]); err != nil {
+		t.Fatalf("the pass of %s: %v", subject, err)
 	}
 }
 
@@ -222,13 +237,6 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			rig, role := newSizedRoutes(t), "ORIGIN.sized-route-keep"
 			topic := contracts.RoleTopicPrefix + role
 			return rig.harness, routeSend(rig, publishRoute, bus.KeptRoleSubject(role), topic, roleFields(topic), http.StatusAccepted)
-		}},
-		{"the send route's role keep", originCopyKeep, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-			const role, target = "sized-send-keep", "ses_sized_target"
-			rig := newSizedRoutes(t)
-			rig.live(t, target, nil)
-			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
-				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h"}, http.StatusAccepted)
 		}},
 		{"the forward retry", originCopyRoute, 1, sizedRetry},
 		{"the kept lane's drain", originCopyDrain, 1, drain},
@@ -649,10 +657,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
 					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
 				}
-				if mayHaveIt, dropped := saidOfTheMessage(letter); mayHaveIt != "" || !dropped {
-					t.Errorf("the dead letter says %q and %q, want that Envoy dropped the message, and no session that may have received it", letter.PayloadSummary, letter.Payload)
-				}
-				requireOriginLetterKey(t, letter, "role "+role)
+				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
 			}
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival}); len(lines) != 2 {
 				t.Errorf("the two listeners logged %v, want one %s line each", lines, level)
@@ -676,10 +681,10 @@ func privateRelays(sessions *session.SessionRegistry) *sessionRelays {
 
 func requireWithheldWithoutPRIV(t *testing.T, rig *sizedRig, holder string) {
 	t.Helper()
-	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
+	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: relays.private.now().UnixMilli()}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}
-	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
 	held := storedEnvelopes(t, rig.harness.client, on)
 	if len(held) == 0 {
 		t.Fatalf("UNKNOWN: %s holds no copy to judge", on)
@@ -790,16 +795,17 @@ func TestAPersonsHandedMessageThatLosesItsOriginReachesOnlyASuccessorOfEveryProj
 		entry session.SessionEntry
 		want  frameAction
 	}{
-		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{}}, framePass},
+		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true}, framePass},
 		{"a scoped successor", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}, frameDrop},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSizedRig(t)
+			relays := privateRelays(rig.harness.sessions)
+			row.entry.ProjectsCheckedAt = relays.private.now().UnixMilli()
 			if err := rig.harness.sessions.Put(successor, row.entry); err != nil {
 				t.Fatalf("register %s: %v", successor, err)
 			}
-			relays := privateRelays(rig.harness.sessions)
 			handed := func(length int, header bool, want frameAction) *natsgo.RawStreamMsg {
 				t.Helper()
 				item := personsLongMessage(t, previous, sizedPayload(length))

@@ -35,6 +35,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	seed(a, 1, 2, 10_000, "pull_request")
 	seed(b, 4, 10, 20_000, "pull_request")
 	seed(c, 4, 1, 30_000, "merge_group")
+	w.otherHeads(400)
 	w.exec(`analyze ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, pull_request_heads, pull_request_former_heads`)
 	tx, err := w.pool.Begin(t.Context())
 	if err != nil {
@@ -48,7 +49,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	}
 	var plan []map[string]any
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), `explain (analyze, format json) `+headGaveUp, testRepo, a).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), `explain (analyze, format json) `+headGaveUp, []string{testRepo}, []string{a}).Scan(&raw); err != nil {
 		t.Fatalf("explain the read of one head's give-ups: %v", err)
 	}
 	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
@@ -105,6 +106,27 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	if scans == 0 || conditions == 0 {
 		t.Fatalf("the plan holds %d scans of the watched tables and %d index conditions on them; the check saw nothing", scans, conditions)
 	}
+}
+
+func (w *world) otherHeads(count int) {
+	w.t.Helper()
+	const heads = ` from (select n, 'octo-org/other-' || n % 20 as repo, 1000 + n % 20 as repository_id,
+		lpad(to_hex(184549376 + n), 40, '0') as head_sha from generate_series(1, $1::integer) n) head`
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state) select repo, n, head_sha, 'open'`+heads, count)
+	w.exec(`insert into pull_request_former_heads (repo, number, head_sha) select repo, n, lpad(to_hex(201326592 + n), 40, '0')`+heads, count)
+	w.exec(`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
+		latest_check_runs_count, lists_pull_request, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		select 1000000 + n * 10, repository_id, repo, head_sha, $2, 'app', 'completed', 'success', 3, true, $3, $3, $3, $3, n, $4, 'suite'`+heads,
+		count, testApp, mins(5), testEpoch)
+	w.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, on_default_branch, status,
+		conclusion, run_started_at, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		select 1000000 + n * 10, 1, 1000000 + n * 10, repo, head_sha, '.github/workflows/ci.yaml', 'pull_request', false, 'completed',
+		'success', $2, $2, $2, $2, $2, n, $3, 'attempt'`+heads, count, mins(5), testEpoch)
+	w.exec(`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
+		conclusion, html_url, started_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		select 1000000 + n * 10 + job, repository_id, repo, head_sha, 'job ' || job, $2, 'app', 1000000 + n * 10, 'in_progress',
+		'', 'https://github.com/' || repo, $3, $3, $3, $3, $3, n, $4, 'delivery'`+heads+` cross join generate_series(1, 2) job`,
+		count, testApp, mins(1), testEpoch)
 }
 
 func planCount(v any) float64 {

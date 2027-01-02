@@ -150,22 +150,32 @@ export function askedOf(credential: BrokerNatsCredential): {
 }
 
 export function standIn(
-  parts: Omit<
-    BrokerNatsCredential,
-    "refused" | "admitted" | "admissions" | "asksAgain" | "awaitsAdmission"
-  > &
-    Omit<RefusalCountedToken, "asksAgain">
+  parts: Partial<BrokerNatsCredential & Pick<RefusalCountedToken, "drop">> = {}
 ): BrokerNatsCredential {
-  const token = { ...parts, asksAgain: () => false, awaitsAdmission: () => false };
+  const token = {
+    ready: async () => {},
+    renew: async () => {},
+    authenticator: () => ({ auth_token: "token" }),
+    expiresAt: () => new Date(Date.now() + 3_600_000),
+    needsReconnect: () => false,
+    tokenGeneration: () => 1,
+    tokenSession: () => "ses_a",
+    refusedNow: () => false,
+    asksAgain: () => false,
+    listDiffers: () => undefined,
+    awaitsAdmission: () => false,
+    drop: () => {},
+    ...parts,
+  };
   const count = brokerTokenRefusals(token);
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
   return {
-    ...token,
     refused: count.refused,
     admitted: (dialedAt) => {
       admissions = { count: admissions.count + 1, dialedAt };
       count.reset();
     },
     admissions: () => admissions,
+    ...token,
   };
 }

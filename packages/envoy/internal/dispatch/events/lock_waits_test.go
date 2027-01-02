@@ -48,12 +48,12 @@ func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.
 		{
 			Name: "an issue's event (decision.kept)",
 			Hold: holdOwner(store.IssueOwner("PP-1")),
-			Wait: appendEvent(model.Event{IssueKey: new("PP-1"), Type: "decision.kept", Actor: actor, Payload: map[string]any{}}),
+			Wait: appendEvent(model.Event{IssueKey: new("PP-1"), Type: "decision.kept", Actor: actor, Payload: model.DecisionKeptEventPayload{}}),
 		},
 		{
 			Name: "a project's event (settings.spec_source.updated)",
 			Hold: holdOwner(store.ProjectOwner("PP")),
-			Wait: appendEvent(model.Event{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: actor, Payload: map[string]any{}}),
+			Wait: appendEvent(model.Event{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: actor, Payload: model.SpecSourceEventPayload{}}),
 		},
 	})
 }

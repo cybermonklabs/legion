@@ -5,8 +5,8 @@ import {
 } from "@legion/envoy-client/consumer-delivery"
 import { type LedgerSnapshot, LedgerSnapshotSchema } from "@legion/envoy-client/delivery-ledger"
 import type { z } from "zod"
+import { readKeptFile } from "./kept-file"
 import { writeAtomicStateFile } from "./session-state"
-import { readStateFile } from "./state-file"
 
 export const ReplayStateFileSchema = LedgerSnapshotSchema.extend({
   consumer: ConsumerDeliverySnapshotSchema.optional(),
@@ -18,8 +18,12 @@ export function replayStateFile(stateDirectory: string, sessionId: string): stri
   return join(stateDirectory, `replay-${encodeURIComponent(sessionId)}.json`)
 }
 
+export async function readKeptReplayState(file: string): Promise<ReplayStateFile | undefined> {
+  return await readKeptFile(file, (state) => ReplayStateFileSchema.parse(state))
+}
+
 export async function readReplayState(file: string): Promise<ReplayStateFile> {
-  return await readStateFile(file, ReplayStateFileSchema, { ledger: [] }, "holds no delivery state")
+  return (await readKeptReplayState(file)) ?? { ledger: [] }
 }
 
 export async function writeReplayState(file: string, state: ReplayStateFile): Promise<void> {

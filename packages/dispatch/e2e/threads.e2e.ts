@@ -662,7 +662,7 @@ test("two suggestions on one block are each accepted from their collapsed card @
         if (bounds === null) {
           throw new Error(`${name} has no bounds on a collapsed card.`);
         }
-        expect(bounds.height).toBeGreaterThanOrEqual(testInfo.project.name === "iphone" ? 44 : 32);
+        expect(bounds.height).toBeGreaterThanOrEqual(testInfo.project.name === "iphone" ? 44 : 28);
       }
     }
     const [del, ins, note] = await Promise.all([

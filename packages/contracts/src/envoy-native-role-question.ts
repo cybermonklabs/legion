@@ -1,9 +1,9 @@
 import { roleServiceSubject } from "./envoy-native-role-service";
 import type { RoleCallVerb } from "./envoy-native-subjects";
 
-/** The header of a question who holds a role that states what its caller may see, as
- *  `encodeRoleRequestAuthority` writes it. A question without it is answered `unavailable`, like one
- *  that cannot be read. */
+/** The header of a role holder's call, and of a question who holds a role, that states what its caller
+ *  may see, as `encodeRoleRequestAuthority` writes it. One without it is answered `unavailable`, like
+ *  one that cannot be read. */
 export const ROLE_AUTHORITY_HEADER = "Envoy-Role-Authority";
 
 /**

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Worker images and CI use Oh My Pi `v18.18.6-sami.20261229-194819`. A handoff request now carries its conversation's session header, so a gateway can route it to the same prompt cache.
+time: 2026-12-29T19:12:02Z
+custom:
+    Issue: INFRA-8609

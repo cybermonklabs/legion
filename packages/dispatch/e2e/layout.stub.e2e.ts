@@ -7,15 +7,8 @@
 import { expect } from "@playwright/test";
 
 import { createComment, createIssue, createProject } from "./api";
-import { knownMisses } from "./stub/known-misses";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
-
-const abortsUnanswered = knownMisses({
-  project: "stub",
-  request:
-    "PUT //stub/api/v1/me/issues/CORE-1/state body:e1af0a1110da8c4086e0b464cd1a92c577ebc4eb2d9ba82e02115af8469db725",
-  row: "a comment deep link keeps the compact review-panel toggle hit-testable",
-});
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -25,10 +18,9 @@ const test = stubbed(async () => {
     title: "Review at tablet width",
   });
   const comment = await createComment(issue.key, { body: "Open this review item." });
+  await markIssuesRead([issue.key]);
   return { comment: comment.id, issue: issue.key };
 });
-
-test.use({ abortsUnanswered });
 
 test("tablet keeps the Conversation readable and exposes the review sheet", async ({
   page,

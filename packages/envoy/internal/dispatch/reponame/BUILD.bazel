@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "reponame",
+    srcs = ["reponame.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/reponame",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "reponame_test",
+    size = "small",
+    srcs = ["reponame_test.go"],
+    embed = [":reponame"],
+)

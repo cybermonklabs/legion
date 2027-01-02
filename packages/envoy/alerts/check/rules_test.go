@@ -30,6 +30,7 @@ var (
 	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
+	waitingSeries  = filepath.Join("..", "..", "infra", "waitingmetrics", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
@@ -80,7 +81,7 @@ type servedBy struct {
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}, {"waiting-items collector", waitingSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -133,7 +134,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
+				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which no served-series list names", r.source.Name, name))
 			}
 			return nil
 		})
@@ -171,6 +172,16 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &tests); err != nil {
 		t.Fatalf("decode %s: %v", ruleTestsFile, err)
 	}
+	var collector ruleTests
+	collectorPath := filepath.Join("..", "waiting-items-collector.test.yaml")
+	collectorRaw, err := os.ReadFile(collectorPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", collectorPath, err)
+	}
+	if err := yaml.Unmarshal(collectorRaw, &collector); err != nil {
+		t.Fatalf("decode %s: %v", collectorPath, err)
+	}
+	tests.Tests = append(tests.Tests, collector.Tests...)
 	var problems []string
 	if !slices.Equal(tests.RuleFiles, []string{renderedFile}) {
 		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the committed render alone, %s", tests.RuleFiles, renderedFile))
@@ -500,7 +511,7 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		name := series.Get(labels.MetricName)
 		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
+			problems = append(problems, fmt.Sprintf("group %q: no served-series list names its input series %s", g.Name, name))
 			continue
 		}
 		programs[by.program] = true
@@ -515,6 +526,8 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
 	case programs["listener"] && interval != listenerInterval:
 		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
+	case programs["waiting-items collector"] && interval != 30*time.Second:
+		problems = append(problems, fmt.Sprintf("group %q: the waiting-items collector is scraped every 30s", g.Name))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

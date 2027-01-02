@@ -3,6 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
+  isRandomId,
   isWellFormedText,
   isWholeNumber,
   type NativeJsonSource,
@@ -93,6 +94,11 @@ export class RecordReader {
       if (!(key in this.fields)) this.fail(`missing field ${key}`);
     }
     return this;
+  }
+
+  /** The names of the fields, in the order of their bytes. */
+  names(): readonly string[] {
+    return Object.keys(this.fields).sort((a, b) => (precedesInUtf8(a, b) ? -1 : 1));
   }
 
   has(key: string): boolean {
@@ -186,6 +192,11 @@ export class RecordReader {
   object(key: string): RecordReader {
     return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
   }
+}
+
+/** The id of a request, which its answer names, in a heartbeat and in the calls of a session. */
+export function requestId(reader: RecordReader): string {
+  return reader.matching("request_id", isRandomId, "32 lowercase hexadecimal characters");
 }
 
 export function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {

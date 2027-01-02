@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
 import { createIssue, createProject } from "./api";
+import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -35,6 +36,8 @@ async function seedProject(): Promise<{ astrolabe: string; zeppelin: string }> {
     spec: "The zeppelin's ballast valve sticks below freezing.",
     title: zeppelinTitle,
   });
+  await searchable(astrolabeTitle, "issue", astrolabe.key);
+  await searchable(zeppelinTitle, "issue", zeppelin.key);
   return { astrolabe: astrolabe.key, zeppelin: zeppelin.key };
 }
 
@@ -45,6 +48,7 @@ async function openCreateDialog(
   await page.keyboard.press("c");
   const dialog = page.getByRole("dialog", { name: "Create issue" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Project CORE\b/u })).toBeVisible();
   const title = dialog.getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
   return { dialog, related: dialog.getByRole("region", { name: "Related items" }), title };
@@ -75,6 +79,7 @@ test("a title checked before an issue was filed is checked again, not answered f
       spec: "The astrolabe drifts while the mooring mast is calibrated.",
       title: draft,
     });
+    await searchable(draft, "issue", filed.key);
 
     const second = await openCreateDialog(page);
     await second.title.fill(draft);
@@ -89,13 +94,18 @@ const phone = { height: 667, width: 375 };
 
 async function seedCrowdedProject(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
+  const keys: string[] = [];
   for (let index = 0; index < 4; index += 1) {
-    await createIssue({
+    const issue = await createIssue({
       force: true,
       project: "CORE",
       spec: `Astrolabe drift ${index} spoils the mooring calibration of the quadrant bezel and the sextant mirror, read against the chronometer every watch.`,
       title: `Astrolabe drift ${index} spoils the mooring calibration of the quadrant bezel and the sextant mirror assembly`,
     });
+    keys.push(issue.key);
+  }
+  for (const key of keys) {
+    await searchable("Astrolabe drift", "issue", key);
   }
 }
 

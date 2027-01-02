@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -12,12 +13,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func owedEntryStarts(t *testing.T, h *harness, role claim.Role) int {
@@ -192,9 +195,9 @@ func TestClaimTaskQueuesARootArchitectBehindItsEntryThatEntrysStart(t *testing.T
 	}
 }
 
-func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAndQueuesItsStartOnce(t *testing.T) {
+func rootArchitectBeforeItsFirstEntry(t *testing.T) (*harness, liveClaim) {
+	t.Helper()
 	h, _, _ := newEntryHarness(t)
-	retries := lockRetriesOf(t, "queue the start of a claim's owed entry")
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
@@ -214,6 +217,12 @@ func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAnd
 		t.Fatalf("the architect is %s, given entry %d under a row at entry %d, want ready, given 0 under 0: the case's own premise",
 			held.State, held.GivenEntryOf(claim.RoleArchitect), entry)
 	}
+	return h, architect
+}
+
+func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAndQueuesItsStartOnce(t *testing.T) {
+	h, architect := rootArchitectBeforeItsFirstEntry(t)
+	retries := lockRetriesOf(t, "queue the start of a claim's owed entry")
 
 	if got := architect.task(t); got != (taskAnswer{}) {
 		t.Fatalf("the architect whose row names no entry was answered %+v, want no task: its first entry's start comes as a delivery", got)
@@ -229,5 +238,54 @@ func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAnd
 	}
 	if logged := retries(); len(logged) != 0 {
 		t.Fatalf("the architect's asks logged %d lock retries, want none: %q", len(logged), logged)
+	}
+}
+
+// The pass holds the issue's row, as one that admits the root does, and asks for what the root is owed once the request
+// waits. The architect has no row in this run yet, so the request inserts one, and that needs the issue's row.
+func TestClaimTaskOfARootArchitectAndAPassOfAdmissionDoNotWaitForEachOther(t *testing.T) {
+	h, architect := rootArchitectBeforeItsFirstEntry(t)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "delete from phases where issue = 'LEGION-208' and role = 'architect'"); err != nil {
+			return err
+		}
+		return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-208", Ref: "dispatch://LEGION-208/ask/ask-1",
+			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
+	}); err != nil {
+		t.Fatalf("drop the architect's row and keep a decision for LEGION-208: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	if err := store.TransactAdmission(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "select 1 from issues where key = 'LEGION-208' for update"); err != nil {
+			return err
+		}
+		go func() {
+			answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/claims/task",
+				map[string]string{"claimToken": string(architect.token), "sessionId": architect.session, "secret": architect.secret}, nil)
+		}()
+		testwait.Eventually(t, "the request to wait for the pass, or to end", func() bool {
+			var waiting int
+			err := h.store.Pool().QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting)
+			return len(answered) == 1 || err == nil && waiting == 1
+		})
+		if len(answered) == 1 {
+			t.Error("the request ended during the pass")
+		}
+		_, _, err := records.UnclaimedKept(ctx, tx, "LEGION-208")
+		return err
+	}); err != nil {
+		t.Errorf("the pass that asks for what the root is owed ended with %v", err)
+	}
+	select {
+	case got := <-answered:
+		if got.Code != http.StatusOK {
+			t.Errorf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
+		}
+	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+		t.Fatal("the request did not end after the pass")
+	}
+	if starts := owedEntryStarts(t, h, claim.RoleArchitect); starts != 1 {
+		t.Errorf("the request queued %d starts of the architect, want one", starts)
 	}
 }

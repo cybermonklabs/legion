@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type mergeWindowDecisionsV2 struct {
@@ -34,7 +35,7 @@ type mergeWindowHolderV2 struct {
 }
 
 var mergeWindowDecisionsRefusals = []apicode.Refusal{
-	undeclaredKeyRefusal, repositoryPathInvalidRefusal,
+	core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 	{Condition: apicode.MergeBotDayInvalid, Code: apicode.InvalidQuery},
 }
 
@@ -43,15 +44,15 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(r.Context(), `select number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until
 		from merge_window_events where repo = $1 and event_at >= $2 and event_at < $3 order by event_at, id`, repo, day, day.AddDate(0, 0, 1))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeWindowDecisionEventV2, error) {
@@ -64,8 +65,8 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		return event, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
+	core.WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
 }

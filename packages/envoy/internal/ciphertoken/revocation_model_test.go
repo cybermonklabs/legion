@@ -36,7 +36,8 @@ var modelVerifiers = []string{"dispatch", "listener"}
 
 var (
 	holdsBound  = modelreplay.RunOptions{Main: revocationModel, Module: "revocation", Seed: "0x7125", Traces: 24, Samples: 24, Steps: 40}
-	breaksBound = modelreplay.RunOptions{Main: revocationModel, Module: "countFromAnswer", Seed: "0x7125", Traces: 48, Samples: 48, Steps: 40}
+	extremeSend = modelreplay.RunOptions{Main: revocationModel, Module: "sendFromExtremeSkew", Seed: "0x7125", Traces: 1, Samples: 1, Steps: 40}
+	breaksBound = modelreplay.RunOptions{Main: revocationModel, Module: "countFromAnswer", Seed: "0x7125", Traces: 1, Samples: 1, Steps: 40}
 )
 
 func TestTheRevocationModelHoldsItsBound(t *testing.T) {
@@ -67,8 +68,30 @@ func TestTheRevocationModelHoldsItsBound(t *testing.T) {
 	seen.require(t)
 }
 
+// TestAModelCountingFromTheAnswerBreaksTheBound checks one legal extreme-skew schedule with both
+// deadline rules. A four-second flight arrives with its holder's clock one second ahead, which
+// later moves one second behind. Send-time counting stays within ten seconds; arrival-time
+// counting admits eleven seconds after the commit. The real verifier replays both traces.
 func TestAModelCountingFromTheAnswerBreaksTheBound(t *testing.T) {
 	t.Parallel()
+	if !t.Run("send-time", func(t *testing.T) {
+		opts := extremeSend
+		traces := modelreplay.Quint(t).Run(t, opts)
+		requireEveryExecution(t, traces, opts)
+		r := newModelReplay(t, countFromSend, modelVerifiers...)
+		modelreplay.Replay(t, traces[0], func(state modelreplay.State) error {
+			s, err := readModelState(state)
+			if err != nil {
+				return err
+			}
+			if err := s.withinBound(); err != nil {
+				return err
+			}
+			return r.next(s)
+		})
+	}) {
+		return
+	}
 	opts := breaksBound
 	t.Logf("Quint replay module=%s seed=%s, traces=%d, samples=%d, steps=%d", opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
 	traces := modelreplay.Quint(t).Run(t, opts)
@@ -76,6 +99,9 @@ func TestAModelCountingFromTheAnswerBreaksTheBound(t *testing.T) {
 	w, found := firstLateAdmission(t, traces)
 	if !found {
 		t.Fatalf("none of the %d traces of %s admits the revoked token at a verifier more than %d s after the commit; the mutant that counts from the answer must break the bound, and a run that finds no late admission proves nothing", len(traces), opts.Module, modelBound)
+	}
+	if elapsed := w.state.now - w.state.revokedAt; elapsed != 11 {
+		t.Fatalf("the extreme-skew witness admitted %d s after the commit, want 11", elapsed)
 	}
 	h := w.state.holders[w.holder]
 	t.Logf("witness %s, state %d: the %s verifier admits the revoked token at second %d, %d s after the commit at second %d, on the answer sent at second %d (clock %d) and kept until clock %d; the reconciler running: %t",
@@ -232,13 +258,18 @@ func readModelState(state modelreplay.State) (modelState, error) {
 }
 
 type replayCoverage struct {
-	retained, stoppedFirst bool
-	latest                 int64
-	sweeps                 int
+	retained, stoppedFirst, historical bool
+	latest                             int64
+	sweeps                             int
 }
 
 func (c *replayCoverage) note(s modelState) {
 	afterCommit := s.revokedAt >= 0 && s.now > s.revokedAt
+	for _, h := range s.holders {
+		if h.flight.validFor == 8 && h.accepted {
+			c.historical = true
+		}
+	}
 	for _, h := range s.holders {
 		if afterCommit && h.arrived && h.flight.active && h.flight.sentAt <= s.revokedAt && h.held {
 			c.retained = true
@@ -263,6 +294,9 @@ func (c replayCoverage) require(t *testing.T) {
 	}
 	if !c.stoppedFirst {
 		t.Error("no trace committed the revocation after the reconciler stopped; want the bound checked with no sweep")
+	}
+	if !c.historical {
+		t.Error("no trace admitted a historical eight-second answer under the six-second reuse bound")
 	}
 }
 
@@ -480,7 +514,7 @@ func (v *verifierReplay) second(prev, want modelHolder, s modelState) error {
 		introspected, err := v.await(result)
 		if introspected {
 			v.waiting = result
-			return v.disagree(s, want.clock >= prev.flight.sentClock+prev.flight.validFor,
+			return v.disagree(s, want.clock >= prev.flight.sentClock+min(prev.flight.validFor, 6),
 				"the model admitted the request from its cache at clock %d, before its kept deadline %d, but the actual verifier kept no answer and sent an introspection; the answer was sent at clock %d and holds %d s",
 				want.clock, want.deadline, prev.flight.sentClock, prev.flight.validFor)
 		}

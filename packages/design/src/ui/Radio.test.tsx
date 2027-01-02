@@ -63,3 +63,148 @@ test("Ctrl+Enter and Cmd+Enter on a radio reach the page around it; Enter alone 
     ["Enter", false],
   ]);
 });
+
+test("Enter on a radio presses the submit button of its form, as on a native radio, unless the caller takes the key", () => {
+  const presses: string[] = [];
+  let takes = false;
+  render(
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        presses.push("submit");
+      }}
+    >
+      <RadioGroup label="Urgency" value="low">
+        <Radio
+          label="Low"
+          onKeyDown={(event) => {
+            if (takes) event.preventDefault();
+          }}
+          value="low"
+        />
+      </RadioGroup>
+      <button onClick={() => presses.push("cancel")} type="button">
+        Cancel
+      </button>
+      <button onClick={() => presses.push("save")} type="submit">
+        Save
+      </button>
+    </form>
+  );
+  const low = screen.getByRole("radio", { name: "Low" });
+  fireEvent.keyDown(low, { key: "Enter" });
+  expect(presses).toEqual(["save", "submit"]);
+  fireEvent.keyDown(low, { ctrlKey: true, key: "Enter" });
+  takes = true;
+  fireEvent.keyDown(low, { key: "Enter" });
+  expect(presses).toEqual(["save", "submit"]);
+});
+
+test("Enter on a radio presses a form's plain button, which submits as a native radio does", () => {
+  const presses: string[] = [];
+  render(
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        presses.push("submit");
+      }}
+    >
+      <RadioGroup label="Urgency" value="low">
+        <Radio label="Low" value="low" />
+      </RadioGroup>
+      <button onClick={() => presses.push("clear")} type="reset">
+        Clear
+      </button>
+      {/* biome-ignore lint/a11y/useButtonType: a button with no type is the case under test */}
+      <button onClick={() => presses.push("create")}>Create</button>
+    </form>
+  );
+  fireEvent.keyDown(screen.getByRole("radio", { name: "Low" }), { key: "Enter" });
+  expect(presses).toEqual(["create", "submit"]);
+});
+
+test("Enter on a radio whose group names a form elsewhere presses that form's submit button", () => {
+  const presses: string[] = [];
+  render(
+    <>
+      <RadioGroup form="elsewhere" label="Urgency" value="low">
+        <Radio label="Low" value="low" />
+      </RadioGroup>
+      <form
+        id="elsewhere"
+        onSubmit={(event) => {
+          event.preventDefault();
+          presses.push("submit");
+        }}
+      >
+        <button type="submit">Send</button>
+      </form>
+    </>
+  );
+  fireEvent.keyDown(screen.getByRole("radio", { name: "Low" }), { key: "Enter" });
+  expect(presses).toEqual(["submit"]);
+});
+
+test("a held Enter on a radio presses the submit button of its form once", () => {
+  const presses: string[] = [];
+  render(
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        presses.push("submit");
+      }}
+    >
+      <RadioGroup label="Urgency" value="low">
+        <Radio label="Low" value="low" />
+      </RadioGroup>
+      <button type="submit">Save</button>
+    </form>
+  );
+  const low = screen.getByRole("radio", { name: "Low" });
+  fireEvent.keyDown(low, { key: "Enter" });
+  fireEvent.keyDown(low, { key: "Enter", repeat: true });
+  fireEvent.keyDown(low, { key: "Enter", repeat: true });
+  expect(presses).toEqual(["submit"]);
+  fireEvent.keyDown(low, { key: "Enter" });
+  expect(presses, "a second press of Enter").toEqual(["submit", "submit"]);
+});
+
+test("a radio group held read-only keeps its choice, and its radios can take the focus", () => {
+  const changes: unknown[] = [];
+  render(
+    <RadioGroup label="Urgency" onValueChange={(value) => changes.push(value)} readOnly value="low">
+      <Radio aria-disabled label="Low" value="low" />
+      <Radio aria-disabled label="High" value="high" />
+    </RadioGroup>
+  );
+  const high = screen.getByRole("radio", { name: "High" });
+  high.focus();
+  fireEvent.click(high);
+  expect(document.activeElement).toBe(high);
+  expect(high.getAttribute("aria-disabled")).toBe("true");
+  expect(changes).toEqual([]);
+});
+
+test("an input method's Enter on a radio is left to the input method", () => {
+  render(
+    <RadioGroup label="Urgency" value="low">
+      <Radio label="Low" value="low" />
+    </RadioGroup>
+  );
+  const low = screen.getByRole("radio", { name: "Low" });
+  expect(fireEvent.keyDown(low, { isComposing: true, key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(low, { key: "Enter" })).toBe(false);
+});
+
+test("a list of radios can hide its label, which still names it, and draws a radio's detail after its label", () => {
+  render(
+    <RadioGroup label="View" labelHidden layout="list" value="spec">
+      <Radio detail={<b>3 open</b>} label="Spec" value="spec" />
+      <Radio label="Plan" value="plan" />
+    </RadioGroup>
+  );
+  expect(screen.getByRole("radiogroup", { name: "View" })).toBeDefined();
+  expect(screen.queryByText("View")).toBeNull();
+  expect(screen.getByRole("radio", { name: "Spec 3 open" })).toBeDefined();
+  expect(screen.getByRole("radio", { name: "Plan" })).toBeDefined();
+});

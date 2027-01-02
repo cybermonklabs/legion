@@ -864,6 +864,10 @@ func composedWorkerProcess(t *testing.T) error {
 			}
 		} else if endErr != nil {
 			return endErr
+		} else if err := stream.writer.WriteFrame(shimwire.PromptResult{
+			ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted,
+		}); err != nil {
+			return err
 		}
 		next = submission.AwaitNextTask
 		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})

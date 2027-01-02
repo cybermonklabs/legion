@@ -5,6 +5,7 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import {
@@ -139,6 +140,8 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
+      | "appendedRow"
+      | "followChild"
       | "followsSessionId"
       | "isPane"
       | "liveView"
@@ -147,6 +150,7 @@ export function running(
       | "paneCards"
       | "tagFor"
       | "transcript"
+      | "transcriptSources"
       | "turnStop"
     >
   >,
@@ -161,6 +165,7 @@ export function running(
     followsSessionId: true,
     link: mod.link,
     sessionId,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
     ...options,

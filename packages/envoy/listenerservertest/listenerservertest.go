@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,6 +170,10 @@ func (s *Server) awaitHealthy(t *testing.T) {
 	})
 }
 
+// NATSURL is the URL of the NATS server the listener runs on, which admits a client that presents
+// no credential.
+func (s *Server) NATSURL() string { return s.natsURL }
+
 // Publisher publishes to the stream of the NATS server the listener runs on, on a connection of
 // its own, as Dispatch's bus client does.
 func (s *Server) Publisher(t testing.TB) *Publisher {
@@ -290,8 +295,8 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket, as its plugin does when
-// the agent stops: nothing is left for the listener to read.
+// EndSession removes sessionID's registration from the session bucket and waits until
+// the listener's registry lookup no longer finds it among live or unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, sessionID string) {
 	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
@@ -301,6 +306,15 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	if err := sessions.Delete(sessionID); err != nil {
 		t.Fatalf("end %s: %v", sessionID, err)
 	}
+	path := "/v1/registry/" + url.PathEscape(sessionID) + "?include=" + string(session.Unresponsive)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the listener to forget session %.16s", sessionID), func() (string, bool) {
+		status, answer, err := s.call(reading, http.MethodGet, path, nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("status %d %.300s", status, answer), status == http.StatusNotFound
+	})
 }
 
 // Crash stops stand as a process that died does: its relay subscription goes with its connection,
@@ -388,11 +402,11 @@ func (s *Server) StoreSession(t testing.TB, sessionID, title string) {
 	if _, err := s.client.JS().Publish("$KV."+bus.SessionBucket+"."+sessionID, entry, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the %d-byte session %.16s by a direct bucket write: %v", len(sessionID), sessionID, err)
 	}
-	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s", len(sessionID), sessionID), func() (string, bool) {
-		status, answer, err := s.call(ctx, http.MethodGet, "/v1/sessions", nil)
+		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions", nil)
 		if err != nil {
-			t.Fatal(err)
+			return err.Error(), false
 		}
 		var rows []listenerwire.SessionInfo
 		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {
