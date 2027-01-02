@@ -127,7 +127,7 @@ func durableReads(t *testing.T, uri, consumer string) *atomic.Int64 {
 // comes 3.2 s after its sixth.
 func TestAHeldDurableIsTakenWithinOnePollOfItsRelease(t *testing.T) {
 	// Not parallel: the pod must receive within 2 s of the old build's exit.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-poll-release"
 	consumer := bus.ListenerDurable(machineID)
 	old, _ := durableHeldElsewhere(t, uri, consumer)
@@ -167,7 +167,7 @@ func TestAHeldDurableIsTakenWithinOnePollOfItsRelease(t *testing.T) {
 // only once that wait is out.
 func TestAStopEndsTheWaitForAHeldDurableAtOnce(t *testing.T) {
 	// Not parallel: Stop must return within 2 s of its call.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-stop-waiting"
 	consumer := bus.ListenerDurable(machineID)
 	old, binding := durableHeldElsewhere(t, uri, consumer)

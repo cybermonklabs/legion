@@ -427,7 +427,7 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 		duration = 10 * time.Second
 		messages = rate * int(duration/time.Second)
 	)
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	machines := []string{"role-lane-busy-a", "role-lane-busy-b"}
 	listeners := startRoleLaneListeners(t, uri, nil, machines...)
 	for i, listener := range listeners {

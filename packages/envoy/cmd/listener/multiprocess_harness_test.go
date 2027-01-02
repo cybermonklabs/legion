@@ -109,7 +109,7 @@ func mpNATS(t *testing.T) string {
 func mpStartNATS(t *testing.T, grant func(testing.TB, string) testnats.Grant) (*testnats.Server, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
-	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant(t, mpMachine)})
+	granted := testnats.StartGrantedInMemory(t, testnats.GrantedUser{Public: public, Grant: grant(t, mpMachine)})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	makeLastSeenBucket(t, granted.AdminURL, lastSeenMaxAge)
 	mpSeeds.Store(granted.AdminURL, seed)

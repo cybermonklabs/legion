@@ -68,6 +68,20 @@ func init() {
 // later test.
 func URL(t testing.TB) string {
 	t.Helper()
+	return ownURL(t)
+}
+
+// URLInMemory is URL for a test whose result depends on how soon its server answers a write, as a
+// lease's renewal does: other work that keeps the disk busy can hold that answer back for seconds.
+// The server's store is in memory, or on the disk where /dev/shm has no room for it. That room is
+// small and every test of the Job shares it, so few tests that run beside others may use this.
+func URLInMemory(t testing.TB) string {
+	t.Helper()
+	return ownURL(t, inMemory)
+}
+
+func ownURL(t testing.TB, options ...StartOption) string {
+	t.Helper()
 	name := t.Name()
 	own.Lock()
 	server, held := own.servers[name]
@@ -84,7 +98,7 @@ func URL(t testing.TB) string {
 		})
 	}
 	server.once.Do(func() {
-		_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
+		_, address := StartConfig(t, ownConfig, []string{"-js"}, false, options...)
 		server.uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
 	})
 	if server.uri == "" {
@@ -1591,7 +1605,14 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 	for _, option := range options {
 		option(&settings)
 	}
-	server := startIn(t, "", config, serverArgs, settings)
+	var parent string
+	if settings.inMemory {
+		parent = memoryDirectoryOrDisk(t)
+	}
+	server := startIn(t, parent, config, serverArgs, settings)
+	if parent != "" {
+		t.Cleanup(func() { reportFullMemory(t, []*Server{server}) })
+	}
 	began := observeBegin()
 	if settings.seed != "" {
 		awaitSeed(t, server.URL(), settings.seed)
@@ -1617,7 +1638,10 @@ type startSettings struct {
 	keepShortFirstPing bool
 	announce           string
 	seed               string
+	inMemory           bool
 }
+
+func inMemory(settings *startSettings) { settings.inMemory = true }
 
 func KeepMonitorHost() StartOption {
 	return func(settings *startSettings) { settings.keepMonitorHost = true }
