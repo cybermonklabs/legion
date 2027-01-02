@@ -97,8 +97,8 @@ func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
 
 // TestAMoveHoldsWhenTheLeaderOfAStoreStops alone lets a message come after a later one of the same sender, where a server
 // was away on its way. The session relay causes that also without a move: it goes on with newer messages while an older one
-// has no answer, and sends the older one again later. Once the relay holds the newer ones back, take partIsAServer and the
-// exception that rests on it out.
+// has no answer, and sends the older one again later. Once no session gets its messages over the relay, take partIsAServer
+// and the exception that rests on it out.
 func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 	t.Parallel()
 	p := startHubOn(t, roles.GroupListener, hubServers, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
