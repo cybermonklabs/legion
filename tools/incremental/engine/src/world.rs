@@ -14,7 +14,8 @@ use crate::message::{Answer, Own, Question};
 use crate::place::{Below, Places, lexical, said};
 use crate::profile::{self, Class, Span};
 use crate::start::{
-    ACCEPTED, arguments, environment, host, is_open_for_writing, may, nobody_stands_after, read_link, variables,
+    ACCEPTED, arguments, environment, host, is_open_for_writing, may, nobody_stands_after, read_link, refused,
+    variables,
 };
 use crate::stays::Stays;
 use crate::store::millis;
@@ -37,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The answer for something that is there and may not be read.
+/// The answer for a path that nobody lets this user get to, and how the one begins for what is there and may not be read.
 pub const REFUSED: &str = "not readable";
 
 /// The answer for a path that leads through something that is no directory, or for a directory where something else is. A
@@ -2034,13 +2035,13 @@ impl World {
             Ok(text) => Answer::Found(text),
             Err(error) if error.kind() == ErrorKind::NotFound => Answer::Absent,
             Err(error) if error.kind() == ErrorKind::NotADirectory => Answer::Found(NO_DIRECTORY.to_owned()),
-            // It is there, and whoever asks is refused. A tree or a program is refused where any part of it is, and then
-            // nothing would show that another part changed.
+            // Whoever asks is refused. A tree or a program is refused where any part of it is, and then nothing would show that
+            // another part changed.
             Err(error)
                 if error.kind() == ErrorKind::PermissionDenied
                     && !matches!(question, Question::Tree(_) | Question::Program(_)) =>
             {
-                Answer::Found(REFUSED.to_owned())
+                path_of(question).map_or(Answer::Unknown, |path| refused(question, &self.place(path)))
             }
             Err(error) => {
                 if error.kind() == ErrorKind::ResourceBusy {
@@ -2757,7 +2758,7 @@ impl World {
         }
         match self.answer(&self.question(output, content)) {
             Some(Answer::Found(found)) if found == content => return Ok(true),
-            Some(Answer::Found(found)) if found != REFUSED => return Ok(false),
+            Some(Answer::Found(found)) if !found.starts_with(REFUSED) => return Ok(false),
             Some(Answer::Absent) => return Ok(false),
             _ => {}
         }

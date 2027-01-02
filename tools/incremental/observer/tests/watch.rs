@@ -39,10 +39,10 @@ fn a_file_that_may_not_be_read_is_not_absent() {
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "cat secret.txt 2>/dev/null; true");
     let got = asked(&all(&seen), &Ask::File("secret.txt".to_owned()));
-    let refused = Got::Found(answer::REFUSED.to_owned());
     // Only where the test does not run as the owner of everything.
     if unsafe { libc::geteuid() } != 0 {
-        assert_eq!(got, Some(refused), "a file that is there and refused is not absent");
+        let is_there = matches!(&got, Some(Got::Found(what)) if what.starts_with("not readable: file "));
+        assert!(is_there, "a file that is there and refused is not absent, and nobody is kept from it: {got:?}");
     }
 }
 

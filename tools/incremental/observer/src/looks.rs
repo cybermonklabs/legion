@@ -125,6 +125,9 @@ pub mod tests {
     /// Looks that fail with an error that a test planted: what they ask for, the path and the error. Each test has paths of its own.
     static PLANTED: Mutex<Vec<(&str, Vec<u8>, i32)>> = Mutex::new(Vec::new());
 
+    /// Below these directories every read of a file is refused, whatever its rights say, as a rule of the kernel beside them does it.
+    pub static REFUSED_BELOW: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
     /// What a test lets happen right before a look at a path, once.
     type Meanwhile = (Vec<u8>, Box<dyn FnOnce() + Send>);
     static MEANWHILE: Mutex<Vec<Meanwhile>> = Mutex::new(Vec::new());
@@ -144,6 +147,10 @@ pub mod tests {
             all.iter().position(|(at, _)| at == path).map(|number| all.remove(number).1)
         };
         comes.into_iter().for_each(|comes| comes());
+        let refused = REFUSED_BELOW.lock().unwrap_or_else(|held| held.into_inner());
+        if what == BYTES && refused.iter().any(|dir| path.starts_with(dir)) {
+            return Some(EACCES);
+        }
         let all = PLANTED.lock().unwrap_or_else(|held| held.into_inner());
         all.iter().find(|(one, at, _)| *one == what && at == path).map(|(.., error)| *error)
     }

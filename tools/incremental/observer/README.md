@@ -165,6 +165,12 @@ A file that a unit looked for, did not find and then made stays a question (`not
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
 one read it.
 
+A path that nobody lets the work get to is `not readable`. A file or a directory that is there and may not be read is another thing: a look
+at it says that it is there, and how large it is, and a program can rest on what it holds without reading it. Nobody here can say what that
+is, so the answer has its number, its size and the time of its last change, and where the tree is copied, the unit runs again. That it may
+not be read is what the read came to, and not what its rights say, since a rule of the kernel beside them can refuse it too. A program
+that may be run and not read is a gap (`program`): nobody knows which interpreter or loader the kernel starts for it.
+
 What the work may do with a path is a question of its own where the work rested on it, since the content of a file is the same
 without the right to write there: `{"may":["data.txt","write"]}`.
 
@@ -385,7 +391,8 @@ which the record holds. A run takes the orders in which a planted fault was foun
 `src/at_path.rs` takes each call with a path, in each form in which it asks for something else, with each thing that can be at a path and on
 the way to it: nothing, files and directories with and without each right, and links to each of them, to nowhere and over one another. The
 record of each one is held against each other such tree, and where the kernel gives the call something else there, the record may not hold.
-It does the same for each call after another one at the same path. The list of calls is checked against the text of `src/world.rs`. The
+It does the same for each call after another one at the same path, and where a rule of the kernel (Landlock) keeps the files from being
+read though their rights say otherwise. The list of calls is checked against the text of `src/world.rs`. The
 trees are in `src/at_path.txt`, one in each line, so that any other program that keeps results by what it asked of a path can go through
 them too. A run takes each call alone, the pairs in which a fault was found, and a fixed share of the others; `AT_PATH_PART=1/1 cargo test --lib at_path::` takes all.
 

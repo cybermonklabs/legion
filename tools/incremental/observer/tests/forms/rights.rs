@@ -153,7 +153,7 @@ fn others() -> Vec<Form> {
         fresh(d);
         symlink("s/new", d.join("l")).unwrap();
     };
-    // A file that may not be read, in a directory that nobody gets through. What a look says of both is that it was refused.
+    // A file that may not be read, in a directory that nobody gets through: each of the two is refused.
     let shut = |to: u32| {
         move |d: &Path| {
             fresh(d);
