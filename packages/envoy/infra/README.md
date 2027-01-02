@@ -309,7 +309,7 @@ Do these steps in this order:
    - `one` makes all of these, for a deployment with a single set of NATS servers.
 
    Before the log stands, a run makes no readers of it and ends well all the same, so run it again then.
-   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
+   That run also [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service) on the log, for which every slice waits.
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
    The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
@@ -344,17 +344,19 @@ It signs in to the hub as a task role of its own, which ECS alone can take on an
 
 Do these steps in this order:
 
-1. Make the stores with the hub's `topology` input: `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_private_projects`.
-   That input needs a hub of three servers, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
-   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
-   Turn them on with the login `operator`, whose entry in `BROKER_NATS_SERVICES` is `operator/-/*=<role of the operator>`.
-   NATS never turns them off again.
-2. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
+1. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
    The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
    The component's output `taskRoleArn` holds it.
-3. Update the auth service, and then the read service, as on Google.
-4. Deploy the component.
+2. Update the auth service to the release of this plugin or a later one, and then the read service, as on Google.
+3. Make the stores with the hub's `topology` input, which needs a hub of three servers.
+   In `topology.stores`, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records`.
+   The listener makes the log, `ENVOY_NOTIFICATIONS`.
+4. Run the topology job once more when the log stands, [as for a new hub](#start-the-message-server-listener-and-dispatch-in-one-update).
+   It then makes fan-out's readers of the log and [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service), for which fan-out waits.
+5. Deploy the component.
 
+The container `fanout` of a task starts once the container `fanout-nats-token` has written the first token.
+Where it does not start, the log of `fanout-nats-token` says why.
 The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies` and `replicas` are those of `gcp:Fanout`.
 One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
 `cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
