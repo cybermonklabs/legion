@@ -2461,6 +2461,30 @@ describe("the order before the agent", () => {
     ]);
   });
 
+  test.each([
+    { older: "one that this session replaced", hasReturned: undefined },
+    { older: "one that a person went back to", hasReturned: true as const },
+  ])(
+    "a direct message to an older session that lies in this session's own mailbox shows here, and so does the one behind it: $older",
+    async ({ hasReturned }) => {
+      const world = new World(replaced({ hasReturned }));
+      world.earlier.set("old-a", new World());
+      const process = await world.start();
+      const keys = [
+        ["m-1", "for the older one", "old-a"],
+        ["m-2", "for this one", SESSION],
+      ].map(([id = "", words = "", to]) =>
+        process.give(message(id, words, { mail: { origin_subject: `notifications.agent.${to}` } }))
+      );
+      await world.settle();
+      expect(keys.map((key) => process.answerTo(key))).toEqual(["handled", "handled"]);
+      expect(world.read.map((text) => text.split("\n").at(-1))).toEqual([
+        "for the older one",
+        "for this one",
+      ]);
+    }
+  );
+
   test("a quiet message to a session that this one replaced shows here, but not this one's own words", async () => {
     const world = new World(replaced());
     world.earlier.set("old-a", new World());
@@ -3419,6 +3443,18 @@ describe("a person's message", () => {
     expect(await stopping).toEqual([]);
     expect(process.answerTo(key)).toBe("handled-before");
     expect(world.read).toEqual([]);
+  });
+
+  test("a message that an earlier session has shown does not show again, also once a person has gone back to that session", async () => {
+    for (const fields of [{}, { hasReturned: true as const }]) {
+      const world = new World(replaced(fields));
+      const old = new World();
+      await (await old.start()).handle(personsMessage("m-1", "look"));
+      world.earlier.set("old-a", old);
+      const process = await world.start();
+      expect(await process.handle(personsMessage("m-1", "look"))).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
   });
 
   test("a Stop does not say of a message that an earlier session may have shown that it did not run", async () => {
