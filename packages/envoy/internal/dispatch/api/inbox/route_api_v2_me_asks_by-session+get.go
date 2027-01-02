@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/asks/by-session", Caller: routing.Caller{Kind: routing.CallerPerson},
-		Sight: routing.SightOpenOnly,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +
 			"GET /api/v1/inbox, by the rule whose browser-side statement is the web app's tallyBySession and " +
 			"sessionIssueKeys: {sessions}, one entry for each session that wrote at " +

@@ -46,6 +46,9 @@ func (s *Server) InboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	case "me":
 		return new(model.CanonicalLogin(caller.ID)), false, nil
 	default:
+		if _, limited := core.RestrictedPersonViewer(ctx); limited {
+			return new(model.CanonicalLogin(value)), false, nil
+		}
 		login, err := core.AllowedLogin(ctx, s.Deps.Store.Pool, value)
 		if err != nil {
 			return nil, false, err

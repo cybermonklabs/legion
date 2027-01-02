@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Sight: routing.SightFiltered,
 		Description: "Write the caller's mark of one kind on one object, the fields the body names under that kind's " +
 			"rules, and answer the mark. The body's fields are the path's kind's: " + markWriteText + " " +
 			"Needs the person scope, which a project-scoped session's token does " +

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,9 +334,16 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	check()
 	apitest.SeedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
+	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
+		inbox := apitest.WantStatus(t, "GET "+path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+		if strings.Contains(inbox.Body.String(), askID) {
+			t.Errorf("GET %s after Bob became restricted = %s, want no ask of a conversation that he does not read", path, inbox.Body)
+		}
+		if path != "/api/v1/inbox" && apitest.DecodeBody[apiinbox.MeInboxForTest](t, inbox).Counts.AsksWaiting != 0 {
+			t.Errorf("GET %s after Bob became restricted = %s, want no ask waiting", path, inbox.Body)
+		}
 	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
 	if pairs, err := platform.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now); err != nil || len(pairs) != 0 {
 		t.Errorf("waiting pairs after Bob became restricted = %+v, %v; want none", pairs, err)
 	}

@@ -80,7 +80,7 @@ func (s *Server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	key := r.PathValue("key")
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
+	if _, err := s.LoadProject(r.Context(), s.StoreOf(r.Context()).Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -146,7 +146,7 @@ func (s *Server) ReadInboxCountRows(r *http.Request, statement, project, login s
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement, append([]any{project, login, credential}, more...)...)
+	rows, err := s.StoreOf(r.Context()).Pool.Query(r.Context(), statement, append([]any{project, login, credential}, more...)...)
 	if err != nil {
 		return nil, err
 	}

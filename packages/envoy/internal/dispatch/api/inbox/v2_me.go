@@ -61,9 +61,9 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
-const hiddenAgentMarkText = "While a project is private, only the person's own sign-in writes the mark of an agent " +
-	"session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the " +
-	"session exists."
+const hiddenAgentMarkText = "While a project is private, and for a limited member at any time, only the person's own " +
+	"sign-in writes the mark of an agent session that the credential does not read: any other credential gets 403 " +
+	"SESSION_SCOPE, whether or not the session exists."
 
 const markWriteText = "issue: each field replaces the stored " +
 	"one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the " +

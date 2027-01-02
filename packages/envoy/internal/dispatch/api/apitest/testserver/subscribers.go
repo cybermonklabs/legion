@@ -157,6 +157,12 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
 		}
+		for _, session := range state.Sessions {
+			if session["session_id"] == sessionID {
+				core.WriteJSON(w, http.StatusOK, session)
+				return
+			}
+		}
 		stopped, known := state.StoppedSessions[sessionID]
 		if !known || !strings.Contains(r.URL.Query().Get("include"), envoy.StateStopped) {
 			core.WriteJSON(w, http.StatusNotFound, listenerwire.NoLiveSessionRefusal{

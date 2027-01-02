@@ -36,7 +36,9 @@ const seenReader = "bob@example.com"
 
 var seenSessions = map[string]string{countsPublicProject: "s1", countsPrivateProject: "s2"}
 
-var seenWords = map[string]string{countsPublicProject: "paperlantern", countsPrivateProject: "cobaltlantern"}
+const seenSecondProject = "DUSK"
+
+var seenWords = map[string]string{countsPublicProject: "paperlantern", countsPrivateProject: "cobaltlantern", seenSecondProject: "amberlantern"}
 
 type seenRig struct {
 	handler  http.Handler
@@ -48,11 +50,17 @@ type seenRig struct {
 
 func newSeenRig(t *testing.T) seenRig {
 	t.Helper()
+	return newSeenRigOn(t, testserver.TestServerOptions{})
+}
+
+func newSeenRigOn(t *testing.T, serving testserver.TestServerOptions) seenRig {
+	t.Helper()
 	live := true
 	sent := []map[string]any{}
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	serving.EnvoyURL = listener.URL
+	served := testserver.NewBrokerTokenRigOn(t, serving)
 	handler, database, deps := served.Handler, served.Database, served.Deps
 	apitest.CreateTestProject(t, handler, countsPublicProject, countsPrivateProject)
 	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -169,7 +177,11 @@ func (rig seenRig) replyTo(t *testing.T, root string) string {
 
 func (rig seenRig) direct(t *testing.T, project string) string {
 	t.Helper()
-	session, word := seenSessions[project], seenWords[project]
+	return rig.directTo(t, seenSessions[project], seenWords[project])
+}
+
+func (rig seenRig) directTo(t *testing.T, session, word string) string {
+	t.Helper()
 	created := apitest.PostAgentMessage(t, rig.handler, session, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"}, seenReader)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the reader's direct message to %s: %d %s", session, created.Code, created.Body.String())

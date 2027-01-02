@@ -1,0 +1,5 @@
+kind: Changed
+body: A limited member uses the Inbox, with its marks, its counts and its threads, for the projects that they see.
+time: 2027-01-02T06:00:00.000000Z
+custom:
+  Issue: INFRA-10019
