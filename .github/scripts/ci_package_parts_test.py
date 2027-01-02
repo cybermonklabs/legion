@@ -39,10 +39,10 @@ class RoutingTest(unittest.TestCase):
     def test_contracts_with_shared_server_packages_split_without_the_dispatch_command(self):
         contracts = '//packages/contracts:bun_test'
         delivery = '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_1'
-        load = '//packages/envoy/loadtest:loadtest_test'
+        load = '//packages/envoy/loadtest:loadtest_test_shard_1'
         search = '//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_1'
         store = '//packages/envoy/internal/dispatch/store:store_test_shard_1'
-        telemetry = '//packages/envoy/internal/dispatch/telemetry:telemetry_test'
+        telemetry = '//packages/envoy/internal/dispatch/telemetry:telemetry_test_shard_1'
         text = '//packages/envoy/internal/dispatch/text:text_test'
         vet = '//packages/envoy:go_vet_linux'
         self.assert_parts(client=[store, load], tools=[contracts], events=[telemetry], vets=[vet],
@@ -696,7 +696,7 @@ class PackagePartsCommandTest(unittest.TestCase):
         api, delivery = f'{envoy}/internal/dispatch/api', f'{envoy}/internal/dispatch/delivery'
         web, daemon = 'packages/dispatch', 'packages/daemon'
         main = [f'{package}/BUILD.bazel' for package in (dispatch, listener, envoy, api, delivery, daemon)]
-        memory = [f'//{dispatch}:{name}' for name in ('dispatch_full_margin_memory_other_test_shard_2',
+        memory = [f'//{dispatch}:{name}' for name in ('dispatch_full_margin_memory_empty_quotes_test',
                                                       'dispatch_memory_stored_headings_test',
                                                       'results_rules_ambiguous_event_test')]
         labels = sorted([*memory, f'//{dispatch}-seed:results_rules_test', f'//{dispatch}:dispatch_named_later_test',

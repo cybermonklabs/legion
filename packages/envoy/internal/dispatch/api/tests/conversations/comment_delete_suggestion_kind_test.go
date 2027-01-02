@@ -97,11 +97,7 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	const typed = suggestedWordsStem + "suggested "
 	documentService, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete an orphaned insert", "The "+typed+"brown fox")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, typed)
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), typed)
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
@@ -152,7 +148,7 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 	if deletes != 1 {
 		t.Fatalf("the delete stored %d comment.deleted events, want one", deletes)
 	}
-	for _, event := range decodedIssueEvents(t, f.handler, f.issueKey) {
+	for _, event := range apitest.DecodedIssueEvents(t, f.handler, f.issueKey) {
 		if event.Payload["id"] != f.comment.ID {
 			continue
 		}
@@ -192,11 +188,7 @@ func TestDeletingAnInsertSuggestionTornApartLeavesNoneOfItsWordsInItsRow(t *test
 			const first, second = suggestedWordsStem + "first ", suggestedWordsStem + "second "
 			documentService, handler, database := testserver.BrowserDocumentService(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a torn insert", "The "+first+second+"brown fox")
-			apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-				Kind:  docs.MarkSuggestion,
-				ID:    "m-insert",
-				Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-			}, first+second)
+			apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), first+second)
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body":       "Add these words.",
 				"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
@@ -339,11 +331,7 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Store "+test.name, "The quick brown fox")
 			anchor := map[string]any{"artifact": "spec", "quote": "quick"}
 			if test.mark {
-				apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind:  docs.MarkSuggestion,
-					ID:    "m-browser",
-					Attrs: apitest.BrowserSuggestionAttrs("m-browser", "user:alice", test.kind),
-				}, "quick")
+				apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-browser", "user:alice", test.kind), "quick")
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-browser"}
 			}
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
@@ -408,11 +396,7 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a rejected "+kind, spec)
 	if kind == "insert" {
-		apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-			Kind:  docs.MarkSuggestion,
-			ID:    "m-insert",
-			Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-		}, typed)
+		apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), typed)
 	}
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
 	if retyped {
@@ -504,11 +488,7 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 		t.Run(action, func(t *testing.T) {
 			documentService, handler, database := testserver.BrowserDocumentService(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Decide a suggestion by "+action, "The quick brown fox")
-			apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-				Kind:  docs.MarkSuggestion,
-				ID:    "m-browser",
-				Attrs: apitest.BrowserSuggestionAttrs("m-browser", "user:alice", "insert"),
-			}, "quick")
+			apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-browser", "user:alice", "insert"), "quick")
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "Say this instead.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-browser"},
 				"suggestion": map[string]string{"replace_with": "quick"},

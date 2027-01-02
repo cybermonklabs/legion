@@ -13,6 +13,12 @@ const (
 	MetadataKey = "envoy-login-level"
 	// NoneQueue is a queue that no level uses, so only a hub without a level accepts it.
 	NoneQueue = queueLevel0 + "-none"
+	// JudgeQueue is the queue in which a second program sees each sign-in that a hub asks about, beside
+	// the login service's queue. It is no level's.
+	JudgeQueue = queueLevel0 + "-judge"
+	// JudgeName is the name that stands for JudgeQueue in a hub's auth_users. Like UserName it admits
+	// nobody, and no reload changes whether a server has that queue.
+	JudgeName = "envoy-login-judge"
 
 	queueLevel0 = "envoy-auth"
 	userPrefix  = MetadataKey + "-"

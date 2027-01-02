@@ -118,11 +118,12 @@ While a project is private, and for a limited member at any time, an events view
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
 an agent needs a reader who may read that agent's conversation. An event that tells what became of a
-delivery to a role (`comment.delivery`, `message.delivery`, `message.accepted`, `message.withdrawn`)
+delivery to a role (`comment.delivery`, `comment.accepted`, `comment.withdrawn`, `message.delivery`,
+`message.accepted`, `message.withdrawn`)
 needs a reader who sees each project that the role's name gives, or the session that the delivery
-reached. A `user_agent_state.updated` needs a
-reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
-agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
+reached. A `user_agent_state.updated` needs a full member who sees the agent. The person who made the
+mark also gets it at their own sign-in, as a limited member too, and their agents get it only as any
+other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch

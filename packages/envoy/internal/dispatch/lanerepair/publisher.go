@@ -41,18 +41,17 @@ func (f StreamFill) Reached(percent int64) bool {
 // Readers, and publishes the answers on the CI lane through Bus. It is the one Dispatch file that
 // reaches the hub for a repair, under its file-local bus allowance.
 type Publisher struct {
+	publisherHooks
+
 	GitHub  *githubapp.Client
 	Bus     *bus.Client
 	Readers map[string]Reader
-	Now     func() time.Time
+	// Room, where it is given, is asked before each attempt to publish one message, a repeat included,
+	// and ended takes how that attempt ended. Room's own error ends the publishing.
+	Room func(context.Context) (ended func(error), err error)
 }
 
-func (p *Publisher) now() time.Time {
-	if p.Now != nil {
-		return p.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (p *Publisher) now() time.Time { return p.aroundNow(time.Now()).UTC() }
 
 // CopyStream names the stream whose positions receipt recovery uses.
 func (p *Publisher) CopyStream() string {
@@ -219,9 +218,9 @@ func (p *Publisher) ReadGroupInEpoch(ctx context.Context, objects []Object, read
 // message id (contracts.RepairMessageID), with f's reason and need on every message, listing_last
 // true on a SuiteRuns read's last message alone and f's listing result on that message, and
 // answers each message's acknowledgement in r's order. An answer past the hub's payload is
-// published with no body and too_large true, and logged at ERROR. Where a publish fails, the
-// answers not yet acknowledged are published again in order, under the same ids, which the
-// stream's duplicate window keeps to one copy each, up to three more times, 1, 2 and 4 s apart
+// published with no body and too_large true, and logged at ERROR. Where the publish of an answer
+// fails, that answer is published again before the next one, under the same id, which the stream's
+// duplicate window keeps to one copy, up to three more times for each answer, 1, 2 and 4 s apart
 // (publishWaits); the error after the last is returned with the acknowledgements of the answers
 // that were stored.
 func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.StoredAck, error) {
@@ -269,25 +268,28 @@ func (p *Publisher) Prepare(r Read, f Fields) ([]contracts.RepairInput, error) {
 
 // PublishInputs publishes inputs, as Prepare answered them, on subject in their order, each under
 // its own message id, and answers each stored answer's acknowledgement and id, as PublishIDs does:
-// where a publish fails, the answers not yet acknowledged are published again in order, up to three
-// more times, 1, 2 and 4 s apart (publishWaits). inputs itself is left as it was.
+// where the publish of an answer fails, that answer is published again before the next one, up to three
+// more times for each answer, 1, 2 and 4 s apart (publishWaits). inputs itself is left as it was.
 func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []contracts.RepairInput) ([]bus.StoredAck, []string, error) {
 	inputs = slices.Clone(inputs)
 	acks := make([]bus.StoredAck, len(inputs))
 	ids := make([]string, len(inputs))
-	next := 0
-	for again := 0; ; again++ {
+	for next, again := 0, 0; next < len(inputs); {
 		var err error
-		for ; next < len(inputs); next++ {
-			if acks[next], err = p.publishOne(ctx, subject, &inputs[next]); err != nil {
-				break
+		ended := func(error) {}
+		if p.Room != nil {
+			if ended, err = p.Room(ctx); err != nil {
+				return acks[:next], ids[:next], err
 			}
-			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
-		if err == nil {
-			return acks, ids, nil
-		}
+		acks[next], err = p.publishOne(ctx, subject, &inputs[next])
+		ended(err)
 		in := inputs[next]
+		if err == nil {
+			ids[next] = contracts.RepairMessageID(in)
+			next, again = next+1, 0
+			continue
+		}
 		if again == len(publishWaits) {
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), in.Kind, in.ObjectID, in.Repo, err)
@@ -295,7 +297,9 @@ func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []
 		if ended := clock.Real().Sleep(ctx, publishWaits[again]); ended != nil {
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", in.Kind, in.ObjectID, in.Repo, errors.Join(err, ended))
 		}
+		again++
 	}
+	return acks, ids, nil
 }
 
 // StoredBytes is what the message of in on subject adds to the stream's size, its subject and headers

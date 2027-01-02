@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
-import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
+import { RENEWAL_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
@@ -50,7 +50,7 @@ const requestOf = (input: string | URL | Request, init?: RequestInit): Request =
 
 describe("envoy OMP extension", () => {
   test(
-    "a broker that answers no trade: the session's notice names the trade, and no pass is abandoned",
+    "a broker that answers no trade: the session logs the trade failure at info (R1: transient, log only), and no pass is abandoned",
     inRow(async () => {
       const passMs = 30_000;
       const startBoundMs = 20_000;
@@ -71,6 +71,22 @@ describe("envoy OMP extension", () => {
           return new Response("the broker is away", { status: 503 });
         });
         const notifications: string[] = [];
+        const loggedTrade: string[] = [];
+        const loggedHeartbeat: string[] = [];
+        const stopSink = rowLogSink((entry) => {
+          if (
+            entry.level === "warn" &&
+            entry.message.startsWith("envoy: registry heartbeat failed (")
+          ) {
+            loggedHeartbeat.push(entry.message);
+          }
+          if (
+            entry.level === "info" &&
+            entry.message.includes("the trade for the session's token")
+          ) {
+            loggedTrade.push(entry.message);
+          }
+        });
         const intervals: { callback: () => void; intervalMs: number }[] = [];
         routePlainIntervals({
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
@@ -80,7 +96,10 @@ describe("envoy OMP extension", () => {
           ...sessionContext("ses_broker_away"),
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
           setTimeout: () => undefined,
-          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+          ui: {
+            ...sessionContext().ui,
+            notify: (message) => notifications.push(message),
+          },
         };
         const { default: envoyExtension }: EnvoyModule = await import(
           "./envoy.ts?broker-answers-no-trade"
@@ -89,11 +108,11 @@ describe("envoy OMP extension", () => {
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
         const trade = (from: number) =>
-          notifications
+          loggedTrade
             .slice(from)
             .find((message) => message.includes("the trade for the session's token"));
         const heartbeatFailed = (from: number) =>
-          notifications
+          loggedHeartbeat
             .slice(from)
             .find((message) => message.includes("envoy: registry heartbeat failed"));
         const { start, from, heartbeat } = await onPassClock(async (clock) => {
@@ -105,7 +124,7 @@ describe("envoy OMP extension", () => {
           });
           const tick = intervals.find(({ intervalMs }) => intervalMs === passMs);
           if (tick === undefined) throw new Error("the heartbeat interval was not registered");
-          const from = notifications.length;
+          const from = loggedHeartbeat.length;
           const heartbeat = await readPass(clock, {
             begin: () => tick.callback(),
             boundMs: startBoundMs,
@@ -119,18 +138,23 @@ describe("envoy OMP extension", () => {
           expect(read.settled).toBe(true);
         }
         expect(trade(0)).toContain("HTTP 503");
-        expect(notifications.slice(from)).toEqual([
+        expect(loggedHeartbeat.slice(from)).toEqual([
           expect.stringContaining("envoy: registry heartbeat failed"),
         ]);
+        expect(
+          notifications.some((message) => message.includes("the trade for the session's token")),
+          "a transient 503 trade failure must not reach the session pane (R1: retryable, log only)"
+        ).toBe(false);
         expect(notifications.some((message) => message.includes("did not settle within"))).toBe(
           false
         );
+        stopSink();
         await stop();
       });
     })
   );
 
-  function brokerPod(answer: (trade: number) => "503" | "grant"): {
+  function brokerPod(answer: (trade: number) => number | "grant"): {
     minted: Map<string, string>;
     asked: readonly URLSearchParams[];
     trades: () => number;
@@ -153,7 +177,8 @@ describe("envoy OMP extension", () => {
       asked.push(wanted);
       const session = wanted.get("session") ?? "";
       trades += 1;
-      if (answer(trades) === "503") return new Response("the broker is away", { status: 503 });
+      const result = answer(trades);
+      if (result !== "grant") return new Response("the broker is away", { status: result });
       const token = fixtureSecret("nats");
       minted.set(token, session);
       return Response.json({
@@ -161,26 +186,25 @@ describe("envoy OMP extension", () => {
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
         expires_in: 900,
-        envoy_path: "native",
+        envoy_path: "legacy",
       });
     });
     return { minted, asked, trades: () => trades };
   }
 
   test(
-    "a session names no path in its trades, and stays on the relay whatever the broker says",
+    "the released program without a server for the native path names the relay in its one trade for the listener and for NATS",
     inRow(async () => {
       const { asked } = brokerPod(() => "grant");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-no-paths");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-names");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
-      const { context } = noticeContext("ses_no_paths");
+      const { context } = noticeContext("ses_names");
       const stop = rowSessionShutdown(fixture, context);
       await fixture.handlers.get("session_start")?.({}, context);
       await settle();
-      expect(asked.length).toBeGreaterThan(0);
-      expect(asked.filter((body) => body.has("envoy_paths"))).toEqual([]);
-      expect(natsState.controls.has("notifications.agent.ses_no_paths")).toBe(true);
+      expect(natsState.controls.has("notifications.agent.ses_names")).toBe(true);
+      expect(asked.map((body) => body.get("envoy_paths"))).toEqual(["legacy"]);
       await stop();
     })
   );
@@ -189,7 +213,10 @@ describe("envoy OMP extension", () => {
     const notifications: string[] = [];
     const context: SessionContext = {
       ...sessionContext(sessionID),
-      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+      ui: {
+        ...sessionContext().ui,
+        notify: (message) => notifications.push(message),
+      },
     };
     return { context, notifications };
   }
@@ -230,12 +257,12 @@ describe("envoy OMP extension", () => {
   }
 
   test(
-    "a broker that never grants: the start fails at its 20 s bound, naming the 503, inside its pass",
+    "a broker that never grants: the start fails at its 20 s bound, naming the 503, logged at info (R1: transient, log only)",
     inRow(async () => {
       const passMs = 30_000;
       const startBoundMs = 20_000;
       await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
-        brokerPod(() => "503");
+        brokerPod(() => 503);
         const pod = rowFetch();
         let answered = 0;
         globalThis.fetch = standInFetch(async (input, init) => {
@@ -244,6 +271,15 @@ describe("envoy OMP extension", () => {
           if (url.host === "broker.test") answered += 1;
           return answer;
         });
+        const loggedTrade: string[] = [];
+        const stopSink = rowLogSink((entry) => {
+          if (
+            entry.level === "info" &&
+            entry.message.includes("the trade for the session's token")
+          ) {
+            loggedTrade.push(entry.message);
+          }
+        });
         const { default: envoyExtension }: EnvoyModule = await import(
           "./envoy.ts?broker-answers-503"
         );
@@ -251,43 +287,99 @@ describe("envoy OMP extension", () => {
         await envoyExtension(fixture.pi);
         const { context, notifications } = noticeContext("ses_broker_503");
         const stop = rowSessionShutdown(fixture, context);
-        const named = () =>
-          notifications.filter((message) => message.includes("the trade for the session's token"));
-        const notice = () => named()[0];
+        const logged = () => loggedTrade[0];
         const read = await onPassClock((clock) =>
           readPass(clock, {
             begin: () => fixture.handlers.get("session_start")?.({}, context),
             boundMs: startBoundMs,
             answered: () => answered,
-            said: () => notice() !== undefined,
+            said: () => logged() !== undefined,
           })
         );
         expect(read.early).toBe(false);
-        const told = notifications.join(" | ");
-        expect(read.saidMs, `no notice named the trade: ${told}`).toBe(startBoundMs);
-        expect(notice()).toMatch(/the trade for the session's token.*HTTP 503/);
-        const startNotices = notifications.filter((message) =>
-          message.startsWith("envoy: this session is not registered (")
+        expect(read.saidMs, `no log named the trade: ${loggedTrade.join(" | ")}`).toBe(
+          startBoundMs
         );
-        expect(startNotices, `the start's notice was not given once: ${told}`).toHaveLength(1);
-        expect(startNotices[0], "the start's notice does not name the trade").toContain(
-          "the trade for the session's token"
-        );
-        expect(startNotices[0]).toContain("HTTP 503");
-        expect(named(), "a notice other than the start's named the trade").toEqual(startNotices);
+        expect(logged()).toMatch(/the trade for the session's token.*HTTP 503/);
+        expect(logged()).toContain("this session is not registered");
+        expect(logged()).toContain("HTTP 503");
+        expect(
+          notifications.some((message) => message.includes("the trade for the session's token")),
+          "a transient 503 trade failure must not reach the session pane (R1: retryable, log only)"
+        ).toBe(false);
         expect(read.settled).toBe(true);
         expect(notifications.some((message) => message.includes("did not settle within"))).toBe(
           false
         );
+        stopSink();
         await stop();
       });
     })
   );
 
+  test.each([408, 429] as const)(
+    "a broker that always answers %d: the start fails at its bound, logged at info (R1: transient, log only)",
+    (status) =>
+      inRow(async () => {
+        const passMs = 30_000;
+        const startBoundMs = 20_000;
+        await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
+          brokerPod(() => status);
+          const pod = rowFetch();
+          let answered = 0;
+          globalThis.fetch = standInFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input.toString());
+            const answer = await pod(input, init);
+            if (url.host === "broker.test") answered += 1;
+            return answer;
+          });
+          const loggedTrade: string[] = [];
+          const stopSink = rowLogSink((entry) => {
+            if (
+              entry.level === "info" &&
+              entry.message.includes("the trade for the session's token")
+            ) {
+              loggedTrade.push(entry.message);
+            }
+          });
+          const { default: envoyExtension }: EnvoyModule = await import(
+            `./envoy.ts?broker-answers-${status}`
+          );
+          const fixture = createPi();
+          await envoyExtension(fixture.pi);
+          const { context, notifications } = noticeContext(`ses_broker_${status}`);
+          const stop = rowSessionShutdown(fixture, context);
+          const logged = () => loggedTrade[0];
+          const read = await onPassClock((clock) =>
+            readPass(clock, {
+              begin: () => fixture.handlers.get("session_start")?.({}, context),
+              boundMs: startBoundMs,
+              answered: () => answered,
+              said: () => logged() !== undefined,
+            })
+          );
+          expect(read.early).toBe(false);
+          expect(read.saidMs, `no log named the trade: ${loggedTrade.join(" | ")}`).toBe(
+            startBoundMs
+          );
+          expect(logged()).toMatch(new RegExp(`the trade for the session's token.*HTTP ${status}`));
+          expect(logged()).toContain("this session is not registered");
+          expect(logged()).toContain(`HTTP ${status}`);
+          expect(
+            notifications.some((message) => message.includes("the trade for the session's token")),
+            `a transient ${status} trade failure must not reach the session pane (R1: retryable, log only)`
+          ).toBe(false);
+          expect(read.settled).toBe(true);
+          stopSink();
+          await stop();
+        });
+      })()
+  );
+
   test(
     "a first trade that answers 503 and then grants: the start presents its token in its first pass",
     inRow(async () => {
-      const { minted, trades } = brokerPod((trade) => (trade === 1 ? "503" : "grant"));
+      const { minted, trades } = brokerPod((trade) => (trade === 1 ? 503 : "grant"));
       const { context, notifications } = noticeContext("ses_broker_once_away");
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-away-once");
       const fixture = createPi();
@@ -340,10 +432,15 @@ describe("envoy OMP extension", () => {
         const signins = join(configDirectory, "signins");
         await writeSignIn(
           signins,
-          await signedIn(person, { client_id: clientId, enrollment_id: "enr-live" })
+          await signedIn(person, {
+            client_id: clientId,
+            enrollment_id: "enr-live",
+          })
         );
         const secretFile = join(configDirectory, "client-secret");
-        writeFileSync(secretFile, `secret-${crypto.randomUUID()}\n`, { mode: 0o600 });
+        writeFileSync(secretFile, `secret-${crypto.randomUUID()}\n`, {
+          mode: 0o600,
+        });
         const home = join(configDirectory, "home");
         const settings = join(home, ".config", "agent-secrets", "config");
         process.env.HOME = home;
@@ -405,17 +502,19 @@ describe("envoy OMP extension", () => {
           `AGENT_SECRETS_SIGNIN_CLIENT_ID=${clientId}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${secretFile}\n`,
           { mode: 0o600 }
         );
+        let registered = false;
+        const stopRegSink = rowLogSink((entry) => {
+          if (entry.level === "info" && entry.message.includes("this session is registered"))
+            registered = true;
+        });
         const heartbeat = intervals.at(-1);
         if (heartbeat === undefined) throw new Error("the heartbeat interval was not registered");
         heartbeat.callback();
         await until(
           "the heartbeat's pass to trade the person, open the relay subject and register the session",
-          rowProbe(
-            () =>
-              natsState.subscriptions.has(relay) &&
-              notifications.some((message) => message.includes("this session is registered"))
-          )
+          rowProbe(() => natsState.subscriptions.has(relay) && registered)
         );
+        stopRegSink();
         expect(issuer.requests.some((request) => request.path === "/token")).toBe(true);
         expect(natsState.presented.map((token) => minted.get(token))).toEqual([session]);
         const text = "a message after the settings file named the sign-in client";
@@ -557,41 +656,65 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "the keeper's warning of a refused token reaches the session as a notice, once",
+    "the keeper's log of a refused token is not shown in the session pane (R1: retryable, log only)",
     inRow(async () => {
       const { minted } = brokerPod(() => "grant");
       const { context, notifications } = noticeContext("ses_keeper_notice");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      const stop = rowSessionShutdown(fixture, context);
-      const refused = () =>
-        notifications.filter((message) =>
+      const logged: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (
+          entry.level === "warn" &&
+          entry.message.includes("refused the connection's live broker token")
+        ) {
+          logged.push(entry.message);
+        }
+      });
+      try {
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const stop = rowSessionShutdown(fixture, context);
+        await onPassClock(async (clock) => {
+          await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
+          expect(natsState.presented.map((token) => minted.get(token))).toEqual([
+            "ses_keeper_notice",
+          ]);
+          for (const read of natsState.statusReaders) {
+            read({
+              type: "error",
+              error: new errors.AuthorizationError("Authorization Violation"),
+            });
+          }
+          await clock.steppingUntil(
+            "the refused-token log line",
+            () => logged.length > 0,
+            2_000,
+            100
+          );
+        });
+        expect(logged).toEqual([
+          "envoy: the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
+        ]);
+        const refused = notifications.filter((message) =>
           message.includes("refused the connection's live broker token")
         );
-      await onPassClock(async (clock) => {
-        await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
-        expect(natsState.presented.map((token) => minted.get(token))).toEqual([
-          "ses_keeper_notice",
-        ]);
-        for (const read of natsState.statusReaders) {
-          read({ type: "error", error: new errors.AuthorizationError("Authorization Violation") });
-        }
-        await clock.hold("the notice of the refused token", () => refused().length > 0);
-      });
-      expect(refused()).toEqual([
-        "envoy: the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
-      ]);
-      await stop();
+        expect(
+          refused,
+          "refused-token message must not reach the session pane (R1: retryable, log only)"
+        ).toEqual([]);
+        await stop();
+      } finally {
+        stopSink();
+      }
     })
   );
 
   // If this test fails because it is brittle, delete it.
   test(
-    "a switch whose new token never comes fails inside a short pass, naming the trade",
+    "a switch whose new token never comes fails inside a short pass, logged at info (R1: transient, log only)",
     inRow(async () => {
       await withEnvoyTimings({ heartbeatMs: 10_000, passDeadlineMs: 10_000 }, async () => {
-        brokerPod((trade) => (trade === 1 ? "grant" : "503"));
+        brokerPod((trade) => (trade === 1 ? "grant" : 503));
         const pod = rowFetch();
         let followTraded = false;
         globalThis.fetch = standInFetch(async (input, init) => {
@@ -607,6 +730,15 @@ describe("envoy OMP extension", () => {
             signal: request.signal,
           });
         });
+        const loggedFollow: string[] = [];
+        const stopSink = rowLogSink((entry) => {
+          if (
+            entry.level === "info" &&
+            entry.message.includes("could not take the new session's token")
+          ) {
+            loggedFollow.push(entry.message);
+          }
+        });
         const before = noticeContext("ses_follow_from");
         const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?follow-bound");
         const fixture = createPi();
@@ -614,10 +746,9 @@ describe("envoy OMP extension", () => {
         const after = noticeContext("ses_follow_to");
         const stop = rowSessionShutdown(fixture, after.context);
         const all = () => [...before.notifications, ...after.notifications];
-        const named = () =>
-          all().find((message) => message.includes("could not take the new session's token"));
+        const logged = () => loggedFollow[0];
         const shareMs = 4_000;
-        const { earlyNotice, noticeMs, settled, switching } = await onPassClock(async (clock) => {
+        const { earlyLog, logMs, settled, switching } = await onPassClock(async (clock) => {
           await clock.waitOn(
             "the boot",
             fixture.handlers.get("session_start")?.({}, before.context)
@@ -632,23 +763,28 @@ describe("envoy OMP extension", () => {
           });
           await clock.wait("the follow's trade", () => followTraded);
           await clock.advance(shareMs - 50);
-          const earlyNotice = named();
+          const earlyLog = logged();
           await clock.advance(50);
           await clock.turns(
             10_000,
             "the pass's word on what the trade came to, which the row reads itself",
-            () => named() !== undefined
+            () => logged() !== undefined
           );
-          const noticeMs = named() === undefined ? undefined : clock.now() - switchedAt;
+          const logMs = logged() === undefined ? undefined : clock.now() - switchedAt;
           for (let step = 0; step < 120 && !settled; step += 1) await clock.advance(100);
-          return { earlyNotice, noticeMs, settled, switching };
+          return { earlyLog, logMs, settled, switching };
         });
-        expect(earlyNotice).toBeUndefined();
-        expect(noticeMs).toBe(shareMs);
-        expect(named()).toContain("HTTP 503");
+        expect(earlyLog).toBeUndefined();
+        expect(logMs).toBe(shareMs);
+        expect(logged()).toContain("HTTP 503");
         expect(settled).toBe(true);
         expect(all().some((message) => message.includes("did not settle within"))).toBe(false);
+        expect(
+          all().some((message) => message.includes("could not take the new session's token")),
+          "a transient 503 follow failure must not reach the session pane (R1: retryable, log only)"
+        ).toBe(false);
         await switching;
+        stopSink();
         await stop();
       });
     })
@@ -745,7 +881,11 @@ describe("envoy OMP extension", () => {
       const control = natsState.controls.get("agentstream.ses_ring_b.control");
       expect(control?.active()).toBe(true);
       const say = (text: string, timestamp: number) => ({
-        message: { content: [{ text, type: "text" }], role: "assistant", timestamp },
+        message: {
+          content: [{ text, type: "text" }],
+          role: "assistant",
+          timestamp,
+        },
       });
       const ownTurn = "a turn of the session switched to";
       await fixture.handlers.get("message_end")?.(say(ownTurn, 40), second);
@@ -771,7 +911,11 @@ describe("envoy OMP extension", () => {
   const viewerReplay = async (session: string, inbox: string) =>
     (await replayFrames(session, inbox)).flatMap((frame) => {
       if (frame.kind === "tool-result") {
-        return [{ call: z.object({ toolCallId: z.string() }).parse(frame.result).toolCallId }];
+        return [
+          {
+            call: z.object({ toolCallId: z.string() }).parse(frame.result).toolCallId,
+          },
+        ];
       }
       if (frame.kind !== "message") return [];
       const message = z
@@ -787,7 +931,12 @@ describe("envoy OMP extension", () => {
     });
 
   const resumedTranscript = (sent: string): unknown[] => [
-    { id: "e0", modelId: "claude-opus-5", provider: "anthropic", type: "model_change" },
+    {
+      id: "e0",
+      modelId: "claude-opus-5",
+      provider: "anthropic",
+      type: "model_change",
+    },
     {
       customType: "envoy-dispatch-handled-attempt",
       data: { attempt: 1, message_id: sent },
@@ -809,7 +958,12 @@ describe("envoy OMP extension", () => {
       message: {
         content: [
           { text: "Reading it.", type: "text" },
-          { arguments: { path: "a.ts" }, id: "call-1", name: "read", type: "toolCall" },
+          {
+            arguments: { path: "a.ts" },
+            id: "call-1",
+            name: "read",
+            type: "toolCall",
+          },
         ],
         role: "assistant",
         timestamp: 20,
@@ -864,7 +1018,11 @@ describe("envoy OMP extension", () => {
     },
     {
       id: "e9",
-      message: { content: [{ text: "Done.", type: "text" }], role: "assistant", timestamp: 60 },
+      message: {
+        content: [{ text: "Done.", type: "text" }],
+        role: "assistant",
+        timestamp: 60,
+      },
       type: "message",
     },
   ];
@@ -965,7 +1123,11 @@ describe("envoy OMP extension", () => {
       const leftTurn = "a turn of the session the host left";
       await fixture.handlers.get("message_end")?.(
         {
-          message: { content: [{ text: leftTurn, type: "text" }], role: "assistant", timestamp: 5 },
+          message: {
+            content: [{ text: leftTurn, type: "text" }],
+            role: "assistant",
+            timestamp: 5,
+          },
         },
         left
       );
@@ -1001,7 +1163,11 @@ describe("envoy OMP extension", () => {
       const base = sessionContext("ses_fresh");
       const fresh: SessionContext = {
         ...base,
-        sessionManager: { ...base.sessionManager, getBranch: () => [], getEntries: () => [] },
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => [],
+          getEntries: () => [],
+        },
       };
       await fixture.handlers.get("session_start")?.({}, fresh);
       await fixture.handlers.get("message_end")?.(
@@ -1159,7 +1325,7 @@ describe("envoy OMP extension", () => {
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, sessionContext("ses_kept"));
       await onPassClock(async (clock) => {
-        const renewals = () => clock.armed.filter((ms) => ms === TRADE_DEADLINE_MS).length;
+        const renewals = () => clock.armed.filter((ms) => ms === RENEWAL_DEADLINE_MS).length;
         let started = false;
         const starting = Promise.resolve(
           fixture.handlers.get("session_start")?.({}, sessionContext("ses_kept"))
@@ -1189,6 +1355,78 @@ describe("envoy OMP extension", () => {
         await clock.steps(10_000, 100);
         expect(natsState.timeline.filter((entry) => entry === "reconnect").length).toBe(reconnects);
         expect(minted).toHaveLength(traded);
+      });
+    })
+  );
+
+  test(
+    "a broker token renewal that fails while the token in hand is live is logged with its count and shown in no pane, and the pane stays empty through lapse (R1: retryable, log only)",
+    inRow(async () => {
+      let grants = 0;
+      const tokenFile = join(configDirectory, "projected-token");
+      writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
+      process.env.NATS_AUTH = "broker";
+      process.env.AGENT_SECRETS_URL = "http://broker.test";
+      process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
+      process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const request = requestOf(input, init);
+        if (new URL(request.url).host !== "broker.test")
+          return responseWithRegistration(input, init, []);
+        await request.text();
+        if (grants > 0) return new Response("the broker is away", { status: 503 });
+        grants += 1;
+        return Response.json({
+          access_token: fixtureSecret("nats"),
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 4,
+        });
+      });
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.level === "warn" && entry.message.includes("broker token")) {
+          logged.push(entry.message);
+        }
+      });
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?nats-credential-renewal-routed"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const { context, notifications } = noticeContext("ses_renewal_routed");
+      const stop = rowSessionShutdown(fixture, context);
+      const shown = () => notifications.filter((message) => message.includes("broker token"));
+      await onPassClock(async (clock) => {
+        let started = false;
+        const starting = Promise.resolve(
+          fixture.handlers.get("session_start")?.({}, context)
+        ).finally(() => {
+          started = true;
+        });
+        await clock.wait(
+          "the start's follow",
+          () => natsState.timeline.includes("reconnect") || started
+        );
+        await clock.advance(1);
+        await clock.waitOn("the start", starting);
+        await clock.steppingUntil(
+          "the first failed renewal's log line",
+          () => logged.some((line) => line.includes("(1 renewal failed since ")),
+          3_000,
+          100
+        );
+        expect(shown(), "no pane notification while the token in hand is live").toEqual([]);
+        const loggedBefore = logged.length;
+        await clock.steps(5_000, 100);
+        expect(logged.length, "the keeper keeps logging retries through lapse").toBeGreaterThan(
+          loggedBefore
+        );
+        expect(
+          shown(),
+          "no pane notification even after lapse (R1: automatic retry through lapse produces no warning)"
+        ).toEqual([]);
+        await clock.waitOn("the shutdown", stop());
       });
     })
   );

@@ -68,14 +68,25 @@ func CheckOverlay(file string) error {
 	return opened.Close()
 }
 
-func EnsureStateHome(environ []string) error {
+// StateHome is the directory that Oh My Pi keeps its state in once it exists, or empty where environ names no
+// state home.
+func StateHome(environ []string) (string, error) {
 	env := lookup(environ)
 	dir, ok, err := ompdirs.StateRootCandidate(env)
 	if err != nil {
-		return fmt.Errorf("pod safety: no state directory to make under XDG_STATE_HOME=%s: %w", env["XDG_STATE_HOME"], err)
+		return "", fmt.Errorf("pod safety: no state directory to make under XDG_STATE_HOME=%s: %w", env["XDG_STATE_HOME"], err)
 	}
 	if !ok {
-		return nil
+		return "", nil
+	}
+	return dir, nil
+}
+
+func EnsureStateHome(environ []string) error {
+	env := lookup(environ)
+	dir, err := StateHome(environ)
+	if err != nil || dir == "" {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("pod safety: make Oh My Pi's state directory %s: %w", dir, err)
@@ -174,9 +185,9 @@ for extension in "$shipped"/gh-*/; do
 done`
 
 // VolumeCommand is EnsureScratch and EnsureGhExtensions as one command, for a process that has another
-// one do that work with its own rights. The command runs with environ. It is nil where environ names no
-// directory to make.
-func VolumeCommand(environ []string, shipped string) []string {
+// one do that work with its own rights. It makes the directories in others too. The command runs with environ.
+// It is nil where there is no directory to make.
+func VolumeCommand(environ []string, shipped string, others ...string) []string {
 	env := lookup(environ)
 	argv := []string{"/bin/sh", "-c", prepareVolume, "sh", shipped}
 	named := len(argv)
@@ -185,6 +196,7 @@ func VolumeCommand(environ []string, shipped string) []string {
 			argv = append(argv, env[name])
 		}
 	}
+	argv = append(argv, others...)
 	if len(argv) == named {
 		return nil
 	}

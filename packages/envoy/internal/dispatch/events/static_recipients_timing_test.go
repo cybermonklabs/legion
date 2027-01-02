@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -57,16 +58,14 @@ func seedWideThread(t *testing.T, database *store.Store, issue, spec string) str
 	`, issue, chain, base, wideThreadReplies-recipients.MaxDepth, threadWriters, recipients.MaxDepth); err != nil {
 		t.Fatalf("write the replies of %s's thread: %v", issue, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_thread_follows (comment_id, session_id, follows, since)
-		select $1::uuid, 'thread-writer-' || k, false, $2::timestamptz + interval '1 day'
-		from generate_series(1, $3::integer) k
-		union all
-		select $1::uuid, 'thread-follower-' || k, true, $2::timestamptz + interval '1 day'
-		from generate_series(1, $4::integer) k
-	`, chain[0], base, threadLeavers, threadFollowers); err != nil {
-		t.Fatalf("write the leaves and follows of %s's thread: %v", issue, err)
+	var follows []storetest.ThreadFollow
+	for index := 1; index <= threadLeavers; index++ {
+		follows = append(follows, storetest.ThreadFollow{Root: chain[0], Session: fmt.Sprintf("thread-writer-%d", index), Since: base.AddDate(0, 0, 1)})
 	}
+	for index := 1; index <= threadFollowers; index++ {
+		follows = append(follows, storetest.ThreadFollow{Root: chain[0], Session: fmt.Sprintf("thread-follower-%d", index), Follows: true, Since: base.AddDate(0, 0, 1)})
+	}
+	storetest.FollowThreads(t, database, follows...)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body, created_at)
 		select $1, jsonb_build_object('kind', 'session', 'id', 'thread-writer-' || k), 'Elsewhere, after leaving.',
@@ -195,9 +194,9 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 				t.Errorf("the write's statement of %s under %s runs on %.0f shared buffers, want at most %.0f:\n%s",
 					name, mode, buffers, budget, explaintest.Outline(t, plan))
 			}
-			if versions < largeSpecVersions || versions > 2*largeSpecVersions {
-				t.Errorf("the write's statement of %s under %s reads %.0f rows of artifact_versions, want from %d to %d, each of the spec's versions once or twice:\n%s",
-					name, mode, versions, largeSpecVersions, 2*largeSpecVersions, explaintest.Outline(t, plan))
+			if versions < specSessionLists || versions > 2*specSessionLists {
+				t.Errorf("the write's statement of %s under %s reads %.0f rows of artifact_versions, want from %d to %d, one for each of the spec's session lists once or twice:\n%s",
+					name, mode, versions, specSessionLists, 2*specSessionLists, explaintest.Outline(t, plan))
 			}
 		}
 	}

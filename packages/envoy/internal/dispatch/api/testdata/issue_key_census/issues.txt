@@ -177,6 +177,7 @@ issues.PatchIssueV2Input advances_revision none
 issues.PatchIssueV2Input assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
 issues.PatchIssueV2Input blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
 issues.PatchIssueV2Input check_admission none
+issues.PatchIssueV2Input check_in none decoded as null or {thread_id, session_id, prompt, interval_hours, state}: a comment of the path's issue, a session ID, prose, a number of hours and active or paused; holds no issue key
 issues.PatchIssueV2Input components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
 issues.PatchIssueV2Input design_gates[].artifact_id none
 issues.PatchIssueV2Input design_gates[].holds none
@@ -193,6 +194,7 @@ issues.PatchIssueV2Input include_children none
 issues.PatchIssueV2Input include_parent none
 issues.PatchIssueV2Input labels[] none
 issues.PatchIssueV2Input labels_add[] none
+issues.PatchIssueV2Input milestones issue decoded as an object keyed by lowercase milestone slugs. Each value is null to remove a milestone, or an object whose issues and waits_for.issues lists contain issue keys. A missing or caller-unseen issue key is refused.
 issues.PatchIssueV2Input needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
 issues.PatchIssueV2Input needs_add[] issue
 issues.PatchIssueV2Input needs_remove[] issue

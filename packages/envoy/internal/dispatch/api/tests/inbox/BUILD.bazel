@@ -20,6 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -36,6 +37,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/routedrives",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/asks",
         "//packages/envoy/internal/dispatch/api/conversations",
@@ -43,8 +45,10 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/inbox",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
+        "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -52,6 +56,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/labelfold",
         "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/store",
@@ -65,6 +70,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
     ],
 )
 

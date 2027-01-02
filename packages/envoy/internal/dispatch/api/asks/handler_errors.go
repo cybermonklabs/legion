@@ -7,6 +7,7 @@ import (
 func init() {
 	apirefusal.Forwards(
 		AskKit.Refuse,
-		AskKit.LogUnread,
+		AskKit.Decode,
+		AskKit.ReadBody,
 	)
 }

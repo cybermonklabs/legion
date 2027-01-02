@@ -140,10 +140,10 @@ type Located struct {
 //carry:part refs_extract.go
 
 // ParseRef reads value, the one reference a request names - an API route's `?to=` or `?from=`, or
-// a block-links document - by the grammar Extract reads text by, without the bounds: they decide
+// a block-links document - by the grammar ExtractAt reads text by, without the bounds: they decide
 // only which references text indexes, so a node whatever the length of its name, and a block
 // whatever the length of its id, is read by its own reference (a block no index keys is simply
-// no node). value names a reference when it starts with one and holds no other, as Extract would
+// no node). value names a reference when it starts with one and holds no other, as ExtractAt would
 // find it in text; an external URL or a dashboard URL that names no page is none. It answers a
 // Ref and never the code fact: a request parameter is no markdown, and the one reference it
 // names starts at its first byte, which every code context would have taken for a fence, an
@@ -186,7 +186,7 @@ const MaxBlockIDBytes = 256
 // block_refs.to_id store in B-tree keys (refs_pkey, refs_to, block_refs_pkey, block_refs_to_source)
 // of at most 2704 bytes. The grammar bounds no part of that id but a project key, and text no part
 // but a block id (MaxBlockIDBytes), so text citing a target whose id is past this cites nothing
-// (InBound): Extract finds no reference there, and a live document page whose fragment names a
+// (InBound): ExtractAt finds no reference there, and a live document page whose fragment names a
 // block past it names the document. The bound decides only what text indexes: data stored under
 // a longer name - a document whose ref_key is longer - is read and written all the same, and a
 // request naming it reads it (ParseRef). At the bound the widest of those keys, block_refs_pkey

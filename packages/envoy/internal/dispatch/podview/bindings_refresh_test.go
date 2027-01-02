@@ -50,6 +50,46 @@ func TestConcurrentBindingsShareOneRefresh(t *testing.T) {
 	})
 }
 
+func TestStoredBindingsAreThoseOfAFinishedReadAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, finish := make(chan struct{}), make(chan string)
+		client := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
+			started <- struct{}{}
+			body := `{"status":"success","data":{"resultType":"vector","result":` + <-finish + `}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		reader := New(t.Context(), Config{Project: "example-project", Locations: exampleLocations}, client, time.Now, nil)
+		stored := func(when string, want bool) {
+			t.Helper()
+			if _, got := reader.StoredBindings(); got != want {
+				t.Errorf("%s the bindings are from memory: %t, want %t", when, got, want)
+			}
+		}
+		read := func(samples string) error {
+			done := make(chan error, 1)
+			go func() { _, err := reader.Bindings(t.Context()); done <- err }()
+			<-started
+			stored("while a read of them runs,", false)
+			finish <- samples
+			return <-done
+		}
+		stored("before the first read", false)
+		if err := read(fixtureHealthyExporter); err != nil {
+			t.Fatal(err)
+		}
+		stored("after a read", true)
+		reader.seriesMu.Lock()
+		stored("behind a lock", false)
+		reader.seriesMu.Unlock()
+		time.Sleep(SeriesTTL)
+		stored("once they are too old,", false)
+		if err := read(`[]`); err == nil {
+			t.Fatal("a dark exporter gave bindings")
+		}
+		stored("after a read that failed", false)
+	})
+}
+
 func TestBindingsDistinguishDarkExporterFromEmptyRoster(t *testing.T) {
 	for _, tc := range []struct {
 		name, samples string

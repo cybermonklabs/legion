@@ -73,7 +73,7 @@ func Judge(v Viewer, e Entry) Judged {
 	copied := visible.CopyOf(frame, first)
 	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
 	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
-	copied.Login = e.Body.ProtectedProjects.Login
+	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
 	verdict := visible.Judge(v.Reader, v.Private, copied)
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
@@ -87,7 +87,7 @@ func Judge(v Viewer, e Entry) Judged {
 			text = alone
 		}
 		out.FirstAt, out.PublicationDigest, out.Publisher = e.Body.FirstAt, e.Body.PublicationDigest, e.Body.Publisher
-		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.mentions(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
+		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.OwnMentionKeys(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
 		out.Body = string(text)
 		return Judged{Disposition: "copy", Copy: out}
 	case visible.Withheld:
@@ -98,7 +98,9 @@ func Judge(v Viewer, e Entry) Judged {
 	return Judged{}
 }
 
-func (v Viewer) mentions(keys map[string]string) map[string]string {
+// OwnMentionKeys is what the reader gets of the mention keys of a message: its own one and those of the sessions that it
+// replaced. Every other one names a session that is no business of the reader.
+func (v Viewer) OwnMentionKeys(keys map[string]string) map[string]string {
 	if len(keys) == 0 {
 		return keys
 	}

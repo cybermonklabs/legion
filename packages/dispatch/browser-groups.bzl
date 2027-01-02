@@ -67,11 +67,12 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 110,
         "specs": [
             "e2e/agent-live-box.e2e.ts",
             "e2e/close-withdraws-asks.e2e.ts",
             "e2e/document.e2e.ts",
+            "e2e/upload-http2.e2e.ts",
         ],
     },
     {
@@ -144,6 +145,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-skill-completion.e2e.ts",
+            "e2e/check-ins.e2e.ts",
             "e2e/composer-body-cap.e2e.ts",
             "e2e/coverage.e2e.ts",
             "e2e/create-issue-related.e2e.ts",
@@ -1077,8 +1079,9 @@ BROWSER_SPLIT_SPECS = {
         ],
     },
     "e2e/scroll-box-names.e2e.ts": {
-        "seconds": 110,
+        "seconds": 176,
         "size": "small",
+        "workers": 2,
         "shards": [
             2186,
             2187,
@@ -1086,6 +1089,11 @@ BROWSER_SPLIT_SPECS = {
             2192,
             2193,
             2194,
+            2214,
+            2215,
+            2216,
+            2217,
+            2218,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {

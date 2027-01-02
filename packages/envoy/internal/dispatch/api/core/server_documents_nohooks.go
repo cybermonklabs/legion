@@ -9,4 +9,6 @@ import (
 
 type documentsTestHooks struct{}
 
+func (*documentsTestHooks) BeforeTreeStoreForAPI() (hold func()) { return func() {} }
+
 func (*documentsTestHooks) BeforeAdviceQuery(context.Context, pgx.Tx, string) error { return nil }

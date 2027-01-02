@@ -1,4 +1,4 @@
-import type { Artifact, IssueSteps, StepRecord } from "../../api/types";
+import type { Artifact, IssueSteps, StepRecord } from "@legion/contracts";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { type StepTaskRows, stepTaskRows } from "../steps/steps-model";
 

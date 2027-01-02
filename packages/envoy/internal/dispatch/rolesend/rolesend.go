@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -120,6 +121,8 @@ const (
 	// PublicationID, or the message can arrive twice.
 	MaybeStored = "maybe_stored"
 
+	unclaimed         = "unclaimed"
+	holderLapsed      = "holder_lapsed"
 	badRequest        = "bad_request"
 	forbiddenCaller   = "forbidden_caller"
 	topicNotInProject = "topic_not_in_project"
@@ -185,8 +188,8 @@ func DecideEvent(answer Answer, connectedOnly bool) Decision {
 
 var plainWords = map[string]string{
 	SessionStopped:        "no running session holds this role",
-	"unclaimed":           "no session holds this role, and Envoy kept nothing",
-	"holder_lapsed":       "the session that holds this role does not answer, and Envoy kept nothing",
+	unclaimed:             "no session holds this role, and Envoy kept nothing",
+	holderLapsed:          "the session that holds this role does not answer, and Envoy kept nothing",
 	"sender_mismatch":     "it names another sender than Dispatch",
 	forbiddenCaller:       "Envoy did not let Dispatch send to this role",
 	topicNotInProject:     "Envoy did not let Dispatch send to this role's project",
@@ -202,11 +205,15 @@ var plainWords = map[string]string{
 	holdExpired:           fmt.Sprintf("no session took it within %d hours of its first try", contracts.DeliveryDuplicateWindow/time.Hour),
 }
 
-const unexplained = "Envoy could not take it"
+const (
+	unexplained = "Envoy could not take it"
+	holderEnded = "the session that it went to has ended"
+)
 
-// ownSentences are what Words says of each reason that it knows, and of none.
+// ownSentences are what Words says of each reason that it knows, and of none, and what Tell says of a session
+// that has ended.
 var ownSentences = func() map[string]bool {
-	own := map[string]bool{unexplained: true}
+	own := map[string]bool{unexplained: true, holderEnded: true}
 	for reason, plain := range plainWords {
 		own[withReason(plain, reason)] = true
 	}
@@ -251,8 +258,9 @@ type Account struct {
 	Arrival Arrival
 	// Why ends the comment's sentence about the end of the send, as Words does.
 	Why string
-	// Own says that the whole of Why is Dispatch's own sentence. A text of Envoy or of the listener can
-	// hold the role's name, so a comment that must not name the role leaves out each Why without it.
+	// Own says that the whole of Why is Dispatch's own sentence. A text of Envoy, of the listener or of a
+	// failed try can name the agent that holds the role, or another role, and everybody who reads the issue
+	// reads the comment: so it leaves out each Why without Own, and the server's log has it.
 	Own bool
 }
 
@@ -377,9 +385,11 @@ const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the
 // Failure. The role service's own cause also replaces one of the listener: after a turn of the setting, the
-// end of a post that has it is told on its issue.
+// end of a post that has it is told on its issue. Where a sentence of Dispatch's own says what last says, it
+// stands in Why, and last stays the Failure.
 func Tell(kept, last string) Account {
-	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
+	why := ownSentence(last)
+	told := Account{Failure: last, Arrival: NotDelivered, Why: why, Own: ownSentences[why]}
 	if mayHaveArrived(kept) {
 		told = told.AfterLostTry(kept)
 	}
@@ -392,6 +402,21 @@ func Tell(kept, last string) Account {
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
+}
+
+// ownSentence is Dispatch's own sentence for failure, and failure itself where there is none.
+func ownSentence(failure string) string {
+	switch {
+	case strings.HasPrefix(failure, "no holder for role "):
+		return Words(unclaimed)
+	case strings.HasPrefix(failure, "role ") && strings.Contains(failure, " lapsed; "):
+		return Words(holderLapsed)
+	case strings.Contains(failure, " does not advertise "):
+		return Words(ForbiddenMode)
+	case strings.HasPrefix(failure, contracts.NoLiveSession):
+		return holderEnded
+	}
+	return failure
 }
 
 // AfterLostTry is a where an earlier try may have arrived, for the cause that is one of

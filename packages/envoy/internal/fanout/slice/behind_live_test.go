@@ -20,15 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type lostMark struct {
 	State
-	lost atomic.Bool
+	refused, lost atomic.Bool
 }
 
 func (l *lostMark) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner state.Owner) (state.Answer, error) {
+	if l.refused.CompareAndSwap(false, true) {
+		return state.Answer{Outcome: state.Unknown}, state.ErrFormRefused
+	}
 	answer, err := l.State.WriteBehind(ctx, slice, session, mark, owner)
 	if err == nil && l.lost.CompareAndSwap(false, true) {
 		return state.Answer{Outcome: state.Unknown}, nats.ErrTimeout
@@ -84,6 +88,9 @@ func TestASessionWithoutAnAnswerIsBehindAloneUntilItsOwedMailIsStored(t *testing
 	})
 	if want := []string{"behind", "owner", "behind", "place"}; !slices.Equal(order, want) {
 		t.Fatalf("the slice wrote %v until its place passed the owed message, want its mark, the claim anew for the lost answer, the mark again and only then the place", order)
+	}
+	if got := run.Counts().FormsRefused; got != 1 {
+		t.Errorf("the slice counts %d refused forms after its first try of the mark, want 1", got)
 	}
 	first := testwait.Receive(t, "the mark to reach the old-log pass", marks)
 	stored, _, err := rig.states.ReadBehind(rig.ctx, rig.slice, silent)
@@ -196,6 +203,11 @@ func TestAFullStoreMarksTheSessionsWithMailAndStopsNoSlice(t *testing.T) {
 			t.Fatalf("%s has copies of %v after room came, want %v once each in order", session, got, want)
 		}
 	}
+	rig.capMailboxes(1)
+	rig.mail(heard[0].session, "owed once more")
+	if again := testwait.Receive(t, "the mark of the session that falls behind once more", marks); again.session != heard[0].session || again.turn <= heard[0].turn {
+		t.Errorf("the next mark is turn %d of %s, want a later one than turn %d of %s, since the pass takes no earlier turn", again.turn, again.session, heard[0].turn, heard[0].session)
+	}
 }
 
 type unreadableRights struct {
@@ -203,9 +215,9 @@ type unreadableRights struct {
 	session string
 }
 
-func (v unreadableRights) Judge(j route.Judgement) (route.Answer, []byte, error) {
+func (v unreadableRights) Judge(j route.Judgement) visible.Verdict {
 	if j.Session == v.session {
-		return route.NotNow, nil, nil
+		return visible.Verdict{Answer: visible.NotNow}
 	}
 	return v.Visibility.Judge(j)
 }

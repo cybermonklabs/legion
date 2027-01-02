@@ -26,7 +26,20 @@ func TestTaskTextBindingKeepsTheReviewInputs(t *testing.T) {
 	t.Parallel()
 	c := taskTextOf("reviewer")
 	c.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected-review-plan", Version: new(4)}
-	c.launch.Issue, c.launch.Attempt, c.launch.Launch = custodyTestIssue, custodyTestAttempt, 1
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, c.launch.Task, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	c.launch, err = st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: c.launch.Task, Attempt: custodyTestAttempt, Launch: 1},
+		take.TeamRun, mustClaimToken(t, custodyTestIssue, claim.RoleReviewer))
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.confirmed.ReviewComparison = &report.ReviewComparison{Repository: "acme/widgets", RepositoryID: 100,
 		PullRequest: 17, Base: c.confirmed.ReviewBase, Head: c.confirmed.Placement.Revision,
 		State: report.ReviewComparisonProved, MergeBase: c.confirmed.ReviewBase}
@@ -39,8 +52,8 @@ func TestTaskTextBindingKeepsTheReviewInputs(t *testing.T) {
 	}
 	binding := report.Binding{TeamRun: c.launch.TeamRun, BindingID: c.launch.BindingID, ReadinessRevision: 6,
 		Repository: c.confirmed.Placement.Repository, Revision: c.confirmed.Placement.Revision, PullRequest: 17}
-	w := &workflowRuntime{}
-	if _, err := w.bindTaskText(t.Context(), client, c.launch, binding, c.snapshot, c.confirmed, text); err != nil {
+	w := &workflowRuntime{bootStore: st}
+	if _, err := w.bindTaskText(ctx, client, c.launch, binding, c.snapshot, c.confirmed, text); err != nil {
 		t.Fatalf("bind the reviewer's text: %v", err)
 	}
 	if len(client.saved) != 1 || !strings.Contains(client.saved[0].Text, c.confirmed.ReviewBase) {
@@ -102,7 +115,7 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	registry.Ordered(worker, taskway.Run{Generation: machine.Claim().Generation})
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true },
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode,
 		life: ctx, log: slog.New(slog.NewJSONHandler(logged, nil)), issueReconcileWake: make(chan struct{}, 1)}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	err = w.runSelectedTask(ctx, board, board.snapshot, slot, attempt)
@@ -174,7 +187,7 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
 	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-	p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == claim.RoleImplementer }
+	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RoleImplementer }, onClaudeCode)
 	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 	p.deliverSettled()
 	p.waiting(1, staleLaunch.Code)
@@ -201,7 +214,7 @@ func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 	rig.authority.err = refused
 	rig.notices.log = slog.New(slog.NewJSONHandler(logged, nil))
 	run := func() {
-		rig.at = rig.at.Add(taskNoticeLongest)
+		rig.at = rig.at.Add(taskNoticeRetry)
 		rig.pass()
 	}
 	run()

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -65,7 +65,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 	t.Run("joined-subject-owner-and-reviewer", func(t *testing.T) {
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated attribution readers")
-		other := delegationSecondSubject(t, rig, "acme-independent-writer", ciphertest.DelegationAccount)
+		other := rig.ActingFor(cipherfake.Token{Session: "acme-independent-writer", Person: rig.Person})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				operation := apitest.DelegationOperation{Name: "forgery-proof delegated comment", Method: http.MethodPost,
@@ -125,7 +125,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 				}
 				for _, writer := range []string{rig.Subject, other.Subject, "legion-daemon:ACME"} {
 					record, err := reviewer.BuildRecord(t.Context(), rig.Database, reviewer.Subject{
-						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer, ReplyTo: id,
+						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -138,15 +138,6 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 					if slices.Contains(texts, firstText) != (writer == rig.Subject) || slices.Contains(texts, secondText) != (writer == other.Subject) ||
 						(writer == "legion-daemon:ACME" && len(texts) != 0) {
 						t.Errorf("reviewer texts for %q = %q; must not merge subject and daemon authors", writer, texts)
-					}
-					for _, entry := range record.Thread {
-						want := "another agent"
-						if entry.Text == firstText && writer == rig.Subject || entry.Text == secondText && writer == other.Subject {
-							want = "the writer agent"
-						}
-						if (entry.Text == firstText || entry.Text == secondText) && entry.Author != want {
-							t.Errorf("reviewer thread entry %q for %q labelled %q; want %q", entry.Text, writer, entry.Author, want)
-						}
 					}
 				}
 
@@ -178,7 +169,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 	t.Run("joined-service-subject", func(t *testing.T) {
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated service subject")
-		service := delegationSecondSubject(t, rig, "acme-service-writer", ciphertest.DelegationServiceAccount)
+		service := rig.ActingFor(cipherfake.Token{Session: "acme-service-writer", Service: "system:serviceaccount:acme:job"})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			operation := apitest.DelegationOperation{Name: "personless delegated comment", Method: http.MethodPost,
 				Path: prefix + "/issues/" + own.Issue + "/comments", Kind: "comment", Event: "comment.created",

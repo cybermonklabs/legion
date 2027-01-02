@@ -118,4 +118,6 @@ func (r *SessionRegistry) SetStoredByWriterSeamForTest(sessionID string, entry S
 
 type seenRecordBound struct{ set time.Duration }
 
-func (b seenRecordBound) budget() time.Duration { return cmp.Or(b.set, lastSeenRecordBudget) }
+func (b seenRecordBound) aroundBudget(budget time.Duration) time.Duration {
+	return cmp.Or(b.set, budget)
+}

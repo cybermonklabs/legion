@@ -16,7 +16,8 @@ The service writes the notes, and uses this package for the sum alone.
 
 - A stored time counts in whole milliseconds, as a note holds it, and the server gives finer digits.
 
-- `Right` needs the noted stored time as well as the noted digest or writer id.
+- `Right` needs the noted stored time as well as the noted digest.
+  A list entry is right by its write id alone, since its noted time can be the one in the session's record, from before the log took it.
   A note that holds a stored time alone is right where the message at its number has that time.
   A mailbox entry is right by its id alone: the answer to a write names no time, so its note holds the writer's own clock.
 

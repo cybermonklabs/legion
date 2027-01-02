@@ -3,12 +3,12 @@
 # before the mark commits marks it again; a second restart after it marks nothing.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor
+reply 3 1 1 2 more none "call-1" executor
 tool_planned 4 "call-1"
 tool_started 5 "call-1"
 recovered live exited missing "call-1"
 recovered live exited missing
 tool_result 6 "call-1" may_have_run
 recovered live exited missing "call-1"
-reply 7 1 2 final none
+reply 7 1 2 6 final none
 turn_ended 8 1 done

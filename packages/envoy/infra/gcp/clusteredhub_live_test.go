@@ -181,6 +181,7 @@ type clusteredHubRender struct {
 	release, namespace string
 	manifests          []map[string]any
 	natsConf, authConf string
+	recoveryConf       string
 	configMap          string
 }
 
@@ -232,7 +233,11 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 		if made.Type == configMapType && made.Name == release+"-file" {
 			file := inputsOf(made)
 			r.manifests, r.configMap = append(r.manifests, file), dig(t, file, "metadata", "name").(string)
+			r.recoveryConf = dig(t, r.pod(t), "metadata", "annotations", "envoy-infra.sjawhar.dev/recovery-conf").(string)
 		}
+	}
+	if r.recoveryConf == "" {
+		r.recoveryConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", "recovery.conf").(string)
 	}
 	r.authConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", clusteredHubAuthConfKey).(string)
 	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
@@ -298,9 +303,14 @@ func (r *clusteredHubRender) one(t *testing.T, kind, name string) map[string]any
 	return found[0]
 }
 
+func (r *clusteredHubRender) pod(t *testing.T) map[string]any {
+	t.Helper()
+	return dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any)
+}
+
 func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any {
 	t.Helper()
-	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
+	return podContainer(t, r.pod(t), name)
 }
 
 func stringMap(t *testing.T, v any) map[string]string {
@@ -351,8 +361,13 @@ func requireTheChartMountsTheHubsFile(t *testing.T, r *clusteredHubRender, volum
 	args := stringList(t, server["args"])
 	at := slices.Index(args, "--config")
 	require.True(t, at >= 0 && at+1 < len(args), "the server is given its file by --config: %q", args)
-	mounted := map[string]any{"name": volume, "mountPath": path.Dir(args[at+1])}
+	first := podInitContainer(t, r.pod(t), "recovery-switch")
+	written := map[string]any{"name": "pid", "mountPath": path.Dir(args[at+1])}
+	require.Contains(t, server["volumeMounts"], written, "the server starts with the file that the pod's first container writes")
+	require.Contains(t, first["volumeMounts"], written)
+	mounted := map[string]any{"name": volume, "mountPath": "/etc/nats-config"}
 	require.Contains(t, server["volumeMounts"], mounted, "the server's file is in the volume that hubfile reads")
+	require.Contains(t, first["volumeMounts"], mounted)
 	reloader := r.container(t, "reloader")
 	require.Contains(t, reloader["volumeMounts"], mounted, "the reloader watches the server's file")
 	watched := stringList(t, reloader["args"])
@@ -510,6 +525,7 @@ type hubServer struct {
 	podArgs, env           []string
 	peers                  []*hubServer
 	routeURLs              []string
+	recovery               int
 	proc                   *cmdtest.Process
 	reloader               *cmdtest.Process
 }
@@ -522,7 +538,7 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 	natsConf = strings.Replace(natsConf, storeDir, fmt.Sprintf(`"store_dir": %q`, filepath.Join(s.dir, "data")), 1)
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "nats.conf"), []byte(natsConf), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
-	s.podArgs = podArgs(t, stringList(t, r.container(t, "nats")["args"]), map[string]string{"/etc/nats-config/": s.dir + "/"})
+	s.podArgs = r.startArgs(t, s.dir, s.dir, name, nil)
 	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "SERVER_NAME", "value": "$(POD_NAME)"},
 		"each server is named after its pod")
 	s.env = []string{"SERVER_NAME=" + s.name}
@@ -536,10 +552,13 @@ func (s *hubServer) commandArgs() []string {
 			routes = append(routes, "nats://"+net.JoinHostPort(peer.host, strconv.Itoa(peer.route)))
 		}
 	}
-	return append(slices.Clone(s.podArgs),
+	args := slices.Clone(s.podArgs)
+	if s.recovery == 0 {
+		args = append(args, "-p", strconv.Itoa(s.client))
+	}
+	return append(args,
 		"-D",
 		"-a", s.host,
-		"-p", strconv.Itoa(s.client),
 		"-m", strconv.Itoa(s.monitor),
 		"--cluster", "nats://"+net.JoinHostPort(s.host, strconv.Itoa(s.route)),
 		"--routes", strings.Join(routes, ","),
@@ -745,6 +764,25 @@ func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdte
 		err := ready(p)
 		return err, err == nil
 	})
+}
+
+func (s *hubServer) startReloader(t *testing.T, reloader string, args []string) {
+	t.Helper()
+	pid := s.proc.Cmd.Process.Pid
+	s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
+	t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
+	s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+}
+
+func (s *hubServer) stop(t *testing.T) {
+	t.Helper()
+	if s.reloader != nil {
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.reloader = nil
+	}
+	s.proc.Terminate(t)
+	s.proc.WaitExit(t, "SIGTERM")
 }
 
 func (s *hubServer) kill(t *testing.T) {
@@ -1467,32 +1505,18 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
 	startReloader := func(s *hubServer) {
 		t.Helper()
-		pid := s.proc.Cmd.Process.Pid
-		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
-		s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
-	}
-	awaitReloader := func(s *hubServer) {
-		t.Helper()
-		s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", s.proc.Cmd.Process.Pid))
+		s.startReloader(t, reloader, podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"}))
 	}
 	pids := make([]int, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
 		startReloader(s)
 	}
-	for _, s := range servers {
-		awaitReloader(s)
-	}
 	restartPod := func(s *hubServer) {
 		t.Helper()
-		s.reloader.Terminate(t)
-		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
-		s.proc.Terminate(t)
-		s.proc.WaitExit(t, "SIGTERM")
+		s.stop(t)
 		s.start(t)
 		startReloader(s)
-		awaitReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,

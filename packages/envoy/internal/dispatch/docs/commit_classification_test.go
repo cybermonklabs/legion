@@ -898,7 +898,7 @@ func markQuote(quote string, mark pmdoc.Mark) blockEdit {
 		if err != nil {
 			return err
 		}
-		quoted, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		quoted, err := pmdoc.FindQuote(tree, quote, nil)
 		if err != nil {
 			return err
 		}

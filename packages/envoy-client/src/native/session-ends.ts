@@ -19,10 +19,12 @@ import {
   waiting,
 } from "./session-state";
 import { endingBy, type Pace } from "./session-waits";
+import type { Pauses } from "./wait";
 
 /** @internal How long before its bound an end sends the ends of the presence and the list. */
 export const TIME_FOR_ENDS_MS = 2_000;
 const END_AGAIN_MS = 250;
+const END_PAUSES: Pauses = { first: END_AGAIN_MS, most: END_AGAIN_MS };
 const LAST_ANSWER_MS = 1_000;
 
 export function hasEnded({ end }: Session, now: number): boolean {
@@ -144,7 +146,7 @@ export function callEnds(turn: Turn): void {
     { kind: "end", listId: end.listId }
   );
   if (turn.now < end.last) lane(turn, "end", {});
-  waiting(turn, "end", call, turn.now < end.last ? END_AGAIN_MS : undefined);
+  waiting(turn, "end", call, turn.now < end.last ? END_PAUSES : undefined);
 }
 
 function endsAnew(turn: Turn): void {

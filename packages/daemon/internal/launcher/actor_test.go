@@ -642,7 +642,7 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	start := shimwire.LauncherStart{Generation: 1, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "controller", RoleTextFile: filepath.Join(roleDir, "role.md"),
 	}}
-	settings, _, err := agentManager(t).agentSettings(start, []string{"XDG_STATE_HOME=" + stateHome}, roleDir)
+	settings, _, err := agentManager(t).agentSettings(start, []string{"XDG_STATE_HOME=" + stateHome}, roleDir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,12 +703,12 @@ func TestAnActorsAgentStartMustKeepItsRolesStateHome(t *testing.T) {
 	}}
 	home := filepath.Join(volume, RoleStateHome("controller"))
 	for _, state := range []string{home, home + "/"} {
-		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir); err != nil {
+		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir, ""); err != nil {
 			t.Fatalf("control: an actor's start whose XDG_STATE_HOME is its role's state home %s = %v, want it taken", state, err)
 		}
 	}
 	for _, state := range []string{filepath.Join(volume, RoleStateHome("tester")), filepath.Join(volume, "elsewhere", "controller"), filepath.Join(home, "agent")} {
-		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir); err == nil || !strings.Contains(err.Error(), "XDG_STATE_HOME is "+state) {
+		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir, ""); err == nil || !strings.Contains(err.Error(), "XDG_STATE_HOME is "+state) {
 			t.Errorf("an actor's start whose XDG_STATE_HOME is %s = %v, want a refusal naming that XDG_STATE_HOME", state, err)
 		}
 	}

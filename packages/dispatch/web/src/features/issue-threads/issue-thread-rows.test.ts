@@ -1,18 +1,11 @@
 import { expect, test } from "bun:test";
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow, CommentThreadPage, MyReplyRow } from "@legion/contracts";
 
-import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
 import commentsInBody from "../issue-page/threads/fixtures/comments-in.json";
 import commentsInBeforeBody from "../issue-page/threads/fixtures/comments-in-before.json";
-import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import {
   type AskSource,
   firstLine,
@@ -26,7 +19,6 @@ import {
 
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
 const ASKS = asksThreadBody as unknown as AskThreadPage;
 const ISSUE = {
   key: "CORE-1",
@@ -44,10 +36,6 @@ function commentSources(page: CommentThreadPage): IssueThreadSource[] {
 function streams(comments: readonly CommentThreadPage[], more: boolean): IssueThreadStream[] {
   return [
     { more, sources: comments.flatMap(commentSources) },
-    {
-      more: false,
-      sources: (MESSAGES.threads ?? []).map((row) => ({ kind: "message", row })),
-    },
     {
       more: false,
       sources: (ASKS.threads ?? []).map((row) => ({ kind: "ask", row: row as AskSource })),
@@ -127,18 +115,17 @@ test("an ask's row is an ask row of its type, a question unless it is an approva
   expect(issueThreadRow(ISSUE, { kind: "ask", row: decision }).ask_type).toBe("decision");
 });
 
-test("the three reads, all read to their end, make one list of every thread, the newest first", () => {
+test("both reads, all read to their end, make one list of every thread, the newest first", () => {
   const merged = mergeIssueThreads(ISSUE, streams([COMMENTS, COMMENTS_NEXT], false), NO_MARKS);
   const all = [
     ...(COMMENTS.threads ?? []),
     ...(COMMENTS_NEXT.threads ?? []),
-    ...(MESSAGES.threads ?? []),
     ...(ASKS.threads ?? []),
   ];
   expect(merged.rows).toHaveLength(all.length);
   expect(merged.next).toEqual([]);
   const kinds = new Set(merged.rows.map((row) => row.kind));
-  expect([...kinds].sort()).toEqual(["ask", "comment", "message"]);
+  expect([...kinds].sort()).toEqual(["ask", "comment"]);
   const at = merged.rows.map((row) => row.reply.created_at);
   expect(at).toEqual([...at].sort((one, two) => compareTimestamps(two, one)));
 });
@@ -152,7 +139,7 @@ test("while a read has more, no thread older than its oldest read one is drawn, 
   for (const row of merged.rows) {
     expect(compareTimestamps(row.reply.created_at, oldest)).toBeGreaterThanOrEqual(0);
   }
-  const held = [...(MESSAGES.threads ?? []), ...(ASKS.threads ?? [])].filter(
+  const held = (ASKS.threads ?? []).filter(
     (thread) => compareTimestamps(thread.last_activity_at, oldest) < 0
   );
   expect(held.length).toBeGreaterThan(0);

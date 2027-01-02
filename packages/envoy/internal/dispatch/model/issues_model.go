@@ -75,7 +75,7 @@ const (
 	RouteHolderUnresponsive = "holder_unresponsive"
 	// RouteNoHolder is a role nobody holds (unclaimed, or its holder gone), or a session the
 	// registry holds no live or unresponsive record of. A read also answers it to a reader who may
-	// not see the session that the route reaches.
+	// not see the session that the route reaches, or the project of its role.
 	RouteNoHolder = "no_holder"
 	// RouteUnknown is a route read while the listener gave no list to judge it by; it is never
 	// read as live, nor as no_holder.

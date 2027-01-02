@@ -20,8 +20,9 @@ A part is in the suite by its tag `part-of:<test>`.
 To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
 The suite would start each of its parts for that one test.
 
-A Go test without `shards` is one target.
-Where its args leave tests to other targets, those run by their own names.
+A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
+A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.
+So the name of a part is that part's own tests alone.
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
@@ -151,7 +152,7 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
 After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-For a Dispatch test process slot, and for a template that `storetest` makes beside the tests (`storetest.RunBesideFrom`), the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests, `storetest` and the case-cap fixture), and names that wait with the seconds left.
+For a Dispatch test process slot, and for a template that `storetest` makes beside the tests (`storetest.RunBesideFrom`, `storetest.RunFromBeside`), the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests, `storetest` and the case-cap fixture), and names that wait with the seconds left.
 A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
@@ -186,7 +187,7 @@ For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
 Two tests that share a fixture of their process, such as a stored copy of `memorySnapshot`, therefore share it only while they fall in the same shard.
-Name both in one target of their own, so that the fixture is made once whatever tests come before them.
+Where a test that makes the fixture itself takes too long, name both in one target of their own, so that the fixture is made once whatever tests come before them.
 To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -48,6 +49,9 @@ func (s *Server) judgeHolder(
 	judged := issuekit.Judgement{Holder: holder}
 	if !errors.Is(issuekit.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), issuekit.ErrHolderUnjudged) {
 		return judged, nil
+	}
+	if held, asked := issuekit.HeldJudgement(ctx); asked {
+		return held, nil
 	}
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
@@ -210,7 +214,7 @@ func (s *Server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key stri
 	if previous == "" || next == "" || previous == next {
 		return nil, nil
 	}
-	changes, err := checkins.Reassign(ctx, tx, key, previous, next, s.CheckInClock().Now())
+	changes, err := checkins.Reassign(ctx, tx, access.PersonReachesSessionSQL, key, previous, next, s.CheckInClock().Now())
 	if err != nil {
 		return nil, err
 	}

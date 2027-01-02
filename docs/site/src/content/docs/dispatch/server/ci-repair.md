@@ -141,8 +141,10 @@ Five numbers bound what it sends GitHub for one installation:
   A request goes out only while the highest used count that GitHub named in the last 5 minutes, with the repair's own requests that are not yet in it, is under 55% of the limit that it draws on.
 
 - **17 passes in 65 minutes** (`cievents.CIRepairPassesPerHour`) that send a request.
-  A pass writes its start to the table `ci_repair_passes` once, right before its first request, and deletes the rows that are 65 minutes old.
-  Where 17 rows are left, it sends nothing, leaves every object and receipt owed, and logs that.
+  A pass counts itself once, right before its first request, in the table `ci_repair_passes` and as a use of the share `ci-repair-passes` in `github_send_allowances`.
+  An older Dispatch process counts in the first table alone, so the stricter count decides.
+  The second table counts whole minutes, so a use there leaves after 66 minutes.
+  Where either holds 17 passes, the pass sends nothing, leaves every object and receipt owed, and logs that.
   Where the write fails, it sends nothing either.
 
 - **6 MB of answers in a pass for lost objects** (`cievents.CIRepairAnswerBytesPerPass`) **and 4 MB for the objects that the record proves owed** (`cievents.CIRepairNeedAnswerBytesPerPass`).
@@ -153,7 +155,7 @@ Five numbers bound what it sends GitHub for one installation:
   The pass asks before a read and not before each of its pages, so the last read can go over the limit: by one page for lost objects, and by all pages of a suite's runs for an owed object.
 
 A pass sends its last request at most 5 minutes after its start, so any 60 minutes hold the requests of at most 17 passes: 17 times `CIRepairReadsPerPass` for one installation, whatever other callers do, and across restarts and lease moves.
-65 minutes touch at most 16 periods of the reconcile's lease, so a pass that a deploy cut short, and whose period another process runs again, still sends.
+66 minutes touch at most 16 periods of the reconcile's lease, so a pass that a deploy cut short, and whose period another process runs again, still sends.
 Each installation has a budget of its own, so none pays for another's reads.
 
 ### Whose turn it is
@@ -208,7 +210,7 @@ Each status keeps its own receipt, claim and answer, as if it had been read alon
   A rate limit, the ceiling or the end of the pass is no such failure: the claims go back and the statuses stay owed.
 
 - At most 4 passes in 65 minutes send a status alone for one installation (`passesWithStatusesAlone`).
-  A pass writes that to its row of `ci_repair_passes` before the first one.
+  A pass counts that before the first one, in its row of `ci_repair_passes` and in the share `ci-repair-statuses-alone:<installation>` of `github_send_allowances`, and the stricter count decides.
   A pass that may not do so leaves the statuses owed, goes on with the other objects and logs that.
   So GitHub's failures cost an installation at most 621 points in those minutes, across restarts.
 
@@ -389,8 +391,6 @@ A rollback of Dispatch to a release without `ci_repair_outbox` runs the down fil
 What `20270101070000_ci_repair_looks`, `20261230052500_ci_repair_passes` and `20261230040353_ci_receipt_claim_lease` add can stay: the older release does not use the tables and columns, and the changed function `ci_evidence_repository_id` serves it as well.
 To take these three back as well, run the down file of `20270101070000` first, that of `20261230052500` right after that of `20261230123000`, and that of `20261230040353` last.
 
-The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
-
 ## Logs and metrics
 
 - `dispatch ci repair: owed objects`: for each installation's account with owed objects due in the pass, how many were `due`, how many it `read`, the `requests` that took, and how many are `left` for a later pass.
@@ -461,7 +461,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `dispatch ci loss recovery: the pass sends nothing, as the most that may send have begun`: `passes` passes that sent a request began in the last `minutes` minutes, so this one sends none and every receipt stays owed.
   It needs a pass that a deploy cut short and another process ran again, more than once in 65 minutes.
 
-- `dispatch ci loss recovery: record the pass before its first request; it sends none` (ERROR): the write to `ci_repair_passes` failed, so the pass sends nothing and the next one tries again.
+- `dispatch ci loss recovery: record the pass before its first request; it sends none` (ERROR): the write to `ci_repair_passes` or `github_send_allowances` failed, so the pass sends nothing and the next one tries again.
 
 - `dispatch ci loss recovery: publish stored answers` (ERROR): the database or NATS failed while the pass published the answers that earlier reads stored, so the rest stays stored for the next pass.
 
@@ -488,7 +488,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits` (WARNING): `passes` passes of the last `minutes` minutes read statuses of the `installation` one by one, so the ones that this pass has left stay owed.
 
-- `dispatch ci loss recovery: record that the pass reads statuses one by one; it reads none so` (ERROR): the write to `ci_repair_passes` failed, so the statuses stay owed.
+- `dispatch ci loss recovery: record that the pass reads statuses one by one; it reads none so` (ERROR): the write to `ci_repair_passes` or `github_send_allowances` failed, so the statuses stay owed.
 
 - `dispatch ci loss recovery: a repository names another installation than the pass's; the account waits for the next pass` (WARNING): GitHub covers `repo` with `installation`, and the pass began the reads of `account` with `pass_installation`, as after the App was installed again.
   Only the kind of read that met it stops, lost objects or owed ones.

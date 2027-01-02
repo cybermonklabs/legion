@@ -142,9 +142,9 @@ func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 		check := api.ServerRelatedCheckForTest(served, t.Context(), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
 			Project: "REFUSED", Text: "beacon keeper", Question: true, Embedding: embedding, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
-		if check.Outcome != searchkit.RelatedNotMadeForTest || check.Missing != searchkit.RelatedSearchFailedMissingForTest {
+		if check.Outcome != searchkit.RelatedNotMade || check.Missing != searchkit.RelatedSearchFailedMissing {
 			t.Fatalf("the check refused its read workers answered %q (%q), want %q (%q)",
-				check.Outcome, check.Missing, searchkit.RelatedNotMadeForTest, searchkit.RelatedSearchFailedMissingForTest)
+				check.Outcome, check.Missing, searchkit.RelatedNotMade, searchkit.RelatedSearchFailedMissing)
 		}
 		if waited := time.Since(started); waited != 0 {
 			t.Fatalf("the check refused its read workers waited %s before it answered, want none", waited)

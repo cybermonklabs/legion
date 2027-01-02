@@ -4,6 +4,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,9 +30,12 @@ type AskRecovery struct {
 	People     []string                  `json:"people,omitempty"`
 	Advice     *displaymodel.WriteAdvice `json:"advice,omitempty"`
 	Actor      *model.Actor              `json:"actor,omitempty"`
+	Comparison *compare.Tied             `json:"comparison,omitempty"`
 }
 
 // Opened is the ask that the point keeps, with what its first answer held beside it.
 func (p AskRecovery) Opened() asking.Written {
-	return asking.Written{Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under, Sent: p.Actor}
+	return asking.Written{
+		Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under, Comparison: p.Comparison, Sent: p.Actor,
+	}
 }

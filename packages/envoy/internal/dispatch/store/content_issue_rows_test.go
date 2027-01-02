@@ -166,19 +166,17 @@ func TestLegacyRoleMirrorRunsAsTheRequestRoleWithoutLosingProofRules(t *testing.
 
 func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261229080210)
+	database := openTestStore(t)
 	ctx := t.Context()
-	contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-1', 1, 'older-rule')`)
-	contentExec(t, database, `update issue_task_progress_rules set counted_version = 2 where issue_key = 'MISSING-1'`)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("install protection over an existing orphan: %v", err)
-	}
+	changeRow(t, database, `set session_replication_role = replica;
+		insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-1', 2, 'older-rule');
+		reset session_replication_role`)
 	seedContentProjects(t, database)
 	metadata := rowSecurityMetadataOf(t, "issue_task_progress_rules")
 	for _, phase := range []struct {
 		name, key string
 		misplaced int
-	}{{"migrated", "-", 1}, {"filled", NobodyTarget, 0}} {
+	}{{"stored", "-", 1}, {"filled", NobodyTarget, 0}} {
 		t.Run(phase.name, func(t *testing.T) {
 			if phase.name == "filled" {
 				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {

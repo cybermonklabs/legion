@@ -1,5 +1,8 @@
+import { LabelsGroup } from "../../components/list/labels";
+import { PriorityControl } from "../../components/list/priority";
 import type { LayoutColumns } from "../../components/table-layout";
-import { FACT_COLUMNS, TwoLineTitle } from "./done-issues-columns";
+import { issuePriority } from "../issue/issue-priority";
+import { FACT_COLUMNS, TwoLineAuthor, TwoLineTitle } from "./done-issues-columns";
 import { issueTableLayout, type useIssueTableColumns } from "./issues-table-columns";
 import { ALL_ROWS, PAGE_SIZES } from "./issues-table-model";
 import { doneColumnIds } from "./issues-table-view";
@@ -15,7 +18,7 @@ function doneLayout(): LayoutColumns {
     {
       closed: { min: 108, size: 108 },
       key: { min: 108, size: 108 },
-      priority: { min: 97, size: 97 },
+      priority: { leaves: 0, min: 97, size: 97 },
       title: { min: 276, size: 276 },
     },
     0,
@@ -40,6 +43,22 @@ function doneLayout(): LayoutColumns {
 export const DONE_LAYOUT = doneLayout();
 
 export const DONE_CELLS: Parameters<typeof useIssueTableColumns>[4]["cells"] = {
+  author: ({ row }) => <TwoLineAuthor issue={row.original.issue} />,
+  labels: ({ row }) => (
+    <LabelsGroup
+      className="grid grid-flow-col items-center justify-start gap-1 max-sm:min-h-11 max-xl:any-pointer-coarse:min-h-11 data-layout-open:flex data-layout-open:flex-wrap"
+      issue={row.original.issue}
+      max={2}
+    />
+  ),
+  priority: ({ row }) => (
+    <PriorityControl
+      disabled
+      issueKey={row.original.issue.key}
+      priority={issuePriority(row.original.issue)}
+      source="hover"
+    />
+  ),
   title: ({ row }) => <TwoLineTitle issue={row.original.issue} />,
 };
 

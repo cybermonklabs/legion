@@ -15,7 +15,6 @@ import (
 	"reflect"
 	"slices"
 
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -50,6 +49,7 @@ type V2DecoderKey struct {
 	List        routing.ListBounds `json:"-" dispatch:"private"`
 	BodyLimit   routing.BodyLimit  `json:"-" dispatch:"private"`
 	NoSession   bool               `json:"-" dispatch:"private"`
+	HumaReads   bool               `json:"-" dispatch:"private"`
 	Sensitive   bool               `json:"-" dispatch:"private"`
 	Case        bool               `json:"-" dispatch:"private"`
 	SwitchReads string             `json:"-" dispatch:"private"`
@@ -59,14 +59,7 @@ var (
 	V2DecodersMu sync.Mutex
 )
 
-type QueryKeyUnknownError struct {
-	Key      string   `json:"-" dispatch:"private"`
-	Declared []string `json:"-" dispatch:"private"`
-}
-
-func (e *QueryKeyUnknownError) Error() string {
-	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.Key, strings.Join(e.Declared, ", "))
-}
+type QueryKeyUnknownError = routing.QueryKeyUnknownError
 
 func (s *Server) WriteV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *QueryKeyUnknownError

@@ -9,7 +9,7 @@ diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/inte
  }
  
  type owing struct {
-@@ -362,6 +363,10 @@
+@@ -372,6 +373,10 @@
  		done(ErrOwedAgain)
  		return
  	}

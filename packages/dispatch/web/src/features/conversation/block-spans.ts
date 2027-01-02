@@ -1,6 +1,5 @@
+import type { ItemBlock } from "@legion/contracts";
 import { characterStart } from "@legion/contracts/text-cut";
-
-import type { ItemBlock } from "../../api/types";
 
 export interface TextEditRange {
   readonly end: number;

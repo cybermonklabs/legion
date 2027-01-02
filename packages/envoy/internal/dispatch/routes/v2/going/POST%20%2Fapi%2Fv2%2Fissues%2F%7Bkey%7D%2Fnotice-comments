@@ -1,1 +1,1 @@
-POST /api/v2/comments
+for programs: POST /api/internal/issues/{key}/notices

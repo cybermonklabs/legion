@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A host of package `nativeclient` can return a `ListHeldError` from its own `Dial` where the session is not let in
+  beside an older connection of its own under another list of projects. The session then tells the host once which
+  kind of thing differs (`WordSignInRefused`), and asks again after 5, 10, 20 and from then on 30 seconds, each up to
+  a quarter longer.
+time: 2027-01-01T20:30:00Z
+custom:
+  Issue: INFRA-9024

@@ -17,25 +17,24 @@ type projectLabelsAnswer struct {
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "List the distinct label names used by open or closed issues in one project, in first occurrence " +
 			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectLabels,
 		Resource: "labels", Kind: routing.KindReport,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })
 
 func (s *Server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
+	key, pool := r.PathValue("key"), s.StoreOf(r.Context()).Pool
+	if _, err := s.LoadProject(r.Context(), pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
+	rows, err := pool.Query(r.Context(), `
 		select i.label
 		from (
 			select distinct on (item.label collate "C")

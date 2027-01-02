@@ -35,8 +35,10 @@ var commentThreadsWith = `
    and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
    and ($10 = '' or ($10 = 'in') = coalesce(bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null or
-    exists (select from item_person_mentions named where named.comment_id = comments.id) or
-    (reply_to is null and exists (select from user_threads inbox where inbox.thread_id = comments.id and inbox.kind = 'comment'))), false))
+    (select true from item_person_mentions named where named.comment_id = comments.id limit 1) is not null or
+    (reply_to is null and (select true from user_threads inbox where inbox.thread_id = comments.id and inbox.kind in ('comment', 'message') limit 1) is not null) or
+    (reply_to is null and (note or moved and author->>'kind' = 'session' and not exists (
+     select from comment_mentions where comment_id = comments.id and added_at is null offset 0)))), false))
    and ($10 = '' or not bool_or(reply_to is null and anchor is null and author->>'kind' = 'session' and author->>'id' = $11))
  )`
 
@@ -100,7 +102,7 @@ func (s *Server) ReadCommentThreads(ctx context.Context, q core.Queryer, who mod
 	if err != nil {
 		return nil, err
 	}
-	return s.hydrateCommentReads(ctx, q, core.EveryReader, who, comments)
+	return s.HydrateCommentReads(ctx, q, core.EveryReader, who, comments)
 }
 
 // ShapeCommentThreads joins what ReadCommentThreads read to the selected threads, in their order. It

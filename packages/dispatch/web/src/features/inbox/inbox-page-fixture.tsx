@@ -1,29 +1,34 @@
 import { afterEach, beforeEach, spyOn } from "bun:test";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
 import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-one-read";
 import { inboxKey, inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
-import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
-import { MarginProvider } from "../margin/margin-context";
-import { PageReadTogether } from "../refs/reference-reads-together";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_SCOPE } from "../shell/keymap";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_SCOPE } from "../../hooks/keymap";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_SPLIT_WIDTH,
   INBOX_TIGHT_HEAD_QUERY,
   PHONE_VIEWPORT_QUERY,
-} from "../shell/useDialog";
+} from "../../hooks/useDialog";
+import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { MarginProvider } from "../margin/margin-context";
+import { PageReadTogether } from "../refs/reference-reads-together";
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";

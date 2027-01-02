@@ -305,7 +305,7 @@ const BucketMaxAge = bus.SessionBucketMaxAge
 // retention option over a bucket it created: BucketMaxAge, the life of the session's last
 // registration, and then the retention, LastSeenMemory and never less than that TTL
 // (retention), 4 hours at these values. The last-seen bucket must keep its records for no less
-// than this and the interest reaper's allowance.
+// than this and the interest reaper's allowance (cmd/listener's lastSeenMaxAge).
 const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
@@ -756,7 +756,7 @@ func (r *SessionRegistry) TTL() time.Duration {
 	return r.ttl
 }
 
-// LastSeenWindow is the time after a session's last registration write during which LastSeen
+// LastSeenWindow is the time after a session's last registration write during which LastSeenEntry
 // reports it from the last-seen bucket (SetLastSeenBucket).
 func (r *SessionRegistry) LastSeenWindow() time.Duration {
 	r.mu.RLock()
@@ -1957,16 +1957,7 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 	return cs.entry, nil
 }
 
-// GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the
-// cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
-// retained), and each whose row left the cache within the retention, which LastSeen answers a final
-// heartbeat for. GET /v1/sessions?include=unresponsive reads it for the sessions that have no entry
-// to the routes and may still run (cmd/listener's listedWithoutEntry). It takes only the shared
-// lock and changes nothing.
-func (r *SessionRegistry) GoneIDs() []string {
-	now := r.now()
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+func (r *SessionRegistry) goneIDsLocked(now time.Time) []string {
 	ids := make([]string, 0, len(r.lastSeen))
 	for id := range r.lastSeen {
 		if _, cached := r.cache.Get(id); !cached && r.lastSeenLocked(id, now).UpdatedAt != 0 {
@@ -1980,6 +1971,21 @@ func (r *SessionRegistry) GoneIDs() []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func (r *SessionRegistry) goneLocked(ids []string, opts listOpts, now, at time.Time) []ListEntry {
+	gone := make([]ListEntry, 0, len(ids))
+	for _, id := range ids {
+		row := ListEntry{SessionID: id, State: Gone}
+		if cs, cached := r.cache.Get(id); cached {
+			if r.stateOf(cs.entry, now) != Gone || opts.includes(r.stateOf(cs.entry, at)) {
+				continue
+			}
+			row.SessionEntry = cs.entry
+		}
+		gone = append(gone, row)
+	}
+	return gone
 }
 
 func (r *SessionRegistry) lastSeenLocked(sessionID string, now time.Time) SessionEntry {
@@ -2009,7 +2015,10 @@ type ListEntry struct {
 
 type ListOption func(*listOpts)
 
-type listOpts struct{ unresponsive, atStaleEpisodeStart bool }
+type listOpts struct {
+	unresponsive, atStaleEpisodeStart bool
+	gone                              *[]ListEntry
+}
 
 func IncludeUnresponsive() ListOption {
 	return func(o *listOpts) { o.unresponsive = true }
@@ -2017,6 +2026,13 @@ func IncludeUnresponsive() ListOption {
 
 func AtStaleEpisodeStart() ListOption {
 	return func(o *listOpts) { o.atStaleEpisodeStart = true }
+}
+
+// WithGone fills gone, from the look that answers the list's rows, with the sessions that read Gone:
+// of List each one that the registry still knows of, of ListByIDs each id asked for, one it knows
+// nothing of included. A session that registers during the request is so in one of the two.
+func WithGone(gone *[]ListEntry) ListOption {
+	return func(o *listOpts) { o.gone = gone }
 }
 
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
@@ -2031,6 +2047,9 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
+	}
+	if opts.gone != nil {
+		*opts.gone = r.goneLocked(r.goneIDsLocked(now), opts, now, at)
 	}
 	r.mu.RUnlock()
 	sortListEntries(entries)
@@ -2053,6 +2072,9 @@ func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]List
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
+	}
+	if opts.gone != nil {
+		*opts.gone = r.goneLocked(ids, opts, now, at)
 	}
 	r.mu.RUnlock()
 	sortListEntries(entries)

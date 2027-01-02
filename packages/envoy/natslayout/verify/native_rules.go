@@ -242,32 +242,52 @@ func sessionServerCall(j *judge) {
 	if !j.onNewServers() {
 		return
 	}
-	for _, o := range j.placed(natslayout.SessionAccount) {
+	for _, account := range readServiceCallers {
+		j.serverCallFrom(account)
+	}
+}
+
+func (j *judge) serverCallFrom(account string) {
+	for _, o := range j.placed(account) {
 		for _, entry := range o.grant.Publish {
 			allowed := natsgrant.Permissions{Publish: []string{entry}, PublishDeny: o.grant.PublishDeny}
 			if publishes(allowed, "$JS.>") || publishes(allowed, "$SYS.>") {
-				j.refuse(RuleSessionServerCall, o.account, entry, "%s may ask the server itself, whose answer could leave %s by the streams of the sessions' calls", occupantName(o.Occupant), o.account)
+				j.refuse(RuleSessionServerCall, o.account, entry, "%s may ask the server itself, whose answer could leave %s by the streams of its calls", occupantName(o.Occupant), o.account)
 			}
 		}
 	}
-	a := j.account(natslayout.SessionAccount)
+	a := j.account(account)
 	if a == nil {
 		return
 	}
 	if a.JetStream != nil {
-		j.refuse(RuleSessionServerCall, a.Name, strings.Join(a.JetStream.Streams, ", "), "the sessions' account has stores, and the server answers a session's call on them")
+		j.refuse(RuleSessionServerCall, a.Name, strings.Join(a.JetStream.Streams, ", "), "%s has stores, and the server answers a call from there on them", a.Name)
 	}
 	for _, i := range a.ServiceImports {
-		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "the sessions' account takes no service, this one is from %s", i.From)
+		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "%s takes no service, this one is from %s", a.Name, i.From)
 	}
 }
 
-var sessionServices = []struct {
+var readServiceCallers = []string{natslayout.SessionAccount, natslayout.ProgramsAccount}
+
+type sessionServiceRow struct {
 	login          natslayout.Occupant
+	callers        []string
 	calls, answers string
-}{
-	{natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}, bus.CatchupSessionSubjects, native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"},
-	{roleService, native.RoleServicePrefix + "*.session.>", native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>"},
+}
+
+var sessionServices = []sessionServiceRow{
+	{natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}, readServiceCallers, bus.CatchupSessionSubjects, natslayout.ReadServiceAnswers},
+	{roleService, []string{natslayout.SessionAccount}, native.RoleServicePrefix + "*.session.>", native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>"},
+}
+
+// SharedByCallers says whether the subjects subject and other, which one account takes from the accounts
+// from and otherFrom, are one call, or one answer, that both accounts share at one service. The server
+// keeps the callers of a call apart. So no message of such a pair arrives twice.
+func SharedByCallers(subject, other, from, otherFrom string) bool {
+	return subject == other && from != otherFrom && slices.ContainsFunc(sessionServices, func(service sessionServiceRow) bool {
+		return (subject == service.calls || subject == service.answers) && slices.Contains(service.callers, from) && slices.Contains(service.callers, otherFrom)
+	})
 }
 
 func sessionService(j *judge) {
@@ -306,8 +326,8 @@ func sessionAnswer(j *judge) {
 			case x.Stream != nil && (natsgrant.SubjectsOverlap(x.Subject, answer) || natsgrant.SubjectsOverlap(x.Stream.Subject, answer)):
 				j.refuse(RuleSessionAnswer, x.Account, x.Subject, "the stream from %s carries %s, and with it an answer of the server that somebody aims at a session", x.From, answer)
 			case x.Service == nil || !natsgrant.SubjectsOverlap(x.Subject, answer):
-			case x.Account != natslayout.SessionAccount || x.From != natslayout.ClientsAccount || x.Subject != answer:
-				j.refuse(RuleSessionAnswer, x.From, x.Subject, "only %s offers %s, whole, and only to %s", natslayout.SessionAccount, answer, natslayout.ClientsAccount)
+			case !slices.Contains(service.callers, x.Account) || x.From != natslayout.ClientsAccount || x.Subject != answer:
+				j.refuse(RuleSessionAnswer, x.From, x.Subject, "only %s offers %s, whole, and only to %s", strings.Join(service.callers, " and "), answer, natslayout.ClientsAccount)
 			}
 		}
 	}
@@ -329,7 +349,7 @@ func daemonAnswers(j *judge) {
 		return
 	}
 	for _, o := range j.placed(natslayout.ClientsAccount) {
-		if o.hasGrant && !j.dispatch(o.Occupant) && hears(o.grant, native.DaemonInboxPrefix+">") {
+		if o.hasGrant && hears(o.grant, native.DaemonInboxPrefix+">") {
 			j.refuse(RuleDaemonAnswers, o.account, occupantName(o.Occupant), "it hears the answers of daemons under %s", native.DaemonInboxPrefix)
 		}
 	}
@@ -366,22 +386,23 @@ func auditReports(j *judge) {
 }
 
 func catchupSessionImportAtNative(j *judge) {
-	var calls []string
-	for _, service := range sessionServices {
-		calls = append(calls, service.calls)
-	}
 	reached := func(subjects ...string) bool {
 		return slices.ContainsFunc(subjects, func(subject string) bool {
-			return slices.ContainsFunc(calls, func(call string) bool { return natsgrant.SubjectsOverlap(subject, call) })
+			return slices.ContainsFunc(sessionServices, func(service sessionServiceRow) bool { return natsgrant.SubjectsOverlap(subject, service.calls) })
+		})
+	}
+	calledFrom := func(account, subject string) bool {
+		return slices.ContainsFunc(sessionServices, func(service sessionServiceRow) bool {
+			return service.calls == subject && slices.Contains(service.callers, account)
 		})
 	}
 	for _, x := range j.arrivals {
 		switch {
 		case x.Service != nil && reached(x.Subject):
-			j.refuse(RuleCatchupSessionImport, x.From, x.Subject, "a session's call crosses as a stream from %s to %s alone, so its reply address stays the session's own", natslayout.SessionAccount, natslayout.ClientsAccount)
+			j.refuse(RuleCatchupSessionImport, x.From, x.Subject, "such a call crosses as a stream from the account of its caller to %s alone, so its reply address stays the caller's own", natslayout.ClientsAccount)
 		case x.Stream == nil || !reached(x.Stream.Subject, x.Subject):
-		case x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(calls, x.Subject):
-			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "it comes from %s and carries a session's call, which crosses whole and under its own name from %s to %s alone", x.From, natslayout.SessionAccount, natslayout.ClientsAccount)
+		case !calledFrom(x.From, x.Subject) || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject:
+			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "it comes from %s and carries a call of a session or a program, which crosses whole and under its own name from the account of its caller to %s alone", x.From, natslayout.ClientsAccount)
 		}
 	}
 }

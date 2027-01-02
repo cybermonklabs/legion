@@ -22,6 +22,7 @@ import { PriorityWord } from "../../components/list/priority";
 import { StatusWord } from "../../components/list/status";
 import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { remPixels } from "../../lib/rem-pixels";
 import {
   textMutedOnCanvas,
@@ -38,7 +39,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
 import {
   type CardWords,
@@ -399,6 +399,7 @@ function Lane({
   const placed = placeCards(lane.cards ?? []);
   return (
     <div
+      // biome-ignore lint/plugin/literal-style: 48 px is the gutter the arrows run in (`gutter` of measureCards): three tracks 8 px apart with 16 px at each side for an arrow's turn; the scale's 32 px leaves one track for all of them
       className={`${wide ? "flex w-max min-w-full items-start gap-x-12 px-12 py-4" : "flex flex-col gap-y-4 p-4"} ${first ? "" : `border-t ${borderDefault}`}`}
       data-map-lane=""
     >
@@ -416,7 +417,10 @@ function Lane({
           words={words.get(lane.head.key)}
         />
       )}
-      <div className={wide ? "grid items-start gap-x-12 gap-y-4" : "flex flex-col gap-y-4"}>
+      <div
+        // biome-ignore lint/plugin/literal-style: the same 48 px gutter, between the columns of cards
+        className={wide ? "grid items-start gap-x-12 gap-y-4" : "flex flex-col gap-y-4"}
+      >
         {placed.map(({ card, column, row }) => (
           <MapCard
             card={card}
@@ -519,7 +523,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     <MapRegion>
       {refreshFailure}
       <div
-        className={`overflow-x-auto rounded-xl border ${borderDefault}`}
+        className={`overflow-x-auto rounded-lg border ${borderDefault}`}
         data-layout-scroll="map"
         tabIndex={keys.length > 0 ? -1 : undefined}
       >

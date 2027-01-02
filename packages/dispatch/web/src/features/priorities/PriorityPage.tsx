@@ -7,6 +7,7 @@ import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { useKeymapScope } from "../../hooks/keymap";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -18,7 +19,6 @@ import {
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { useKeymapScope } from "../shell/keymap";
 import { HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityIssuesTable } from "./PriorityIssuesTable";
@@ -187,9 +187,9 @@ const PriorityShown = memo(function PriorityShown({
                 value={owner}
               />
             ) : owner.trim() === "" ? (
-              <ChipText label={ownerOf(item)} wrap />
+              <ChipText label={ownerOf(item)} size="page" wrap />
             ) : (
-              <ChipText label="Owner" value={{ value: ownerOf(item) }} wrap />
+              <ChipText label="Owner" size="page" value={{ value: ownerOf(item) }} wrap />
             )}
           </div>
           <div className="empty:hidden" ref={setOwnerNoticeAt} />

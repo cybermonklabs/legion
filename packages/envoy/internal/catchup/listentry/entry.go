@@ -111,6 +111,19 @@ func Encode(entry Entry) (map[string][]string, []byte, error) {
 	return header, body, nil
 }
 
+// WriteOf gives the write id of a message on a session's list subject, and "" for every other message, since any agent can
+// set the header on mail of its own.
+func WriteOf(subject string, header map[string][]string) string {
+	if !strings.HasPrefix(subject, native.SessionListPrefix) {
+		return ""
+	}
+	write, err := one(header, HeaderWrite, true)
+	if err != nil {
+		return ""
+	}
+	return write
+}
+
 func one(header map[string][]string, name string, required bool) (string, error) {
 	var value string
 	seen := false

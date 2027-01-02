@@ -152,7 +152,7 @@ func TestTheGuardKnowsTheAdapterBeforeTheFirstConversationOpens(t *testing.T) {
 func startSleepBeside(t *testing.T) int {
 	t.Helper()
 	m := agentManager(t)
-	process, err := m.command(shimwire.LauncherStart{Generation: 99, Argv: []string{"/bin/sh", "-c", "exec sleep 60"}}, os.Environ())
+	process, err := m.command(shimwire.LauncherStart{Generation: 99, Argv: []string{"/bin/sh", "-c", "exec sleep 60"}}, os.Environ(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

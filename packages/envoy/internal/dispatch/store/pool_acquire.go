@@ -21,6 +21,7 @@ func WithAcquireWaits(registry *metrics.Registry) OpenOption {
 }
 
 var poolLabels = map[string]string{
+	requestPoolName:                           "request-role",
 	poolTable[sharedPool].Name:                "requests",
 	poolTable[documentChecksPool].Name:        "document-checks",
 	poolTable[roomAppendsPool].Name:           "room-appends",
@@ -48,6 +49,7 @@ func (t poolTracing) named(pool string) pgx.QueryTracer {
 			label = pool
 		}
 		timer.waits = t.waits.Series([2]string{"pool", label})
+		t.waits.Declare([2]string{"pool", label})
 	}
 	return multitracer.New(withFailedPreparationCleanup(withArgumentRelease(withRequestTime(t.base, timer))), searchWriteStamps{})
 }

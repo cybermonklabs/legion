@@ -107,7 +107,7 @@ func (m *manager) sendAs(ctx context.Context, session string, send func(to *disp
 		return dispatch.ReportAnswer{}, unreadKey(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(podTokenFileOf(m.cfg)),
+		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(exchangeTokenFileOf(m.cfg)),
 		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: m.agentLog(),
 	})
 	if err != nil {

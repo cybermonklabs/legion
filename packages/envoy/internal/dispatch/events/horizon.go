@@ -166,7 +166,7 @@
 // read is of the present. A shadow is a WITH member of the same name that the cut decorator puts
 // in front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
 // caller of a read at a cut waits for H under no cut (asof.WithoutCut): the horizon's own pool, and
-// the shared request pool where H observes through that, give no connection under a cut
+// the system pool where H observes through that, give no connection under a cut
 // (store.Pool.Horizon, store.Pool.Acquire).
 package events
 
@@ -360,7 +360,7 @@ type Horizon struct {
 	// line comes at most once every horizonLagEvery.
 	lagLoggedAt time.Time
 	// diagnosing is whether a warnStall is in flight. Its read of the event writers runs on h.db,
-	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
+	// which for a server is the horizon pool (horizonPoolSize, store/pool_apart.go): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
 	// horizonDiagnosisTimeout and cannot overlap the next at the production warnEvery, but a
 	// test process runs warnEvery an order of magnitude below that bound, and several

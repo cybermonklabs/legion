@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
 --- a/packages/envoy/internal/fanout/slice/compare.go
 +++ b/packages/envoy/internal/fanout/slice/compare.go
-@@ -189,9 +189,6 @@
+@@ -192,9 +192,6 @@
  			add(m)
  		}
  	}

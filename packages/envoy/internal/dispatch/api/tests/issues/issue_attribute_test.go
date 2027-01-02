@@ -270,7 +270,7 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
 	pmdoctest.UseBlockSchema(t, schema)
 	handler, _ := testserver.VersionBlocksProcess(t, database)
-	body := testserver.ReadBlockSchemaRoute(t, handler)
+	body := testserver.ReadSchemaRoute(t, handler)
 	var served pmdoc.BlockSchema
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatal(err)

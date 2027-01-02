@@ -156,11 +156,6 @@ func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, ask
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
 
-func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
-	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
-		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
-}
-
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 
 const (
@@ -325,17 +320,7 @@ type meaningSlice struct {
 }
 
 func (s *Server) meaningGraphKindOf(arm *meaningVectorArmKind) store.MeaningGraphKind {
-	kind := arm.graph
-	switch {
-	case s.ForceMeaningVectorWalk, s.MeaningVectorExactWindows < 0:
-		kind.ExactBound = 0
-	case s.MeaningVectorExactWindows > 0:
-		kind.ExactBound = int(s.MeaningVectorExactWindows)
-	}
-	if s.MeaningGraphTuning != nil {
-		kind = s.MeaningGraphTuning(kind)
-	}
-	return kind
+	return s.aroundMeaningGraphKind(arm.graph)
 }
 
 func (s *Server) readMeaningSlices(ctx context.Context, q store.Queryer, arms []*meaningVectorArmKind, projects []string) ([]meaningSlice, error) {

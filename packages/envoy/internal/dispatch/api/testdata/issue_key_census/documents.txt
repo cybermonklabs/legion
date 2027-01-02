@@ -188,6 +188,9 @@ documentkit.JsonArtifactUpload primary none refused with 400 ARTIFACT_INPUT when
 documentkit.JsonArtifactUpload summary none
 graph.MarkdownRoundTripInput markdown none
 graph.MarkdownRoundTripInput new_document none
+graph.markdownRoundTripV2Input file none base64 of Markdown text, rendered as the server would store it and returned; nothing is stored or resolved
+graph.markdownRoundTripV2Input markdown none
+graph.markdownRoundTripV2Input new_document none
 documents.rebuildArtifactInput delete_count none
 documents.rebuildArtifactInput markdown none
 documents.renameArtifactInput actor.act.agent none
@@ -239,5 +242,7 @@ roombus.FaultSettings drop_legacy[] none
 roombus.FaultSettings drop_received[] none
 roombus.FaultSettings drop_sent[] none
 roombus.FaultSettings hold[] none
+roombus.FaultSettings outage_renewal_off none
 roombus.FaultSettings owner_closed none
 roombus.FaultSettings reread_off none
+roombus.FaultSettings reread_ticks_off none

@@ -103,7 +103,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 		t.Run(fixed.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openTestStore(t), contentFinalRegistry()
 			messages := classes["messages"]
 			messages.FixedKeys = fixed.reason
 			classes["messages"] = messages
@@ -171,7 +171,7 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 	locks := map[string]sourceLocks{}
 	var name, body string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error {
-		if !classes[name].installed() {
+		if !classes[strings.TrimSuffix(name, "_"+directStamp)].installed() {
 			return nil
 		}
 		taken := func(way string) []string {

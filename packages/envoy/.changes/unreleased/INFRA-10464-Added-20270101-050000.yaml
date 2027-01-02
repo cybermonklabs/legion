@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  GET /api/v2/artifacts/{id} reads one version of an artifact with version=<number>. The answer's selected_version holds what Dispatch recorded of it; include=text,blocks adds that version's Markdown and blocks, and include=task_identities the addresses of a plan's tasks. version= goes with as_of=, and GET /api/v2/artifacts/{id}/versions now takes as_of= too. A read with version= may take 100 s before it ends with 503 REQUEST_TIMEOUT, and a read with as_of= that asks for the text or the blocks 80 s. A request with none of these keys is answered as before, and so is GET /api/v2/artifacts/{id}/versions/{number}.
+time: 2027-01-01T05:00:00Z
+custom:
+  Issue: INFRA-10464

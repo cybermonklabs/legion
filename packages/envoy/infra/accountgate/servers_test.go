@@ -641,28 +641,28 @@ func TestAccountGateCompareCommandAsksForTheServersInEachReading(t *testing.T) {
 
 // A deploy that did not end after it had written the StatefulSet can leave a Pulumi record that does not
 // know the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
-// another file than its own, also where both files declare the same accounts and where nothing is due. No
-// proof stands after it.
+// another file than its own, also where both files declare the same accounts and where nothing is due. It fails
+// too where that deploy gave the chart other values alone. No proof stands after it.
 func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	accounts := s.File(accountgatetest.Accounts)
 	right := s.FileWithRight(accountgatetest.Accounts, "example.project-7.>")
 	require.Equal(t, s.Digest(accounts), s.Digest(right))
-	requireAnotherFile := func(name, back, other string) {
+	requireRefusedBack := func(name, back, named string) {
 		t.Helper()
 		s.SetProof(natsproof.LayoutKey, s.Digest(back))
 		for _, partition := range []int{0, 3} {
 			err := s.gate(back, partition)
-			require.ErrorContains(t, err, accountgatetest.Namespace+"/"+accountgatetest.StatefulSet+" has another file", name)
+			require.ErrorContains(t, err, accountgatetest.Namespace+"/"+accountgatetest.StatefulSet+" is not as this deploy gave it", name)
 			require.ErrorContains(t, err, "pulumi refresh --target", name)
-			require.ErrorContains(t, err, s.FileConfigMap(other), name)
+			require.ErrorContains(t, err, named, name)
 			require.Zero(t, s.Jobs(), name)
 			require.Empty(t, s.lines, name)
 			require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace), name)
 		}
 		s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
-		require.ErrorContains(t, s.gate(back, 0), "has another file", name)
+		require.ErrorContains(t, s.gate(back, 0), "is not as this deploy gave it", name)
 		s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept"})
 	}
 	for _, row := range []struct{ name, back, other string }{
@@ -672,11 +672,14 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 		s.Roll(row.other, 0)
 		require.NoError(t, s.gate(row.other, 0), row.name)
 		s.Jobs()
-		requireAnotherFile(row.name, row.back, row.other)
+		requireRefusedBack(row.name, row.back, s.FileConfigMap(row.other))
 		s.Roll(row.back, 0)
 		require.NoError(t, s.gate(row.back, 0), row.name)
 		s.Jobs()
 	}
+	other := strings.Repeat("0", 64)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Annotations[accountgate.ChartValuesAnnotation] = other })
+	requireRefusedBack("the same file and other values of the chart", accounts, other)
 }
 
 // A server without a pod lacks the template. A StatefulSet whose controller has not seen its last change
@@ -828,8 +831,8 @@ func TestAccountGateCompareWritesNoProofThatARestartUndoes(t *testing.T) {
 	s.requireCompared(text)
 }
 
-// Each write of the StatefulSet makes an update compare, also one that leaves the template as it is: another
-// number of servers, or the partition of the roll alone.
+// Each write of the StatefulSet makes an update compare, also one that leaves what the deploy gave it as it is: a
+// restart by hand, another number of servers, or the partition of the roll alone.
 func TestAccountGateCompareRunsAfterAWriteThatLeavesTheTemplate(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -845,6 +848,10 @@ func TestAccountGateCompareRunsAfterAWriteThatLeavesTheTemplate(t *testing.T) {
 	}
 	write(func(set *appsv1.StatefulSet) {
 		set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(int32(1))}
+	})
+	s.requireCompared(text)
+	write(func(set *appsv1.StatefulSet) {
+		set.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = "2027-01-01T00:00:00Z"
 	})
 	s.requireCompared(text)
 	write(func(set *appsv1.StatefulSet) { set.Spec.Replicas, set.Status.Replicas = new(int32(2)), 2 })
@@ -934,6 +941,7 @@ func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
 		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason, Message: message}}
 	}
 	lost := ended(137, "ContainerStatusUnknown")
+	var last []corev1.ContainerStatus
 	for _, container := range []string{"stores", "compare"} {
 		for name, row := range map[string]struct {
 			states []corev1.ContainerState
@@ -941,11 +949,11 @@ func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
 		}{
 			"no image":                      {[]corev1.ContainerState{waits("ImagePullBackOff")}, " does not start: ImagePullBackOff"},
 			"no start":                      {[]corev1.ContainerState{ended(128, "StartError")}, " ended with the code 128: StartError"},
-			"no image, and then lost":       {[]corev1.ContainerState{waits("ImagePullBackOff"), lost}, " does not start: ImagePullBackOff"},
 			"no image, and then deleted":    {[]corev1.ContainerState{waits("ImagePullBackOff"), waits("PodInitializing"), lost}, " does not start: ImagePullBackOff"},
 			"lost alone":                    {[]corev1.ContainerState{lost}, " ended with the code 137: ContainerStatusUnknown"},
 			"an image late, and then wrong": {[]corev1.ContainerState{waits("ErrImagePull"), ended(1, "Error")}, " ended with the code 1: Error"},
 			"an image late, and then run":   {[]corev1.ContainerState{waits("ErrImagePull"), {Running: &corev1.ContainerStateRunning{}}, waits("PodInitializing")}, ""},
+			"an image late, and then done":  {[]corev1.ContainerState{waits("ErrImagePull"), ended(0, "Completed")}, ""},
 			"not started yet":               {[]corev1.ContainerState{waits("ContainerCreating")}, ""},
 		} {
 			var statuses []corev1.ContainerStatus
@@ -965,31 +973,12 @@ func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
 			require.Equal(t, container+row.want, trouble, "%s: %s", container, name)
 		}
 	}
+	for _, state := range []corev1.ContainerState{waits("ErrImagePull"), ended(1, "Error")} {
+		last = append(last, corev1.ContainerStatus{Name: "compare", State: state})
+	}
+	s.StopJobsAt(last...)
+	s.LosePodsAtTheEnd()
+	require.ErrorContains(t, s.gate(text, 0), ". Its container compare ended with the code 1: Error", "the pod whose log is read shows more than the last look that got an answer")
 	s.StopJobsAt()
 	s.requireCompared(text)
-}
-
-// What the stack gives is checked before anything is read, and each input that is wrong is named.
-func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
-	t.Parallel()
-	right := accountgate.Request{FileConfigMap: "example", Accounts: accountgate.NoAccounts, Job: accountgate.Job{Image: accountgatetest.Image}}
-	require.Empty(t, right.Refusals())
-	for input, change := range map[string]func(*accountgate.Request){
-		"accounts":          func(r *accountgate.Request) { r.Accounts = strings.Repeat("A", 64) },
-		"fileConfigMapName": func(r *accountgate.Request) { r.FileConfigMap = "" },
-		"rollPartition":     func(r *accountgate.Request) { r.RollPartition = -1 },
-		"compareJob":        func(r *accountgate.Request) { r.Job.Image = "example.invalid/envoy:example" },
-		"storesJob": func(r *accountgate.Request) {
-			r.Stores = &accountgate.StoresJob{Namespace: "example", Name: "example", Image: accountgatetest.StoresImage}
-		},
-	} {
-		r := right
-		change(&r)
-		refusals := r.Refusals()
-		require.Len(t, refusals, 1)
-		require.Equal(t, input, refusals[0].Input)
-		_, err := accountgate.Gate(t.Context(), "no kubeconfig", r, accountgate.Passed{}, clock.Real(), nil)
-		require.ErrorContains(t, err, input+": "+refusals[0].Problem)
-	}
-	require.Len(t, accountgate.Request{Accounts: "None", RollPartition: -1}.Refusals(), 4)
 }

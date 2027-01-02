@@ -9,7 +9,15 @@ import (
 )
 
 type documentsTestHooks struct {
+	BeforeTreeStore func()                                      `json:"-" dispatch:"private"`
 	AdviceQueryHook func(context.Context, pgx.Tx, string) error `json:"-" dispatch:"private"`
+}
+
+func (h *documentsTestHooks) BeforeTreeStoreForAPI() (hold func()) {
+	if h.BeforeTreeStore == nil {
+		return func() {}
+	}
+	return h.BeforeTreeStore
 }
 
 func (h *documentsTestHooks) BeforeAdviceQuery(ctx context.Context, tx pgx.Tx, query string) error {

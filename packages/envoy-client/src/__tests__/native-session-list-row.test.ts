@@ -117,7 +117,7 @@ describe("rule 11: services that once got one list after the other", () => {
         { ...lower, log: "l2", seq: 3, step: 1 },
         { ...clean, off: "the named", topics: [] },
       ],
-      times: [0, 0, 5, 5, 5, 5, 10, 10, 20, 20, 40, 40, 70, 70, 100, 100],
+      times: [0, 0, 10, 10, 10, 10, 15, 15, 25, 25, 45, 45, 75, 75],
     },
   ];
   test.each([...ROUNDS])("$name", ({ beginning, times, first = [], inTurn }) => {

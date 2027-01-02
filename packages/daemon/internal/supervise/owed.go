@@ -9,15 +9,45 @@ import (
 )
 
 type owedClaimWrite struct {
-	reports    []owedReport
-	retire     string
-	completion PhaseCompletion
-	after      afterRecord
+	reports      []owedReport
+	retire       string
+	completion   PhaseCompletion
+	after        afterRecord
+	startRefusal taskStartRefusal
+}
+
+type taskStartRefusal struct {
+	binding                 string
+	generation              uint64
+	checkoutNeedsScopeProof bool
+}
+
+func (m *Machine) withOwedTaskStartRefusal(ctx context.Context) context.Context {
+	if m.owedWrite != nil && m.owedWrite.startRefusal.binding != "" {
+		return context.WithValue(ctx, refusedTaskStart{}, m.owedWrite.startRefusal)
+	}
+	return ctx
+}
+
+// WriteOwedTaskStartRefusal records an unwritten start before recovery tries to settle its binding.
+func (m *Machine) WriteOwedTaskStartRefusal(ctx context.Context, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.claim.Generation != generation || m.owedWrite == nil {
+		return nil
+	}
+	refusal := m.owedWrite.startRefusal
+	if refusal.binding == "" || refusal.generation != generation {
+		return nil
+	}
+	return m.persist(ctx)
 }
 
 type owedReport struct {
 	state ClaimState
 	claim Claim
+	// ifOver makes the report only where the write that lands leaves the claim over (overWrite), with that mark.
+	ifOver bool
 }
 
 const owedWriteLine = "supervise: a claim write the database did not take"
@@ -194,6 +224,12 @@ func (m *Machine) makeOwedReports(reports []owedReport) {
 				"state", r.state, "generation", r.claim.Generation)
 			continue
 		}
+		if r.ifOver {
+			if !ClaimOver(&m.claim) {
+				continue
+			}
+			r.claim.Over = true
+		}
 		m.report(r.claim, r.state)
 	}
 }
@@ -237,6 +273,7 @@ const (
 	RuleWorkRevision  = "work-revision"
 	RulePauseStop     = "pause-stop"
 	RuleOtherDelivery = "other-delivery"
+	RuleStaleWriter   = "stale-writer"
 )
 
 var errWritesWait = errors.New("supervise: the claim's writes wait out the probe interval after a refused write")

@@ -27,10 +27,10 @@ import (
 const filteredBudgetLockKey = 7302001
 
 type filteredBudgetStep struct {
-	path          core.MeaningFilteredPathForTest
+	path          core.MeaningFilteredPath
 	project       string
 	attempt       int
-	roles         []core.MeaningRoleForTest
+	roles         []core.MeaningRole
 	left, advance time.Duration
 	sleep         time.Duration
 	lock          bool
@@ -38,7 +38,7 @@ type filteredBudgetStep struct {
 	opens, awaits string
 }
 
-var filteredBudgetPathNames = map[core.MeaningFilteredPathForTest]string{
+var filteredBudgetPathNames = map[core.MeaningFilteredPath]string{
 	searchkit.MeaningFilteredPassForTest:        "pass",
 	searchkit.MeaningFilteredCodeForTest:        "code read",
 	searchkit.MeaningFilteredWalkForTest:        "walk",
@@ -50,7 +50,7 @@ func (step filteredBudgetStep) String() string {
 	return fmt.Sprintf("%s of %q, attempt %d", filteredBudgetPathNames[step.path], step.project, step.attempt)
 }
 
-func (step filteredBudgetStep) matches(key filteredBudgetKey, attempt int, role core.MeaningRoleForTest, anyRole bool) bool {
+func (step filteredBudgetStep) matches(key filteredBudgetKey, attempt int, role core.MeaningRole, anyRole bool) bool {
 	return step.path == key.path && step.project == key.project && (step.attempt == 0 || step.attempt == attempt) &&
 		(anyRole || len(step.roles) == 0 || slices.Contains(step.roles, role))
 }
@@ -60,7 +60,7 @@ type filteredBudgetPlan struct {
 }
 
 type filteredBudgetKey struct {
-	path    core.MeaningFilteredPathForTest
+	path    core.MeaningFilteredPath
 	project string
 }
 
@@ -104,12 +104,12 @@ func (w *filteredWorld) budgetRun(t *testing.T, plan filteredBudgetPlan) *filter
 			testcleanup.Add(t, run.openGate[name])
 		}
 	}
-	w.served.BeforeMeaningItem = run.beforeItem
-	w.served.MeaningFilteredSeen = run.seen
+	w.served.Hooks.BeforeMeaningItem = run.beforeItem
+	w.served.Hooks.MeaningFilteredSeen = run.seen
 	return run
 }
 
-func (r *filteredBudgetRun) beforeItem(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+func (r *filteredBudgetRun) beforeItem(_ context.Context, seen core.MeaningItemSeen) []string {
 	if core.MeaningItemSeenFilteredForTest(&seen) == 0 {
 		return nil
 	}
@@ -159,7 +159,7 @@ func (r *filteredBudgetRun) beforeItem(_ context.Context, seen core.MeaningItemS
 	return extra
 }
 
-func (r *filteredBudgetRun) seen(event core.MeaningFilteredEventForTest) {
+func (r *filteredBudgetRun) seen(event core.MeaningFilteredEvent) {
 	r.w.mu.Lock()
 	r.w.events = append(r.w.events, event)
 	r.w.mu.Unlock()
@@ -204,7 +204,7 @@ func (r *filteredBudgetRun) fallbackStarts(project string) []int {
 	return slices.Clone(r.fallbacks[project])
 }
 
-func (w *filteredWorld) budgetStarted(path core.MeaningFilteredPathForTest) []string {
+func (w *filteredWorld) budgetStarted(path core.MeaningFilteredPath) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var projects []string
@@ -270,7 +270,7 @@ func (w *filteredWorld) budgetSearch(t *testing.T, kind, project string) filtere
 }
 
 func tuneFilteredBudget(w *filteredWorld, allowance time.Duration, fraction float64) {
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = allowance, w.passRows, w.exact
@@ -282,16 +282,16 @@ func tuneFilteredBudget(w *filteredWorld, allowance time.Duration, fraction floa
 }
 
 func filteredOnConn0(w *filteredWorld) {
-	w.served.MeaningArmsInline = true
+	w.served.Hooks.MeaningArmsInline = true
 }
 
 func filteredBesideFirstHelper(w *filteredWorld) {
-	w.served.MeaningQueueHelpers, w.served.MeaningFirstHelperOffShared, w.served.MeaningArmsAcquire = 1, true, time.Minute
+	w.served.Hooks.MeaningQueueHelpers, w.served.Hooks.MeaningFirstHelperOffShared, w.served.MeaningArmsAcquire = 1, true, time.Minute
 }
 
 func filteredOnOtherHelper(w *filteredWorld) {
-	w.served.MeaningQueueHelpers, w.served.MeaningArmsAcquire = 2, time.Minute
-	w.served.MeaningFirstHelperOffShared, w.served.MeaningConn0OffShared = true, true
+	w.served.Hooks.MeaningQueueHelpers, w.served.MeaningArmsAcquire = 2, time.Minute
+	w.served.Hooks.MeaningFirstHelperOffShared, w.served.Hooks.MeaningConn0OffShared = true, true
 }
 
 func holdFilteredBudgetLock(t *testing.T, w *filteredWorld) {
@@ -392,9 +392,9 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 			left := filteredLeft(share, filteredWaiting(project, filteredFar), 2)
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), filteredFar, share, func(sleep time.Duration) filteredBudgetPlan {
 				return filteredBudgetPlan{before: []filteredBudgetStep{
-					{path: searchkit.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRoleForTest{searchkit.MeaningConn0ForTest}, left: left, lock: true},
-					{path: searchkit.MeaningFilteredPassForTest, attempt: 2, roles: []core.MeaningRoleForTest{searchkit.MeaningFirstHelperForTest}, opens: "the first helper takes items"},
-					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRoleForTest{searchkit.MeaningConn0ForTest}, awaits: "the first helper takes items", sleep: sleep},
+					{path: searchkit.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRole{searchkit.MeaningConn0ForTest}, left: left, lock: true},
+					{path: searchkit.MeaningFilteredPassForTest, attempt: 2, roles: []core.MeaningRole{searchkit.MeaningFirstHelperForTest}, opens: "the first helper takes items"},
+					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRole{searchkit.MeaningConn0ForTest}, awaits: "the first helper takes items", sleep: sleep},
 				}}
 			})
 		})
@@ -431,8 +431,8 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), target, first-moved-searchkit.MeaningShareReserveForTest, func(sleep time.Duration) filteredBudgetPlan {
 				return filteredBudgetPlan{before: []filteredBudgetStep{
 					{path: searchkit.MeaningFilteredPassForTest, attempt: 1, left: first},
-					{path: searchkit.MeaningFilteredCodeForTest, project: target, attempt: 1, roles: []core.MeaningRoleForTest{searchkit.MeaningConn0ForTest}, lock: true},
-					{path: searchkit.MeaningFilteredCodeForTest, project: target, attempt: 2, roles: []core.MeaningRoleForTest{searchkit.MeaningFirstHelperForTest}, left: first - moved, sleep: sleep},
+					{path: searchkit.MeaningFilteredCodeForTest, project: target, attempt: 1, roles: []core.MeaningRole{searchkit.MeaningConn0ForTest}, lock: true},
+					{path: searchkit.MeaningFilteredCodeForTest, project: target, attempt: 2, roles: []core.MeaningRole{searchkit.MeaningFirstHelperForTest}, left: first - moved, sleep: sleep},
 				}}
 			})
 		})
@@ -469,7 +469,7 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 	const allowance = 4 * time.Second
 	for _, on := range []struct {
 		name  string
-		role  core.MeaningRoleForTest
+		role  core.MeaningRole
 		serve func(*filteredWorld)
 	}{
 		{"on conn 0", searchkit.MeaningConn0ForTest, filteredOnConn0},
@@ -485,12 +485,12 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 			}, func(t *testing.T, w *filteredWorld, kind, project string) {
 				of := w.budgetSearch(t, kind, project)
 				run := w.budgetRun(t, filteredBudgetPlan{before: []filteredBudgetStep{
-					{path: searchkit.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRoleForTest{on.role}, sleep: 3 * time.Second},
+					{path: searchkit.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRole{on.role}, sleep: 3 * time.Second},
 				}})
 				got := w.search(t, of)
 				run.requireFired(t)
 				w.requireAnswer(t, got, w.walkAnswer(kind, project, of.filter), searchkit.SearchCauseFilterBudget)
-				requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOutForTest)
+				requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOut)
 				if far := w.row(t, kind, filteredFar, filteredFarFrom).label(); slices.Contains(got.named, far) {
 					t.Errorf("%s answered %s, which only the timed-out pass's code read hands up", got.what, far)
 				}
@@ -510,12 +510,12 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 			}, func(t *testing.T, w *filteredWorld, kind, project string) {
 				of := w.budgetSearch(t, kind, project)
 				run := w.budgetRun(t, filteredBudgetPlan{before: []filteredBudgetStep{
-					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRoleForTest{on.role}, sleep: allowance + time.Second},
+					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRole{on.role}, sleep: allowance + time.Second},
 				}})
 				got := w.search(t, of)
 				run.requireFired(t)
 				w.requireAnswer(t, got, w.budgetAnswer(kind, project, of.filter, w.code, filteredFar), searchkit.SearchCauseFilterBudget)
-				requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+				requireFilteredPass(t, got, kind, core.MeaningFilteredComplete)
 				if starts := w.budgetStarted(searchkit.MeaningFilteredFallbackForTest); len(starts) != 0 {
 					t.Errorf("%s started fallbacks on %v after a code read timed out, want none", got.what, starts)
 				}
@@ -536,7 +536,7 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 			if got.err == nil || len(got.answer.Results) != 0 || got.answer.Degraded != "" {
 				t.Errorf("the abandoned search returned %d results marked %q, %v, want no answer", len(got.answer.Results), got.answer.Degraded, got.err)
 			}
-			if record.Status != searchkit.SearchOutcomeCanceled || record.Degraded != nil || record.DegradedCause != nil {
+			if record.Status != core.SearchOutcomeCanceled || record.Degraded != nil || record.DegradedCause != nil {
 				t.Errorf("the abandoned search's record holds status %q, degraded %q and cause %q, want canceled and no mark",
 					record.Status, core.Deref(record.Degraded), core.Deref(record.DegradedCause))
 			}
@@ -550,7 +550,7 @@ func (w *filteredWorld) requireLaterFilteredSearch(t *testing.T, of filteredSear
 	w.budgetRun(t, filteredBudgetPlan{})
 	got := w.search(t, of)
 	w.requireAnswer(t, got, w.exactCodeAnswer(of.kind, of.project, of.filter), "")
-	requireFilteredPass(t, got, of.kind, core.MeaningFilteredCompleteForTest)
+	requireFilteredPass(t, got, of.kind, core.MeaningFilteredComplete)
 }
 
 func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, search.SearchRecordReadForTest, map[string]int64) {
@@ -654,7 +654,7 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 						if !slices.Equal(ended, []time.Duration{preparation}) {
 							t.Errorf("%s's %s pass ended %d times with P %v, want once with P %s", got.what, kind, len(ended), ended, preparation)
 						}
-						requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+						requireFilteredPass(t, got, kind, core.MeaningFilteredComplete)
 						cause := ""
 						if len(side.omitted) > 0 {
 							cause = searchkit.SearchCauseFilterBudget
@@ -685,8 +685,8 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 	withFallback := func(retry time.Duration, steps ...filteredBudgetStep) filteredBudgetPlan {
 		return filteredBudgetPlan{
 			before: append([]filteredBudgetStep{
-				{path: searchkit.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRoleForTest{searchkit.MeaningConn0ForTest}, lock: true},
-				{path: searchkit.MeaningFilteredPassForTest, attempt: 2, roles: []core.MeaningRoleForTest{searchkit.MeaningFirstHelperForTest}, sleep: retry},
+				{path: searchkit.MeaningFilteredPassForTest, attempt: 1, roles: []core.MeaningRole{searchkit.MeaningConn0ForTest}, lock: true},
+				{path: searchkit.MeaningFilteredPassForTest, attempt: 2, roles: []core.MeaningRole{searchkit.MeaningFirstHelperForTest}, sleep: retry},
 			}, steps...),
 			started: []filteredBudgetStep{
 				{path: searchkit.MeaningFilteredPassForTest, attempt: 1, advance: 2 * time.Second},
@@ -712,7 +712,7 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 			run := w.budgetRun(t, withFallback(5*time.Second, filteredBudgetStep{path: searchkit.MeaningFilteredFallbackForTest, project: filteredFar, attempt: 1, sleep: 6 * time.Second}))
 			got := w.search(t, of)
 			run.requireFired(t)
-			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOutForTest)
+			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOut)
 			if starts := run.fallbackStarts(filteredFar); !slices.Equal(starts, []int{1}) {
 				t.Errorf("%s started FFAR's fallback as start %v of it, want once, as its first", got.what, starts)
 			}
@@ -731,7 +731,7 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 			run := w.budgetRun(t, withFallback(3*time.Second, filteredBudgetStep{path: searchkit.MeaningFilteredFallbackForTest, project: filteredFar, attempt: 1, sleep: 4 * time.Second}))
 			got := w.search(t, of)
 			run.requireFired(t)
-			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOutForTest)
+			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOut)
 			if starts := run.fallbackStarts(filteredFar); !slices.Equal(starts, []int{1}) {
 				t.Errorf("%s started FFAR's fallback as start %v of it, want once, as its first", got.what, starts)
 			}
@@ -747,7 +747,7 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 			run := w.budgetRun(t, withFallback(3*time.Second, filteredBudgetStep{path: searchkit.MeaningFilteredFallbackForTest, project: target, attempt: 1, left: w.served.MeaningShareReserve}))
 			got := w.search(t, of)
 			run.requireFired(t)
-			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOutForTest)
+			requireFilteredPass(t, got, kind, core.MeaningFilteredTimedOut)
 			if starts := run.fallbackStarts(target); len(starts) != 0 {
 				t.Errorf("%s started %s's fallback with no share left", got.what, target)
 			}
@@ -760,14 +760,14 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 			of := w.budgetSearch(t, kind, project)
 			run := w.budgetRun(t, filteredBudgetPlan{
 				before: []filteredBudgetStep{
-					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRoleForTest{searchkit.MeaningConn0ForTest}, lock: true},
-					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 2, roles: []core.MeaningRoleForTest{searchkit.MeaningFirstHelperForTest}, sleep: 2 * time.Second},
+					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, roles: []core.MeaningRole{searchkit.MeaningConn0ForTest}, lock: true},
+					{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 2, roles: []core.MeaningRole{searchkit.MeaningFirstHelperForTest}, sleep: 2 * time.Second},
 				},
 				started: []filteredBudgetStep{{path: searchkit.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, advance: 3 * time.Second}},
 			})
 			got := w.search(t, of)
 			run.requireFired(t)
-			requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+			requireFilteredPass(t, got, kind, core.MeaningFilteredComplete)
 			if starts := w.budgetStarted(searchkit.MeaningFilteredFallbackForTest); len(starts) != 0 {
 				t.Errorf("%s started fallbacks on %v after a code read ran out of its allowance, want none", got.what, starts)
 			}

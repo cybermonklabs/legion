@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TreeLockSeries counts what the issue-tree locks of the server's writes cost.
-type TreeLockSeries struct {
-	RoundsRepeated, Conflicts *metrics.FixedCounter
-	Trees                     *metrics.FixedHistogram
-}
-
 type DependencyTreesKey struct{}
 
 type dependencyTrees struct {
@@ -80,12 +74,4 @@ func (s *Server) WriteConflict(ctx context.Context, cause string, attributes ...
 	s.Log().WarnContext(ctx, "dispatch: a dependency write was refused with WRITE_CONFLICT",
 		append([]any{"route", RouteName(ctx), "cause", cause}, attributes...)...)
 	return WriteConflictRefusal("the dependency graph changed while this write was locking it; nothing was applied")
-}
-
-// WriteConflictRefusal is the refusal of a write that lost to another one, whose caller can send it
-// again as it is. message says what ended the write and what it left stored.
-func WriteConflictRefusal(message string) *apicode.Refused {
-	refusal := Errorf(apicode.WriteConflict, "%s", message)
-	refusal.RetryAfter = 1
-	return refusal
 }
