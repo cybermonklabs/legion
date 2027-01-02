@@ -3,7 +3,6 @@ import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { BlockSchema } from "./block-schema.js";
 import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
-import { lineFeedText } from "./line-feeds.js";
 
 interface MdastNode {
   readonly type: string;
@@ -103,13 +102,15 @@ const writeBreak = (node: MdastNode, parent: MdastNode, state: State, info: Info
   return written.endsWith("\n") && next?.type === "html" ? `${written} ` : written;
 };
 
-const writeCode: WriterHandle = (node, parent, state, info) =>
-  (defaultHandlers.code as unknown as WriterHandle)(
-    { ...node, value: lineFeedText(node.value ?? "").text },
-    parent,
-    state,
-    info
-  );
+const LONE_RETURN = /\r(?!\n)/g;
+
+const withLineFeeds = (write: WriterHandle): Handle => {
+  const literal: WriterHandle = (node, parent, state, info) =>
+    write({ ...node, value: node.value?.replace(LONE_RETURN, "\n") }, parent, state, info);
+  return Object.assign(literal, write) as unknown as Handle;
+};
+
+const writeFrontmatter: WriterHandle = ({ value }) => (value ? `---\n${value}\n---` : "---\n---");
 
 const bareInWords = (text: string) =>
   text.replace(/(?<=[\p{L}\p{N}])(?:\\_)+(?=[\p{L}\p{N}])/gu, (escaped) =>
@@ -137,7 +138,7 @@ export async function createEngineWriting(
       if (within !== node) return handle(child, within, at, where);
       lines.push((where as Info).now.line - 1 - loneReturns);
       const text = handle(child, within, at, where);
-      loneReturns += text.match(/\r(?!\n)/g)?.length ?? 0;
+      loneReturns += text.match(LONE_RETURN)?.length ?? 0;
       return text;
     };
     state.handle = Object.assign(traced, handle) as unknown as State["handle"];
@@ -156,9 +157,11 @@ export async function createEngineWriting(
       handlers: {
         root: root as unknown as Handle,
         break: writeBreak as unknown as Handle,
-        code: writeCode as unknown as Handle,
+        code: withLineFeeds(defaultHandlers.code as unknown as WriterHandle),
         delete: writeStruck as unknown as Handle,
         emphasis: besideStars(defaultHandlers.emphasis as unknown as Handle, "*"),
+        html: withLineFeeds(defaultHandlers.html as unknown as WriterHandle),
+        inlineCode: withLineFeeds(defaultHandlers.inlineCode as unknown as WriterHandle),
         link: writeLink as unknown as Handle,
         strong: besideStars(defaultHandlers.strong as unknown as Handle, "**"),
         text: ((node: MdastNode, _: unknown, state: State, info: Info) =>
@@ -168,6 +171,7 @@ export async function createEngineWriting(
           )) as unknown as Handle,
         table: ((node: MdastNode, _: unknown, state: State, info: Info) =>
           writeTable(node, state, info)) as unknown as Handle,
+        yaml: withLineFeeds(writeFrontmatter),
       },
     } as RemarkStringifyOptions,
   });

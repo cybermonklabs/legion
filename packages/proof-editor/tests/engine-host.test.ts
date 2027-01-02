@@ -100,11 +100,31 @@ describe("write", () => {
     }
   });
 
-  test("gives the right line for a block after a carriage return", () => {
-    const html = { type: "html", attrs: { value: "<div>\none\rroad\n</div>" } };
-    const paragraph = { type: "paragraph", content: [{ type: "text", text: "one" }] };
-    const { markdown, lines } = write({ type: "doc", content: [html, paragraph] });
-    expect(lines.map((line) => markdown.split("\n")[line])).toEqual(["<div>", "one"]);
+  test("writes a lone carriage return in literal text as a line feed", () => {
+    const text = (text: string) => ({ type: "text", text });
+    const literal = (type: string, words: string) => ({ type, content: [text(words)] });
+    const html = { type: "html", attrs: { value: "<div>\rx\n</div>" } };
+    const code = { ...text("x\ry"), marks: [{ type: "inlineCode" }] };
+    for (const [block, markdown, line] of [
+      [literal("code_block", "x\ry"), "```\nx\ny\n```\n\nb", 5],
+      [literal("code_block", "x\r\ry"), "```\nx\n\ny\n```\n\nb", 6],
+      [{ type: "paragraph", content: [html] }, "<div>\nx\n</div>\n\nb", 4],
+      [literal("frontmatter", "a: 1\rb: 2"), "---\na: 1\nb: 2\n---\n\nb", 5],
+      [{ type: "paragraph", content: [code] }, "`x\ny`\n\nb", 3],
+    ] as const) {
+      const doc = { type: "doc", content: [block, literal("paragraph", "b")] } as DocumentJSON;
+      expect(write(doc)).toMatchObject({ markdown, lines: [0, line] });
+    }
+  });
+
+  test("counts no line for a carriage return in the title of a link", () => {
+    const marks = [{ type: "link", attrs: { href: "/a", title: "one\rtwo" } }];
+    const paragraph = (text: string, marks: readonly object[]) => ({
+      type: "paragraph",
+      content: [{ type: "text", text, marks }],
+    });
+    const content = [paragraph("road", marks), paragraph("b", [])];
+    expect(write({ type: "doc", content } as DocumentJSON).lines).toEqual([0, 2]);
   });
 
   test("keeps a carriage return that a paragraph holds", () => {
@@ -112,12 +132,6 @@ describe("write", () => {
     const { markdown } = write({ type: "doc", content: [paragraph] });
     expect(markdown).toBe("one&#xD;road");
     expect(texts(read(markdown))).toEqual(["one\rroad"]);
-  });
-
-  test("writes a carriage return in a code block as a line feed", () => {
-    const content = [{ type: "text", text: "a\r\rb\r\nc" }];
-    const code = { type: "code_block", attrs: { language: "" }, content };
-    expect(write({ type: "doc", content: [code] }).markdown).toBe("```\na\n\nb\nc\n```");
   });
 });
 
