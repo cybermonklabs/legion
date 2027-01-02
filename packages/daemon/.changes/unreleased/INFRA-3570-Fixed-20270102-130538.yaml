@@ -1,9 +1,13 @@
 kind: Fixed
 body: |-
-  A task that needs the report of another task, and attests no task, starts on the commit that
-  task reported while that work is not delivered. It started on the head of the default branch,
-  without the change it needs. A task that needs the protected merge of a task still starts from
-  the default branch once Dispatch confirms the merge.
+  A task that needs the report of exactly one other task, and attests no task, starts on the
+  commit that task reported while that work is not delivered. It started on the head of the
+  default branch, without the change it needs. A task that needs several tasks still starts from
+  the default branch, and so does a task that needs the protected merge of a task once Dispatch
+  confirms the merge. When the origin does not have the reported commit, the start tries again
+  later, and the architect gets one notice for each task and commit. The notice names the task,
+  the commit and the task that reported it, and says what to do: push the commit, or change the
+  plan so that the task starts from another base.
 time: 2027-01-02T13:05:38Z
 custom:
   Issue: INFRA-3570
