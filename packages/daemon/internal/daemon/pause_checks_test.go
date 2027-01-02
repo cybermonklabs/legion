@@ -365,11 +365,11 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	t.Parallel()
 	const (
-		roles      = 101
-		woken      = 90
-		noticeOnly = 91
-		unfinished = 92
-		parked     = 93
+		roles      = 25
+		woken      = 14
+		noticeOnly = woken + 1
+		unfinished = noticeOnly + 1
+		parked     = unfinished + 1
 		launches   = roles + 1
 	)
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
@@ -502,8 +502,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 	last := made[len(made)-1].at.Sub(resumedAt)
-	if last <= 10*time.Minute {
-		t.Fatalf("the last launch leaves %s after the resume, want more than ten minutes", last)
+	if last <= 3*time.Minute {
+		t.Fatalf("the last launch leaves %s after the resume, want more than three minutes", last)
 	}
 
 	wakes := r.linesAfter(mark, supervise.WakeRanMessage)

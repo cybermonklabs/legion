@@ -127,6 +127,7 @@ import {
   threadRows,
   threadsPath,
 } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -215,8 +216,7 @@ async function pressView(page: Page, preset: Preset, width: number): Promise<voi
 
 async function chord(page: Page, second: "c" | "w"): Promise<void> {
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press(second);
+  await pressChord(page, "t", second);
 }
 
 async function slugsOf(key: string): Promise<ReadonlyMap<string, string>> {
@@ -472,6 +472,39 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
         })
         .toBe(decision);
     }
+  });
+});
+
+// SLOW(>=2s): the page is held busy for 1.5 s, longer than a shortcut waits for its second key.
+test("t then w pressed within a second opens Dashboard, also when the page is too busy to hear the w within that second @webkit", async ({
+  browser,
+}) => {
+  const seed = async () => {
+    await createProject({ key: "BUSY", name: "Busy page" });
+    const title = "Two keys on a busy page";
+    const { key } = await createIssue({ force: true, project: "BUSY", title });
+    await createComment(key, { body: "A row for the focus to land on." });
+    return key;
+  };
+  await phase(browser, seed, async (page, key) => {
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectOpeningLanded(page);
+    const keys = await page.evaluateHandle((busyFor) => {
+      const heard: { at: number; pressed: number }[] = [];
+      window.addEventListener("keydown", (event) => {
+        let now = performance.now();
+        heard.push({ at: now, pressed: event.timeStamp });
+        const until = now + (heard.length === 1 ? busyFor : 0);
+        while (now < until) now = performance.now();
+      });
+      return heard;
+    }, 1_500);
+    await chord(page, "w");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
+    const [t, w] = await keys.jsonValue();
+    if (t === undefined || w === undefined) throw new Error("the page heard fewer than two keys");
+    expect(w.pressed - t.pressed, "w was not pressed within a second of t").toBeLessThan(1_000);
+    expect(w.at - t.at, "the page was not busy past that second").toBeGreaterThan(1_000);
   });
 });
 
