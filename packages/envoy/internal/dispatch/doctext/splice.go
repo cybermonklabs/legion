@@ -109,7 +109,7 @@ func SpliceBlocks(ctx context.Context, codec Codec, before *pmdoc.RenderedDocume
 	if err := checkParts(before, blocks, changes); err != nil {
 		return nil, err
 	}
-	if _, ours := codec.(goCopy); ours && !slices.ContainsFunc(changes, func(change Change) bool { return change.Written != nil }) {
+	if _, ours := codec.(goCopy); ours && before.Layout.Incremental() && !slices.ContainsFunc(changes, func(change Change) bool { return change.Written != nil }) {
 		return spliceGo(before, len(blocks), changes, read, was)
 	}
 	made := splice{before: before, old: blocks}

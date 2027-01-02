@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roomtext",
+    srcs = [
+        "blocks.go",
+        "differ.go",
+        "room.go",
+        "step.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/roomtext",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)
+
+go_test(
+    name = "roomtext_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["roomtext_test.go"],
+    deps = [
+        ":roomtext",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)

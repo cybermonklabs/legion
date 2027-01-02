@@ -572,9 +572,18 @@ func TestTheGoCodeSplicesAsItsLayoutDoes(t *testing.T) {
 	if want := wholeText(t, after.Tree.Children); after.Markdown != want {
 		t.Errorf("written as\n%s\nwant\n%s", after.Markdown, want)
 	}
-	rule := stored(t, doctext.Go(), "Words\n\nMore\n")
-	if after, err := doctext.Splice(t.Context(), doctext.Go(), rule, []doctext.Change{{From: 0, To: 1, Blocks: newBlocks(t, "New\n")}}); !errors.Is(err, doctext.ErrWriteWhole) {
-		t.Errorf("a stored text that the Go code did not lay out: %v, %v; want %v", after, err, doctext.ErrWriteWhole)
+}
+
+func TestTheGoCodeKeepsATextThatItDidNotLayOut(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{"Words \\[x]\n\nMore\n", "Words \\[x]\n\n* * *\n\nMore\n"} {
+		before := stored(t, doctext.Go(), markdown)
+		last := len(before.Tree.Children) - 1
+		after := spliced(t, doctext.Go(), before, doctext.Change{From: last, To: last + 1, Blocks: newBlocks(t, "New\n")})
+		if want := strings.Replace(markdown, "More", "New", 1); after.Markdown != want {
+			t.Errorf("written as %q, want %q", after.Markdown, want)
+		}
+		assertStands(t, markdown, doctext.Go(), after)
 	}
 }
 

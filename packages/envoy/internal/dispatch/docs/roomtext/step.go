@@ -1,0 +1,410 @@
+package roomtext
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// Text is a finished text of a document and what it was made from. Position is the change of the
+// document that it holds last, and Writer the number of the code that wrote it. Document has no Tree.
+// Blocks stand for the document's blocks at that change. Nothing may change a Text.
+type Text struct {
+	Position uint64
+	Writer   int
+	Document *pmdoc.RenderedDocument
+	Blocks   []Block
+}
+
+// Step leads from a finished text to the text of the blocks that a document has now.
+type Step struct {
+	from    *Text
+	now     []Block
+	edits   []edit
+	renamed []int
+}
+
+type edit struct {
+	stretch
+	inside []stretch
+}
+
+// Behind says what text lacks of a document whose blocks are now. The whole text has to be written
+// where text is nil, where it was written for another block schema than the one that Dispatch serves,
+// and where it changes and does not say where its blocks stand.
+func Behind(text *Text, now []Block) Step {
+	whole := Step{now: now}
+	if text == nil || !isServed(text) {
+		return whole
+	}
+	step := Step{from: text, now: now}
+	was := 0
+	for _, found := range differing(sumsOf(text.Blocks, -1), sumsOf(now, 1)) {
+		step.rename(was, found.from, found.now)
+		step.edits = appendEdits(step.edits, text.Blocks, now, found)
+		was = found.to
+	}
+	step.rename(was, len(text.Blocks), len(now))
+	if !step.Current() && (len(now) == 0 || len(text.Document.Layout.Blocks()) != len(text.Blocks)) {
+		return whole
+	}
+	return step
+}
+
+type blockKey struct {
+	sum        digest
+	unreadable int
+}
+
+func sumsOf(blocks []Block, side int) []blockKey {
+	keys := make([]blockKey, len(blocks))
+	for index, block := range blocks {
+		if keys[index].sum = block.sum; !block.readable() {
+			keys[index].unreadable = side * (index + 1)
+		}
+	}
+	return keys
+}
+
+func (s *Step) rename(from, to, now int) {
+	for was := from; was < to; was++ {
+		if place := now - to + was; s.from.Blocks[was].ids != s.now[place].ids {
+			s.renamed = append(s.renamed, place)
+		}
+	}
+}
+
+func appendEdits(edits []edit, was, now []Block, at stretch) []edit {
+	add := func(to, until int) {
+		if at.from < to || at.now < until {
+			edits = append(edits, edit{stretch: stretch{from: at.from, to: to, now: at.now, until: until}})
+		}
+	}
+	for _, same := range sharingUnits(was, now, at) {
+		add(same.was, same.now)
+		edits = append(edits, edit{
+			stretch: stretch{from: same.was, to: same.was + 1, now: same.now, until: same.now + 1},
+			inside:  differing(was[same.was].parts.units, now[same.now].parts.units),
+		})
+		at.from, at.now = same.was+1, same.now+1
+	}
+	add(at.to, at.until)
+	return edits
+}
+
+func sharingUnits(was, now []Block, at stretch) []pair {
+	type framed struct {
+		frame digest
+		unit  unit
+	}
+	const several = -1
+	holders := map[framed]int{}
+	for index := at.from; index < at.to; index++ {
+		if parts := was[index].parts; parts != nil {
+			for _, held := range parts.units {
+				key := framed{parts.frame, held}
+				if other, found := holders[key]; found && other != index {
+					holders[key] = several
+				} else {
+					holders[key] = index
+				}
+			}
+		}
+	}
+	var pairs []pair
+	next := at.from
+	for index := at.now; index < at.until; index++ {
+		parts := now[index].parts
+		if parts == nil {
+			continue
+		}
+		for _, held := range parts.units {
+			if holder, found := holders[framed{parts.frame, held}]; found && holder >= next {
+				pairs, next = append(pairs, pair{was: holder, now: index}), holder+1
+				break
+			}
+		}
+	}
+	return pairs
+}
+
+// Current says whether the text shows the blocks as they are. Make then asks the codec for nothing.
+func (s Step) Current() bool { return !s.Whole() && len(s.edits) == 0 && len(s.renamed) == 0 }
+
+// Whole says whether the whole text has to be written.
+func (s Step) Whole() bool { return s.from == nil }
+
+// Needs are the places of the blocks that Make asks its reader for. It can ask for others too, such
+// as a list beside a changed one.
+func (s Step) Needs() []int {
+	var needs []int
+	if s.Whole() {
+		for index := range s.now {
+			needs = append(needs, index)
+		}
+		return needs
+	}
+	for _, edit := range s.edits {
+		for index := edit.now; index < edit.until; index++ {
+			needs = append(needs, index)
+		}
+	}
+	needs = append(needs, s.renamed...)
+	slices.Sort(needs)
+	return needs
+}
+
+// Make is the text at position. codec writes what the finished text lacks, and every other block
+// keeps its bytes, whoever wrote them. read answers the document's blocks by their places. Where it
+// answers doctext.ErrNeedBlocks for any, so does Make, as a doctext.NeedBlocks that names them. An
+// error of codec comes back as it is, and the finished text then stays good.
+//
+// Writer of the answer is codec's where it wrote anything, and that of the finished text otherwise.
+// The Layout of its Document has a reading only where the text reads back as the document.
+func (s Step) Make(ctx context.Context, codec doctext.Codec, position uint64, read func(int) (*pmdoc.Node, error)) (*Text, error) {
+	blocks, err := s.held(read)
+	if err != nil {
+		return nil, err
+	}
+	made := &Text{Position: position, Blocks: s.now, Writer: codec.Writer()}
+	if !s.Whole() {
+		made.Document, err = s.splice(ctx, codec, blocks, read)
+		if err == nil {
+			if len(s.edits) == 0 {
+				made.Writer = s.from.Writer
+			}
+			err = s.nameAgain(ctx, codec, made.Document, blocks)
+		}
+		if err == nil {
+			return made, nil
+		}
+		if !errors.Is(err, doctext.ErrWriteWhole) {
+			return nil, err
+		}
+		if blocks, err = (Step{now: s.now}).held(read); err != nil {
+			return nil, err
+		}
+	}
+	all := make([]*pmdoc.Node, len(s.now))
+	for index := range all {
+		all[index] = blocks[index]
+	}
+	if made.Document, err = written(ctx, codec, all); err != nil {
+		return nil, err
+	}
+	return made, nil
+}
+
+func written(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*pmdoc.RenderedDocument, error) {
+	schema := pmdoc.ServedSchema()
+	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: blocks, Place: doctext.Whole}})
+	if err != nil {
+		return nil, err
+	}
+	writing := writings[0]
+	if refused := writing.Refused; refused != nil && !errors.Is(refused, pmdoc.ErrMisreadRendering) && !errors.Is(refused, pmdoc.ErrRenderingRefused) {
+		return nil, refused
+	}
+	document, ok := pmdoc.LayoutOf(schema, writing.Markdown, blocks, writing.Starts, writing.Offsets, pmdoc.TextCounts(writing.Counts))
+	switch {
+	case !ok:
+		document = &pmdoc.RenderedDocument{Markdown: writing.Markdown, Offsets: writing.Offsets, Schema: schema}
+	case !writing.Same:
+		document.Layout = document.Layout.WithReading(pmdoc.TextReading{})
+	}
+	document.Tree = nil
+	return document, nil
+}
+
+func (s Step) held(read func(int) (*pmdoc.Node, error)) (map[int]*pmdoc.Node, error) {
+	blocks := map[int]*pmdoc.Node{}
+	var missing doctext.NeedBlocks
+	for _, index := range s.Needs() {
+		block, err := read(index)
+		switch {
+		case errors.Is(err, doctext.ErrNeedBlocks):
+			missing.Now = append(missing.Now, index)
+		case err != nil:
+			return nil, err
+		case block == nil:
+			return nil, fmt.Errorf("%w: the document's reader has no block %d", doctext.ErrRequest, index)
+		}
+		blocks[index] = block
+	}
+	if len(missing.Now) > 0 {
+		return nil, &missing
+	}
+	return blocks, nil
+}
+
+func (s Step) splice(ctx context.Context, codec doctext.Codec, blocks map[int]*pmdoc.Node, read func(int) (*pmdoc.Node, error)) (*pmdoc.RenderedDocument, error) {
+	before := *s.from.Document
+	before.Tree, before.Token = nil, ""
+	if len(s.edits) == 0 {
+		return &before, nil
+	}
+	changes, parts := s.changes(&before, blocks, true)
+	after, err := doctext.SpliceBlocks(ctx, codec, &before, changes, read, nil)
+	if parts && errors.Is(err, doctext.ErrWriteWhole) {
+		changes, _ = s.changes(&before, blocks, false)
+		after, err = doctext.SpliceBlocks(ctx, codec, &before, changes, read, nil)
+	}
+	return after, err
+}
+
+func (s Step) changes(before *pmdoc.RenderedDocument, blocks map[int]*pmdoc.Node, allowed bool) (changes []doctext.Change, parts bool) {
+	for _, edit := range s.edits {
+		if allowed && len(edit.inside) > 0 {
+			if inside, ok := partsOf(before, len(s.from.Blocks[edit.from].parts.units), edit, blocks[edit.now]); ok {
+				changes, parts = append(changes, inside...), true
+				continue
+			}
+		}
+		change := doctext.Change{From: edit.from, To: edit.to}
+		for index := edit.now; index < edit.until; index++ {
+			change.Blocks = append(change.Blocks, blocks[index])
+		}
+		changes = append(changes, change)
+	}
+	return changes, parts
+}
+
+func partsOf(before *pmdoc.RenderedDocument, units int, of edit, block *pmdoc.Node) ([]doctext.Change, bool) {
+	place := func(unit int) (from, to int, ok bool) {
+		return before.UnitRange(pmdoc.UnitPlace{Block: of.from, Inside: []int{unit}})
+	}
+	if _, _, more := place(units); more {
+		return nil, false
+	}
+	var changes []doctext.Change
+	for _, part := range of.inside {
+		if block.Type == "table" && part.from == 0 && (part.to == 0 || part.until == 0) {
+			return nil, false
+		}
+		first, last := min(part.from, units-1), max(part.to, part.from, 1)-1
+		from, end, ok := place(first)
+		_, to, both := place(last)
+		if !ok || !both {
+			return nil, false
+		}
+		within := doctext.Within{From: from, To: to}
+		if part.from == part.to {
+			if within.To = from; part.from == units {
+				within = doctext.Within{From: end, To: end}
+			}
+		}
+		numbers := make([]int, 0, part.until-part.now)
+		for unit := part.now; unit < part.until; unit++ {
+			numbers = append(numbers, unit)
+		}
+		changes = append(changes, doctext.Change{From: of.from, To: of.to, Blocks: []*pmdoc.Node{block}, Inside: &within, Units: numbers})
+	}
+	return changes, true
+}
+
+func (s Step) nameAgain(ctx context.Context, codec doctext.Codec, document *pmdoc.RenderedDocument, blocks map[int]*pmdoc.Node) error {
+	if len(s.renamed) == 0 {
+		return nil
+	}
+	laidOut := document.Layout.Blocks()
+	offsets := map[int][]pmdoc.BlockOffset{}
+	var asked []int
+	var pieces []doctext.Piece
+	for _, index := range s.renamed {
+		at := laidOut[index]
+		if named, ok := namedInOrder(pmdoc.OffsetsIn(document.Offsets, at.From, at.To), blocks[index]); ok {
+			offsets[index] = named
+			continue
+		}
+		asked = append(asked, index)
+		pieces = append(pieces, pieceOf(document, index, at))
+	}
+	if len(pieces) > 0 {
+		readings, err := codec.Read(ctx, pieces)
+		if err != nil {
+			return err
+		}
+		for at, reading := range readings {
+			offsets[asked[at]] = placesIn(reading.Source, blocks[asked[at]], laidOut[asked[at]].From)
+		}
+	}
+	document.Offsets = replaced(document.Offsets, laidOut, offsets)
+	return nil
+}
+
+func pieceOf(document *pmdoc.RenderedDocument, index int, at pmdoc.LaidOutBlock) doctext.Piece {
+	piece := doctext.Piece{Markdown: document.Markdown[at.From:at.To], Source: doctext.Stored, Place: doctext.Inside}
+	if index == 0 {
+		piece.Place = doctext.Opening
+	}
+	piece.Footnotes = slices.DeleteFunc(slices.Clone(document.Layout.FootnoteLabels()), func(label string) bool {
+		return slices.ContainsFunc(at.Labels, func(own string) bool { return pmdoc.FootnoteLabelKey(own) == pmdoc.FootnoteLabelKey(label) })
+	})
+	return piece
+}
+
+func namedInOrder(offsets []pmdoc.BlockOffset, block *pmdoc.Node) ([]pmdoc.BlockOffset, bool) {
+	named := slices.Clone(offsets)
+	at, fits := 0, true
+	eachPlaced(block, "", func(node *pmdoc.Node, _ string) {
+		if fits = fits && at < len(named) && named[at].Type == node.Type && node.ID() != ""; fits {
+			named[at].ID = node.ID()
+			at++
+		}
+	})
+	return named, fits && at == len(named)
+}
+
+func placesIn(source []pmdoc.SourceBlock, block *pmdoc.Node, start int) []pmdoc.BlockOffset {
+	places := make(map[string]pmdoc.SourceBlock, len(source))
+	for _, place := range source {
+		places[place.Path] = place
+	}
+	var offsets []pmdoc.BlockOffset
+	eachPlaced(block, "0", func(node *pmdoc.Node, path string) {
+		place, found := places[path]
+		if !found || place.Type != node.Type || place.From < 0 || node.ID() == "" {
+			return
+		}
+		offset := pmdoc.BlockOffset{ID: node.ID(), Type: node.Type, From: start + place.From, To: start + place.To}
+		if place.Typed != nil {
+			offset.Attributes = place.Typed.Attributes
+		}
+		offsets = append(offsets, offset)
+	})
+	return offsets
+}
+
+func replaced(offsets []pmdoc.BlockOffset, blocks []pmdoc.LaidOutBlock, by map[int][]pmdoc.BlockOffset) []pmdoc.BlockOffset {
+	made := make([]pmdoc.BlockOffset, 0, len(offsets))
+	for index, block := range blocks {
+		if named, found := by[index]; found {
+			made = append(made, named...)
+			continue
+		}
+		made = append(made, pmdoc.OffsetsIn(offsets, block.From, block.To)...)
+	}
+	return made
+}
+
+func eachPlaced(node *pmdoc.Node, path string, visit func(node *pmdoc.Node, path string)) {
+	switch node.Type {
+	case "table_row":
+		return
+	case "list_item":
+	default:
+		visit(node, path)
+	}
+	switch node.Type {
+	case "paragraph", "heading", "code_block", "table":
+		return
+	}
+	for index, child := range node.Children {
+		eachPlaced(child, path+"."+strconv.Itoa(index), visit)
+	}
+}

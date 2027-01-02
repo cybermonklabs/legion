@@ -83,6 +83,10 @@ func (l *Layout) Blocks() []LaidOutBlock {
 	return blocks
 }
 
+// Incremental says whether Splice takes l: the Go code laid out its text, and nothing in one block
+// decides how another is written.
+func (l *Layout) Incremental() bool { return l != nil && l.incremental }
+
 // FootnoteLabels are the footnotes that the document of l defines, in its order.
 func (l *Layout) FootnoteLabels() []string { return l.footnoteLabels() }
 
