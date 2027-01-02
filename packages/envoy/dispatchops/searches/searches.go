@@ -47,7 +47,7 @@ var Records = routing.Declare(Operations, routing.Operation[RecordsInput, Record
 	Policy: routing.Policy{
 		Caller:        routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:         routing.SightFiltered,
-		Internal:      routing.InternalAddress{Programs: []routing.Program{routing.SearchMeasure, routing.AnyProgram}},
+		Programs:      []routing.Program{routing.SearchMeasure, routing.AnyProgram},
 		OnRequestPool: true,
 		Read:          readNoHistory,
 		Resource:      "search-records",
@@ -57,7 +57,6 @@ var Records = routing.Declare(Operations, routing.Operation[RecordsInput, Record
 		List:          resource.Bounds,
 		Orders:        RecordsPaging.Orders(),
 		Refusals: append(RecordsPaging.Refusals(),
-			apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			apicode.Refusal{Condition: apicode.SearchRecordsWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours}),
 	},
 })
@@ -81,7 +80,7 @@ var NoteOpened = routing.Declare(Operations, routing.Operation[NoteOpenedInput, 
 	Policy: routing.Policy{
 		Caller:       routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:        routing.SightFiltered,
-		Internal:     routing.InternalAddress{Programs: []routing.Program{routing.WebPage}},
+		Programs:     []routing.Program{routing.WebPage},
 		Scope:        routing.ScopeSession,
 		SharedKeysOf: "POST /api/v2/search-records/{id}/opened-hits",
 		KeptAnswer:   routing.KeptNoProject,
@@ -115,7 +114,7 @@ var Coverage = routing.Declare(Operations, routing.Operation[CoverageInput, Cove
 	Policy: routing.Policy{
 		Caller:        routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:         routing.SightFiltered,
-		Internal:      routing.InternalAddress{Programs: []routing.Program{routing.SearchMeasure, routing.CoverageProbe}},
+		Programs:      []routing.Program{routing.SearchMeasure, routing.CoverageProbe},
 		OwnerRules:    []ownerrule.Rule{store.OwnerReadsSearchCoverage},
 		OnRequestPool: true,
 		Read:          readNoHistory,

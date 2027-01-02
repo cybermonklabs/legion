@@ -573,6 +573,45 @@ func TestTheHumaPartStatesAnAnswersHeaders(t *testing.T) {
 		"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Note"}}}}`)
 }
 
+// TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads: no field of the input gives the body of such a
+// request, so the document has what the operation states of it, a media type with no schema too.
+func TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads(t *testing.T) {
+	set := routing.NewSet("batches", routing.Policy{})
+	type input struct{ routing.Chain }
+	for path, body := range map[string]*huma.RequestBody{
+		"/batches": {Description: "The batch, as it was written.", Content: map[string]*huma.MediaType{"*/*": {}}},
+		"/nothing": nil,
+	} {
+		routing.Declare(set, routing.Operation[input, noteOutput]{
+			Huma:   huma.Operation{Method: http.MethodPost, Path: path, Description: "Hand on a batch.", RequestBody: body},
+			Policy: routing.Policy{Undecoded: true},
+		})
+	}
+	inputs := testInputs(2)
+	inputs.Operations = nil
+	for _, facts := range servedBefore(set) {
+		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
+	}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"/api/v2/batches": `{"content":{"*/*":{}},"description":"The batch, as it was written.","required":true}`,
+		"/api/v2/nothing": ``,
+	} {
+		var stated struct {
+			Body json.RawMessage `json:"requestBody"`
+		}
+		if err := json.Unmarshal(part.Paths[path]["post"], &stated); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if got := string(stated.Body); got != want {
+			t.Errorf("%s states the body %s, want %s", path, got, want)
+		}
+	}
+}
+
 func TestTheJoinedDocumentKeepsExplicitSchemasForEachRequestMediaType(t *testing.T) {
 	set := routing.NewSet("uploads", routing.Policy{})
 	explicit := &huma.RequestBody{Content: map[string]*huma.MediaType{

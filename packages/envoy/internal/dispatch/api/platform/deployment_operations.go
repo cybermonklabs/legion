@@ -29,7 +29,7 @@ func DeploymentOperations(server func() *core.Server) []routing.Binding {
 type deploymentHandlers struct{ server func() *core.Server }
 
 func (h deploymentHandlers) processes(ctx context.Context, in *deployment.ProcessesInput) (*deployment.ProcessesAnswer, error) {
-	page, err := deployment.ProcessesPaging.Open(in.Address(), in.Limit)
+	page, err := deployment.ProcessesPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}

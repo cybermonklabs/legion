@@ -33,7 +33,7 @@ func (h searchHandlers) records(ctx context.Context, in *searches.RecordsInput) 
 	if err := searchRecordsWindowFits(&in.From, &in.To); err != nil {
 		return nil, err
 	}
-	page, err := searches.RecordsPaging.Open(in.Address(), in.Limit)
+	page, err := searches.RecordsPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
