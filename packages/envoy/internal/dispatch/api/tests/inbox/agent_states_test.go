@@ -145,21 +145,47 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 				continue
 			}
 			statement := statements[len(statements)-1]
-			plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, statement.SQL, statement.Args...)
-			nodes := explaintest.Nodes(t, plan)
-			alone := 0.0
-			for at, node := range nodes {
-				if node.CTE != relation {
-					continue
-				}
-				for _, below := range explaintest.Subtree(nodes, at) {
-					if nodes[below].Alias == "party" {
-						alone += nodes[below].Loops
+			judgedAlone := func(label, sql string) (agents float64) {
+				plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, sql, statement.Args...)
+				nodes := explaintest.Nodes(t, plan)
+				exact, prefixed, own := 0.0, 0.0, 0.0
+				for at, node := range nodes {
+					if node.CTE != relation {
+						continue
+					}
+					for _, below := range explaintest.Subtree(nodes, at) {
+						if !strings.HasPrefix(nodes[below].Alias, "party") {
+							continue
+						}
+						path, ofReply := "", false
+						for up := nodes[below].Parent; up > at; up = nodes[up].Parent {
+							path += " < " + nodes[up].String() + " " + nodes[up].Alias
+							ofReply = ofReply || strings.HasPrefix(nodes[up].Alias, "written")
+						}
+						t.Errorf("COUNT %s | %s | %s | %s loops %.0f%s", who, relation, label, nodes[below].Alias, nodes[below].Loops, path)
+						prefixed += nodes[below].Loops
+						if nodes[below].Alias == "party" {
+							exact += nodes[below].Loops
+						}
+						if !ofReply {
+							own += nodes[below].Loops
+						}
 					}
 				}
+				elsewhere := ""
+				for _, node := range nodes {
+					if node.Alias == "party" {
+						elsewhere += fmt.Sprintf(" [party loops %.0f filter %.60s]", node.Loops, node.Filter)
+					}
+				}
+				t.Errorf("COUNT %s | %s | %s | total exact %.0f, prefixed %.0f, without the replies %.0f; plain name at%s", who, relation, label, exact, prefixed, own, elsewhere)
+				return exact
 			}
-			if alone > 0 {
+			if alone := judgedAlone("asked at once", statement.SQL); alone > 0 {
 				t.Errorf("for %s, %.0f agents of the first posts in %s were judged one by one, want all asked at once", who, alone, relation)
+			}
+			if judgedAlone("control", strings.Replace(statement.SQL, "where asked.id is not null", "where false", 1)) == 0 {
+				t.Errorf("for %s, no agent of the first posts in %s counts as judged alone where the statement asks about none at once", who, relation)
 			}
 		}
 	}
