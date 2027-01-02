@@ -263,9 +263,6 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
 				keepsBoundHead = keepsBoundHead || archive.Commit == head
 			}
 		}
-		if boundHead != "" && !keepsReport && !keepsBoundHead {
-			return core.Errorf(apicode.PlanInput, "task %s's archive must name an exact bound revision, including its unmerged work at %s", id, boundHead)
-		}
 		if !ok {
 			continue
 		}
