@@ -490,6 +490,12 @@ func TestAStateWriteStagesOnlyForItsStepsThatMoveAnOrder(t *testing.T) {
 		apitest.RequireTaken(t, "the parent's state with its child", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+parent+"/state",
 			map[string]any{"state": "testing", "include_children": true}, "alice"), http.StatusOK)
 	})
+	waiter := apitest.RankOrderIssues(t, handler, database, "EDGE", "m")[0]
+	apitest.PatchRankOrderIssue(t, handler, waiter, map[string]any{"needs_add": []string{child}, "status": "in_progress"})
+	requireStaged(t, database, "the close of a blocker whose waiter is in the order of another project", []string{"EDGE", "SIDE"}, func() {
+		apitest.RequireTaken(t, "the blocker's close", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+child+"/state",
+			map[string]any{"state": "done"}, "alice"), http.StatusOK)
+	})
 }
 
 func TestABlockerTakesTheRankOfTheIssueItBlocks(t *testing.T) {

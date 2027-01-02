@@ -204,15 +204,8 @@ func (w *issueWrite) lockOwners(ctx context.Context) error {
 	return nil
 }
 
-func (w *issueWrite) lockRest(ctx context.Context) error {
-	call, read, input, key, tx := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx
-	var err error
-	if w.found.before, err = w.server.LoadIssue(ctx, tx, key); err != nil || !w.scope.commits() {
-		return err
-	}
-	before := w.found.before
-	statusChanged := input.Status != nil && before.Status != read.Status
-	parentChanged := read.ParentProvided && !core.StringPointersEqual(before.Parent, read.Parent)
+func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
+	call, read, input, key, tx, before := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.found.before
 	reopens := input.Status != nil && !read.Closes && (before.ClosedAt != nil || before.Status == "done")
 	var changesAsks []string
 	if read.Closes || reopens {
@@ -224,8 +217,9 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
 		return err
 	}
-	if statusChanged || reopens || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
-		seeds := []deliveryrank.Seed{{Issue: key, Gate: statusChanged || reopens || parentChanged}}
+	gate := input.Status != nil && before.Status != read.Status || reopens || w.movesParent()
+	if gate || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers {
+		seeds := []deliveryrank.Seed{{Issue: key, Gate: gate}}
 		if reopens {
 			for _, above := range w.owners.chain {
 				seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true})
@@ -247,7 +241,7 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if read.Closes {
 		feed.Closed = []string{key}
 	}
-	if read.PriorityProvided || input.Advances != nil || parentChanged {
+	if read.PriorityProvided || input.Advances != nil || w.movesParent() {
 		feed.Changed = []string{key}
 	}
 	if read.Closes || reopens || call.Comment != nil {
@@ -262,6 +256,10 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 		return boardrank.Lock(ctx, tx, w.locks.project)
 	}
 	return nil
+}
+
+func (w *issueWrite) movesParent() bool {
+	return w.read.ParentProvided && !core.StringPointersEqual(w.found.before.Parent, w.read.Parent)
 }
 
 func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {

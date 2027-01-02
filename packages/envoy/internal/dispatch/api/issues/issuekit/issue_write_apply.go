@@ -374,11 +374,11 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 
 func (w *issueWrite) queueStop(ctx context.Context) (*IssueWriteResult, error) {
 	key, tx, actor, ledger, before := w.call.Key, w.opened.Tx, w.call.Writer.Actor, w.opened.Ledger, w.found.before
-	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
-	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
-	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
-	// stopping event is queued (queueChange) because the notification's `by_seq` is that
-	// event's own sequence, read from the stopped issue's row when the notification inserts.
+	// R36's fan-out. The transaction this runs in commits at `ledger.CommitReading`; every statement
+	// before that, this one included, commits or rolls back together, so no daemon is told of a stop
+	// that did not happen. It sits **after** the stopping event is queued (queueChange) because the
+	// notification's `by_seq` is that event's own sequence, read from the stopped issue's row when the
+	// notification inserts.
 	//
 	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
 	// write, and the close disposition this same write records on its `issue.closed` event, and

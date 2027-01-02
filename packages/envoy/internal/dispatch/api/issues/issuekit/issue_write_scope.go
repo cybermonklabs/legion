@@ -98,19 +98,16 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
 func (*loneIssueWrite) movedRankOrders(ctx context.Context, tx pgx.Tx, locked []string, seeds []deliveryrank.Seed) ([]string, error) {
-	if !slices.ContainsFunc(seeds, func(seed deliveryrank.Seed) bool { return seed.Moves }) {
-		return nil, nil
-	}
-	projects, err := deliveryrank.AffectedProjects(ctx, tx, seeds)
+	moved, err := movedRankOrders(ctx, tx, seeds)
 	if err != nil {
 		return nil, err
 	}
-	for _, project := range projects.Moved {
+	for _, project := range moved {
 		if !slices.Contains(locked, project) {
 			slog.WarnContext(ctx, "dispatch: an issue write moves the delivery order of a project that it did not lock", "project", project)
 		}
 	}
-	return projects.Moved, nil
+	return moved, nil
 }
 
 func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error) {
@@ -142,6 +139,7 @@ type IssueWriteTransaction struct {
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
 	RankSeeds      []deliveryrank.Seed `json:"-" dispatch:"private"`
+	RankProjects   []string            `json:"-" dispatch:"private"`
 	Unblocked      []string            `json:"-" dispatch:"private"`
 }
 

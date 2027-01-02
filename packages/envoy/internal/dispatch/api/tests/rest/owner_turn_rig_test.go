@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -61,6 +62,7 @@ type turnRequest struct {
 	body                 any
 	login, key           string
 	file                 string
+	request              *http.Request
 }
 
 type commitHold struct {
@@ -206,17 +208,18 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 }
 
 type turnProcess struct {
-	application string
-	handler     http.Handler
-	served      *api.ServerForTest
-	documents   *docs.Service
-	subscribe   func() (<-chan model.Event, func())
-	store       *store.Store
-	seen        *store.Store
-	observer    *turnObserver
-	metrics     *metrics.Registry
-	requests    *accesslog.Observer
-	holds       []*commitHold
+	application   string
+	handler       http.Handler
+	served        *api.ServerForTest
+	documents     *docs.Service
+	subscribe     func() (<-chan model.Event, func())
+	store         *store.Store
+	seen          *store.Store
+	observer      *turnObserver
+	metrics       *metrics.Registry
+	requests      *accesslog.Observer
+	holds         []*commitHold
+	documentClock *clocktest.Fake
 }
 
 func newTurnProcess(t *testing.T, database *store.Store, application string, connections int32) *turnProcess {
@@ -232,7 +235,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	options.Store, options.DocumentTestHooks = pooled, true
+	options.Store, options.TestHooks, options.DocumentTestHooks = pooled, true, true
 	if options.DocumentClock == nil {
 		options.Settle = time.Hour
 	}
@@ -294,7 +297,10 @@ func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 
 func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	request := call.request
+	if request == nil {
+		request = apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.file != "" {
 		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
 		if err != nil {

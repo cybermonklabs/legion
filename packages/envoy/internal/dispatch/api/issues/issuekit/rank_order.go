@@ -8,21 +8,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
-	owners := make([]model.Event, len(projects))
-	for index, project := range projects {
-		owners[index] = ProjectOwner(project).Event(actor)
-	}
-	return owners
-}
-
-// LockRankProjects locks the projects that deliveryrank.AffectedProjects finds for the seeds, as
-// LockRankOrders does. It belongs in an opening (store.BeginInTurn): it gives no lock back before the
-// transaction ends, also that of a project that a link took out meanwhile.
+// LockRankProjects locks the projects that deliveryrank.AffectedProjects finds for the seeds, and
+// returns them. A link that commits before the locks are held can add a project, so it reads the
+// projects again under the locks. It belongs in an opening (store.BeginInTurn): it gives no lock back
+// before the transaction ends, also that of a project that a link took out meanwhile.
+//
+// It reads issues and links that the caller may not see, so each route that reaches it declares
+// store.OwnerFindsMovedRankOrders.
 func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, seeds []deliveryrank.Seed) (deliveryrank.Projects, error) {
 	projects, err := deliveryrank.AffectedProjects(ctx, tx, seeds)
 	if err != nil || len(projects.All) == 0 {
@@ -46,43 +41,29 @@ func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, seeds []delive
 		"projects", projects.All, "attempts", ParentLockAttempts)
 }
 
-// LockRankOrders locks the projects that deliveryrank.AffectedProjects finds for the seeds, and
-// returns those whose order holds an affected issue before or after the write. The order of another
-// project cannot move, and a new revision of it would tell its readers that an issue hidden from them
-// changed. A link that commits while it waits can add a project, so it reads the set again under the
-// locks and tries once more.
-//
-// It reads issues and links that the caller may not see, so each route that reaches it declares
-// store.OwnerFindsMovedRankOrders.
-func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []deliveryrank.Seed, actor model.Actor) ([]string, error) {
-	projects, err := deliveryrank.AffectedProjects(ctx, tx, seeds)
+// MovedRankOrders returns the projects whose order the writes joined to this transaction can move. The
+// order of another project cannot move, and a new revision of it would tell its readers that an issue
+// hidden from them changed. It answers ErrIssueStatePlanMoved for a project that the transaction does
+// not hold.
+func (joined *IssueWriteTransaction) MovedRankOrders(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	moved, err := movedRankOrders(ctx, tx, joined.RankSeeds)
 	if err != nil {
 		return nil, err
 	}
-	for range ParentLockAttempts {
-		attempt, err := tx.Begin(ctx)
-		if err != nil {
-			return nil, err
+	for _, project := range moved {
+		if !slices.Contains(joined.RankProjects, project) {
+			return nil, ErrIssueStatePlanMoved
 		}
-		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(projects.All, actor)...); err != nil {
-			_ = attempt.Rollback(ctx)
-			return nil, err
-		}
-		held, err := deliveryrank.AffectedProjects(ctx, attempt, seeds)
-		if err != nil {
-			_ = attempt.Rollback(ctx)
-			return nil, err
-		}
-		if slices.Equal(projects.All, held.All) {
-			return held.Moved, attempt.Commit(ctx)
-		}
-		if err := attempt.Rollback(ctx); err != nil {
-			return nil, err
-		}
-		projects = held
 	}
-	return nil, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
-		"projects", projects.All, "attempts", ParentLockAttempts)
+	return moved, nil
+}
+
+func movedRankOrders(ctx context.Context, tx pgx.Tx, seeds []deliveryrank.Seed) ([]string, error) {
+	if !slices.ContainsFunc(seeds, func(seed deliveryrank.Seed) bool { return seed.Moves }) {
+		return nil, nil
+	}
+	projects, err := deliveryrank.AffectedProjects(ctx, tx, seeds)
+	return projects.Moved, err
 }
 
 // QueueRankOrderChanges stages the projects whose delivery order the write can move. The commit
