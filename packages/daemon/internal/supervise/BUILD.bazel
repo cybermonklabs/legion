@@ -346,6 +346,29 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "supervise_native_retro_takeover_test",
+    size = "small",
+    timeout = "short",
+    of = "supervise_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestANewRunsTaskOutlivesTheWokenProcessThatTookIt",
+            "TestAReadmittedTaskStartsWithoutThePriorRetroWakeAuthority",
+            "TestARetainedRetroRetryLeavesTheReadmittedTasksDelivery",
+            "TestARetainedRetroWakeCanResumeTheOriginalOwnerUntilItsFirstWorkingTurn",
+        ]),
+        "-test.v",
+    ],
+    deadline = 50,
+    services = ["postgres"],
+    shared = True,
+    tags = ["x86_64"],
+    tools = ["jj"],
+)
+
+# keep
 filegroup(
     name = "files_any_go_but_all_any_test_go",
     srcs = glob(

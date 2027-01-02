@@ -573,6 +573,11 @@ func (f *nativeRetroProtectedFlow) assertReplay(r *nativeRetroFindingRig, findin
 
 func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, rosterFirst *nativeRetroRosterFirst) {
 	t.Helper()
+	runProtectedRetroFindingWith(t, exitBeforeClose, keepWorking, rosterFirst, nil)
+}
+
+func runProtectedRetroFindingWith(t *testing.T, exitBeforeClose, keepWorking bool, rosterFirst *nativeRetroRosterFirst, afterReplay func(*nativeRetroFindingRig, nativeRetroFinding)) {
+	t.Helper()
 	flow := &nativeRetroProtectedFlow{rosterFirst: rosterFirst}
 	r := makeNativeRetroFindingRig(t, flow)
 	original := r.api.claim(r.token(r.architect))
@@ -654,6 +659,10 @@ func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, r
 	for _, finding := range findings {
 		flow.awaitReply(r, finding)
 		flow.assertReplay(r, finding)
+	}
+	if afterReplay != nil {
+		afterReplay(r, finding)
+		return
 	}
 	if keepWorking {
 		r.requireLiveRetro()

@@ -531,6 +531,66 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "daemon_native_retro_published_rollback_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestPublishedDaemonBootsAfterNativeRetroWayBackAndReplayKeepsOneReply"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 240,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "curl",
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "daemon_native_retro_controls_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAStartOfARetiredRoleAfterARestartRetriesItsClaim",
+            "TestUnplannedIssueRunsTheDefaultTasksInOrder",
+        ]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
+go_test_part(
     name = "step_records_read_live_test",
     size = "small",
     timeout = "short",
