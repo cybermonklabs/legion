@@ -38,6 +38,7 @@ const (
 	noVerifiedAccount = "the Google identity token names no verified account, so it names no caller (ask for it with format=full)"
 	noVerifiedEmail   = "the Google identity token carries no verified email"
 
+	workloadPrincipalReason = "the Google identity token names a workload principal, which acts only through the role front's mapping of its projected Kubernetes token, never with a Google-issued credential"
 	workloadPrincipalCaller = "the Google identity token is a workload principal's, which acts only through the role front"
 )
 
@@ -68,7 +69,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 		return identity.Caller{}, &identity.NoAccountError{Reason: noVerifiedAccount, Brief: noVerifiedEmail}
 	}
 	if err := identity.RefuseWorkloadCredential(v.front, verified.Identity.Account); err != nil {
-		return identity.Caller{}, &identity.NoAccountError{Reason: err.Error(), Brief: workloadPrincipalCaller}
+		return identity.Caller{}, &identity.NoAccountError{Reason: workloadPrincipalReason, Brief: workloadPrincipalCaller}
 	}
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: verified.Identity.Account}, Subject: verified.Subject,
