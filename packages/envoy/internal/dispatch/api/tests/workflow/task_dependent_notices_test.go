@@ -310,7 +310,7 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 			if tc.issue != nil {
 				steps = append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(*tc.issue))}, steps...)
 			} else {
-				steps = []apitest.StoreStep{steps[0], testserver.GivesItsKeys(steps[1]), steps[2]}
+				steps = []apitest.StoreStep{steps[0], locksteps.GivesItsKeys(steps[1]), steps[2]}
 				if err := rig.Database.Pool.QueryRow(ctx, `
 					select id from events where issue_key = $1 order by id desc limit 1`, rig.Issue).Scan(&cause); err != nil {
 					t.Fatalf("read a committed cause for the direct notices: %v", err)
