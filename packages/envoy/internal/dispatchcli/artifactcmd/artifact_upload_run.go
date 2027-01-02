@@ -82,10 +82,6 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		if err := storedFileCheck(ctx, x, fileBytes, force); err != nil {
 			return err
 		}
-	case args.Path != nil && len(fileBytes) > pictureUploadMax:
-		if err := fileCapRefusal(ctx, x, len(fileBytes)); err != nil {
-			return err
-		}
 	}
 	owner := uploadOwner{project: value(args.Project)}
 	if owner.project == "" {
@@ -97,17 +93,10 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		}
 	}
 	var held *documents.ArtifactRow
-	if (args.Path != nil || !blank) && (!force || args.DeleteCount == nil && document) {
+	if force && args.DeleteCount == nil && document && (args.Path != nil || !blank) {
 		if held, err = artifactUnderName(ctx, x, owner, args.Name); err != nil {
 			return err
 		}
-	}
-	if held != nil && !force {
-		problem, err := nameExistsProblem(ctx, x, *held, owner.label(), uploadKindOf(args, fileBytes))
-		if err != nil {
-			return err
-		}
-		return clikit.Usage(problem)
 	}
 	deleteCount := args.DeleteCount
 	if deleteCount == nil && held != nil && held.Kind == "doc" {
@@ -128,11 +117,63 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if owner.project != "" {
 		step, path = "upload-project-artifact", map[string]string{"key": owner.project}
 	}
+	ctx = context.WithValue(ctx, uploadCheckKey{}, &uploadCheck{
+		owner:  owner,
+		name:   args.Name,
+		kind:   uploadKindOf(args, fileBytes),
+		size:   len(fileBytes),
+		capped: args.Path != nil && !document && len(fileBytes) > pictureUploadMax,
+		named:  !force && (args.Path != nil || !blank),
+	})
 	reply, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Body: body}, &answer)
 	if err != nil {
 		return err
 	}
 	return printUpload(ctx, x, args, owner, answer, reply.Body, reordered)
+}
+
+type uploadCheckKey struct{}
+
+type uploadCheck struct {
+	owner  uploadOwner
+	name   string
+	kind   string
+	size   int
+	capped bool
+	named  bool
+	ran    bool
+	err    error
+}
+
+func guardUpload(ctx context.Context, x dispatchcli.Exec, _ dispatchcli.StepInput) error {
+	check, ok := ctx.Value(uploadCheckKey{}).(*uploadCheck)
+	if !ok {
+		return clikit.Failure(clikit.Problem{Code: "GUARD_UNPREPARED", Detail: "dispatch artifact upload sent its upload without the state its guard checks.", Applied: clikit.AppliedNo})
+	}
+	if !check.ran {
+		check.ran, check.err = true, check.run(ctx, x)
+	}
+	return check.err
+}
+
+func (c *uploadCheck) run(ctx context.Context, x dispatchcli.Exec) error {
+	if c.capped {
+		if err := fileCapRefusal(ctx, x, c.size); err != nil {
+			return err
+		}
+	}
+	if !c.named {
+		return nil
+	}
+	held, err := artifactUnderName(ctx, x, c.owner, c.name)
+	if err != nil || held == nil {
+		return err
+	}
+	problem, err := nameExistsProblem(ctx, x, *held, c.owner.label(), c.kind)
+	if err != nil {
+		return err
+	}
+	return clikit.Usage(problem)
 }
 
 func parseUpload(x dispatchcli.Exec) (uploadArgs, error) {

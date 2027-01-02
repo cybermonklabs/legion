@@ -45,10 +45,6 @@ func runEdit(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	if err != nil {
 		return err
 	}
-	doc := advice.DecisionDocument{ID: target.ID, Name: target.Name, Issue: target.Issue}
-	if err := advice.RefuseRemovingOpenDecisionBlocks(ctx, x, "artifact edit", doc, in.edits); err != nil {
-		return err
-	}
 	deleteCount := in.deleteCount
 	if deleteCount == nil {
 		deleteCount = liveDeleteCount(ctx, x, target.ID)
@@ -59,11 +55,32 @@ func runEdit(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	}
 	var edited documents.ArtifactEditAnswer
 	body := &documents.ArtifactEditInput[*issues.Actor]{Ops: in.ops, Summary: in.summary, Precondition: in.precondition, DeleteCount: deleteCount, Actor: actor}
+	ctx = context.WithValue(ctx, editCheckKey{}, &editCheck{doc: advice.DecisionDocument{ID: target.ID, Name: target.Name, Issue: target.Issue}, edits: in.edits})
 	reply, err := x.Step(ctx, "create-edit", dispatchcli.StepInput{Path: map[string]string{"id": target.ID}, Body: body}, &edited)
 	if err != nil {
 		return err
 	}
 	return printEdit(ctx, x, target, in, deleteCount, edited, reply.Body)
+}
+
+type editCheckKey struct{}
+
+type editCheck struct {
+	doc   advice.DecisionDocument
+	edits []advice.BlockEdit
+	ran   bool
+	err   error
+}
+
+func guardEdit(ctx context.Context, x dispatchcli.Exec, _ dispatchcli.StepInput) error {
+	check, ok := ctx.Value(editCheckKey{}).(*editCheck)
+	if !ok {
+		return clikit.Failure(clikit.Problem{Code: "GUARD_UNPREPARED", Detail: "dispatch artifact edit sent its edit without the state its guard checks.", Applied: clikit.AppliedNo})
+	}
+	if !check.ran {
+		check.ran, check.err = true, advice.RefuseRemovingOpenDecisionBlocks(ctx, x, "artifact edit", check.doc, check.edits)
+	}
+	return check.err
 }
 
 func editInput(x dispatchcli.Exec) (editArgs, error) {

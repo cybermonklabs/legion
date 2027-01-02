@@ -37,7 +37,7 @@ func addUpload(r dispatchcli.Registrar, group *cobra.Command) {
 	cmd.MarkFlagsMutuallyExclusive("content", "content-file")
 	cmd.MarkFlagsMutuallyExclusive("summary", "summary-file")
 	cmd.MarkFlagsMutuallyExclusive("precondition-json", "precondition-json-file")
-	r.Add(group, cmd, dispatchcli.Command{Tool: uploadTool, Run: runUpload, Declaration: clikit.Declaration{
+	r.Add(group, cmd, dispatchcli.Command{Tool: uploadTool, Run: runUpload, Guards: map[string]dispatchcli.Guard{"upload-issue-artifact": guardUpload, "upload-project-artifact": guardUpload}, Declaration: clikit.Declaration{
 		Kind: clikit.Resource, Source: "dispatch",
 		Description: "Attach a document, picture or file to an issue or project. Use dispatch artifact edit to change part of a live document. " +
 			artifactSourceRule + " To replace a whole artifact, use --force with --precondition-json and the Document token that dispatch read prints. " +

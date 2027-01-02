@@ -21,7 +21,7 @@ func addEdit(r dispatchcli.Registrar, group *cobra.Command) {
 	cmd.MarkFlagsMutuallyExclusive("ops-json", "ops-json-file")
 	cmd.MarkFlagsMutuallyExclusive("summary", "summary-file")
 	cmd.MarkFlagsMutuallyExclusive("precondition-json", "precondition-json-file")
-	r.Add(group, cmd, dispatchcli.Command{Tool: editTool, Run: runEdit, Declaration: clikit.Declaration{
+	r.Add(group, cmd, dispatchcli.Command{Tool: editTool, Run: runEdit, Guards: map[string]dispatchcli.Guard{"create-edit": guardEdit}, Declaration: clikit.Declaration{
 		Kind: clikit.Resource, Source: "dispatch",
 		Description: "Edit a live document in one ordered batch. Use replace or delete with quoted text, insert with an anchor, move or delete with a block ID, " +
 			"retype to change a paragraph or typed block, and delete_row or delete_column with a table ID and a zero-based index from dispatch read --blocks. " +

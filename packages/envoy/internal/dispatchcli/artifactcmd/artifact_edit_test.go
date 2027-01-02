@@ -100,12 +100,13 @@ func TestEditOfAProjectDocumentNamesLostOps(t *testing.T) {
 func TestEditThatRemovesAnOpenAskIsRefusedBeforeItIsSent(t *testing.T) {
 	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
 		"list-issue-artifact":  {reply(specRow)},
+		"read-artifact-text":   {reply(`{"delete_count":0}`)},
 		"read-artifact-blocks": {reply(`{"blocks":[{"id":"q1","type":"ask","from":0,"to":20}]}`)},
 		"list-issue-ask":       {reply(`{"items":[{"id":"k1","block_id":"q1","block_artifact":{"id":"a1"},"question":"Ship?","state":"open"}],"total":1}`)},
 	}}
 	err := runLeaf(t, x, "artifact", "edit", "DSP-1/artifact/spec-md", "--ops-json", `[{"op":"delete","block":"q1"}]`)
 	requireExit(t, err, 1, "OPEN_ASK_BLOCKS", "dispatch artifact edit was not called: it would remove an ask block whose ask is still open", `- "Ship?" (block q1, ask k1)`)
-	requireSteps(t, x, "list-issue-artifact", "read-artifact-blocks", "list-issue-ask")
+	requireSteps(t, x, "list-issue-artifact", "read-artifact-text", "read-artifact-blocks", "list-issue-ask")
 	if len(x.Printed)+len(x.WrittenLines) != 0 {
 		t.Fatal("a refused edit printed a result")
 	}

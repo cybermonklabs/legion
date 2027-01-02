@@ -48,6 +48,8 @@ func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 	t.Helper()
 	root := &cobra.Command{Use: "dispatch", SilenceErrors: true, SilenceUsage: true}
 	root.PersistentFlags().Bool("dry-run", false, "")
+	root.PersistentFlags().String("idempotency-key", "", "")
+	root.PersistentFlags().String("invocation-id", "", "")
 	r := &groupRegistrar{root: root, groups: map[string]*cobra.Command{}, leaves: map[*cobra.Command]dispatchcli.Command{}}
 	Add(r)
 	cmd, _, err := root.Find(args)
@@ -85,7 +87,8 @@ func (x *frameExec) Step(ctx context.Context, name string, in dispatchcli.StepIn
 	if at < 0 {
 		x.t.Fatalf("%s sent the step %q, which its declaration lacks", x.leaf.Tool, name)
 	}
-	if decl.Steps[at].Writes {
+	keyed := x.Cmd.Flag("idempotency-key").Value.String() != "" || x.Cmd.Flag("invocation-id").Value.String() != ""
+	if decl.Steps[at].Writes && !keyed {
 		for _, guard := range decl.Guards {
 			if guard.Step != name {
 				continue
