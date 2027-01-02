@@ -508,10 +508,13 @@ func (r consumerRun) terminate(message jetstream.Msg, metadata *jetstream.MsgMet
 }
 
 type failureSweep struct {
-	spec     ConsumerSpec
-	pool     store.TxPool
-	info     func(context.Context, string) (*jetstream.ConsumerInfo, error)
-	names    []string
+	spec  ConsumerSpec
+	pool  store.TxPool
+	info  func(context.Context, string) (*jetstream.ConsumerInfo, error)
+	names []string
+	// retired names the consumers an earlier release read with and no consumer reads with now. No
+	// delivery comes to end an open failure of one, so each pass drops them.
+	retired  []string
 	previous map[string]sweptPass
 }
 
@@ -525,7 +528,14 @@ func (c *Consumers) failureSweep() *failureSweep {
 	for i := range c.lanes {
 		names[i] = c.lanes[i].progress.name
 	}
-	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
+	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names, retired: retiredConsumerNames(c.spec.Project)}
+}
+
+// retiredConsumerNames names the one consumer an earlier release read with whose open failures the
+// sweep drops: the GitHub consumer. It read only GitHub events, and no Legion issue owns one
+// (gitHubEvent).
+func retiredConsumerNames(project string) []string {
+	return []string{githubConsumerName(project)}
 }
 
 func (c *Consumers) sweepFailures(ctx context.Context) error {
@@ -550,10 +560,35 @@ func (s *failureSweep) pass(ctx context.Context) {
 	if s.previous == nil {
 		s.previous = map[string]sweptPass{}
 	}
+	for _, name := range s.retired {
+		s.dropRetired(ctx, name)
+	}
 	for _, name := range s.names {
 		if pass, ok := s.sweepConsumer(ctx, name); ok {
 			s.previous[name] = pass
 		}
+	}
+}
+
+// dropRetired drops the open failures of a retired consumer, with the dropped warning for each. A
+// record the consumer gave up stays for an operator.
+func (s *failureSweep) dropRetired(ctx context.Context, consumer string) {
+	spec := s.spec
+	var dropped []record.IntakeFailure
+	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		dropped, err = record.DropOpenIntakeFailures(ctx, tx, spec.Project, consumer)
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			spec.Logger.Warn("intake: the failure sweep could not drop the open failures of a retired consumer; the next pass tries again",
+				"consumer", consumer, "error", err)
+		}
+		return
+	}
+	for _, failure := range dropped {
+		spec.Logger.Warn(droppedFailedEventLine, "consumer", failure.Consumer, "subject", storetext.Text(failure.Subject),
+			"stream_seq", failure.StreamSeq, "event_id", failure.EventID, "retired", true, "error", failure.LastError)
 	}
 }
 

@@ -2653,7 +2653,10 @@ where the event, as Dispatch stores it, cannot bring its issue into a Legion tre
 no `legion` label and is not in `todo` under a parent of its project), a failure after the daemon
 read the event back from Dispatch drops it at once, with no retry. No Legion issue owns a GitHub
 event either, because no intake consumer reads a GitHub subject, so a failed GitHub event is
-dropped at once, whatever failed, with the same warning. Any other give-up (a wake report, a
+dropped at once, whatever failed, with the same warning. An open failure that an earlier release
+left under its GitHub consumer, `legion-go-<project>-github`, is dropped by the next pass of the
+failure sweep, within a few minutes, with the same warning and `retired=true`; a record that
+consumer gave up stays for an operator to discard. Any other give-up (a wake report, a
 handoff, or a message whose subject names no issue) keeps its record for an operator, and nobody is
 told. The controller is not told of give-ups.
 
