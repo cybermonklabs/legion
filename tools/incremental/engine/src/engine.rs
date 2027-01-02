@@ -3309,7 +3309,7 @@ impl<'a> Engine<'a> {
         self.find(None, &first)?;
         let mut candidates = Vec::with_capacity(units.len());
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
-        let names_a_load = self.plugin.as_deref().and_then(Plugin::reads_from).is_some();
+        let names_a_load = self.plugin.as_deref().is_some_and(Plugin::names_a_load);
         for (unit, first) in units.iter().copied().zip(first.chunks(2)) {
             if let Some(standpoint) = unit.standpoint.as_ref().filter(|_| names_a_load && unit.asker.is_some()) {
                 refuse_standpoint(&unit.unit, standpoint)?;

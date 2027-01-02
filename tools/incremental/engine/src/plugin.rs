@@ -40,11 +40,16 @@ pub trait Plugin {
     fn places(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
-    /// Since when what it answers may come from what it read, on the steady clock and on the system clock: the start of its
-    /// process where it may answer from what it read then, as a program that names a load may. `None` where it reads at each
-    /// request what an answer rests on.
+    /// Since when what it answers may come from what it read, on the steady clock and on the system clock. Nobody tells the
+    /// engine whether a plug-in answers from what it read at its start, so it takes that each one may: a program gives the
+    /// start of its process, and a host in the same process the moment before the first read of its load
+    /// ([`Plugin::loaded`]). `None` where it gives neither: then an answer is taken as read at the request.
     fn reads_from(&self) -> Option<(Instant, SystemTime)> {
-        None
+        self.loaded().map(|(then, at, _)| (then, at))
+    }
+    /// Whether it names a load program ([`crate::load`]).
+    fn names_a_load(&self) -> bool {
+        false
     }
     /// What it read of the project before the engine asked it anything, and answers from, such as a file that the load read
     /// beside its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a
@@ -688,7 +693,11 @@ impl Plugin for Program {
     }
 
     fn reads_from(&self) -> Option<(Instant, SystemTime)> {
-        self.load.as_ref().map(|_| (self.launched, self.launched_at))
+        Some((self.launched, self.launched_at))
+    }
+
+    fn names_a_load(&self) -> bool {
+        self.load.is_some()
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {

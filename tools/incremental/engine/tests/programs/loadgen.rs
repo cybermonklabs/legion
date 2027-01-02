@@ -570,6 +570,10 @@ fn main() {
     let leaves = fs::read_to_string("leaves.txt").unwrap_or_default();
     leaves_out.extend(leaves.lines().filter(|line| !line.is_empty()).map(str::to_owned));
     let word = json!({"command": [this, "load"], "leaves_out": leaves_out});
+    // With `state/hook-before-hello` it loads before it says which plug-in it is, and waits there. The engine waits for that
+    // line, so a test can edit what it read before the engine looks at anything.
+    let early = Path::new("state/hook-before-hello").exists().then(Loaded::new);
+    wait_at("before-hello");
     hello(arguments.iter().any(|one| one == "--load").then_some(word));
     // Where its engine is gone, a write to it fails, and the plug-in ends with a panic: it lets go of what it keeps first.
     let panicked = std::panic::take_hook();
@@ -580,7 +584,7 @@ fn main() {
     let found = Path::new("hold.txt").exists().then(hold).map_or("-".to_owned(), |found| found.to_string());
     log("events.log", &format!("start {} {found}", std::process::id()));
     wait_at("before-load");
-    let loaded = Loaded::new();
+    let loaded = early.unwrap_or_else(Loaded::new);
     wait_at("after-load");
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");

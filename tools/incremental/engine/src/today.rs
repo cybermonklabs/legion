@@ -949,10 +949,10 @@ impl Today {
     /// the run keeps its looks, what the layer rests on is looked at anew if the kept look is older than the request: a
     /// layer is for the next run, and an edit after the look counts there (contract, draft 29).
     ///
-    /// A plug-in that names a load may answer from what it read at the start of its process, which can be before this
-    /// attempt began. A layer pairs its answer with the looks of today, so it rests on what is the same since that start:
-    /// an edit between the two would pair an answer from before it with a look after it, and that layer would hold in each
-    /// later run.
+    /// A plug-in may answer from what it read at the start of its process, or a host from what its load read, which can be
+    /// before this attempt began ([`Plugin::reads_from`]). A layer pairs its answer with the looks of today, so it rests on
+    /// what is the same since that start: an edit between the two would pair an answer from before it with a look after it,
+    /// and that layer would hold in each later run.
     ///
     /// A steady answer to "may it be kept", which is no layer, is kept with what it rests on for this run alone.
     fn keep(

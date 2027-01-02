@@ -143,6 +143,8 @@ You can say more than the answer:
   Without `complete` the engine asks you again next time, and what you named counts in this run: where another unit writes there after the asker was decided, the asker is decided again.
   An answer on which others rest must change whenever something changes that can change one of them.
   The digest of its value is enough only if the value holds all of that.
+  Your program may give an answer from what it read at its start, and a host in the same process from what its load read: the engine keeps an answer for the next run only where nothing that it rests on changed since that start, or since the `loaded_since` of a host.
+  So for a host in the same process, an answer that rests on something that changed since its last `loaded_since` is asked again in each run until its next load; nothing runs again for it.
 
 - `"value"`: anything that you want back, or `"file"`: the path of a file that holds it.
   The engine keeps it with the answer.
@@ -586,7 +588,7 @@ Name a program that loads the project in the same way:
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
   Where the load program does not start, no unit that rests on the load is kept in that run.
 - Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.
-  So the engine keeps an answer that does not rest on the load for the next run only where nothing that it rests on changed since that start.
+  As for each program, the engine keeps an answer that does not rest on the load for the next run only where nothing that it rests on changed since that start.
   A unit that it runs from what it read at its start gives, in `asked`, the answer that it got for each such question, never the question alone.
   An asker of such a program may not have a standpoint that the engine answers, such as a file: the engine ends with an error that says that it does not support that pairing yet. A standpoint that is a question of your own, `own`, is fine.
 - With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).

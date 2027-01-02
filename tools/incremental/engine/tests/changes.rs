@@ -3543,3 +3543,118 @@ fn what_waits_for_a_unit_that_ran_is_decided_before_the_rest() {
     let before = at_start.borrow()["b"];
     assert!(before <= 3, "{before} of 1,003 units were decided before `b` started");
 }
+
+/// A host in the same process that answers the text of `u` from `words` as it read it, resting on `words`, with `loaded`
+/// and the moment before that read as its `loaded_since` ([`Plugin::loaded`]): how `u` ended, and how often the host was
+/// asked its text.
+fn host_drive(scratch: &Scratch, since: (Instant, SystemTime), words: &str, loaded: &[Question]) -> (End, usize) {
+    let question = own("text", "u");
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == question { layer(words, &[file("words")]) } else { yes(asked) }
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), words)]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    plugin.loaded = Some((since.0, since.1, loaded.to_vec()));
+    let end = scratch.drive(&mut plugin).remove("u").unwrap();
+    let asked = plugin.times(&question);
+    (end, asked)
+}
+
+/// A host that loads its project for each call: the moment before its load, and what it read of `words`.
+fn host_load(scratch: &Scratch) -> ((Instant, SystemTime), String) {
+    let since = (Instant::now(), SystemTime::now());
+    (since, scratch.read("words"))
+}
+
+/// Three calls of a host that loads anew for each, in the last of which `u` is kept on its layer: the host is not asked.
+fn host_settles(scratch: &Scratch, loaded: &[Question]) {
+    for call in 0..3 {
+        let (since, words) = host_load(scratch);
+        later();
+        let ends = host_drive(scratch, since, &words, loaded);
+        assert!(call < 2 || ends == (KEPT, 0), "nothing changed: {ends:?}");
+        later();
+    }
+}
+
+/// The host read `words` at its load, and then somebody edits it, before the engine begins: the host answers from its load,
+/// and no layer may pair that answer with the engine's look at the new `words`. So the next call, whose load reads the new
+/// one, runs `u` ([`Plugin::reads_from`]).
+#[test]
+fn a_layer_does_not_pair_what_a_host_loaded_with_a_look_after_an_edit() {
+    let scratch = Scratch::new();
+    scratch.write("words", "1");
+    later();
+    let loaded = [file("words")];
+    host_settles(&scratch, &loaded);
+    let (since, words) = host_load(&scratch);
+    later();
+    scratch.write("words", "2");
+    later();
+    let (end, _) = host_drive(&scratch, since, &words, &loaded);
+    assert_eq!(end, KEPT, "the host answered from its load, as the record says");
+    later();
+    let (since, words) = host_load(&scratch);
+    later();
+    let (end, asked) = host_drive(&scratch, since, &words, &loaded);
+    assert!(
+        ran_for(&end, &own("text", "u")) && asked == 1,
+        "a layer held the load of 1 with a look at 2: {end:?}, {asked}"
+    );
+}
+
+/// The same edit before the host loads costs one run and no more: the call after the one on the new `words` keeps `u` on
+/// its layer without asking the host.
+#[test]
+fn an_edit_before_a_host_loads_costs_one_run() {
+    let scratch = Scratch::new();
+    scratch.write("words", "1");
+    later();
+    let loaded = [file("words")];
+    host_settles(&scratch, &loaded);
+    scratch.write("words", "2");
+    later();
+    let (since, words) = host_load(&scratch);
+    later();
+    let (end, _) = host_drive(&scratch, since, &words, &loaded);
+    assert!(ran_for(&end, &own("text", "u")), "{end:?}");
+    later();
+    let (since, words) = host_load(&scratch);
+    later();
+    assert_eq!(host_drive(&scratch, since, &words, &loaded), (KEPT, 0), "an edit before the load asked the host again");
+}
+
+/// A host that loaded its project once, long before, and reads `words` anew at each question, gives the same
+/// `loaded_since` in each call. After the call that runs `u` on an edit of `words`, the host is asked again in each call,
+/// since `words` changed after that moment, but nothing runs again: that is what the window of a layer costs such a host
+/// until its next load ([`Plugin::reads_from`]).
+#[test]
+fn a_host_that_loaded_long_before_is_asked_again_after_an_edit_and_runs_nothing() {
+    let scratch = Scratch::new();
+    scratch.write("pipeline", "p");
+    scratch.write("words", "1");
+    later();
+    let since = (Instant::now(), SystemTime::now());
+    let loaded = [file("pipeline")];
+    later();
+    for call in 0..3 {
+        let ends = host_drive(&scratch, since, &scratch.read("words"), &loaded);
+        assert!(call < 2 || ends == (KEPT, 0), "nothing changed: {ends:?}");
+        later();
+    }
+    scratch.write("words", "2");
+    later();
+    let (end, _) = host_drive(&scratch, since, &scratch.read("words"), &loaded);
+    assert!(ran_for(&end, &own("text", "u")), "{end:?}");
+    later();
+    let mut after = Vec::new();
+    for _ in 0..2 {
+        after.push(host_drive(&scratch, since, &scratch.read("words"), &loaded));
+        later();
+    }
+    assert_eq!(
+        after,
+        [(KEPT, 1), (KEPT, 1)],
+        "the two calls after the one on the edit: how u ended, and how often the host was asked"
+    );
+}
