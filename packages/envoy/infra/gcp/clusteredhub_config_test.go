@@ -52,7 +52,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 			m := newMocks()
 			require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
 				metadata := pulumi.Map{"name": pulumi.String("envoy-nats-config"), "namespace": pulumi.String("envoy"), "labels": pulumi.StringMap{"fixture": pulumi.String("unchanged")}}
-				data := pulumi.Map{"nats.conf": pulumi.String(row.natsConf), "auth.conf": pulumi.String(row.authConf), "unrelated": pulumi.String("unchanged")}
+				data := pulumi.Map{"nats.conf": pulumi.String(row.natsConf), "auth.conf": pulumi.String(row.authConf), "recovery.conf": pulumi.String("port: 4322\n"), "unrelated": pulumi.String("unchanged")}
 				props := pulumi.Map{"metadata": metadata, "data": data, "immutable": pulumi.Bool(false)}
 				args := &pulumi.ResourceTransformArgs{Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config", Props: props, Opts: pulumi.ResourceOptions{IgnoreChanges: []string{"metadata.labels.example"}}}
 				got := transform(context.Background(), args)
@@ -64,7 +64,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 				resolved, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
 				if row.wantErr == "" {
 					require.NoError(t, err)
-					require.Equal(t, map[string]any{"nats.conf": row.natsConf, "auth.conf": row.authConf, "unrelated": "unchanged"}, resolved.Value)
+					require.Equal(t, map[string]any{"nats.conf": row.natsConf, "auth.conf": row.authConf, "recovery.conf": "port: 4322\n", "unrelated": "unchanged"}, resolved.Value)
 					return nil
 				}
 				require.ErrorContains(t, err, row.wantErr)
@@ -94,18 +94,20 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 		}))
 	})
 
-	t.Run("data-without-nats-conf", func(t *testing.T) {
-		m := newMocks()
-		require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-			props := pulumi.Map{"data": pulumi.Map{"auth.conf": pulumi.String("")}}
-			got := transform(context.Background(), &pulumi.ResourceTransformArgs{Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config", Props: props})
-			require.NotNil(t, got)
-			_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
-			var fault *core.RenderedHubConfigError
-			require.ErrorAs(t, err, &fault)
-			require.ErrorContains(t, err, "generated hub configuration is unreadable: the chart's ConfigMap data holds no nats.conf text")
-			require.NotContains(t, err.Error(), "max_closed_clients")
-			return nil
-		}))
-	})
+	for _, missing := range []string{"nats.conf", "auth.conf", "recovery.conf"} {
+		t.Run("data-without-"+missing, func(t *testing.T) {
+			require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
+				data := pulumi.Map{"nats.conf": pulumi.String("server_name: $SERVER_NAME\ninclude auth.conf;\n"), "auth.conf": pulumi.String(""), "recovery.conf": pulumi.String("port: 4322\n")}
+				delete(data, missing)
+				got := transform(context.Background(), &pulumi.ResourceTransformArgs{Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config", Props: pulumi.Map{"data": data}})
+				require.NotNil(t, got)
+				_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
+				var fault *core.RenderedHubConfigError
+				require.ErrorAs(t, err, &fault)
+				require.ErrorContains(t, err, "generated hub configuration is unreadable: the chart's ConfigMap data holds no "+missing+" text")
+				require.NotContains(t, err.Error(), "max_closed_clients")
+				return nil
+			}))
+		})
+	}
 }

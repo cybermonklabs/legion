@@ -12,6 +12,8 @@ import (
 
 var inboxReadPriorityLevels = map[string]int32{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
+const inboxThreadTypeCheckIn = "check-in"
+
 type inboxScopeFilters struct {
 	Priority []string `json:"priority"`
 	Urgency  []string `json:"urgency" closedset:"urgency_filter"`
@@ -52,7 +54,7 @@ type inboxReadScope struct {
 	artifact     *string
 }
 
-var inboxThreadTypes = []string{"question", "decision", "approval", "comment", "message", myReplyKindAgent}
+var inboxThreadTypes = []string{"question", "decision", "approval", "comment", inboxThreadTypeCheckIn, "message", myReplyKindAgent}
 
 func parseThreadTypes(values []string) (reply, agent bool, types []string, err error) {
 	if len(values) == 0 {

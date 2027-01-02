@@ -122,7 +122,7 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"linux 5 kernel", []string{}},
 		{"deploy 5 now", []string{}},
 	} {
-		if keys := searchkit.SearchKeysInForTest(searchkit.SearchReadingWordsOfForTest(searchkit.ReadSearchQueryForTest(c.query))); !slices.Equal(keys, c.keys) {
+		if keys := searchkit.SearchKeysInForTest(searchkit.SearchReadingWordsOfForTest(searchkit.ReadSearchQuery(c.query))); !slices.Equal(keys, c.keys) {
 			t.Errorf("%q names %q, want %q", c.query, keys, c.keys)
 		}
 	}

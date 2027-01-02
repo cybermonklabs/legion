@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -14,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
 
 // captureRecords points m's own logger (Machine.Log) at a fresh recorder and answers it, so a
@@ -256,10 +259,10 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 			t.Fatalf("Values = %+v, %v; want the airlock's placeholder", first, err)
 		}
 		held := first.Airlock.Names["AUTO_TOKEN"].Value
-		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"curl", "-u", "x:" + held}}); err != nil {
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"echo", "x:" + held}}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
-		if got, want := loggedCommandOf(t, m, grantID), []string{"curl", "-u", "x:[redacted]"}; !reflect.DeepEqual(got, want) {
+		if got, want := loggedCommandOf(t, m, grantID), []string{"echo", "x:[redacted]"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("the row's command = %q, want %q", got, want)
 		}
 		hidden(t, m, grantID, loggedText(capture), strings.TrimPrefix(held, placeholder.Prefix))
@@ -270,23 +273,58 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 		capture := captureRecords(m)
 		retag(t, m, policytest.Secret("STORED_KEY", fixtureOperator, policy.TierAgent, storedValue))
 		_, grantID := grantOf(t, m, enr, key, "call the API", "STORED_KEY")
-		argument := strings.Repeat("a", 248) + storedValue
+		argument := strings.Repeat("a", 247) + " " + storedValue
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"echo", argument}}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
 		got := loggedCommandOf(t, m, grantID)
-		if want := strings.Repeat("a", 248) + "[redacte"; len(got) != 2 || got[1] != want {
+		if want := strings.Repeat("a", 247) + " [redacte"; len(got) != 2 || got[1] != want {
 			t.Errorf("the row's command = %q, want echo and %q", got, want)
 		}
 		hidden(t, m, grantID, loggedText(capture), storedValue)
 	})
 }
 
+// TestAReleaseRecordsNoPieceOfACredential: releases whose commands hold each shape of
+// credentialstest, one argument each and as many to a command as a release records, record no
+// piece of any of them in their grant.used rows or in any line of the log, the token a clone URL
+// names as its user among them.
+func TestAReleaseRecordsNoPieceOfACredential(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	capture := captureRecords(m)
+	_, grantID := grantOf(t, m, enr, key, "clone the repository", "AUTO_TOKEN")
+	shapes := credentialstest.Shapes()
+	var rows []string
+	for batch := range slices.Chunk(shapes, record.MaxCommandArguments-1) {
+		command := []string{"printf"}
+		for _, shape := range batch {
+			command = append(command, shape.Text)
+		}
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
+			t.Fatalf("Values: %v", err)
+		}
+		rows = append(rows, loggedCommandOf(t, m, grantID)...)
+	}
+	row := strings.Join(rows, "\n")
+	logged := loggedText(capture)
+	for _, shape := range shapes {
+		for i, piece := range shape.Pieces() {
+			for _, held := range []struct{ where, text string }{{"the grant.used rows", row}, {"the log", logged}} {
+				if strings.Contains(held.text, piece) {
+					t.Errorf("%s hold piece %d of %s", held.where, i, shape.Name)
+				}
+			}
+		}
+	}
+}
+
 // TestAReleaseCommandIsClipped: the command a release records is its first 32 arguments, each
 // cut to its first 256 bytes on a character's boundary, so a session cannot make one release
 // write a line of any length; and an argument holding a NUL byte, which no argument vector a
 // process runs can hold and a database's JSON refuses, is recorded with U+FFFD in its place
-// rather than failing the release.
+// rather than failing the release. Each cut below falls after a blank, so the last word, which a
+// release redacts where a cut ran through it, is whole.
 func TestAReleaseCommandIsClipped(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -296,13 +334,13 @@ func TestAReleaseCommandIsClipped(t *testing.T) {
 	}{
 		{
 			name:    "40 arguments of 1 KiB",
-			command: repeated(40, strings.Repeat("a", 1024)),
-			want:    repeated(32, strings.Repeat("a", 256)),
+			command: repeated(40, strings.Repeat("abc ", 256)),
+			want:    repeated(32, strings.Repeat("abc ", 64)),
 		},
 		{
 			name:    "a character across the 256th byte",
-			command: []string{"echo", strings.Repeat("a", 255) + "é"},
-			want:    []string{"echo", strings.Repeat("a", 255)},
+			command: []string{"echo", strings.Repeat("a", 254) + " " + "é"},
+			want:    []string{"echo", strings.Repeat("a", 254) + " "},
 		},
 		{
 			name:    "a NUL byte",

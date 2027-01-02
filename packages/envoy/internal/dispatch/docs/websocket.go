@@ -455,9 +455,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 		return err
 	}
-	content, scanned := stateContentOf(stored), int64(len(stored))
-	s.logUnreadContent(room, content)
-	content.pieces, content.writers = piecesOf(doc)
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
 		return err
@@ -521,8 +518,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	}
-	content.valueBytes = max(0, content.valueBytes+int64(size)-scanned)
-	s.chargeLoaded(counted, int64(size), content, rows.clients)
+	s.chargeLoaded(counted, doc, int64(size), rows.clients)
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
@@ -559,7 +555,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if gone && !settlementLoads {
 		s.roomReread.roomRemoved(ctx, room)
 	}
-	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, loaded.blocks, renderErr, schema)
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), counted, rendered.rendering, loaded.blocks, renderErr, schema)
 	instance := s.keepInstance(room, doc, counted, &roomClients{retired: retired, refused: refused}, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {
@@ -681,7 +677,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	othersMeasured := instance.cursor.othersMeasured.Load()
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if published && held {
-		s.countTakenUpdates(room, instance.resident, logged.Parked, logged.Guarded)
+		s.countTakenUpdates(instance.resident, logged.Parked, logged.Guarded)
 	}
 	if !published && !remote && held {
 		var entries []parkedBytes
@@ -703,7 +699,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		state.parked = append(state.parked, entries...)
 		for _, entry := range entries {
 			state.parkedUnstored += len(entry.update)
-			s.countTakenUpdates(room, instance.resident, entry.update)
+			s.countTakenUpdates(instance.resident, entry.update)
 		}
 		s.unlockState(room, state)
 	}
