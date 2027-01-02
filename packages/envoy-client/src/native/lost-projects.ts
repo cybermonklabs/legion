@@ -3,7 +3,13 @@ import type {
   SessionListBase,
   SessionMailCopy,
 } from "@legion/contracts/envoy-native";
-import { type OpenWord, openWords, type ProjectLoss } from "./project-record";
+import {
+  decodeProjectRecord,
+  type OpenWord,
+  openWords,
+  type ProjectLoss,
+  type ProjectRecord,
+} from "./project-record";
 import {
   holds,
   type ListLosses,
@@ -141,6 +147,19 @@ export function standUnderRights(
 
 const lacking = ({ last = [] }: SessionProjects, rights: CanonicalScope): readonly string[] =>
   last.filter((project) => !holds(rights, project));
+
+/** @internal Whether a session whose library does not run has lost this project since its record was saved. */
+export function hasLost(
+  saved: ProjectRecord | undefined,
+  rights: CanonicalScope | undefined,
+  project: string
+): boolean {
+  const record = saved === undefined ? "lost" : decodeProjectRecord(saved);
+  if (record === "lost") return false;
+  const isOpen = record.losses.some(isOpenLossOf(project));
+  if (rights === undefined || !namesProjects(rights)) return isOpen;
+  return !holds(rights, project) && (isOpen || record.projects?.includes(project) === true);
+}
 
 const isSame = (one: readonly string[] | undefined, other: readonly string[] | undefined) =>
   JSON.stringify(one) === JSON.stringify(other);

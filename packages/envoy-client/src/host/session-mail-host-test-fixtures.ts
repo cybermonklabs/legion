@@ -611,6 +611,7 @@ export class Process {
       roleAnswered: () => undefined,
       note: this.#note,
       opening: new AbortController().signal,
+      listStands: Promise.resolve(),
       mailTimes: () => ({ nothingMissingAt: new Map(), ...this.#world.mailTimes }),
       takes: () => DELIVERY_CAPABILITIES,
       clock: timeline,

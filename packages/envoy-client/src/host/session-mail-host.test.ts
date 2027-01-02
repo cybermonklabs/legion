@@ -32,6 +32,7 @@ import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
 import {
   type ConfirmedOutcome,
   type DurableEffect,
+  type HostRecord,
   type HostRecordPayloads,
   projectRecords,
 } from "./records";
@@ -2267,6 +2268,77 @@ describe("the order before the agent", () => {
       await showsNothing(world);
     });
   });
+
+  test.each(["goes with its project", "is taken back by a Stop", "shows once"] as const)(
+    "a saved card waits at a start until the session's list stands, and then %s",
+    async (fate) => {
+      const { world } = await heldCards(false);
+      world.isBusy = false;
+      const stands = Promise.withResolvers<void>();
+      const next = await world.start({ listStands: stands.promise });
+      expect(world.read).toEqual([]);
+      if (fate === "goes with its project")
+        next.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+      const stopped = fate === "is taken back by a Stop" ? await next.mail.stop() : [];
+      expect(stopped.map(({ end }) => end)).toEqual(
+        fate === "is taken back by a Stop" ? ["not-known"] : []
+      );
+      stands.resolve();
+      await world.settle();
+      await world.start();
+      expect(world.read).toEqual(
+        fate === "shows once" ? [`${HANDLED_ELSEWHERE}\n(card) words m-14`] : []
+      );
+      expect((await world.view()).owed).toEqual([]);
+    }
+  );
+
+  test.each([
+    { which: "a message that Envoy gives again", count: 1 },
+    { which: "a saved message", count: 5 },
+  ])(
+    "the sender of a command that another session handled hears that it did not run, where the program dies between its line and the answer, for $which",
+    async ({ count }) => {
+      const world = new World();
+      world.hasQueue = true;
+      world.isBusy = count > 1;
+      const first = await world.start();
+      const mail = { handled_elsewhere: "yes" } as const;
+      const ids = Array.from({ length: count }, (_, index) => `m-${index + 10}`);
+      const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+      const command = (id: string) =>
+        personsMessage(id, `!deploy ${id}`, { mail }, { post: postOf(id) });
+      const last = ids.at(-1) ?? "";
+      const neverSaved = new Promise<never>(() => undefined);
+      const holdAnswer = (batch: readonly HostRecord[]) =>
+        batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+          ? neverSaved
+          : undefined;
+      if (count === 1) world.holdWrite = holdAnswer;
+      for (const id of ids) first.give(command(id));
+      await world.settle();
+      if (count > 1) {
+        world.isBusy = false;
+        world.holdWrite = holdAnswer;
+        await world.start();
+      }
+      const lines = world.read.filter((line) => line.includes(last));
+      expect(lines).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)]);
+      expect(world.posts).toEqual([]);
+
+      world.holdWrite = () => undefined;
+      const next = await world.start();
+      if (count === 1) next.give(command(last));
+      await world.settle();
+      expect(world.posts).toEqual([
+        { id: postOf(last), result: { body: COMMAND_NOT_RUN, followUp: true } },
+      ]);
+      await world.start();
+      expect(world.posts).toHaveLength(1);
+      expect(world.read.filter((line) => line.includes(last))).toEqual(lines);
+      expect((await world.view()).owed).toEqual([]);
+    }
+  );
 
   test("a saved card whose first showing failed shows in the same process", async () => {
     const { world } = await heldCards(true);
